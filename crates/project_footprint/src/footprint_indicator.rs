@@ -279,9 +279,8 @@ impl Render for ProjectFootprintIndicator {
 
         let count = self.footprints.0.len();
         let (memory, cpu) = footprint_parts(&combined);
-        // Spells out which half is which: the two icons are stand-ins (this
-        // repo ships no CPU or memory glyph), so the words live here rather
-        // than relying on a reader to decode a bolt and a string of digits.
+        // Spells out which half is which, for a reader who does not know the
+        // two glyphs.
         let tooltip: SharedString = format!(
             "RAM {memory} and CPU {cpu} — language servers and terminals for {count} project{}",
             if count == 1 { "" } else { "s" }
