@@ -236,7 +236,7 @@ repl = { workspace = true, features = ["test-support"] }
 
 
 [package.metadata.bundle-dev]
-icon = ["resources/app-icon-dev@2x.png", "resources/app-icon-dev.png"]
+icon = ["resources/macos/app-icon-dev@2x.png", "resources/macos/app-icon-dev.png"]
 identifier = "io.github.tgiap04.zode.dev"
 # A locally built bundle is the editor this fork's author actually uses, so it is
 # named for what it is. The identifier still differs from the released one, so the
@@ -247,7 +247,7 @@ osx_info_plist_exts = ["resources/info/*"]
 osx_url_schemes = ["zode"]
 
 [package.metadata.bundle-nightly]
-icon = ["resources/app-icon-nightly@2x.png", "resources/app-icon-nightly.png"]
+icon = ["resources/macos/app-icon-nightly@2x.png", "resources/macos/app-icon-nightly.png"]
 identifier = "io.github.tgiap04.zode.nightly"
 name = "Zode Nightly"
 osx_minimum_system_version = "10.15.7"
@@ -255,7 +255,7 @@ osx_info_plist_exts = ["resources/info/*"]
 osx_url_schemes = ["zode"]
 
 [package.metadata.bundle-preview]
-icon = ["resources/app-icon-preview@2x.png", "resources/app-icon-preview.png"]
+icon = ["resources/macos/app-icon-preview@2x.png", "resources/macos/app-icon-preview.png"]
 identifier = "io.github.tgiap04.zode.preview"
 name = "Zode Preview"
 osx_minimum_system_version = "10.15.7"
@@ -263,7 +263,7 @@ osx_info_plist_exts = ["resources/info/*"]
 osx_url_schemes = ["zode"]
 
 [package.metadata.bundle-stable]
-icon = ["resources/app-icon@2x.png", "resources/app-icon.png"]
+icon = ["resources/macos/app-icon@2x.png", "resources/macos/app-icon.png"]
 identifier = "io.github.tgiap04.zode"
 name = "Zode"
 osx_minimum_system_version = "10.15.7"
