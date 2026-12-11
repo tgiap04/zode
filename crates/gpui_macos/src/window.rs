@@ -74,6 +74,7 @@ const WINDOW_STATE_IVAR: &str = "windowState";
 static mut WINDOW_CLASS: *const Class = ptr::null();
 static mut PANEL_CLASS: *const Class = ptr::null();
 static mut VIEW_CLASS: *const Class = ptr::null();
+static mut OVERLAY_VIEW_CLASS: *const Class = ptr::null();
 static mut BLURRED_VIEW_CLASS: *const Class = ptr::null();
 
 /// `NSVisualEffectMaterialFullScreenUI`, the material Electron's `fullscreen-ui`
@@ -298,6 +299,21 @@ unsafe fn build_classes() {
             }
             decl.register()
         };
+        OVERLAY_VIEW_CLASS = {
+            let mut decl = ClassDecl::new("GPUIOverlayView", class!(NSView)).unwrap();
+            decl.add_ivar::<*mut c_void>(WINDOW_STATE_IVAR);
+            unsafe {
+                decl.add_method(
+                    sel!(dealloc),
+                    dealloc_overlay_view as extern "C" fn(&Object, Sel),
+                );
+                decl.add_method(
+                    sel!(hitTest:),
+                    overlay_view_hit_test as extern "C" fn(&Object, Sel, NSPoint) -> id,
+                );
+            }
+            decl.register()
+        };
         BLURRED_VIEW_CLASS = {
             let mut decl = ClassDecl::new("BlurredView", class!(NSVisualEffectView)).unwrap();
             unsafe {
@@ -437,6 +453,12 @@ struct MacWindowState {
     background_executor: BackgroundExecutor,
     native_window: id,
     native_view: NonNull<Object>,
+    /// The topmost subview of `native_view`, above the native views (such as
+    /// webviews) placed in it, drawing what the window paints over them.
+    overlay_view: NonNull<Object>,
+    /// Where native views must not take the mouse: the overlay view hands
+    /// those clicks to `native_view`.
+    blocked_native_view_regions: Vec<Bounds<Pixels>>,
     blurred_view: Option<id>,
     /// A pop-up's material is clipped to rounded corners and uses the popover
     /// material, like a menu bar extra's panel.
@@ -480,6 +502,14 @@ struct MacWindowState {
 }
 
 impl MacWindowState {
+    fn overlay_view_update(&self) -> OverlayViewUpdate {
+        OverlayViewUpdate {
+            overlay_view: self.overlay_view.as_ptr(),
+            native_view: self.native_view.as_ptr(),
+            shown: self.renderer.overlay_shown() || !self.blocked_native_view_regions.is_empty(),
+        }
+    }
+
     fn move_traffic_light(&self) {
         if let Some(traffic_light_position) = self.traffic_light_position {
             if self.is_fullscreen() {
@@ -759,6 +789,9 @@ impl MacWindow {
             let native_view: id = msg_send![VIEW_CLASS, alloc];
             let native_view = NSView::initWithFrame_(native_view, NSView::bounds(content_view));
             assert!(!native_view.is_null());
+            let overlay_view: id = msg_send![OVERLAY_VIEW_CLASS, alloc];
+            let overlay_view = NSView::initWithFrame_(overlay_view, NSView::bounds(native_view));
+            assert!(!overlay_view.is_null());
 
             let mut window = Self(Arc::new(Mutex::new(MacWindowState {
                 handle,
@@ -766,6 +799,8 @@ impl MacWindow {
                 background_executor,
                 native_window,
                 native_view: NonNull::new_unchecked(native_view),
+                overlay_view: NonNull::new_unchecked(overlay_view),
+                blocked_native_view_regions: Vec::new(),
                 blurred_view: None,
                 pop_up: matches!(kind, WindowKind::PopUp),
                 background_appearance: WindowBackgroundAppearance::Opaque,
@@ -821,6 +856,18 @@ impl MacWindow {
                 WINDOW_STATE_IVAR,
                 Arc::into_raw(window.0.clone()) as *const c_void,
             );
+            // Weak: the overlay is a subview of the view that owns the state.
+            (*overlay_view).set_ivar(
+                WINDOW_STATE_IVAR,
+                Weak::into_raw(Arc::downgrade(&window.0)) as *const c_void,
+            );
+            // A layer-hosting view: the layer is set before the view wants one.
+            let overlay_layer = window.0.lock().renderer.overlay_layer_ptr();
+            let _: () = msg_send![overlay_view, setLayer: overlay_layer];
+            overlay_view.setWantsLayer(YES);
+            overlay_view.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable);
+            let _: () = msg_send![overlay_view, setHidden: YES];
+            native_view.addSubview_(overlay_view.autorelease());
 
             if let Some(title) = titlebar
                 .as_ref()
@@ -1694,8 +1741,25 @@ impl PlatformWindow for MacWindow {
     }
 
     fn draw(&self, scene: &gpui::Scene) {
-        let mut this = self.0.lock();
-        this.renderer.draw(scene);
+        let update = {
+            let mut this = self.0.lock();
+            this.renderer.draw(scene);
+            this.overlay_view_update()
+        };
+        update.apply();
+    }
+
+    fn can_draw_over_native_views(&self) -> bool {
+        true
+    }
+
+    fn block_native_view_input(&self, regions: &[Bounds<Pixels>]) {
+        let update = {
+            let mut this = self.0.lock();
+            this.blocked_native_view_regions = regions.to_vec();
+            this.overlay_view_update()
+        };
+        update.apply();
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -1845,6 +1909,80 @@ unsafe fn get_window_state(object: &Object) -> Arc<Mutex<MacWindowState>> {
         let rc2 = rc1.clone();
         mem::forget(rc1);
         rc2
+    }
+}
+
+extern "C" fn dealloc_overlay_view(this: &Object, _: Sel) {
+    unsafe {
+        let raw: *mut c_void = *this.get_ivar(WINDOW_STATE_IVAR);
+        if !raw.is_null() {
+            drop(Weak::from_raw(raw as *const Mutex<MacWindowState>));
+        }
+        let _: () = msg_send![super(this, class!(NSView)), dealloc];
+    }
+}
+
+/// Gives clicks over a native view that something covers to the window's own
+/// view; everywhere else the overlay lets them through to what lies beneath.
+extern "C" fn overlay_view_hit_test(this: &Object, _: Sel, point: NSPoint) -> id {
+    let state = unsafe {
+        let raw: *mut c_void = *this.get_ivar(WINDOW_STATE_IVAR);
+        if raw.is_null() {
+            return nil;
+        }
+        let weak = Weak::from_raw(raw as *const Mutex<MacWindowState>);
+        let state = weak.upgrade();
+        mem::forget(weak);
+        state
+    };
+    // AppKit may hit-test while the window is mid-update; letting the click
+    // through then is the same as having no overlay.
+    let Some(state) = state.as_ref().and_then(|state| state.try_lock()) else {
+        return nil;
+    };
+    let native_view = state.native_view.as_ptr();
+    let height = unsafe { NSView::frame(native_view).size.height };
+    if blocks_native_views_at(&state.blocked_native_view_regions, point, height) {
+        native_view
+    } else {
+        nil
+    }
+}
+
+/// `point` is in the coordinates of the overlay's superview, the window's
+/// view, whose origin is at the bottom left.
+fn blocks_native_views_at(regions: &[Bounds<Pixels>], point: NSPoint, view_height: f64) -> bool {
+    let position = convert_mouse_position(point, px(view_height as f32));
+    regions.iter().any(|region| region.contains(&position))
+}
+
+/// Shows the overlay view while it draws something or must catch clicks,
+/// keeping it above native views added to the window's view since. Applied
+/// with the window's state unlocked, since AppKit may call back into the view.
+struct OverlayViewUpdate {
+    overlay_view: id,
+    native_view: id,
+    shown: bool,
+}
+
+impl OverlayViewUpdate {
+    fn apply(self) {
+        unsafe {
+            let _: () = msg_send![self.overlay_view, setHidden: !self.shown as BOOL];
+            if !self.shown {
+                return;
+            }
+            let subviews: id = msg_send![self.native_view, subviews];
+            let topmost: id = msg_send![subviews, lastObject];
+            if topmost != self.overlay_view {
+                let _: () = msg_send![
+                    self.native_view,
+                    addSubview: self.overlay_view
+                    positioned: NSWindowOrderingMode::NSWindowAbove
+                    relativeTo: nil
+                ];
+            }
+        }
     }
 }
 
@@ -2341,12 +2479,11 @@ fn update_window_scale_factor(window_state: &Arc<Mutex<MacWindowState>>) {
     let scale_factor = lock.scale_factor();
     let size = lock.content_size();
     let drawable_size = size.to_device_pixels(scale_factor);
-    if let Some(layer) = lock.renderer.layer() {
-        unsafe {
-            let _: () = msg_send![
-                layer,
-                setContentsScale: scale_factor as f64
-            ];
+    for layer in [lock.renderer.layer_ptr(), lock.renderer.overlay_layer_ptr()] {
+        if !layer.is_null() {
+            unsafe {
+                let _: () = msg_send![layer, setContentsScale: scale_factor as f64];
+            }
         }
     }
 
@@ -3035,7 +3172,7 @@ extern "C" fn toggle_tab_bar(this: &Object, _sel: Sel, _id: id) {
 
 #[cfg(test)]
 mod tests {
-    use super::frame_changed;
+    use super::{blocks_native_views_at, frame_changed};
     use cocoa::foundation::{NSPoint, NSRect, NSSize};
 
     fn frame(x: f64, y: f64, width: f64, height: f64) -> NSRect {
@@ -3058,6 +3195,37 @@ mod tests {
         let before = frame(39.0, 45.0, 1730.0, 1005.0);
         assert!(!frame_changed(before, before));
         assert!(!frame_changed(before, frame(39.25, 45.0, 1730.0, 1004.75)));
+    }
+
+    /// A covered page in the top-left corner of a 600 point tall view: AppKit
+    /// counts its points up from the bottom, GPUI down from the top.
+    #[test]
+    fn clicks_are_kept_from_a_covered_native_view_only_where_it_is() {
+        let page = gpui::Bounds::new(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            gpui::size(gpui::px(200.), gpui::px(100.)),
+        );
+        let regions = [page];
+        assert!(blocks_native_views_at(
+            &regions,
+            NSPoint::new(50.0, 550.0),
+            600.0
+        ));
+        assert!(!blocks_native_views_at(
+            &regions,
+            NSPoint::new(50.0, 50.0),
+            600.0
+        ));
+        assert!(!blocks_native_views_at(
+            &regions,
+            NSPoint::new(250.0, 550.0),
+            600.0
+        ));
+        assert!(!blocks_native_views_at(
+            &[],
+            NSPoint::new(50.0, 550.0),
+            600.0
+        ));
     }
 }
 

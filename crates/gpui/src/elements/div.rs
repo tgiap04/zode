@@ -652,6 +652,11 @@ impl Interactivity {
         self.hitbox_behavior = HitboxBehavior::BlockMouse;
     }
 
+    /// The imperative API equivalent to [`InteractiveElement::occlude_in_place`].
+    pub fn occlude_mouse_in_place(&mut self) {
+        self.hitbox_behavior = HitboxBehavior::BlockMouseInPlace;
+    }
+
     /// Set the bounds of this element as a window control area for the platform window.
     /// The imperative API equivalent to [`InteractiveElement::window_control_area`]
     pub fn window_control_area(&mut self, area: WindowControlArea) {
@@ -1123,10 +1128,19 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Lets a native view this element overlaps stay on screen. Native views
-    /// sit above GPUI and are hidden whole when anything is drawn over them, so
-    /// a small control such as a corner button would otherwise blank an entire
-    /// web page. The element then ends up under the view where they overlap.
+    /// Blocks the mouse like [`Self::occlude`], but takes it from a native view
+    /// under this element only where the element is: the rest of the view
+    /// still takes the mouse. See [`HitboxBehavior::BlockMouseInPlace`].
+    fn occlude_in_place(mut self) -> Self {
+        self.interactivity().occlude_mouse_in_place();
+        self
+    }
+
+    /// Puts this element beneath the native views it overlaps, so they keep
+    /// the mouse: a native view takes no input while anything is drawn over
+    /// it, and a small control such as a corner button would otherwise lock
+    /// an entire web page. The view shows through the element's whole box and
+    /// shadow, along with anything drawn there before it.
     fn yield_to_native_views(mut self) -> Self {
         self.interactivity().yields_to_native_views = true;
         self
@@ -2103,6 +2117,19 @@ impl Interactivity {
                         });
                     });
                 });
+
+                if self.yields_to_native_views {
+                    let shadow_reach = style
+                        .box_shadow
+                        .iter()
+                        .map(|shadow| {
+                            shadow.spread_radius
+                                + shadow.blur_radius * 3.
+                                + shadow.offset.x.abs().max(shadow.offset.y.abs())
+                        })
+                        .fold(Pixels::ZERO, Pixels::max);
+                    window.paint_native_view_holes_over(bounds.dilate(shadow_reach));
+                }
 
                 ((), element_state)
             },

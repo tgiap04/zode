@@ -238,6 +238,10 @@ impl PlatformWindow for TestWindow {
         false
     }
 
+    fn can_draw_over_native_views(&self) -> bool {
+        true
+    }
+
     fn set_title(&mut self, title: &str) {
         self.0.lock().title = Some(title.to_owned());
     }
