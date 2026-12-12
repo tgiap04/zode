@@ -41,6 +41,8 @@ fn compiled_documents() -> Vec<&'static str> {
         documents::ISSUE_PARENT,
         documents::REPRIORITIZE_SUB_ISSUE,
         documents::REPOSITORY_PROJECTS,
+        documents::VIEWER_PROJECTS,
+        documents::SHARED_PROJECTS,
         documents::PROJECT_DETAILS,
         documents::PROJECT_ITEMS,
         documents::UPDATE_PROJECT_ITEM_FIELD,

@@ -12,6 +12,19 @@ query ProjectItems($projectId: ID!, $after: String) {
               title
               state
               stateReason
+              createdAt
+              updatedAt
+              closedAt
+              issueType {
+                name
+              }
+              parent {
+                number
+                title
+                repository {
+                  nameWithOwner
+                }
+              }
               subIssuesSummary {
                 total
                 completed
@@ -38,6 +51,9 @@ query ProjectItems($projectId: ID!, $after: String) {
               title
               state
               isDraft
+              createdAt
+              updatedAt
+              closedAt
               repository {
                 nameWithOwner
               }
@@ -57,6 +73,8 @@ query ProjectItems($projectId: ID!, $after: String) {
             }
             ... on DraftIssue {
               title
+              createdAt
+              updatedAt
               assignees(first: 10) {
                 nodes {
                   login
@@ -116,6 +134,27 @@ query ProjectItems($projectId: ID!, $after: String) {
                   totalCount
                   nodes {
                     number
+                  }
+                }
+                field {
+                  ... on ProjectV2FieldCommon {
+                    id
+                  }
+                }
+              }
+              ... on ProjectV2ItemFieldReviewerValue {
+                reviewers(first: 5) {
+                  nodes {
+                    __typename
+                    ... on User {
+                      login
+                    }
+                    ... on Bot {
+                      login
+                    }
+                    ... on Mannequin {
+                      login
+                    }
                   }
                 }
                 field {

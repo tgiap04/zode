@@ -123,6 +123,7 @@ fn project_items_of_every_kind_are_read() {
             sub_issues: None,
             labels: Vec::new(),
             field_values: Vec::new(),
+            info: Default::default(),
         })
     );
     let pull_request = json!({
@@ -228,6 +229,7 @@ fn a_redacted_item_is_kept_as_redacted() {
             sub_issues: None,
             labels: Vec::new(),
             field_values: Vec::new(),
+            info: Default::default(),
         })
     );
 }
@@ -317,4 +319,60 @@ fn linked_pull_requests_and_sub_issue_progress_are_read() {
             ProjectFieldKind::SubIssuesProgress
         ]
     );
+}
+
+#[test]
+fn reviewers_parent_type_and_times_are_read() {
+    let issue = json!({
+        "id": "PVTI_1", "type": "ISSUE",
+        "content": {
+            "__typename": "Issue", "number": 7, "title": "Bug",
+            "repository": {"nameWithOwner": "octo/repo"},
+            "createdAt": "2026-11-01T10:00:00Z", "updatedAt": "2026-11-02T10:00:00Z", "closedAt": null,
+            "issueType": {"name": "Bug"},
+            "parent": {"number": 3, "title": "Epic", "repository": {"nameWithOwner": "octo/other"}}
+        },
+        "fieldValues": {"nodes": [{
+            "__typename": "ProjectV2ItemFieldReviewerValue",
+            "reviewers": {"nodes": [{"login": "hubot"}, {"__typename": "Team"}, {"__typename": "Mannequin", "login": "ghost"}]},
+            "field": {"id": "F_reviewers"}
+        }]}
+    });
+    let item = parse_project_item(&issue).expect("an item");
+    assert_eq!(
+        item.info,
+        github_info(
+            vec!["hubot", "a team", "ghost"],
+            Some(("octo/other#3", "Epic")),
+            Some("Bug"),
+            Some("2026-11-01T10:00:00Z"),
+            Some("2026-11-02T10:00:00Z"),
+            None,
+        )
+    );
+
+    let hidden = json!({"id": "PVTI_2", "type": "REDACTED", "content": null});
+    assert_eq!(
+        parse_project_item(&hidden).expect("an item").info,
+        Default::default(),
+        "a hidden item tells nothing of itself"
+    );
+}
+
+fn github_info(
+    reviewers: Vec<&str>,
+    parent: Option<(&str, &str)>,
+    issue_type: Option<&str>,
+    created_at: Option<&str>,
+    updated_at: Option<&str>,
+    closed_at: Option<&str>,
+) -> crate::ProjectItemInfo {
+    crate::ProjectItemInfo {
+        reviewers: reviewers.into_iter().map(str::to_string).collect(),
+        parent: parent.map(|(reference, title)| (reference.to_string(), title.to_string())),
+        issue_type: issue_type.map(str::to_string),
+        created_at: created_at.map(str::to_string),
+        updated_at: updated_at.map(str::to_string),
+        closed_at: closed_at.map(str::to_string),
+    }
 }

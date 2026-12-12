@@ -37,10 +37,10 @@ pub use http_transport::{MAX_RESPONSE_BYTES, REQUEST_TIMEOUT};
 pub use model::{
     Comment, GithubUser, Issue, IssueFilter, IssueState, IssueStateFilter, IssueType, IssueUpdate,
     Label, MAX_SUB_ISSUE_DEPTH, MAX_SUB_ISSUES_PER_PARENT, Milestone, NewIssue, OAuthScopes, Page,
-    ParentIssue, ProjectItemContent, ProjectItemState, ProjectV2, ProjectV2Item, PullRequest,
-    PullRequestState, PullRequestStateFilter, RateLimit, RateLimits, RepositoryId,
-    RepositoryPermission, RepositoryVisibility, StateReason, SubIssuePosition, SubIssuesSummary,
-    Viewer,
+    ParentIssue, ProjectItemContent, ProjectItemInfo, ProjectItemState, ProjectV2, ProjectV2Item,
+    PullRequest, PullRequestState, PullRequestStateFilter, RateLimit, RateLimits, RepositoryId,
+    RepositoryPermission, RepositoryVisibility, SharedProjects, StateReason, SubIssuePosition,
+    SubIssuesSummary, Viewer,
 };
 pub use projects::{
     ProjectDetails, ProjectField, ProjectFieldInput, ProjectFieldKind, ProjectFieldOption,

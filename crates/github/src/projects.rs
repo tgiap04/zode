@@ -42,7 +42,16 @@ pub enum ProjectFieldKind {
     LinkedPullRequests,
     /// Read from the issue itself, not from the item's values.
     SubIssuesProgress,
-    /// Reviewers, parent issue and the like: listed, but not drawn.
+    /// Who was asked to review the pull request.
+    Reviewers,
+    /// The issue this one is a sub-issue of.
+    ParentIssue,
+    IssueType,
+    /// When the issue or pull request was opened, changed or closed.
+    Created,
+    Updated,
+    Closed,
+    /// Kinds GitHub added that are listed but not drawn.
     Other,
 }
 

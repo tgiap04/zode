@@ -1,0 +1,37 @@
+query SharedProjects {
+  viewer {
+    recentProjects(first: 30) {
+      nodes {
+        id
+        number
+        title
+        url
+        closed
+        viewerCanUpdate
+      }
+      pageInfo {
+        hasNextPage
+      }
+    }
+    organizations(first: 30) {
+      nodes {
+        projectsV2(first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) {
+          nodes {
+            id
+            number
+            title
+            url
+            closed
+            viewerCanUpdate
+          }
+          pageInfo {
+            hasNextPage
+          }
+        }
+      }
+      pageInfo {
+        hasNextPage
+      }
+    }
+  }
+}

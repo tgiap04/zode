@@ -467,6 +467,142 @@ async fn graphql_posts_the_document_and_reads_a_page(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_accounts_own_projects_are_paged_from_the_viewer(cx: &mut TestAppContext) {
+    let first = json!({"data": {"viewer": {"projectsV2": {
+        "nodes": [{"id": "PVT_9", "number": 3, "title": "Team planning", "url": "https://github.com/users/octo/projects/3", "closed": false}],
+        "pageInfo": {"hasNextPage": true, "endCursor": "c1"}
+    }}}});
+    let second = json!({"data": {"viewer": {"projectsV2": {
+        "nodes": [{"id": "PVT_10", "number": 4, "title": "More", "url": "https://github.com/users/octo/projects/4", "closed": false}],
+        "pageInfo": {"hasNextPage": false, "endCursor": null}
+    }}}});
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(200, &[], first.to_string()),
+            answer(200, &[], second.to_string()),
+        ],
+        cx,
+    );
+    let page = harness
+        .backend
+        .list_viewer_projects(None)
+        .await
+        .expect("projects");
+    assert_eq!(page.items[0].id, "PVT_9");
+    assert_eq!(page.next_cursor.as_deref(), Some("c1"));
+    let page = harness
+        .backend
+        .list_viewer_projects(Some("c1".into()))
+        .await
+        .expect("projects");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.next_cursor, None);
+    let sent = harness.sent();
+    assert_eq!(sent[0].body["query"], json!(documents::VIEWER_PROJECTS));
+    assert_eq!(sent[0].body["variables"], json!({"after": null}));
+    assert_eq!(sent[1].body["variables"], json!({"after": "c1"}));
+}
+
+fn shared_project(id: &str, can_update: bool) -> serde_json::Value {
+    json!({"id": id, "number": 1, "title": id, "url": format!("https://github.com/orgs/o/projects/{id}"), "closed": false, "viewerCanUpdate": can_update})
+}
+
+#[gpui::test]
+async fn projects_of_others_are_listed_once_and_only_when_changeable(cx: &mut TestAppContext) {
+    let answer_body = json!({"data": {"viewer": {
+        "recentProjects": {"nodes": [shared_project("PVT_9", true), shared_project("PVT_recent", true)], "pageInfo": {"hasNextPage": false}},
+        "organizations": {"nodes": [
+            {"projectsV2": {"nodes": [shared_project("PVT_org", true), shared_project("PVT_readonly", false), {"id": "PVT_broken", "viewerCanUpdate": true}], "pageInfo": {"hasNextPage": false}}},
+            {"projectsV2": {"nodes": [shared_project("PVT_recent", true)], "pageInfo": {"hasNextPage": false}}}
+        ], "pageInfo": {"hasNextPage": false}}
+    }}});
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![answer(200, &[], answer_body.to_string())],
+        cx,
+    );
+    let shared = harness
+        .backend
+        .list_shared_projects()
+        .await
+        .expect("shared projects");
+    let ids = shared
+        .projects
+        .iter()
+        .map(|project| project.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        ["PVT_9", "PVT_recent", "PVT_org"],
+        "recent first, each once; read-only and unreadable ones left out"
+    );
+    assert!(!shared.truncated);
+    assert_eq!(
+        harness.sent()[0].body["query"],
+        json!(documents::SHARED_PROJECTS)
+    );
+}
+
+#[gpui::test]
+async fn a_shared_list_with_more_pages_is_marked_truncated(cx: &mut TestAppContext) {
+    for (recent, organizations, organization_projects) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let body = json!({"data": {"viewer": {
+            "recentProjects": {"nodes": [], "pageInfo": {"hasNextPage": recent}},
+            "organizations": {"nodes": [
+                {"projectsV2": {"nodes": [], "pageInfo": {"hasNextPage": organization_projects}}}
+            ], "pageInfo": {"hasNextPage": organizations}}
+        }}});
+        let harness = set_up(
+            TokenSource::GhCli,
+            vec![answer(200, &[], body.to_string())],
+            cx,
+        );
+        let shared = harness
+            .backend
+            .list_shared_projects()
+            .await
+            .expect("shared projects");
+        assert!(
+            shared.truncated,
+            "recent {recent}, organizations {organizations}, projects {organization_projects}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_failing_shared_read_does_not_touch_the_accounts_own(cx: &mut TestAppContext) {
+    let own = json!({"data": {"viewer": {"projectsV2": {
+        "nodes": [{"id": "PVT_9", "number": 3, "title": "Own", "url": "https://github.com/users/octo/projects/3", "closed": false}],
+        "pageInfo": {"hasNextPage": false, "endCursor": null}
+    }}}});
+    let failed = json!({"data": null, "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible at viewer.recentProjects"}]});
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(200, &[], own.to_string()),
+            answer(200, &[], failed.to_string()),
+        ],
+        cx,
+    );
+    let page = harness
+        .backend
+        .list_viewer_projects(None)
+        .await
+        .expect("own projects");
+    assert_eq!(page.items.len(), 1);
+    harness
+        .backend
+        .list_shared_projects()
+        .await
+        .expect_err("the shared read fails alone");
+}
+
+#[gpui::test]
 async fn graphql_errors_arrive_readable(cx: &mut TestAppContext) {
     let body = json!({"data": null, "errors": [{"type": "INSUFFICIENT_SCOPES", "message": "The 'projectsV2' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['repo'] scopes."}]});
     let harness = set_up(
@@ -2145,5 +2281,40 @@ fn a_real_refused_connection_is_recognised_as_never_sent() {
     assert!(
         crate::http_transport::failed_before_the_request_was_sent(&error),
         "{error:?}"
+    );
+}
+
+#[gpui::test]
+async fn each_listed_issue_names_its_parent(cx: &mut TestAppContext) {
+    let mut child = issue_json(2, false);
+    child["parent_issue_url"] = json!("https://api.github.com/repos/octo/other/issues/9");
+    let mut odd = issue_json(3, false);
+    odd["parent_issue_url"] = json!("https://api.github.com/repos/octo/repo/pulls/9");
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![answer(
+            200,
+            &[],
+            json!([issue_json(1, false), child, odd]).to_string(),
+        )],
+        cx,
+    );
+    let page = harness
+        .backend
+        .list_issues(&repository(), &IssueFilter::default(), None)
+        .await
+        .expect("a page");
+    let parents = page
+        .items
+        .iter()
+        .map(|issue| issue.parent.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        parents,
+        [
+            None,
+            Some((RepositoryId::new("octo", "other").expect("an id"), 9)),
+            None,
+        ]
     );
 }

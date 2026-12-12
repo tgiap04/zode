@@ -4,7 +4,8 @@ use crate::error::GithubResult;
 use crate::model::{
     Comment, GithubUser, Issue, IssueFilter, IssueType, IssueUpdate, Label, Milestone, NewIssue,
     Page, ParentIssue, ProjectV2, ProjectV2Item, PullRequest, PullRequestStateFilter, RateLimits,
-    RepositoryId, RepositoryPermission, RepositoryVisibility, SubIssuePosition, Viewer,
+    RepositoryId, RepositoryPermission, RepositoryVisibility, SharedProjects, SubIssuePosition,
+    Viewer,
 };
 use crate::projects::{ProjectDetails, ProjectFieldInput, ProjectOwners};
 use crate::pull_requests::{MergeMethod, PullRequestDetails};
@@ -205,6 +206,15 @@ pub trait GithubBackend: Send + Sync {
         repository: &RepositoryId,
         cursor: Option<String>,
     ) -> GithubFuture<Page<ProjectV2>>;
+
+    /// Projects (v2) the signed-in account owns, linked to any repository
+    /// or none.
+    fn list_viewer_projects(&self, cursor: Option<String>) -> GithubFuture<Page<ProjectV2>>;
+
+    /// Projects of others the account may change -- its organizations', and
+    /// ones it worked in lately. Read apart from the account's own, so a
+    /// failure here leaves those listed.
+    fn list_shared_projects(&self) -> GithubFuture<SharedProjects>;
 
     fn list_project_items(
         &self,
