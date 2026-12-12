@@ -297,14 +297,26 @@ impl PullRequestDetailView {
         });
     }
 
+    /// The conversation needs about as much room as the sidebar beside it;
+    /// with less, the sidebar goes below it at the page's full width.
+    pub(crate) fn sidebar_stacked(&self) -> bool {
+        self.page_width.narrower_than(
+            metrics::PR_SIDEBAR_WIDTH * 2.
+                + metrics::PR_COLUMN_GAP
+                + metrics::PR_HEADER_PADDING_X * 2.,
+        )
+    }
+
     pub(crate) fn render_sidebar(
         &self,
         details: &PullRequestDetails,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         v_flex()
+            .debug_selector(|| "github-pr-sidebar".into())
             .flex_none()
             .w(px(metrics::PR_SIDEBAR_WIDTH))
+            .when(self.sidebar_stacked(), |column| column.w_full())
             .gap(px(12.))
             .child(self.render_merge_card(details, cx))
             .child(self.render_checks_card(details, cx))

@@ -28,7 +28,7 @@ fn field(id: &str, name: &str, kind: ProjectFieldKind) -> ProjectField {
 
 /// Title, Status (Todo, Doing, Done), Priority (P1, P2), Sprint (one
 /// finished, one current) and Points.
-fn details() -> ProjectDetails {
+pub(super) fn details() -> ProjectDetails {
     ProjectDetails {
         fields: vec![
             field("F_title", "Title", ProjectFieldKind::Title),
@@ -71,7 +71,7 @@ fn details() -> ProjectDetails {
     }
 }
 
-fn view(layout: ProjectViewLayout) -> ProjectView {
+pub(super) fn view(layout: ProjectViewLayout) -> ProjectView {
     ProjectView {
         id: "V".into(),
         number: 1,
@@ -85,7 +85,7 @@ fn view(layout: ProjectViewLayout) -> ProjectView {
     }
 }
 
-fn select(field_id: &str, option_id: &str) -> ProjectFieldValue {
+pub(super) fn select(field_id: &str, option_id: &str) -> ProjectFieldValue {
     ProjectFieldValue {
         field_id: field_id.into(),
         value: ProjectValue::SingleSelect {
@@ -95,7 +95,7 @@ fn select(field_id: &str, option_id: &str) -> ProjectFieldValue {
     }
 }
 
-fn issue(number: u64, values: Vec<ProjectFieldValue>) -> ProjectV2Item {
+pub(super) fn issue(number: u64, values: Vec<ProjectFieldValue>) -> ProjectV2Item {
     ProjectV2Item {
         id: format!("PVTI_{number}"),
         content: ProjectItemContent::Issue {
@@ -109,10 +109,11 @@ fn issue(number: u64, values: Vec<ProjectFieldValue>) -> ProjectV2Item {
         sub_issues: None,
         labels: Vec::new(),
         field_values: values,
+        info: Default::default(),
     }
 }
 
-fn hidden(values: Vec<ProjectFieldValue>) -> ProjectV2Item {
+pub(super) fn hidden(values: Vec<ProjectFieldValue>) -> ProjectV2Item {
     ProjectV2Item {
         id: "PVTI_hidden".into(),
         content: ProjectItemContent::Redacted,
@@ -122,6 +123,7 @@ fn hidden(values: Vec<ProjectFieldValue>) -> ProjectV2Item {
         sub_issues: None,
         labels: Vec::new(),
         field_values: values,
+        info: Default::default(),
     }
 }
 
@@ -396,4 +398,54 @@ fn linked_pull_requests_and_sub_issue_progress_show_as_counts() {
         "no sub-issues, nothing to show"
     );
     assert_eq!(card_fields(Some(&board), &details, &plain), Vec::new());
+}
+
+#[test]
+fn a_boards_columns_come_from_column_by_before_group_by() {
+    let mut board = view(ProjectViewLayout::Board);
+    board.vertical_group_by_fields = vec!["F_status".into()];
+    board.group_by_fields = vec!["F_priority".into()];
+    let items = [issue(
+        1,
+        vec![select("F_status", "doing"), select("F_priority", "p1")],
+    )];
+    assert_eq!(
+        named(&board_columns(Some(&board), &details(), &items)),
+        [
+            ("No Status".to_string(), vec![]),
+            ("Todo".to_string(), vec![]),
+            ("Doing".to_string(), vec![0]),
+            ("Done".to_string(), vec![]),
+        ],
+        "Priority, the group-by field, makes swimlanes on github.com, not columns"
+    );
+}
+
+#[test]
+fn the_issues_own_fields_read_as_text() {
+    let field = |kind: ProjectFieldKind| ProjectField {
+        id: "F".into(),
+        name: "F".into(),
+        kind,
+    };
+    let mut item = issue(1, vec![]);
+    item.info = github::ProjectItemInfo {
+        reviewers: vec!["hubot".into(), "octo/core".into()],
+        parent: Some(("octo/repo#9".into(), "Epic".into())),
+        issue_type: Some("Bug".into()),
+        created_at: Some("2026-11-01T09:30:00Z".into()),
+        updated_at: Some("2026-11-02T10:00:00Z".into()),
+        closed_at: None,
+    };
+    let text = |kind| cell_text(&field(kind), &item);
+    assert_eq!(text(ProjectFieldKind::Reviewers), "hubot, octo/core");
+    assert_eq!(text(ProjectFieldKind::ParentIssue), "Epic (octo/repo#9)");
+    assert_eq!(text(ProjectFieldKind::IssueType), "Bug");
+    assert_eq!(text(ProjectFieldKind::Created), "2026-11-01");
+    assert_eq!(text(ProjectFieldKind::Updated), "2026-11-02");
+    assert_eq!(
+        text(ProjectFieldKind::Closed),
+        "",
+        "an open issue has no closing day"
+    );
 }

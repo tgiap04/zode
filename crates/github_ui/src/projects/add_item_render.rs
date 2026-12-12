@@ -103,15 +103,22 @@ impl ProjectsSection {
                         cx.listener(move |this, _, _window, cx| this.add_item(picked.clone(), cx)),
                     )
                     .child(
-                        Label::new(format!(
-                            "#{} {}",
-                            candidate.number,
-                            reveal_hidden_characters(&candidate.title)
-                        ))
-                        .size(LabelSize::Small)
-                        .truncate(),
+                        div().flex_1().min_w_0().child(
+                            Label::new(format!(
+                                "#{} {}",
+                                candidate.number,
+                                reveal_hidden_characters(&candidate.title)
+                            ))
+                            .size(LabelSize::Small)
+                            .single_line()
+                            .truncate(),
+                        ),
                     )
-                    .child(Label::new(kind).size(LabelSize::XSmall).color(Color::Muted))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(Label::new(kind).size(LabelSize::XSmall).color(Color::Muted)),
+                    )
             })
             .collect::<Vec<_>>();
         Some(
@@ -126,11 +133,14 @@ impl ProjectsSection {
                     h_flex()
                         .gap_2()
                         .child(
-                            Label::new("Add an issue or pull request of this repository")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                            div().flex_1().min_w_0().child(
+                                Label::new("Add an issue or pull request of this repository")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .single_line()
+                                    .truncate(),
+                            ),
                         )
-                        .child(div().flex_1())
                         .children(status_control)
                         .child(
                             IconButton::new("github-project-add-close", IconName::Close)

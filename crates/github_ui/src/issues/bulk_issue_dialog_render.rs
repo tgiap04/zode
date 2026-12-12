@@ -1,6 +1,7 @@
-use gpui::{IntoElement, Render, Window};
+use gpui::{IntoElement, Render, Window, relative};
 use ui::{Modal, ModalFooter, ModalHeader, ProgressBar, Section, prelude::*};
 
+use crate::detail_ui::dialog_width;
 use crate::issues::bulk_issue_actions::{BulkIssueDialog, BulkItem, BulkItemStatus, BulkPhase};
 use crate::issues::issue_actions::{BulkIssueAction, close_reason_label};
 use crate::issues::issue_editor_render::render_target;
@@ -31,17 +32,26 @@ fn render_item(item: &BulkItem) -> impl IntoElement {
         .w_full()
         .gap_2()
         .child(
-            Label::new(format!("#{}", item.number))
-                .size(LabelSize::Small)
-                .color(Color::Muted),
+            div().flex_none().child(
+                Label::new(format!("#{}", item.number))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            ),
         )
         .child(
-            Label::new(reveal_hidden_characters(&item.title).into_owned())
-                .size(LabelSize::Small)
-                .truncate(),
+            div().flex_1().min_w_0().child(
+                Label::new(reveal_hidden_characters(&item.title).into_owned())
+                    .size(LabelSize::Small)
+                    .single_line()
+                    .truncate(),
+            ),
         )
-        .child(div().flex_1())
-        .child(Label::new(status).size(LabelSize::Small).color(color))
+        .child(
+            div()
+                .flex_shrink_0()
+                .max_w(relative(0.5))
+                .child(Label::new(status).size(LabelSize::Small).color(color)),
+        )
 }
 
 impl BulkIssueDialog {
@@ -60,7 +70,7 @@ impl BulkIssueDialog {
 }
 
 impl Render for BulkIssueDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (settled, total) = self.progress();
         let phase = self.phase;
         let (cancel_text, confirm) = match phase {
@@ -73,7 +83,7 @@ impl Render for BulkIssueDialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &menu::Cancel, _window, cx| this.cancel(cx)))
             .elevation_3(cx)
-            .w(rems(34.))
+            .w(dialog_width(rems(34.), window))
             .child(
                 Modal::new("github-bulk-issues", None)
                     .header(ModalHeader::new().headline(self.headline()))

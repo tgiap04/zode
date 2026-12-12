@@ -157,6 +157,9 @@ pub struct GithubView {
     /// Made when the Projects section is first shown, like the issue list.
     pub(crate) projects_section: Option<Entity<ProjectsSection>>,
     pub(crate) _projects_section_subscription: Option<Subscription>,
+    /// The Projects guidance asked to check again; the next section made
+    /// says how that went.
+    pub(crate) projects_rechecked: bool,
     /// Made when the Pull requests section is first shown, like the others.
     pub(crate) pull_request_list: Option<Entity<PullRequestList>>,
     pub(crate) _pull_request_list_subscription: Option<Subscription>,
@@ -230,6 +233,7 @@ impl GithubView {
             _issue_list_subscription: None,
             projects_section: None,
             _projects_section_subscription: None,
+            projects_rechecked: false,
             pull_request_list: None,
             _pull_request_list_subscription: None,
             auth_task: None,

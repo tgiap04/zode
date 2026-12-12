@@ -27,6 +27,7 @@ git.workspace = true
 git_ui.workspace = true
 github.workspace = true
 gpui.workspace = true
+chrono.workspace = true
 http_client.workspace = true
 language.workspace = true
 log.workspace = true

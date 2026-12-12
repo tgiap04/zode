@@ -80,6 +80,8 @@ impl IssueDetailView {
                 .child(parent)
                 .child(
                     h_flex()
+                        .debug_selector(|| "github-sub-issues-header".into())
+                        .flex_wrap()
                         .gap_2()
                         .child(Label::new("Sub-issues").size(LabelSize::Small))
                         .when_some(progress, |row, progress| {

@@ -47,6 +47,34 @@ fn key(number: u64) -> DetailKey {
     }
 }
 
+/// In a side panel the comment box's tools and buttons stay inside it.
+#[gpui::test]
+async fn the_comment_box_fits_a_side_panel(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let backend: Arc<dyn GithubBackend> =
+        Arc::new(FakeGithubBackend::new().with_issue(&repository(), fake_issue(1, "Here")));
+    open(&workspace, backend, key(1), cx);
+    cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(900.)));
+    // No refresh of our own: the frame the resize draws measures the width
+    // and has to ask for the frame laid out by it.
+    cx.run_until_parked();
+
+    for selector in [
+        "github-composer-buttons",
+        "github-composer-toolbar",
+        "github-composer-format-buttons",
+    ] {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        assert!(
+            bounds.right() <= gpui::px(360.5),
+            "{selector} {bounds:?} runs past a 360px panel"
+        );
+    }
+}
+
 #[gpui::test]
 async fn one_tab_per_repository_and_number(cx: &mut TestAppContext) {
     init(cx);
@@ -69,6 +97,35 @@ async fn one_tab_per_repository_and_number(cx: &mut TestAppContext) {
     first.read_with(cx, |view, _| {
         assert_eq!(view.issue().map(|issue| issue.title.as_str()), Some("Here"));
     });
+}
+
+#[gpui::test]
+async fn a_long_body_is_shown_whole(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let body = (1..=200)
+        .map(|line| format!("Paragraph {line}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let issue = github::Issue {
+        body: Some(body),
+        ..fake_issue(1, "Long")
+    };
+    let backend: Arc<dyn GithubBackend> =
+        Arc::new(FakeGithubBackend::new().with_issue(&repository(), issue));
+    open(&workspace, backend, key(1), cx);
+    cx.run_until_parked();
+
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let card = cx
+        .debug_bounds("github-body-card")
+        .expect("the body card is drawn");
+    assert!(
+        card.size.height > viewport.height,
+        "the card holds all 200 paragraphs, not the {:?} the column has room for: {:?}",
+        viewport.height,
+        card.size.height
+    );
 }
 
 #[gpui::test]

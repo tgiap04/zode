@@ -57,9 +57,15 @@ pub fn field_editing(field: &ProjectField) -> FieldEditing {
         | ProjectFieldKind::Assignees
         | ProjectFieldKind::Labels
         | ProjectFieldKind::Milestone
-        | ProjectFieldKind::Repository => FieldEditing::OnTheIssue,
+        | ProjectFieldKind::Repository
+        | ProjectFieldKind::Reviewers
+        | ProjectFieldKind::ParentIssue
+        | ProjectFieldKind::IssueType => FieldEditing::OnTheIssue,
         ProjectFieldKind::LinkedPullRequests
         | ProjectFieldKind::SubIssuesProgress
+        | ProjectFieldKind::Created
+        | ProjectFieldKind::Updated
+        | ProjectFieldKind::Closed
         | ProjectFieldKind::Other => FieldEditing::NotEditable,
     }
 }

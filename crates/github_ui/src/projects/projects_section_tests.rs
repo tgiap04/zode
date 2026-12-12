@@ -14,7 +14,9 @@ use crate::github_view::{AuthState, GithubSection, GithubView};
 use crate::issues::issues_test_support::{detail_tabs, repository, signed_in_github_tab};
 use crate::projects::move_item::{FieldWriteKey, PendingFieldWrites};
 use crate::projects::project_layout::value_of;
-use crate::projects::{ColumnKey, PROJECT_ITEM_CAP, ProjectsSection, board_columns};
+use crate::projects::{
+    ColumnKey, PROJECT_ITEM_CAP, ProjectsSection, ProjectsSectionEvent, board_columns,
+};
 
 pub(super) const PROJECT: &str = "PVT_1";
 
@@ -96,6 +98,7 @@ pub(super) fn item(id: &str, content: ProjectItemContent, status: Option<&str>) 
             })
             .into_iter()
             .collect(),
+        info: Default::default(),
     }
 }
 
@@ -842,4 +845,48 @@ async fn a_token_from_elsewhere_is_not_offered_the_cli_grant(cx: &mut TestAppCon
         cx.debug_bounds("github-projects-grant-cli").is_none(),
         "but without the GitHub CLI grant"
     );
+}
+
+/// "Check again" on a token that still lacks the scope says so, and names
+/// what the token does have: before, the same guidance came back unchanged,
+/// which read as a button that did nothing.
+#[gpui::test]
+async fn checking_again_without_the_scope_says_it_checked(cx: &mut TestAppContext) {
+    let backend = Arc::new(backend());
+    let scopes = OAuthScopes::Granted(vec!["repo".into(), "read:org".into()]);
+    let (_workspace, view, cx) = projects_tab(backend.clone(), scopes.clone(), cx).await;
+    assert!(
+        cx.debug_bounds("github-projects-token-scopes").is_some(),
+        "the token's scopes are named"
+    );
+    assert!(!section(&view, cx).read_with(cx, |section, _| section.rechecked));
+
+    section(&view, cx).update(cx, |_, cx| cx.emit(ProjectsSectionEvent::CheckAgain));
+    assert!(
+        view.read_with(cx, |view, _| view.projects_rechecked),
+        "the check is remembered while it runs"
+    );
+    // What the check finds: the CLI's token, still without `read:project`.
+    view.update(cx, |view, cx| {
+        view.set_auth(
+            crate::github_view::AuthState::SignedIn(crate::github_view::Session {
+                login: "octocat".into(),
+                token_source: github::TokenSource::GhCli,
+                backend: Arc::new(super::projects_section_tests::backend()),
+                scopes,
+            }),
+            cx,
+        );
+    });
+    assert!(
+        section(&view, cx).read_with(cx, |section, _| section.rechecked),
+        "the section made after the check knows it was asked for"
+    );
+    cx.update(|window, _| window.refresh());
+    assert!(cx.debug_bounds("github-projects-token-scopes").is_some());
+
+    // The check itself ends here with no token at all: nothing to report.
+    cx.run_until_parked();
+    let after = view.read_with(cx, |view, _| view.projects_rechecked);
+    assert!(!after, "a check that did not sign in again reports nothing");
 }

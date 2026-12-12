@@ -3,7 +3,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use github::{GithubError, RateLimit, RateLimits, TokenSource, revoke_page, token_source_label};
 use gpui::{Context, IntoElement, Render, Window, px};
 use ui::{
-    Callout, CopyButton, brand_sunken, design_metrics::github as metrics, prelude::*, rems_from_px,
+    Callout, CommonAnimationExt, CopyButton, brand_sunken, design_metrics::github as metrics,
+    prelude::*, rems_from_px,
 };
 
 use crate::device_flow::is_github_page;
@@ -139,6 +140,28 @@ pub(crate) fn well(cx: &App) -> Div {
         .bg(brand_sunken(cx))
 }
 
+/// What an empty list says, centred in its well.
+pub(crate) fn empty_state(
+    icon: IconName,
+    headline: String,
+    hint: &'static str,
+    action: Option<AnyElement>,
+) -> AnyElement {
+    v_flex()
+        .debug_selector(|| "github-empty-state".into())
+        .size_full()
+        .justify_center()
+        .py_8()
+        .px_4()
+        .gap_2()
+        .items_center()
+        .child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
+        .child(Label::new(headline))
+        .child(Label::new(hint).size(LabelSize::Small).color(Color::Muted))
+        .children(action)
+        .into_any_element()
+}
+
 impl GithubView {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let summary = rate_limit_summary(&self.rate_limits, now_unix());
@@ -150,7 +173,10 @@ impl GithubView {
             .as_ref()
             .is_some_and(|session| session.token_source == TokenSource::Keychain);
         h_flex()
-            .gap_2()
+            .debug_selector(|| "github-header".into())
+            .flex_wrap()
+            .gap_x_2()
+            .gap_y_1()
             .child(Icon::new(IconName::Github))
             .child(
                 Label::new("GitHub")
@@ -160,7 +186,12 @@ impl GithubView {
             .when_some(session, |row, session| {
                 row.child(Label::new("·").color(Color::Muted))
                     .child(
-                        Label::new(format!("@{}", session.login)).weight(gpui::FontWeight::MEDIUM),
+                        div().min_w_0().child(
+                            Label::new(format!("@{}", session.login))
+                                .weight(gpui::FontWeight::MEDIUM)
+                                .single_line()
+                                .truncate(),
+                        ),
                     )
                     .child(
                         Label::new(format!("via {}", token_source_label(session.token_source)))
@@ -211,8 +242,17 @@ impl GithubView {
 
     fn render_account(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.auth {
-            AuthState::Checking => Label::new("Checking GitHub…")
-                .color(Color::Muted)
+            // "Check again" lands here, so the spinner is what answers the click.
+            AuthState::Checking => h_flex()
+                .debug_selector(|| "github-checking".into())
+                .gap_1p5()
+                .child(
+                    Icon::new(IconName::LoadCircle)
+                        .size(IconSize::Small)
+                        .color(Color::Muted)
+                        .with_rotate_animation(1),
+                )
+                .child(Label::new("Checking GitHub…").color(Color::Muted))
                 .into_any_element(),
             AuthState::SignedIn(_) => div().into_any_element(),
             AuthState::SignedOut { notice } => self.render_signed_out(notice.clone(), cx),

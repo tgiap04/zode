@@ -68,6 +68,25 @@ fn open_create_dialog(
         .expect("the New issue dialog is open")
 }
 
+/// In a narrow window the dialog fits it rather than running past its edge.
+#[gpui::test]
+async fn the_new_issue_dialog_fits_a_narrow_window(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let list = list_over(Arc::new(fake()), cx);
+    open_create_dialog(&workspace, &list, cx);
+    cx.simulate_resize(gpui::size(gpui::px(420.), gpui::px(800.)));
+    cx.run_until_parked();
+
+    let dialog = cx
+        .debug_bounds("github-create-issue-dialog")
+        .expect("the dialog is drawn");
+    assert!(
+        dialog.left() >= gpui::px(0.) && dialog.right() <= gpui::px(420.5),
+        "the dialog {dialog:?} runs past a 420px window"
+    );
+}
+
 fn set_text(editor: &Entity<Editor>, text: &str, cx: &mut VisualTestContext) {
     editor.update_in(cx, |editor, window, cx| editor.set_text(text, window, cx));
 }

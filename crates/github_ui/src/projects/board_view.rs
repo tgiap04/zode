@@ -81,13 +81,19 @@ impl ProjectsSection {
                 h_flex()
                     .gap_2()
                     .px_1()
-                    .child(Label::new(
-                        reveal_hidden_characters(&column.name).into_owned(),
-                    ))
                     .child(
-                        Label::new(column.items.len().to_string())
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        div().min_w_0().child(
+                            Label::new(reveal_hidden_characters(&column.name).into_owned())
+                                .single_line()
+                                .truncate(),
+                        ),
+                    )
+                    .child(
+                        div().flex_none().child(
+                            Label::new(column.items.len().to_string())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                     ),
             )
             .child(

@@ -88,7 +88,10 @@ impl IssueList {
         let offers = self.offers_bulk_actions();
         Some(
             h_flex()
-                .h(px(32.))
+                .debug_selector(|| "github-issues-selection-bar".into())
+                .min_h(px(32.))
+                .flex_wrap()
+                .py_0p5()
                 .px_2()
                 .gap_1()
                 .bg(cx.theme().colors().element_selected)
@@ -111,18 +114,28 @@ impl IssueList {
                 })
                 .when(!offers, |row| {
                     row.child(
-                        Label::new(format!(
-                            "@{} may not triage issues here",
-                            reveal_hidden_characters(&self.context.login)
-                        ))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                        div().min_w_0().child(
+                            Label::new(format!(
+                                "@{} may not triage issues here",
+                                reveal_hidden_characters(&self.context.login)
+                            ))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .single_line()
+                            .truncate(),
+                        ),
                     )
                 })
                 .child(
-                    Button::new("github-issues-clear-selection", "Clear")
-                        .label_size(LabelSize::Small)
-                        .on_click(cx.listener(|this, _, _window, cx| this.clear_selection(cx))),
+                    div()
+                        .debug_selector(|| "github-issues-clear-selection-button".into())
+                        .child(
+                            Button::new("github-issues-clear-selection", "Clear")
+                                .label_size(LabelSize::Small)
+                                .on_click(
+                                    cx.listener(|this, _, _window, cx| this.clear_selection(cx)),
+                                ),
+                        ),
                 )
                 .into_any_element(),
         )

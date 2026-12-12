@@ -3,6 +3,7 @@ use github::{RepositoryId, RepositoryVisibility};
 use gpui::{AnyElement, Entity, Focusable as _, IntoElement, Render, Window, px};
 use ui::{Callout, Modal, ModalFooter, ModalHeader, Section, prelude::*};
 
+use crate::detail_ui::dialog_width;
 use crate::issues::issue_editor::CreateIssueDialog;
 use crate::markdown_composer::MarkdownComposer;
 use crate::untrusted_text::reveal_hidden_characters;
@@ -181,8 +182,9 @@ impl Render for CreateIssueDialog {
                     }
                 }),
             )
+            .debug_selector(|| "github-create-issue-dialog".into())
             .elevation_3(cx)
-            .w(rems(42.))
+            .w(dialog_width(rems(42.), window))
             .child(
                 Modal::new("github-create-issue", None)
                     .header(

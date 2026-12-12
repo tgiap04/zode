@@ -2,6 +2,7 @@ use gpui::{Focusable as _, IntoElement, Render, Window};
 use ui::{ButtonLike, Callout, Modal, ModalFooter, ModalHeader, Section, prelude::*};
 
 use crate::avatar::render_avatar;
+use crate::detail_ui::dialog_width;
 use crate::projects::create_project::{CreateProjectDialog, OwnerChoice, OwnersLoad};
 use crate::projects::move_item::WRITE_SCOPE_GUIDANCE;
 use crate::projects::projects_section::ProjectsSectionEvent;
@@ -42,6 +43,7 @@ impl CreateProjectDialog {
             .child(
                 h_flex()
                     .debug_selector(|| "github-create-project-owners".to_string())
+                    .flex_wrap()
                     .p_0p5()
                     .gap_0p5()
                     .rounded_md()
@@ -211,7 +213,7 @@ impl Render for CreateProjectDialog {
             .key_context("GithubCreateProject")
             .on_action(cx.listener(|this, _: &menu::Cancel, _window, cx| this.cancel(cx)))
             .elevation_3(cx)
-            .w(rems(28.))
+            .w(dialog_width(rems(28.), window))
             .child(
                 Modal::new("github-create-project", None)
                     .header(

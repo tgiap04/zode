@@ -1,7 +1,7 @@
 //! The list's issue tree: a parent row shows how many of its sub-issues are
 //! done and opens to show them, read from GitHub only when opened.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -33,6 +33,8 @@ pub struct TreeRow {
     pub depth: usize,
     pub key: DetailKey,
     pub issue: Issue,
+    /// Some of its sub-issues are rows of the list itself, drawn under it.
+    pub nests_listed: bool,
 }
 
 /// One line of the list as drawn, all of one height: an issue, or what an
@@ -48,6 +50,9 @@ pub(crate) enum ListEntry {
 #[derive(Default)]
 pub(crate) struct EpicTree {
     opened: HashMap<DetailKey, ChildrenLoad>,
+    /// Rows whose listed sub-issues the user folded away; such a row starts
+    /// open.
+    folded: HashSet<DetailKey>,
     /// Kept so a read is dropped with its row when the row is closed.
     tasks: HashMap<DetailKey, Task<()>>,
 }
@@ -89,6 +94,13 @@ impl IssueList {
     /// it.
     pub fn toggle_sub_issues(&mut self, key: DetailKey, cx: &mut Context<Self>) {
         self.rows_changed();
+        if self.listed_children().contains_key(&key) {
+            if !self.epic_tree.folded.remove(&key) {
+                self.epic_tree.folded.insert(key);
+            }
+            cx.notify();
+            return;
+        }
         if self.epic_tree.opened.remove(&key).is_some() {
             self.epic_tree.tasks.remove(&key);
             cx.notify();
@@ -123,6 +135,38 @@ impl IssueList {
         self.epic_tree.opened.get(key)
     }
 
+    /// Whether a row shows what is under it.
+    pub fn is_open(&self, row: &TreeRow) -> bool {
+        if row.nests_listed {
+            !self.epic_tree.folded.contains(&row.key)
+        } else {
+            self.epic_tree.opened.contains_key(&row.key)
+        }
+    }
+
+    /// The visible rows that are sub-issues of other visible rows, by parent,
+    /// in the list's order.
+    fn listed_children(&self) -> HashMap<DetailKey, Vec<&Issue>> {
+        let rows = self.visible_rows();
+        let keys = rows
+            .iter()
+            .map(|issue| self.row_key(issue))
+            .collect::<HashSet<_>>();
+        let mut children: HashMap<DetailKey, Vec<&Issue>> = HashMap::new();
+        for issue in rows {
+            if let Some((repository, number)) = &issue.parent {
+                let parent = DetailKey {
+                    repository: repository.clone(),
+                    number: *number,
+                };
+                if keys.contains(&parent) && parent != self.row_key(issue) {
+                    children.entry(parent).or_default().push(issue);
+                }
+            }
+        }
+        children
+    }
+
     pub(crate) fn forget_opened_rows(&mut self) {
         self.epic_tree = EpicTree::default();
         self.rows_changed();
@@ -148,10 +192,53 @@ impl IssueList {
             .collect()
     }
 
+    /// The list as a tree: an issue whose parent is also listed sits under
+    /// it rather than at the top.
     pub(crate) fn build_entries(&self) -> Vec<ListEntry> {
+        let children = self.listed_children();
+        let nested = children
+            .values()
+            .flatten()
+            .map(|issue| issue.node_id.as_str())
+            .collect::<HashSet<_>>();
         let mut entries = Vec::new();
-        for issue in self.visible_rows() {
-            self.push_entries(issue, 0, &mut entries);
+        let mut placed = HashSet::new();
+        let rows = self.visible_rows();
+        for issue in &rows {
+            if !nested.contains(issue.node_id.as_str()) {
+                self.push_entries(issue, 0, &children, &mut placed, &mut entries);
+            }
+        }
+        // Parents that are sub-issues of each other have no top to hang
+        // from; they are listed rather than lost. A row folded away under
+        // its parent is not one of them.
+        let by_key = rows
+            .iter()
+            .map(|issue| (self.row_key(issue), *issue))
+            .collect::<HashMap<_, _>>();
+        let hangs_from_a_top = |issue: &Issue| {
+            let mut seen = HashSet::new();
+            let mut current = issue;
+            while nested.contains(current.node_id.as_str()) {
+                if !seen.insert(current.node_id.as_str()) {
+                    return false;
+                }
+                let Some(parent) = current.parent.as_ref().and_then(|(repository, number)| {
+                    by_key.get(&DetailKey {
+                        repository: repository.clone(),
+                        number: *number,
+                    })
+                }) else {
+                    return true;
+                };
+                current = parent;
+            }
+            true
+        };
+        for issue in &rows {
+            if !placed.contains(issue.node_id.as_str()) && !hangs_from_a_top(issue) {
+                self.push_entries(issue, 0, &children, &mut placed, &mut entries);
+            }
         }
         entries
     }
@@ -172,14 +259,37 @@ impl IssueList {
         entries
     }
 
-    fn push_entries(&self, issue: &Issue, depth: usize, entries: &mut Vec<ListEntry>) {
+    fn push_entries<'a>(
+        &self,
+        issue: &'a Issue,
+        depth: usize,
+        children: &HashMap<DetailKey, Vec<&'a Issue>>,
+        placed: &mut HashSet<&'a str>,
+        entries: &mut Vec<ListEntry>,
+    ) {
+        if !placed.insert(issue.node_id.as_str()) {
+            return;
+        }
         let key = self.row_key(issue);
-        let opened = self.epic_tree.opened.get(&key);
-        entries.push(ListEntry::Row(TreeRow {
+        let listed = children.get(&key);
+        let row = TreeRow {
             depth,
             key,
             issue: issue.clone(),
-        }));
+            nests_listed: listed.is_some(),
+        };
+        let open = self.is_open(&row);
+        let key = row.key.clone();
+        entries.push(ListEntry::Row(row));
+        if let Some(listed) = listed {
+            if open && depth + 1 < MAX_SUB_ISSUE_DEPTH {
+                for child in listed {
+                    self.push_entries(child, depth + 1, children, placed, entries);
+                }
+            }
+            return;
+        }
+        let opened = self.epic_tree.opened.get(&key);
         let text = match opened {
             Some(ChildrenLoad::Loading) => Some("Loading sub-issues…".to_string()),
             Some(ChildrenLoad::Failed(error)) => Some(error.to_string()),
@@ -195,7 +305,36 @@ impl IssueList {
         }
         if let Some(ChildrenLoad::Loaded(sub_issues)) = opened {
             for sub_issue in sub_issues {
-                self.push_entries(sub_issue, depth + 1, entries);
+                self.push_read_entries(sub_issue, depth + 1, entries);
+            }
+        }
+    }
+
+    /// A sub-issue read from GitHub under an opened row, and what was read
+    /// under it in turn.
+    fn push_read_entries(&self, issue: &Issue, depth: usize, entries: &mut Vec<ListEntry>) {
+        let key = self.row_key(issue);
+        let opened = self.epic_tree.opened.get(&key);
+        entries.push(ListEntry::Row(TreeRow {
+            depth,
+            key,
+            issue: issue.clone(),
+            nests_listed: false,
+        }));
+        let text = match opened {
+            Some(ChildrenLoad::Loading) => Some("Loading sub-issues…".to_string()),
+            Some(ChildrenLoad::Failed(error)) => Some(error.to_string()),
+            Some(ChildrenLoad::Loaded(_)) | None => None,
+        };
+        if let Some(text) = text {
+            entries.push(ListEntry::Status { depth, text });
+        }
+        if depth + 1 >= MAX_SUB_ISSUE_DEPTH {
+            return;
+        }
+        if let Some(ChildrenLoad::Loaded(sub_issues)) = opened {
+            for sub_issue in sub_issues {
+                self.push_read_entries(sub_issue, depth + 1, entries);
             }
         }
     }

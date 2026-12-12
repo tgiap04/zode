@@ -318,6 +318,7 @@ impl ProjectsSection {
                 sub_issues: None,
                 labels: Vec::new(),
                 field_values: Vec::new(),
+                info: Default::default(),
             });
         }
         let Some(option_id) = status else {
