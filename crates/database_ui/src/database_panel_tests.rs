@@ -6652,6 +6652,18 @@ mod task_growth {
     }
 
     #[gpui::test]
+    async fn the_project_reload_spins_until_the_data_sources_are_read(cx: &mut TestAppContext) {
+        let (_workspace, panel, cx) = workspace_with_panel(cx).await;
+        cx.run_until_parked();
+        panel.update_in(cx, |panel, window, cx| {
+            panel.load_project_connections(window, cx)
+        });
+        assert!(panel.read_with(cx, |panel, _| panel.reading_project_connections));
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, _| panel.reading_project_connections));
+    }
+
+    #[gpui::test]
     async fn reading_the_projects_data_sources_again_does_not_keep_every_task(
         cx: &mut TestAppContext,
     ) {

@@ -88,6 +88,7 @@ pub(crate) fn render(
     view: &Entity<AgentView>,
     display_name: &SharedString,
     missing: &AgentBinaryMissing,
+    checking: bool,
     cx: &mut App,
 ) -> AnyElement {
     let colors = cx.theme().colors();
@@ -160,6 +161,7 @@ pub(crate) fn render(
                 Button::new("check-again", "Check Again")
                     .style(ButtonStyle::Subtle)
                     .start_icon(Icon::new(IconName::RotateCw).size(IconSize::Small))
+                    .loading(checking)
                     .on_click({
                         let view = view.downgrade();
                         move |_, window, cx| {
