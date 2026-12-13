@@ -103,13 +103,17 @@ impl StoredKey {
     /// `repo_anchor` must be `RepoData::anchor`. Handing it a checkout path
     /// compiles and reads as correct -- and re-keys every row the next time the
     /// reader switches checkout.
-    pub(crate) fn from_row_key(key: &RowKey, repo_anchor: &str) -> Self {
+    ///
+    /// `None` for a row the record does not keep: one that belongs to no
+    /// repository has no anchor to be filed under.
+    pub(crate) fn from_row_key(key: &RowKey, repo_anchor: &str) -> Option<Self> {
         match key {
-            RowKey::Repo(_) => StoredKey::Repo(repo_anchor.to_string()),
-            RowKey::WorktreeAgents(_, path) => StoredKey::WorktreeAgents(
+            RowKey::Repo(_) => Some(StoredKey::Repo(repo_anchor.to_string())),
+            RowKey::WorktreeAgents(_, path) => Some(StoredKey::WorktreeAgents(
                 repo_anchor.to_string(),
                 path.to_string_lossy().to_string(),
-            ),
+            )),
+            RowKey::LooseAgents | RowKey::Branches(_) | RowKey::BranchAgents(..) => None,
         }
     }
 }

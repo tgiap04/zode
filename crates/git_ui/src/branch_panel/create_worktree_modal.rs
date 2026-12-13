@@ -467,6 +467,7 @@ impl CreateWorktreeModal {
                         worktree_name,
                         branch_target,
                         agent: self.agent.map(|agent| agent.to_string()),
+                        terminal: false,
                         location: Some(location),
                     },
                     window,

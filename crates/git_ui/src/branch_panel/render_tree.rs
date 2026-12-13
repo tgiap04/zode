@@ -10,6 +10,7 @@ use crate::branch_panel::panel::BranchPanel;
 use crate::branch_panel::tree::{RowKey, TreeRow};
 
 mod agent;
+mod branch_row;
 mod worktree_card;
 
 /// The mark a checkout carries once agents in it stop asking before they act:
@@ -49,6 +50,23 @@ impl BranchPanel {
                 agents,
                 expanded,
             } => self.worktree_card(ix, *id, worktree, agents, *expanded, row, cx),
+
+            TreeRow::Branches {
+                id,
+                count,
+                expanded,
+            } => self.branches_heading(ix, *id, *count, *expanded, cx),
+
+            TreeRow::Branch {
+                id,
+                branch,
+                agents,
+                expanded,
+            } => self.branch_row(ix, *id, branch, agents, *expanded, row, cx),
+
+            TreeRow::LooseAgents { agents, expanded } => {
+                self.loose_agents_card(ix, agents, *expanded, row, cx)
+            }
 
             TreeRow::Empty { label } => h_flex()
                 .w_full()

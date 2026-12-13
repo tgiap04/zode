@@ -418,6 +418,7 @@ pub fn handle_create_worktree(
     }
 
     let agent = action.agent.clone();
+    let terminal = action.terminal;
     let previous_state =
         workspace.capture_state_for_worktree_switch(window, fallback_focused_dock, cx);
     let workspace_handle = workspace.weak_handle();
@@ -484,6 +485,7 @@ pub fn handle_create_worktree(
             window_handle,
             remote_connection_options,
             agent,
+            terminal,
             location,
             &mut cx,
         )
@@ -632,6 +634,7 @@ async fn do_create_worktree(
     window_handle: Option<gpui::WindowHandle<MultiWorkspace>>,
     remote_connection_options: Option<RemoteConnectionOptions>,
     agent: Option<String>,
+    terminal: bool,
     // An absolute directory overriding `git.worktree_directory` for this
     // creation only. The form offers it; the setting remains what every other
     // entry point uses.
@@ -717,6 +720,7 @@ async fn do_create_worktree(
         remote_connection_options,
         WorktreeOperation::Create,
         agent,
+        terminal,
         cx,
     )
     .await
@@ -754,6 +758,7 @@ async fn do_switch_worktree(
         // Switching goes to a checkout that already exists; whatever is running
         // there is already running.
         None,
+        false,
         cx,
     )
     .await
@@ -781,6 +786,7 @@ async fn open_worktree_workspace(
     remote_connection_options: Option<RemoteConnectionOptions>,
     operation: WorktreeOperation,
     agent: Option<String>,
+    terminal: bool,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
     let started_at = std::time::Instant::now();
@@ -819,6 +825,10 @@ async fn open_worktree_workspace(
             // agent, because a switch starts its agent once the switch has
             // landed rather than while the workspace is still being built.
             let agent = agent.clone();
+            // The checkout itself, named rather than left to the terminal
+            // setting: the new workspace's project may not have its worktree
+            // loaded yet, and the setting would then fall back to home.
+            let terminal_directory = terminal.then(|| all_paths.first().cloned()).flatten();
             let init: Option<
                 Box<
                     dyn FnOnce(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>)
@@ -834,6 +844,17 @@ async fn open_worktree_workspace(
                             workspace,
                             &agent,
                             Default::default(),
+                            window,
+                            cx,
+                        );
+                    }
+                    if let Some(directory) = terminal_directory {
+                        terminal_view::TerminalView::deploy(
+                            workspace,
+                            &workspace::NewCenterTerminal {
+                                working_directory: Some(directory),
+                                local: false,
+                            },
                             window,
                             cx,
                         );

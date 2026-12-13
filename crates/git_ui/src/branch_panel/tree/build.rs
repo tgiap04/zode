@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use gpui::SharedString;
+
 use super::{RepoData, RowKey, TreeRow, worktree_label};
 
 /// Builds the visible row list: each repository, then its checkouts.
@@ -36,7 +38,13 @@ pub(crate) fn build_rows(
             })
             .collect();
 
-        if filtering && checkouts.is_empty() {
+        let branches: Vec<_> = repo
+            .local_branches
+            .iter()
+            .filter(|branch| !filtering || branch.name().to_lowercase().contains(&filter))
+            .collect();
+
+        if filtering && checkouts.is_empty() && branches.is_empty() {
             continue;
         }
 
@@ -54,7 +62,7 @@ pub(crate) fn build_rows(
             continue;
         }
 
-        if checkouts.is_empty() {
+        if checkouts.is_empty() && !filtering {
             // `git worktree list` always names the main checkout, so an empty
             // list means something went wrong rather than that there is nothing
             // to show. Saying so beats a blank panel.
@@ -77,6 +85,34 @@ pub(crate) fn build_rows(
                 worktree: worktree.clone(),
                 agents,
                 expanded: has_agents && expanded(&RowKey::WorktreeAgents(repo.id, path)),
+            });
+        }
+
+        if branches.is_empty() {
+            continue;
+        }
+        let list_open = filtering || expanded(&RowKey::Branches(repo.id));
+        rows.push(TreeRow::Branches {
+            id: repo.id,
+            count: branches.len(),
+            expanded: list_open,
+        });
+        if !list_open {
+            continue;
+        }
+        for branch in branches {
+            let name: SharedString = branch.name().to_string().into();
+            let agents = repo
+                .branch_agents
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| Arc::from([]));
+            let has_agents = !agents.is_empty();
+            rows.push(TreeRow::Branch {
+                id: repo.id,
+                branch: branch.clone(),
+                agents,
+                expanded: has_agents && expanded(&RowKey::BranchAgents(repo.id, name)),
             });
         }
     }
