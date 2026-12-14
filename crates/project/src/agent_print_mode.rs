@@ -7,7 +7,10 @@
 //! what this editor sends, not what a CLI accepts.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -384,7 +387,7 @@ async fn run_captured(
     let mut stdout_bytes = Vec::new();
     let mut stderr_bytes = Vec::new();
     let mut prompt_written = None;
-    let status = {
+    let status = StableWaker::new(async {
         // Written while the output is read, not before: a CLI that starts
         // printing before it has read all of a long prompt would otherwise
         // fill its stdout pipe and stop, waiting on a reader that is still
@@ -433,8 +436,9 @@ async fn run_captured(
                 break;
             }
         }
-        status.context("the agent CLI did not finish")?
-    };
+        status.context("the agent CLI did not finish")
+    })
+    .await?;
     let keep_from = stderr_bytes.len().saturating_sub(STDERR_KEPT);
     stderr_bytes.drain(..keep_from);
     Ok(CapturedOutput {
@@ -444,6 +448,69 @@ async fn run_captured(
         prompt_written,
     })
 }
+
+/// Polls `F` with one waker that never changes, which forwards to the waker of
+/// the latest poll.
+///
+/// async-io wakes the waker it holds whenever a poll brings a different one.
+/// GPUI's executors can hand a new waker to every poll, so the pipes and the
+/// pidfd here would each wake the task as it polled them, and it would spin a
+/// core for as long as the CLI ran.
+struct StableWaker<F> {
+    future: Pin<Box<F>>,
+    forward: Arc<ForwardingWaker>,
+    waker: std::task::Waker,
+}
+
+struct ForwardingWaker(Mutex<Option<std::task::Waker>>);
+
+impl std::task::Wake for ForwardingWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        if let Some(waker) = self.0.lock().as_ref() {
+            waker.wake_by_ref();
+        }
+    }
+}
+
+impl<F: Future> StableWaker<F> {
+    fn new(future: F) -> Self {
+        let forward = Arc::new(ForwardingWaker(Mutex::new(None)));
+        Self {
+            future: Box::pin(future),
+            waker: std::task::Waker::from(forward.clone()),
+            forward,
+        }
+    }
+}
+
+impl<F: Future> Future for StableWaker<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
+        {
+            let mut current = self.forward.0.lock();
+            if !current
+                .as_ref()
+                .is_some_and(|waker| waker.will_wake(cx.waker()))
+            {
+                *current = Some(cx.waker().clone());
+            }
+        }
+        let waker = self.waker.clone();
+        self.future
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&waker))
+    }
+}
+
+impl<F> Unpin for StableWaker<F> {}
 
 /// Reads `reader` to its end into `buffer`, unless it gives more than `limit`
 /// bytes, where it stops. False when it stopped.
@@ -828,6 +895,50 @@ pub(crate) const ANTIGRAVITY_PRINT_MODE: PrintMode = PrintMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CountingWaker(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn the_wrapped_future_sees_one_waker_and_wakes_the_latest() {
+        let seen = Arc::new(Mutex::new(Vec::<std::task::Waker>::new()));
+        let mut future = StableWaker::new({
+            let seen = seen.clone();
+            futures::future::poll_fn(move |cx| {
+                seen.lock().push(cx.waker().clone());
+                std::task::Poll::<()>::Pending
+            })
+        });
+        let first = Arc::new(CountingWaker(Default::default()));
+        let second = Arc::new(CountingWaker(Default::default()));
+        for outer in [&first, &second] {
+            let waker = std::task::Waker::from(outer.clone());
+            assert!(
+                Pin::new(&mut future)
+                    .poll(&mut std::task::Context::from_waker(&waker))
+                    .is_pending()
+            );
+        }
+
+        let seen = seen.lock();
+        assert_eq!(seen.len(), 2);
+        assert!(
+            seen[0].will_wake(&seen[1]),
+            "a new outer waker must not reach the I/O sources"
+        );
+        seen[1].wake_by_ref();
+        assert_eq!(first.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(second.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     fn invocation(mode: &PrintMode, model: Option<&str>) -> PrintInvocation {
         mode.invocation(model, "PROMPT", Path::new("/tmp/answer.txt"))

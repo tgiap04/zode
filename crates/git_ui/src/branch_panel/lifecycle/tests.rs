@@ -4417,6 +4417,28 @@ mod branch_switching {
         assert!(stashed_on(&fs).is_empty());
     }
 
+    /// The stash rewrites files, but the file events that would refresh the
+    /// repository's status can come late: the switch back must still see the
+    /// checkout as clean and offer the stash, not ask about changes it no
+    /// longer has.
+    #[gpui::test]
+    async fn switching_back_before_file_events_arrive_offers_the_stash(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        switch_to(&panel, "feature", cx);
+        fs.pause_events();
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+
+        switch_to(&panel, "main", cx);
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        cx.simulate_prompt_answer("Restore");
+        cx.run_until_parked();
+        assert_eq!(main_rs(&fs), EDITED);
+        fs.unpause_events_and_flush();
+        cx.run_until_parked();
+    }
+
     /// Coming back with new edits stashes those first, which pushes the older
     /// stash down a place: the one offered back is still the one made on
     /// `main`, not the one just made on `feature`.

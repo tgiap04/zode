@@ -444,6 +444,10 @@ impl BranchPanel {
                         .context("restoring the stashed changes failed")?;
                 }
             }
+            // The stash and the switch rewrote files; a file event may come
+            // late (or not at all on some platforms), and the next switch
+            // decides from this status whether the checkout is clean.
+            repo.update(cx, |repo, cx| repo.rescan_and_wait(cx)).await;
             // Only once git has switched: started before, it would begin its
             // work on the branch being left.
             if let Some(start) = start {

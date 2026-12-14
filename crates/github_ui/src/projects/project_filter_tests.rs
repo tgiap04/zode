@@ -499,5 +499,11 @@ fn an_empty_quote_is_no_term_and_title_looks_for_words() {
 #[test]
 fn a_time_outside_the_calendar_is_no_day() {
     let offset = time::UtcOffset::from_hms(5, 0, 0).expect("an offset");
-    assert_eq!(local_day("9999-12-31T23:59:59Z", offset), None);
+    // Whether year 10000 exists depends on the `large-dates` feature, which a
+    // whole-workspace build turns on: either there is no day, or it is the right one.
+    let day = local_day("9999-12-31T23:59:59Z", offset).map(|day| (day.year(), day.ordinal()));
+    assert!(
+        matches!(day, None | Some((10000, 1))),
+        "unexpected day {day:?}"
+    );
 }
