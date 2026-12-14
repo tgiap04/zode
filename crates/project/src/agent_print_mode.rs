@@ -1004,6 +1004,7 @@ mod tests {
         invocation_with(&CLAUDE_CODE_PRINT_MODE, prompt, Path::new("unused"))
     }
 
+    #[cfg(unix)]
     fn invocation_with(mode: &PrintMode, prompt: &str, output_file: &Path) -> PrintInvocation {
         mode.invocation(None, prompt, output_file)
             .expect("a valid invocation")
