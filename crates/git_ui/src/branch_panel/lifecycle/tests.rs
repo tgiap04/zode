@@ -4386,6 +4386,25 @@ mod branch_switching {
         (panel, fs, cx)
     }
 
+    /// The changes the panel's own view of the repository still lists, with
+    /// every file the fake file system holds, to tell a stale status from a
+    /// file the stash did not reach.
+    fn listed_changes(
+        panel: &gpui::Entity<BranchPanel>,
+        fs: &fs::FakeFs,
+        cx: &mut VisualTestContext,
+    ) -> (Vec<String>, Vec<std::path::PathBuf>) {
+        let changes = panel.read_with(cx, |panel, cx| {
+            let id = panel.repos[0].id;
+            let repo = panel.repository(id, cx).expect("the repository is open");
+            repo.read(cx)
+                .cached_status()
+                .map(|entry| format!("{:?} {:?}", entry.repo_path, entry.status))
+                .collect()
+        });
+        (changes, fs.files())
+    }
+
     fn switch_to(panel: &gpui::Entity<BranchPanel>, branch: &str, cx: &mut VisualTestContext) {
         panel.update_in(cx, |panel, window, cx| {
             let id = panel.repos[0].id;
@@ -4404,6 +4423,11 @@ mod branch_switching {
         assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
         assert_eq!(main_rs(&fs), COMMITTED, "the edit left the working tree");
         assert_eq!(stashed_on(&fs), vec![Some("main".to_string())]);
+        let (changes, files) = listed_changes(&panel, &fs, cx);
+        assert!(
+            changes.is_empty(),
+            "the checkout is clean after the stash; listed {changes:?}, files {files:?}"
+        );
 
         switch_to(&panel, "main", cx);
         assert_eq!(current_branch(&fs).as_deref(), Some("main"));
