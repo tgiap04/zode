@@ -1621,6 +1621,7 @@ pub(crate) fn fake_relative_path(path: &Path, base: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+#[cfg(feature = "test-support")]
 impl FakeFs {
     /// We need to use something large enough for Windows and Unix to consider this a new file.
     /// https://doc.rust-lang.org/nightly/std/time/struct.SystemTime.html#platform-specific-behavior
@@ -2297,7 +2298,10 @@ impl FakeFs {
             for (path, content) in workdir_contents {
                 use util::{paths::PathStyle, rel_path::RelPath};
 
-                let repo_path = RelPath::new(path.strip_prefix(&workdir_path).unwrap(), PathStyle::local()).unwrap();
+                let Some(relative) = fake_relative_path(&path, workdir_path) else {
+                    continue;
+                };
+                let repo_path = RelPath::new(&relative, PathStyle::local()).unwrap();
                 let repo_path = RepoPath::from_rel_path(&repo_path);
                 let status = statuses
                     .iter()

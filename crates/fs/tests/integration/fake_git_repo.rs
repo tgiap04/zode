@@ -341,9 +341,28 @@ async fn test_fake_commit_data_reader_fails_while_an_error_is_simulated(
 #[gpui::test]
 async fn test_fake_status_sees_files_under_a_path_given_without_a_drive(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
-    fs.insert_tree("/project", json!({".git": {}, "src": {"main.rs": "one"}}))
-        .await;
-    fs.set_head_and_index_for_repo(Path::new("/project/.git"), &[("src/main.rs", "one".into())]);
+    fs.insert_tree(
+        "/project",
+        json!({".git": {}, ".gitignore": "target", "src": {"main.rs": "one"}, "target": {"out": "x"}}),
+    )
+    .await;
+    fs.set_status_for_repo(
+        Path::new("/project/.git"),
+        &[(
+            "src/main.rs",
+            git::status::FileStatus::Tracked(git::status::TrackedStatus {
+                index_status: git::status::StatusCode::Modified,
+                worktree_status: git::status::StatusCode::Unmodified,
+            }),
+        )],
+    );
+    fs.set_head_and_index_for_repo(
+        Path::new("/project/.git"),
+        &[
+            (".gitignore", "target".into()),
+            ("src/main.rs", "one".into()),
+        ],
+    );
     let repo = fs
         .open_repo(Path::new("/project/.git"), None)
         .expect("should open fake repo");

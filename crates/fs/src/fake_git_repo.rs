@@ -500,8 +500,11 @@ impl GitRepository for FakeGitRepository {
                 // TODO better simulate git status output in the case of submodules and worktrees
                 let repo_path = crate::fake_relative_path(path, workdir_path)?;
                 let mut is_ignored = repo_path.starts_with(".git");
+                // Matched under the work directory, which is where the ignore
+                // files were rooted; `path` may carry a drive they lack.
+                let ignore_path = workdir_path.join(&repo_path);
                 for ignore in &ignores {
-                    match ignore.matched_path_or_any_parents(path, false) {
+                    match ignore.matched_path_or_any_parents(&ignore_path, false) {
                         ignore::Match::None => {}
                         ignore::Match::Ignore(_) => is_ignored = true,
                         ignore::Match::Whitelist(_) => break,
