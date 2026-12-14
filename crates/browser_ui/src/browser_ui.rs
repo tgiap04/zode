@@ -11,6 +11,7 @@ mod browser_view;
 mod browser_view_render;
 mod browser_viewport;
 mod browser_window;
+mod devtools;
 mod devtools_window;
 mod page_view;
 #[cfg(any(target_os = "macos", target_os = "windows"))]

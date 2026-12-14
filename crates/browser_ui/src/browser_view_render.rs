@@ -1,5 +1,7 @@
 use crate::browser_view::{BLANK_URL, BrowserView};
-use crate::browser_viewport::ViewportPreset;
+use crate::browser_viewport::{ViewportPreset, viewport_bounds};
+use crate::devtools::devtools_panels::PanelKind;
+use crate::devtools::floating_panel::badge_label;
 use gpui::{Context, Focusable as _, FontWeight, IntoElement, Render, Window, canvas};
 use ui::design_metrics::{browser as metrics, input};
 use ui::{
@@ -9,7 +11,8 @@ use ui::{
 use zode_actions::browser::{
     ClearBrowsingData, FindInPage, FindNext, FindPrevious, FocusAddressBar, GoBack, GoForward,
     OpenInFloatingWindow, OpenInSystemBrowser, Print, Reload, ResetZoom, RotateViewport, Stop,
-    ToggleDevTools, ToggleDevToolsOnTop, ZoomIn, ZoomOut,
+    ToggleConsole, ToggleDevTools, ToggleDevToolsOnTop, ToggleNetwork, TogglePerformance,
+    ToggleStorage, ZoomIn, ZoomOut,
 };
 
 impl BrowserView {
@@ -92,6 +95,7 @@ impl BrowserView {
                     &RotateViewport,
                 ))
             })
+            .child(self.render_panel_buttons(cx))
             .child(toolbar_button(
                 "browser-devtools",
                 IconName::Code,
@@ -119,6 +123,72 @@ impl BrowserView {
                 "Open in Default Browser",
                 &OpenInSystemBrowser,
             ))
+    }
+
+    /// One button per devtools panel; Console and Network count what went
+    /// wrong.
+    fn render_panel_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.devtools.read(cx);
+        let errors = badge_label(store.error_count());
+        let failed = badge_label(store.failed_request_count());
+        h_flex()
+            .gap(px(metrics::TOOLBAR_GAP))
+            .children(PanelKind::ALL.iter().map(|kind| {
+                let (id, icon, tooltip, action, badge): (_, _, _, &dyn gpui::Action, _) = match kind
+                {
+                    PanelKind::Console => (
+                        "browser-console",
+                        IconName::Terminal,
+                        "Console",
+                        &ToggleConsole,
+                        errors.clone(),
+                    ),
+                    PanelKind::Network => (
+                        "browser-network",
+                        IconName::Server,
+                        "Network",
+                        &ToggleNetwork,
+                        failed.clone(),
+                    ),
+                    PanelKind::Storage => (
+                        "browser-storage",
+                        IconName::Database,
+                        "Storage",
+                        &ToggleStorage,
+                        None,
+                    ),
+                    PanelKind::Performance => (
+                        "browser-performance",
+                        IconName::Clock,
+                        "Performance",
+                        &TogglePerformance,
+                        None,
+                    ),
+                };
+                h_flex()
+                    .relative()
+                    .child(
+                        toolbar_button(id, icon, tooltip, action)
+                            .toggle_state(self.devtools_panels.is_open(*kind)),
+                    )
+                    .when_some(badge, |this, badge| {
+                        this.child(
+                            div()
+                                .debug_selector(move || format!("{id}-badge"))
+                                .absolute()
+                                .top(px(-2.))
+                                .right(px(-4.))
+                                .px(px(3.))
+                                .rounded_full()
+                                .bg(cx.theme().status().error)
+                                .child(
+                                    Label::new(badge)
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Custom(gpui::white())),
+                                ),
+                        )
+                    })
+            }))
     }
 
     fn render_viewport_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -238,8 +308,14 @@ impl BrowserView {
         let id = self.native_view_id();
         let listener = self.native_view_listener(cx);
         let shows_page = self.shows_page();
+        let hole = self.page_hole();
+        let (viewport, rotated) = (self.viewport, self.rotated);
+        let page_area = self.page_area.clone();
+        let has_panels = !self.devtools_panels.open_panels().is_empty();
+        let this = cx.weak_entity();
         div()
             .id("browser-page")
+            .debug_selector(|| "browser-page-area".into())
             .track_focus(&self.page_focus)
             .relative()
             .flex_1()
@@ -248,16 +324,36 @@ impl BrowserView {
             .bg(cx.theme().colors().editor_background)
             .child(
                 canvas(
-                    move |bounds, window, _cx| window.insert_native_view(id, bounds, listener),
-                    |_, _, _, _| {},
+                    move |bounds, window, cx| {
+                        window.insert_native_view(id, bounds, listener);
+                        // Panels were placed against the area as last laid out;
+                        // when it changed, place them again once this frame is
+                        // drawn.
+                        if page_area.replace(Some(bounds)) != Some(bounds) && has_panels {
+                            cx.defer(move |cx| {
+                                this.update(cx, |_, cx| cx.notify()).ok();
+                            });
+                        }
+                    },
+                    // Menus, modals and toasts drawn later are drawn over the
+                    // page. While the page moves to a new layout, which it does
+                    // after this frame, only where it is both before and after.
+                    move |bounds, _, window, _cx| {
+                        if let Some(hole) = hole {
+                            let moving_to = viewport_bounds(bounds, viewport, rotated);
+                            window.paint_native_view_hole(hole.intersect(&moving_to));
+                        }
+                    },
                 )
                 .size_full(),
             )
             .when(!shows_page, |this| this.child(self.render_placeholder(cx)))
+            .on_drag_move(cx.listener(|this, event, _window, cx| this.follow_panel_drag(event, cx)))
+            .children(self.render_devtools_panels(cx))
     }
 
     /// What GPUI draws where the page is when the page cannot be shown: before
-    /// it loads, while something is drawn on top of it, or when it failed.
+    /// it loads, or when it failed.
     fn render_placeholder(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if let Some(error) = &self.error {
             v_flex()
@@ -294,6 +390,7 @@ impl BrowserView {
                 .into_any_element()
         };
         div()
+            .debug_selector(|| "browser-page-placeholder".into())
             .absolute()
             .inset_0()
             .flex()
@@ -374,6 +471,18 @@ impl Render for BrowserView {
             .on_action(
                 cx.listener(|this, _: &RotateViewport, _window, cx| this.rotate_viewport(cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleConsole, window, cx| {
+                this.toggle_devtools_panel(PanelKind::Console, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleNetwork, window, cx| {
+                this.toggle_devtools_panel(PanelKind::Network, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleStorage, window, cx| {
+                this.toggle_devtools_panel(PanelKind::Storage, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TogglePerformance, window, cx| {
+                this.toggle_devtools_panel(PanelKind::Performance, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ClearBrowsingData, _window, _cx| {
                 this.with_page(|page| page.clear_browsing_data())
             }))
