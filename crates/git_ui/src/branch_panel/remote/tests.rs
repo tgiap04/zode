@@ -20,7 +20,25 @@ fn an_existing_upstream_wins() {
     assert_eq!(
         target,
         PushTarget::Existing {
-            remote: "upstream".into()
+            remote: "upstream".into(),
+            remote_branch: "main".into(),
+        }
+    );
+}
+
+/// A branch tracking one of another name pushes to that one: `name:name`
+/// would publish a second branch beside the one it tracks.
+#[test]
+fn the_push_goes_to_the_tracked_branch_name() {
+    let target = choose_push_target(
+        Some("refs/remotes/origin/feature/login"),
+        &remotes(&["origin"]),
+    );
+    assert_eq!(
+        target,
+        PushTarget::Existing {
+            remote: "origin".into(),
+            remote_branch: "feature/login".into(),
         }
     );
 }
@@ -36,7 +54,8 @@ fn the_remote_is_read_from_the_upstream_ref_not_the_branch_name() {
     assert_eq!(
         target,
         PushTarget::Existing {
-            remote: "origin".into()
+            remote: "origin".into(),
+            remote_branch: "release/1.0".into(),
         }
     );
 }
