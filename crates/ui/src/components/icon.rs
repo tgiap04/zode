@@ -117,17 +117,15 @@ impl From<IconName> for Icon {
 enum IconSource {
     /// An SVG embedded in the Zode binary.
     Embedded(SharedString),
-    /// A full-colour (polychrome) image embedded in the Zode binary.
+    /// A full-colour (polychrome) SVG embedded in the Zode binary.
     ///
-    /// Like `Embedded`, this is resolved through the app's `AssetSource` rather than a
-    /// filesystem read, but it renders via `img()` instead of `svg()` so that colour is
-    /// preserved -- our SVG renderer (`svg()`) only ever produces a monochrome mask.
+    /// Like `Embedded`, this is resolved through the app's `AssetSource` and drawn by
+    /// `svg()`, so it is rasterized at the size it covers on screen. `img()` would
+    /// rasterize it once at its own size and shrink it on the GPU, which breaks thin
+    /// strokes on a 1x screen.
     EmbeddedColor(SharedString),
-    /// An image file located at the specified path.
-    ///
-    /// Currently our SVG renderer is missing support for rendering polychrome SVGs.
-    ///
-    /// In order to support icon themes, we render the icons as images instead.
+    /// An image file located at the specified path, drawn with `img()`: icon themes
+    /// are read from disk, which a polychrome `svg()` does not do.
     External(Arc<Path>),
     /// An SVG not embedded in the Zode binary.
     ExternalSvg(SharedString),
@@ -152,7 +150,7 @@ impl Icon {
     }
 
     /// Create an icon from a path. Uses a heuristic to determine if it's embedded or external:
-    /// - Paths under `theme::FILE_ICON_PREFIX` are treated as embedded, full-colour images
+    /// - Paths under `theme::FILE_ICON_PREFIX` are treated as embedded, full-colour SVGs
     /// - Other paths starting with "icons/" are treated as embedded monochrome SVGs
     /// - Other paths are treated as external raster images (from icon themes)
     pub fn from_path(path: impl Into<SharedString>) -> Self {
@@ -224,10 +222,11 @@ impl RenderOnce for Icon {
                 .flex_none()
                 .text_color(self.color.color(cx))
                 .into_any_element(),
-            IconSource::EmbeddedColor(path) => img(path)
+            IconSource::EmbeddedColor(path) => svg()
+                .polychrome()
                 .size(self.size)
                 .flex_none()
-                .text_color(self.color.color(cx))
+                .path(path)
                 .into_any_element(),
             IconSource::External(path) => img(path)
                 .size(self.size)
@@ -320,8 +319,8 @@ mod tests {
 
     #[test]
     fn from_path_routes_other_embedded_icons_to_monochrome() {
-        // The other bundled icons (e.g. zode's own chevrons) must keep
-        // rendering exactly as they do now: as a monochrome `svg()` mask, not `img()`.
+        // The other bundled icons (e.g. zode's own chevrons) take the text colour:
+        // they are drawn as a monochrome `svg()` mask.
         let icon = Icon::from_path("icons/file_icons/chevron_right.svg");
         assert!(matches!(icon.source, IconSource::Embedded(_)));
     }

@@ -2859,11 +2859,12 @@ impl Pane {
         let is_active = ix == self.active_item_index;
         // The open tab is the raised fill, so its file icon takes the label colour
         // that reads there; resting tabs keep the muted grey.
-        let file_icon_color = if is_active {
+        let tab_icon_size = item.tab_icon_size(cx).unwrap_or(tab_metrics::ICON_SIZE);
+        let file_icon_color = item.tab_icon_color(cx).unwrap_or(if is_active {
             Color::OnBrand
         } else {
             Color::Muted
-        };
+        });
         let is_preview = self
             .preview_item_id
             .map(|id| id == item.item_id())
@@ -2905,7 +2906,7 @@ impl Pane {
             };
 
             Some(DecoratedIcon::new(
-                icon.size(tab_metrics::ICON_SIZE).color(file_icon_color),
+                icon.size(tab_icon_size).color(file_icon_color),
                 Some(
                     IconDecoration::new(icon_decoration, knockout_item_color, cx)
                         .color(icon_color.color(cx))
@@ -2925,7 +2926,7 @@ impl Pane {
                     .tab_icon(window, cx)
                     .map(|icon| icon.color(file_icon_color)),
             }
-            .map(|icon| icon.size(tab_metrics::ICON_SIZE))
+            .map(|icon| icon.size(tab_icon_size))
         } else {
             None
         };
