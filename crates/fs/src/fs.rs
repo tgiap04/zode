@@ -1605,6 +1605,22 @@ pub static FS_DOT_GIT: std::sync::LazyLock<&'static OsStr> =
     std::sync::LazyLock::new(|| OsStr::new(".git"));
 
 #[cfg(feature = "test-support")]
+/// `path` below `base`, ignoring a drive on either side. The fake file system
+/// lists its files from the drive root (`C:\` on Windows), but a path given
+/// without a drive, such as a test's `/repo`, keeps none when canonicalized,
+/// so a plain `strip_prefix` between the two matches nothing there.
+pub(crate) fn fake_relative_path(path: &Path, base: &Path) -> Option<PathBuf> {
+    fn without_drive(path: &Path) -> PathBuf {
+        path.components()
+            .filter(|component| !matches!(component, Component::Prefix(_)))
+            .collect()
+    }
+    without_drive(path)
+        .strip_prefix(without_drive(base))
+        .ok()
+        .map(Path::to_path_buf)
+}
+
 impl FakeFs {
     /// We need to use something large enough for Windows and Unix to consider this a new file.
     /// https://doc.rust-lang.org/nightly/std/time/struct.SystemTime.html#platform-specific-behavior
@@ -2439,7 +2455,7 @@ impl FakeFs {
         while let Some((path, entry)) = queue.pop_front() {
             match entry {
                 FakeFsEntry::File { content, .. } => {
-                    if path.starts_with(prefix) {
+                    if fake_relative_path(&path, prefix).is_some() {
                         result.push((path, content.clone()));
                     }
                 }

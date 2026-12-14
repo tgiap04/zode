@@ -498,7 +498,7 @@ impl GitRepository for FakeGitRepository {
             .iter()
             .filter_map(|path| {
                 // TODO better simulate git status output in the case of submodules and worktrees
-                let repo_path = path.strip_prefix(workdir_path).ok()?;
+                let repo_path = crate::fake_relative_path(path, workdir_path)?;
                 let mut is_ignored = repo_path.starts_with(".git");
                 for ignore in &ignores {
                     match ignore.matched_path_or_any_parents(path, false) {
@@ -512,7 +512,7 @@ impl GitRepository for FakeGitRepository {
                     .read_file_sync(path)
                     .ok()
                     .map(|content| String::from_utf8(content).unwrap())?;
-                let repo_path = RelPath::new(repo_path, PathStyle::local()).ok()?;
+                let repo_path = RelPath::new(&repo_path, PathStyle::local()).ok()?;
                 Some((RepoPath::from_rel_path(&repo_path), (content, is_ignored)))
             })
             .collect();
@@ -1544,13 +1544,13 @@ impl GitRepository for FakeGitRepository {
                 };
                 let mut files = HashMap::default();
                 for (path, content) in self.fs.files_with_contents(workdir) {
-                    let Ok(relative) = path.strip_prefix(workdir) else {
+                    let Some(relative) = crate::fake_relative_path(&path, workdir) else {
                         continue;
                     };
                     if relative.starts_with(".git") {
                         continue;
                     }
-                    let Ok(relative) = RelPath::new(relative, util::paths::PathStyle::local())
+                    let Ok(relative) = RelPath::new(&relative, util::paths::PathStyle::local())
                     else {
                         continue;
                     };
@@ -1660,7 +1660,7 @@ impl GitRepository for FakeGitRepository {
             .files()
             .iter()
             .filter_map(|path| {
-                let repo_path = path.strip_prefix(&workdir_path).ok()?;
+                let repo_path = crate::fake_relative_path(path, &workdir_path)?;
                 if repo_path.starts_with(".git") {
                     return None;
                 }
@@ -1669,7 +1669,7 @@ impl GitRepository for FakeGitRepository {
                     .read_file_sync(path)
                     .ok()
                     .and_then(|bytes| String::from_utf8(bytes).ok())?;
-                let repo_path = RelPath::new(repo_path, PathStyle::local()).ok()?;
+                let repo_path = RelPath::new(&repo_path, PathStyle::local()).ok()?;
                 Some((RepoPath::from_rel_path(&repo_path), content))
             })
             .collect();
