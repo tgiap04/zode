@@ -1,6 +1,6 @@
 use git::{
     repository::repo_path,
-    status::{StatusCode, UnmergedStatus, UnmergedStatusCode},
+    status::{StatusCode, TrackedStatus, UnmergedStatus, UnmergedStatusCode},
 };
 use gpui::{TestAppContext, UpdateGlobal, VisualTestContext, px};
 use indoc::indoc;
@@ -132,7 +132,7 @@ async fn test_entry_worktree_paths(cx: &mut TestAppContext) {
         entries,
         [
             GitListEntry::Header(GitHeaderEntry {
-                header: Section::Tracked
+                header: Section::Changes
             }),
             GitListEntry::Status(GitStatusEntry {
                 repo_path: repo_path("crates/gpui/gpui.rs"),
@@ -142,6 +142,7 @@ async fn test_entry_worktree_paths(cx: &mut TestAppContext) {
                     added: 1,
                     deleted: 1,
                 }),
+                section: Section::Changes,
             }),
             GitListEntry::Status(GitStatusEntry {
                 repo_path: repo_path("crates/util/util.rs"),
@@ -151,6 +152,7 @@ async fn test_entry_worktree_paths(cx: &mut TestAppContext) {
                     added: 1,
                     deleted: 1,
                 }),
+                section: Section::Changes,
             },),
         ],
     );
@@ -165,7 +167,7 @@ async fn test_entry_worktree_paths(cx: &mut TestAppContext) {
         entries,
         [
             GitListEntry::Header(GitHeaderEntry {
-                header: Section::Tracked
+                header: Section::Changes
             }),
             GitListEntry::Status(GitStatusEntry {
                 repo_path: repo_path("crates/gpui/gpui.rs"),
@@ -175,6 +177,7 @@ async fn test_entry_worktree_paths(cx: &mut TestAppContext) {
                     added: 1,
                     deleted: 1,
                 }),
+                section: Section::Changes,
             }),
             GitListEntry::Status(GitStatusEntry {
                 repo_path: repo_path("crates/util/util.rs"),
@@ -184,442 +187,404 @@ async fn test_entry_worktree_paths(cx: &mut TestAppContext) {
                     added: 1,
                     deleted: 1,
                 }),
+                section: Section::Changes,
             },),
         ],
     );
 }
 
-#[gpui::test]
-async fn test_bulk_staging(cx: &mut TestAppContext) {
-    use GitListEntry::*;
-
+/// A panel over `/project` holding `files`, with `statuses` set and its lists built.
+async fn init_lists_panel(
+    cx: &mut TestAppContext,
+    files: serde_json::Value,
+    statuses: &[(&str, FileStatus)],
+    sort_by_path: bool,
+) -> (Entity<GitPanel>, VisualTestContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());
-    fs.insert_tree(
-        "/root",
-        json!({
-            "project": {
-                ".git": {},
-                "src": {
-                    "main.rs": "fn main() {}",
-                    "lib.rs": "pub fn hello() {}",
-                    "utils.rs": "pub fn util() {}"
-                },
-                "tests": {
-                    "test.rs": "fn test() {}"
-                },
-                "new_file.txt": "new content",
-                "another_new.rs": "// new file",
-                "conflict.txt": "conflicted content"
-            }
-        }),
-    )
-    .await;
+    fs.insert_tree(path!("/project"), files).await;
+    fs.set_status_for_repo(Path::new(path!("/project/.git")), statuses);
 
-    fs.set_status_for_repo(
-        Path::new(path!("/root/project/.git")),
-        &[
-            ("src/main.rs", StatusCode::Modified.worktree()),
-            ("src/lib.rs", StatusCode::Modified.worktree()),
-            ("tests/test.rs", StatusCode::Modified.worktree()),
-            ("new_file.txt", FileStatus::Untracked),
-            ("another_new.rs", FileStatus::Untracked),
-            ("src/utils.rs", FileStatus::Untracked),
-            (
-                "conflict.txt",
-                UnmergedStatus {
-                    first_head: UnmergedStatusCode::Updated,
-                    second_head: UnmergedStatusCode::Updated,
-                }
-                .into(),
-            ),
-        ],
-    );
-
-    let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
+    let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
     let window_handle =
         cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace = window_handle
         .read_with(cx, |mw, _| mw.workspace().clone())
         .unwrap();
-    let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+    let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+    cx.update(|_window, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.git_panel.get_or_insert_default().sort_by_path = Some(sort_by_path);
+            })
+        });
+    });
+    cx.run_until_parked();
 
-    cx.read(|cx| {
-        project
-            .read(cx)
-            .worktrees(cx)
-            .next()
-            .unwrap()
-            .read(cx)
-            .as_local()
-            .unwrap()
-            .scan_complete()
-    })
-    .await;
+    let panel = workspace.update_in(&mut cx, GitPanel::new);
+    settle_lists(&panel, &mut cx).await;
+    (panel, cx)
+}
 
-    cx.executor().run_until_parked();
-
-    let panel = workspace.update_in(cx, GitPanel::new);
-
-    let handle = cx.update_window_entity(&panel, |panel, _, _| {
+/// Lets a stage or unstage reach the repository, then rebuilds the lists from its status.
+async fn settle_lists(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) -> Vec<GitListEntry> {
+    cx.run_until_parked();
+    let handle = cx.update_window_entity(panel, |panel, _, _| {
         std::mem::replace(&mut panel.update_visible_entries_task, Task::ready(()))
     });
     cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
     handle.await;
+    panel.read_with(cx, |panel, _| panel.entries.clone())
+}
+
+/// The lists as text: a header as `# <title>`, a file as its path. Fails if a row sits under a
+/// header other than its own list's.
+fn describe_lists(entries: &[GitListEntry]) -> Vec<String> {
+    let mut current = None;
+    entries
+        .iter()
+        .map(|entry| match entry {
+            GitListEntry::Header(header) => {
+                current = Some(header.header);
+                format!("# {}", header.title())
+            }
+            GitListEntry::Directory(directory) => format!("{}/", directory.key.path.as_unix_str()),
+            GitListEntry::Status(_) | GitListEntry::TreeStatus(_) => {
+                let Some(status) = entry.status_entry() else {
+                    unreachable!("a status row has a status entry");
+                };
+                assert_eq!(
+                    Some(status.section),
+                    current,
+                    "{} is listed under the wrong header",
+                    status.repo_path.as_unix_str()
+                );
+                status.repo_path.as_unix_str().to_string()
+            }
+        })
+        .collect()
+}
+
+fn index_of(entries: &[GitListEntry], section: Section, path: &str) -> usize {
+    entries
+        .iter()
+        .position(|entry| {
+            entry.status_entry().is_some_and(|status| {
+                status.section == section && status.repo_path.as_unix_str() == path
+            })
+        })
+        .unwrap_or_else(|| panic!("{path} is not in {section:?}"))
+}
+
+fn bulk_staging_files() -> serde_json::Value {
+    json!({
+        ".git": {},
+        "src": {
+            "main.rs": "fn main() {}",
+            "lib.rs": "pub fn hello() {}",
+            "utils.rs": "pub fn util() {}"
+        },
+        "tests": {
+            "test.rs": "fn test() {}"
+        },
+        "new_file.txt": "new content",
+        "another_new.rs": "// new file",
+        "conflict.txt": "conflicted content"
+    })
+}
+
+fn bulk_staging_statuses() -> Vec<(&'static str, FileStatus)> {
+    vec![
+        ("src/main.rs", StatusCode::Modified.worktree()),
+        ("src/lib.rs", StatusCode::Modified.worktree()),
+        ("tests/test.rs", StatusCode::Modified.worktree()),
+        ("new_file.txt", FileStatus::Untracked),
+        ("another_new.rs", FileStatus::Untracked),
+        ("src/utils.rs", FileStatus::Untracked),
+        (
+            "conflict.txt",
+            UnmergedStatus {
+                first_head: UnmergedStatusCode::Updated,
+                second_head: UnmergedStatusCode::Updated,
+            }
+            .into(),
+        ),
+    ]
+}
+
+/// A staged row leaves Changes, so a shift-click after it stages from where that row was down
+/// to the row clicked: the rows below the first one, not the rows above it.
+#[gpui::test]
+async fn test_bulk_staging(cx: &mut TestAppContext) {
+    let (panel, mut cx) =
+        init_lists_panel(cx, bulk_staging_files(), &bulk_staging_statuses(), false).await;
+    let cx = &mut cx;
 
     let entries = panel.read_with(cx, |panel, _| panel.entries.clone());
-    #[rustfmt::skip]
-    pretty_assertions::assert_matches!(
-        entries.as_slice(),
-        &[
-            Header(GitHeaderEntry { header: Section::Conflict }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Header(GitHeaderEntry { header: Section::Tracked }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Header(GitHeaderEntry { header: Section::New }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
+    assert_eq!(
+        describe_lists(&entries),
+        [
+            "# Changes",
+            "conflict.txt",
+            "src/lib.rs",
+            "src/main.rs",
+            "tests/test.rs",
+            "another_new.rs",
+            "new_file.txt",
+            "src/utils.rs",
         ],
+        "with nothing staged there is one list, by status: conflicts, tracked, then new"
     );
 
-    let second_status_entry = entries[3].clone();
+    let lib = entries[index_of(&entries, Section::Changes, "src/lib.rs")].clone();
     panel.update_in(cx, |panel, window, cx| {
-        panel.toggle_staged_for_entry(&second_status_entry, window, cx);
+        panel.toggle_staged_for_entry(&lib, window, cx);
     });
-
-    panel.update_in(cx, |panel, window, cx| {
-        panel.selected_entry = Some(7);
-        panel.stage_range(&git::StageRange, window, cx);
-    });
-
-    cx.read(|cx| {
-        project
-            .read(cx)
-            .worktrees(cx)
-            .next()
-            .unwrap()
-            .read(cx)
-            .as_local()
-            .unwrap()
-            .scan_complete()
-    })
-    .await;
-
-    cx.executor().run_until_parked();
-
-    let handle = cx.update_window_entity(&panel, |panel, _, _| {
-        std::mem::replace(&mut panel.update_visible_entries_task, Task::ready(()))
-    });
-    cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-    handle.await;
-
-    let entries = panel.read_with(cx, |panel, _| panel.entries.clone());
-    #[rustfmt::skip]
-    pretty_assertions::assert_matches!(
-        entries.as_slice(),
-        &[
-            Header(GitHeaderEntry { header: Section::Conflict }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Header(GitHeaderEntry { header: Section::Tracked }),
-            Status(GitStatusEntry { staging: StageStatus::Staged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Staged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Staged, .. }),
-            Header(GitHeaderEntry { header: Section::New }),
-            Status(GitStatusEntry { staging: StageStatus::Staged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-        ],
+    let entries = settle_lists(&panel, cx).await;
+    assert_eq!(
+        describe_lists(&entries),
+        [
+            "# Staged Changes",
+            "src/lib.rs",
+            "# Changes",
+            "conflict.txt",
+            "src/main.rs",
+            "tests/test.rs",
+            "another_new.rs",
+            "new_file.txt",
+            "src/utils.rs",
+        ]
     );
 
-    let third_status_entry = entries[4].clone();
+    let new_file = index_of(&entries, Section::Changes, "new_file.txt");
     panel.update_in(cx, |panel, window, cx| {
-        panel.toggle_staged_for_entry(&third_status_entry, window, cx);
-    });
-
-    panel.update_in(cx, |panel, window, cx| {
-        panel.selected_entry = Some(9);
+        panel.selected_entry = Some(new_file);
         panel.stage_range(&git::StageRange, window, cx);
     });
-
-    cx.read(|cx| {
-        project
-            .read(cx)
-            .worktrees(cx)
-            .next()
-            .unwrap()
-            .read(cx)
-            .as_local()
-            .unwrap()
-            .scan_complete()
-    })
-    .await;
-
-    cx.executor().run_until_parked();
-
-    let handle = cx.update_window_entity(&panel, |panel, _, _| {
-        std::mem::replace(&mut panel.update_visible_entries_task, Task::ready(()))
-    });
-    cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-    handle.await;
-
-    let entries = panel.read_with(cx, |panel, _| panel.entries.clone());
-    #[rustfmt::skip]
-    pretty_assertions::assert_matches!(
-        entries.as_slice(),
-        &[
-            Header(GitHeaderEntry { header: Section::Conflict }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Header(GitHeaderEntry { header: Section::Tracked }),
-            Status(GitStatusEntry { staging: StageStatus::Staged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Staged, .. }),
-            Header(GitHeaderEntry { header: Section::New }),
-            Status(GitStatusEntry { staging: StageStatus::Staged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Staged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Staged, .. }),
+    let entries = settle_lists(&panel, cx).await;
+    assert_eq!(
+        describe_lists(&entries),
+        [
+            "# Staged Changes",
+            "src/lib.rs",
+            "src/main.rs",
+            "tests/test.rs",
+            "another_new.rs",
+            "new_file.txt",
+            "# Changes",
+            "conflict.txt",
+            "src/utils.rs",
         ],
+        "the range runs from where src/lib.rs was to new_file.txt, and conflict.txt above it stays"
     );
 }
 
 #[gpui::test]
 async fn test_bulk_staging_with_sort_by_paths(cx: &mut TestAppContext) {
-    use GitListEntry::*;
-
-    init_test(cx);
-    let fs = FakeFs::new(cx.background_executor.clone());
-    fs.insert_tree(
-        "/root",
-        json!({
-            "project": {
-                ".git": {},
-                "src": {
-                    "main.rs": "fn main() {}",
-                    "lib.rs": "pub fn hello() {}",
-                    "utils.rs": "pub fn util() {}"
-                },
-                "tests": {
-                    "test.rs": "fn test() {}"
-                },
-                "new_file.txt": "new content",
-                "another_new.rs": "// new file",
-                "conflict.txt": "conflicted content"
-            }
-        }),
-    )
-    .await;
-
-    fs.set_status_for_repo(
-        Path::new(path!("/root/project/.git")),
-        &[
-            ("src/main.rs", StatusCode::Modified.worktree()),
-            ("src/lib.rs", StatusCode::Modified.worktree()),
-            ("tests/test.rs", StatusCode::Modified.worktree()),
-            ("new_file.txt", FileStatus::Untracked),
-            ("another_new.rs", FileStatus::Untracked),
-            ("src/utils.rs", FileStatus::Untracked),
-            (
-                "conflict.txt",
-                UnmergedStatus {
-                    first_head: UnmergedStatusCode::Updated,
-                    second_head: UnmergedStatusCode::Updated,
-                }
-                .into(),
-            ),
-        ],
-    );
-
-    let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
-    let window_handle =
-        cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let workspace = window_handle
-        .read_with(cx, |mw, _| mw.workspace().clone())
-        .unwrap();
-    let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
-
-    cx.read(|cx| {
-        project
-            .read(cx)
-            .worktrees(cx)
-            .next()
-            .unwrap()
-            .read(cx)
-            .as_local()
-            .unwrap()
-            .scan_complete()
-    })
-    .await;
-
-    cx.executor().run_until_parked();
-
-    let panel = workspace.update_in(cx, GitPanel::new);
-
-    let handle = cx.update_window_entity(&panel, |panel, _, _| {
-        std::mem::replace(&mut panel.update_visible_entries_task, Task::ready(()))
-    });
-    cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-    handle.await;
+    let (panel, mut cx) =
+        init_lists_panel(cx, bulk_staging_files(), &bulk_staging_statuses(), true).await;
+    let cx = &mut cx;
 
     let entries = panel.read_with(cx, |panel, _| panel.entries.clone());
-    #[rustfmt::skip]
-    pretty_assertions::assert_matches!(
-        entries.as_slice(),
-        &[
-            Header(GitHeaderEntry { header: Section::Conflict }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Header(GitHeaderEntry { header: Section::Tracked }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Header(GitHeaderEntry { header: Section::New }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { staging: StageStatus::Unstaged, .. }),
+    assert_eq!(
+        describe_lists(&entries),
+        [
+            "# Changes",
+            "another_new.rs",
+            "conflict.txt",
+            "new_file.txt",
+            "src/lib.rs",
+            "src/main.rs",
+            "src/utils.rs",
+            "tests/test.rs",
         ],
+        "sorted by path, the list keeps its header"
     );
 
-    assert_entry_paths(
-        &entries,
-        &[
-            None,
-            Some("conflict.txt"),
-            None,
-            Some("src/lib.rs"),
-            Some("src/main.rs"),
-            Some("tests/test.rs"),
-            None,
-            Some("another_new.rs"),
-            Some("new_file.txt"),
-            Some("src/utils.rs"),
-        ],
-    );
-
-    let second_status_entry = entries[3].clone();
+    let new_file = entries[index_of(&entries, Section::Changes, "new_file.txt")].clone();
     panel.update_in(cx, |panel, window, cx| {
-        panel.toggle_staged_for_entry(&second_status_entry, window, cx);
+        panel.toggle_staged_for_entry(&new_file, window, cx);
     });
+    let entries = settle_lists(&panel, cx).await;
 
-    cx.update(|_window, cx| {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.git_panel.get_or_insert_default().sort_by_path = Some(true);
-            })
+    let utils = index_of(&entries, Section::Changes, "src/utils.rs");
+    panel.update_in(cx, |panel, window, cx| {
+        panel.selected_entry = Some(utils);
+        panel.stage_range(&git::StageRange, window, cx);
+    });
+    let entries = settle_lists(&panel, cx).await;
+    assert_eq!(
+        describe_lists(&entries),
+        [
+            "# Staged Changes",
+            "new_file.txt",
+            "src/lib.rs",
+            "src/main.rs",
+            "src/utils.rs",
+            "# Changes",
+            "another_new.rs",
+            "conflict.txt",
+            "tests/test.rs",
+        ]
+    );
+}
+
+fn partly_staged_statuses() -> Vec<(&'static str, FileStatus)> {
+    let both = FileStatus::Tracked(TrackedStatus {
+        index_status: StatusCode::Modified,
+        worktree_status: StatusCode::Modified,
+    });
+    vec![
+        ("a.rs", both),
+        ("b.rs", both),
+        ("staged.rs", StatusCode::Modified.index()),
+        ("unstaged.rs", StatusCode::Modified.worktree()),
+    ]
+}
+
+fn partly_staged_files() -> serde_json::Value {
+    json!({
+        ".git": {},
+        "a.rs": "a",
+        "b.rs": "b",
+        "staged.rs": "staged",
+        "unstaged.rs": "unstaged",
+    })
+}
+
+/// A file staged in part is listed in both lists, as VS Code lists it, and still counts once.
+#[gpui::test]
+async fn test_a_partly_staged_file_is_listed_in_both_lists(cx: &mut TestAppContext) {
+    let (panel, mut cx) =
+        init_lists_panel(cx, partly_staged_files(), &partly_staged_statuses(), false).await;
+    let cx = &mut cx;
+
+    let entries = panel.read_with(cx, |panel, _| panel.entries.clone());
+    assert_eq!(
+        describe_lists(&entries),
+        [
+            "# Staged Changes",
+            "a.rs",
+            "b.rs",
+            "staged.rs",
+            "# Changes",
+            "a.rs",
+            "b.rs",
+            "unstaged.rs",
+        ]
+    );
+
+    let staged_a = index_of(&entries, Section::Staged, "a.rs");
+    let changed_a = index_of(&entries, Section::Changes, "a.rs");
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.entry_count, 4, "four files, though six rows");
+        assert_eq!(panel.changes_count, 4);
+        assert_eq!(
+            panel.entry_by_path(&repo_path("a.rs")),
+            Some(changed_a),
+            "a path resolves to the row that still has something to stage"
+        );
+
+        let repo = panel.active_repository.as_ref().unwrap().read(cx);
+        let row_status =
+            |index: usize| GitPanel::row_stage_status(entries[index].status_entry().unwrap(), repo);
+        assert_eq!(row_status(staged_a), StageStatus::Staged);
+        assert_eq!(row_status(changed_a), StageStatus::Unstaged);
+    });
+}
+
+/// Each row toggles its own side of the file: the staged row unstages, the other stages,
+/// whatever the file's state as a whole.
+#[gpui::test]
+async fn test_toggling_a_row_acts_on_its_own_list(cx: &mut TestAppContext) {
+    let (panel, mut cx) =
+        init_lists_panel(cx, partly_staged_files(), &partly_staged_statuses(), false).await;
+    let cx = &mut cx;
+
+    let entries = panel.read_with(cx, |panel, _| panel.entries.clone());
+    let staged_a = entries[index_of(&entries, Section::Staged, "a.rs")].clone();
+    let changed_b = entries[index_of(&entries, Section::Changes, "b.rs")].clone();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.toggle_staged_for_entry(&staged_a, window, cx);
+        panel.toggle_staged_for_entry(&changed_b, window, cx);
+    });
+    let entries = settle_lists(&panel, cx).await;
+    assert_eq!(
+        describe_lists(&entries),
+        [
+            "# Staged Changes",
+            "b.rs",
+            "staged.rs",
+            "# Changes",
+            "a.rs",
+            "unstaged.rs",
+        ]
+    );
+}
+
+/// A list's header acts on that list alone: Staged Changes unstages, Changes stages.
+#[gpui::test]
+async fn test_a_list_header_stages_or_unstages_its_list(cx: &mut TestAppContext) {
+    let (panel, mut cx) =
+        init_lists_panel(cx, partly_staged_files(), &partly_staged_statuses(), false).await;
+    let cx = &mut cx;
+
+    panel.update_in(cx, |panel, window, cx| {
+        let header = GitListEntry::Header(GitHeaderEntry {
+            header: Section::Staged,
         });
+        panel.toggle_staged_for_entry(&header, window, cx);
     });
-
-    panel.update_in(cx, |panel, window, cx| {
-        panel.selected_entry = Some(7);
-        panel.stage_range(&git::StageRange, window, cx);
-    });
-
-    cx.read(|cx| {
-        project
-            .read(cx)
-            .worktrees(cx)
-            .next()
-            .unwrap()
-            .read(cx)
-            .as_local()
-            .unwrap()
-            .scan_complete()
-    })
-    .await;
-
-    cx.executor().run_until_parked();
-
-    let handle = cx.update_window_entity(&panel, |panel, _, _| {
-        std::mem::replace(&mut panel.update_visible_entries_task, Task::ready(()))
-    });
-    cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-    handle.await;
-
-    let entries = panel.read_with(cx, |panel, _| panel.entries.clone());
-    #[rustfmt::skip]
-    pretty_assertions::assert_matches!(
-        entries.as_slice(),
-        &[
-            Status(GitStatusEntry { status: FileStatus::Untracked, staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Unmerged(..), staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Untracked, staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Tracked(..), staging: StageStatus::Staged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Tracked(..), staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Untracked, staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Tracked(..), staging: StageStatus::Unstaged, .. }),
-        ],
+    let entries = settle_lists(&panel, cx).await;
+    assert_eq!(
+        describe_lists(&entries),
+        ["# Changes", "a.rs", "b.rs", "staged.rs", "unstaged.rs"]
     );
 
-    assert_entry_paths(
-        &entries,
-        &[
-            Some("another_new.rs"),
-            Some("conflict.txt"),
-            Some("new_file.txt"),
-            Some("src/lib.rs"),
-            Some("src/main.rs"),
-            Some("src/utils.rs"),
-            Some("tests/test.rs"),
-        ],
+    panel.update_in(cx, |panel, window, cx| {
+        let header = GitListEntry::Header(GitHeaderEntry {
+            header: Section::Changes,
+        });
+        panel.toggle_staged_for_entry(&header, window, cx);
+    });
+    let entries = settle_lists(&panel, cx).await;
+    assert_eq!(
+        describe_lists(&entries),
+        [
+            "# Staged Changes",
+            "a.rs",
+            "b.rs",
+            "staged.rs",
+            "unstaged.rs"
+        ]
+    );
+}
+
+#[test]
+fn test_a_row_shows_its_own_lists_side_of_the_file() {
+    let added_then_edited = FileStatus::Tracked(TrackedStatus {
+        index_status: StatusCode::Added,
+        worktree_status: StatusCode::Modified,
+    });
+    assert_eq!(
+        Section::Staged.side_of(added_then_edited),
+        StatusCode::Added.index()
+    );
+    assert_eq!(
+        Section::Changes.side_of(added_then_edited),
+        StatusCode::Modified.worktree()
+    );
+    assert_eq!(
+        Section::Changes.side_of(FileStatus::Untracked),
+        FileStatus::Untracked
     );
 
-    let third_status_entry = entries[4].clone();
-    panel.update_in(cx, |panel, window, cx| {
-        panel.toggle_staged_for_entry(&third_status_entry, window, cx);
-    });
-
-    panel.update_in(cx, |panel, window, cx| {
-        panel.selected_entry = Some(9);
-        panel.stage_range(&git::StageRange, window, cx);
-    });
-
-    cx.read(|cx| {
-        project
-            .read(cx)
-            .worktrees(cx)
-            .next()
-            .unwrap()
-            .read(cx)
-            .as_local()
-            .unwrap()
-            .scan_complete()
-    })
-    .await;
-
-    cx.executor().run_until_parked();
-
-    let handle = cx.update_window_entity(&panel, |panel, _, _| {
-        std::mem::replace(&mut panel.update_visible_entries_task, Task::ready(()))
-    });
-    cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
-    handle.await;
-
-    let entries = panel.read_with(cx, |panel, _| panel.entries.clone());
-    #[rustfmt::skip]
-    pretty_assertions::assert_matches!(
-        entries.as_slice(),
-        &[
-            Status(GitStatusEntry { status: FileStatus::Untracked, staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Unmerged(..), staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Untracked, staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Tracked(..), staging: StageStatus::Staged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Tracked(..), staging: StageStatus::Staged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Untracked, staging: StageStatus::Unstaged, .. }),
-            Status(GitStatusEntry { status: FileStatus::Tracked(..), staging: StageStatus::Unstaged, .. }),
-        ],
-    );
-
-    assert_entry_paths(
-        &entries,
-        &[
-            Some("another_new.rs"),
-            Some("conflict.txt"),
-            Some("new_file.txt"),
-            Some("src/lib.rs"),
-            Some("src/main.rs"),
-            Some("src/utils.rs"),
-            Some("tests/test.rs"),
-        ],
+    let lists = |staging| Section::for_staging(staging).collect::<Vec<_>>();
+    assert_eq!(lists(StageStatus::Staged), [Section::Staged]);
+    assert_eq!(lists(StageStatus::Unstaged), [Section::Changes]);
+    assert_eq!(
+        lists(StageStatus::PartiallyStaged),
+        [Section::Staged, Section::Changes]
     );
 }
 
@@ -815,9 +780,8 @@ async fn test_open_diff(cx: &mut TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
     let panel = workspace.update_in(cx, GitPanel::new);
 
-    // Enable the `sort_by_path` setting and wait for entries to be updated,
-    // as there should no longer be separators between Tracked and Untracked
-    // files.
+    // Enable the `sort_by_path` setting and wait for entries to be updated, so the untracked
+    // file is listed among the tracked ones rather than after them.
     cx.update(|_window, cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
@@ -834,7 +798,7 @@ async fn test_open_diff(cx: &mut TestAppContext) {
     // Confirm that `Open Diff` still works for the untracked file, updating
     // the Project Diff's active path.
     panel.update_in(cx, |panel, window, cx| {
-        panel.selected_entry = Some(1);
+        panel.selected_entry = Some(index_of(&panel.entries, Section::Changes, "untracked"));
         panel.open_diff(&menu::Confirm, window, cx);
     });
     cx.run_until_parked();
@@ -998,10 +962,10 @@ async fn test_tree_view_select_next_at_last_visible_collapsed_directory(cx: &mut
     fs.set_status_for_repo(
         path!("/project/.git").as_ref(),
         &[
-            ("bar/bar1.py", StatusCode::Modified.worktree()),
-            ("bar/bar2.py", StatusCode::Modified.worktree()),
-            ("foo/foo1.py", StatusCode::Modified.worktree()),
-            ("foo/foo2.py", StatusCode::Modified.worktree()),
+            ("bar/bar1.py", StatusCode::Modified.index()),
+            ("bar/bar2.py", StatusCode::Modified.index()),
+            ("foo/foo1.py", StatusCode::Modified.index()),
+            ("foo/foo2.py", StatusCode::Modified.index()),
             ("foobar.py", FileStatus::Untracked),
         ],
     );
@@ -1087,7 +1051,7 @@ async fn test_tree_view_select_next_at_last_visible_collapsed_directory(cx: &mut
         assert!(matches!(
             panel.entries.get(next_logical_idx),
             Some(GitListEntry::Header(GitHeaderEntry {
-                header: Section::New
+                header: Section::Changes
             }))
         ));
 
@@ -1108,21 +1072,6 @@ async fn test_tree_view_select_next_at_last_visible_collapsed_directory(cx: &mut
             .expect("selected entry should be a status entry");
         assert_eq!(selected_entry.repo_path, repo_path("foobar.py"));
     });
-}
-
-fn assert_entry_paths(entries: &[GitListEntry], expected_paths: &[Option<&str>]) {
-    assert_eq!(entries.len(), expected_paths.len());
-    for (entry, expected_path) in entries.iter().zip(expected_paths) {
-        assert_eq!(
-            entry.status_entry().map(|status| status
-                .repo_path
-                .as_ref()
-                .as_std_path()
-                .to_string_lossy()
-                .to_string()),
-            expected_path.map(|s| s.to_string())
-        );
-    }
 }
 
 #[test]
@@ -1223,9 +1172,8 @@ async fn test_suggest_commit_message(cx: &mut TestAppContext) {
     let entries = panel.read_with(cx, |panel, _| panel.entries.clone());
 
     // GitPanel
-    // - Tracked:
+    // - Changes:
     // - [] tracked
-    // - Untracked
     // - [] untracked
     //
     // The commit message should now read:
@@ -1270,7 +1218,7 @@ async fn test_suggest_commit_message(cx: &mut TestAppContext) {
     let message = panel.update(cx, |panel, cx| panel.suggest_commit_message(cx));
     assert_eq!(message, Some("Update tracked".to_string()));
 
-    let second_status_entry = entries[3].clone();
+    let second_status_entry = entries[2].clone();
     panel.update_in(cx, |panel, window, cx| {
         panel.toggle_staged_for_entry(&second_status_entry, window, cx);
     });
@@ -4108,4 +4056,542 @@ async fn test_with_changes_folded_the_graph_seam_follows_a_drag(cx: &mut TestApp
         |panel| panel.graph_section_height,
         cx,
     );
+}
+
+#[gpui::test]
+async fn test_graph_reload_spins_until_the_log_is_read(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (panel, _repository, mut cx) = init_commits_panel(cx).await;
+    let cx = &mut cx;
+    panel.update_in(cx, |panel, _, cx| {
+        panel.toggle_section(PanelSectionKind::Graph, cx);
+    });
+    cx.run_until_parked();
+    let loading =
+        |cx: &mut VisualTestContext| panel.update_in(cx, |panel, _, cx| panel.graph_is_loading(cx));
+    assert!(!loading(cx), "the log is read");
+    panel.update_in(cx, |panel, _, cx| panel.reload_graph(cx));
+    assert!(loading(cx), "reading it again spins");
+    cx.run_until_parked();
+    assert!(!loading(cx), "until it is read");
+}
+
+#[cfg(unix)]
+mod commit_message_agent {
+    use super::*;
+    use settings::CommitMessageAgent;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// A real directory with a fake `claude` in it, which `body` scripts.
+    fn fake_claude(body: &str) -> tempfile::TempDir {
+        let bin = tempfile::tempdir().expect("a temporary directory");
+        let path = bin.path().join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("the fake CLI");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("the fake CLI is executable");
+        bin
+    }
+
+    async fn panel_with_staged_change(
+        cx: &mut TestAppContext,
+        agent: CommitMessageAgent,
+        bin: &Path,
+    ) -> (Entity<GitPanel>, VisualTestContext) {
+        panel_with_changes(
+            cx,
+            partly_staged_files(),
+            &partly_staged_statuses(),
+            agent,
+            bin,
+        )
+        .await
+    }
+
+    async fn panel_with_changes(
+        cx: &mut TestAppContext,
+        files: serde_json::Value,
+        statuses: &[(&str, FileStatus)],
+        agent: CommitMessageAgent,
+        bin: &Path,
+    ) -> (Entity<GitPanel>, VisualTestContext) {
+        let (panel, mut cx) = init_lists_panel(cx, files, statuses, false).await;
+        cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .git_panel
+                        .get_or_insert_default()
+                        .commit_message
+                        .get_or_insert_default()
+                        .agent = Some(agent);
+                })
+            });
+        });
+        let search_path = bin.to_string_lossy().into_owned();
+        panel.update(&mut cx, |panel, cx| {
+            panel
+                .project
+                .read(cx)
+                .agent_server_store()
+                .clone()
+                .update(cx, |store, _| {
+                    store.set_search_path_for_test(Some(search_path))
+                });
+        });
+        cx.executor().allow_parking();
+        (panel, cx)
+    }
+
+    async fn finish_generating(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) {
+        let task = panel.update(cx, |panel, _| panel.generating_commit_message.take());
+        task.expect("a message is being written").await;
+        cx.run_until_parked();
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a test waiting on `kill -0`, which returns at once"
+    )]
+    fn is_alive(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// What clicking the button does.
+    fn click(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.generate_commit_message(&git::GenerateCommitMessage, window, cx)
+        });
+    }
+
+    fn commit_text(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) -> String {
+        panel.update(cx, |panel, cx| panel.commit_editor.read(cx).text(cx))
+    }
+
+    #[gpui::test]
+    async fn test_the_agent_writes_the_message_from_the_staged_diff(cx: &mut TestAppContext) {
+        let prompt_dir = tempfile::tempdir().expect("a temporary directory");
+        let prompt_file = prompt_dir.path().join("prompt");
+        let bin = fake_claude(&format!(
+            "cat > '{}'; printf 'Here is the commit message:\\n\\nUpdate staged files\\n'",
+            prompt_file.display()
+        ));
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::ClaudeCode, bin.path()).await;
+        let cx = &mut cx;
+        panel.update_in(cx, |panel, window, cx| {
+            panel
+                .commit_editor
+                .update(cx, |editor, cx| editor.set_text("Draft", window, cx))
+        });
+
+        click(&panel, cx);
+        assert!(panel.read_with(cx, |panel, _| panel.is_generating_commit_message()));
+        finish_generating(&panel, cx).await;
+
+        assert_eq!(commit_text(&panel, cx), "Update staged files");
+        assert!(!panel.read_with(cx, |panel, _| panel.is_generating_commit_message()));
+        let prompt = std::fs::read_to_string(&prompt_file).expect("the CLI read a prompt");
+        assert!(
+            prompt.starts_with(agent_sessions::EDITOR_PROMPT_MARKER),
+            "{prompt}"
+        );
+        assert!(prompt.contains("diff --git a/staged.rs"), "{prompt}");
+        assert!(
+            !prompt.contains("unstaged.rs"),
+            "only the staged diff when something is staged: {prompt}"
+        );
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.commit_editor.update(cx, |editor, cx| {
+                editor.undo(&Default::default(), window, cx)
+            })
+        });
+        assert_eq!(
+            commit_text(&panel, cx),
+            "Draft",
+            "one undo brings back the old text"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_the_agent_sees_the_recent_commit_subjects_unless_told_not_to(
+        cx: &mut TestAppContext,
+    ) {
+        let prompt_dir = tempfile::tempdir().expect("a temporary directory");
+        let prompt_file = prompt_dir.path().join("prompt");
+        let bin = fake_claude(&format!(
+            "cat > '{}'; echo 'Update staged files'",
+            prompt_file.display()
+        ));
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::ClaudeCode, bin.path()).await;
+        let cx = &mut cx;
+        panel
+            .read_with(cx, |panel, _| panel.fs.clone())
+            .as_fake()
+            .with_git_state(path!("/project/.git").as_ref(), false, |state| {
+                state.recent_commit_subjects =
+                    vec!["Fix the parser".to_string(), "Add a test".to_string()];
+            })
+            .expect("the fake repository");
+
+        click(&panel, cx);
+        finish_generating(&panel, cx).await;
+        let prompt = std::fs::read_to_string(&prompt_file).expect("the CLI read a prompt");
+        assert!(
+            prompt.contains("Recent commits:\n- Fix the parser\n- Add a test\n"),
+            "{prompt}"
+        );
+
+        cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .git_panel
+                        .get_or_insert_default()
+                        .commit_message
+                        .get_or_insert_default()
+                        .include_recent_commits = Some(false);
+                })
+            });
+        });
+        click(&panel, cx);
+        finish_generating(&panel, cx).await;
+        let prompt = std::fs::read_to_string(&prompt_file).expect("the CLI read a prompt");
+        assert!(!prompt.contains("Fix the parser"), "{prompt}");
+    }
+
+    #[gpui::test]
+    async fn test_with_nothing_staged_the_agent_sees_the_unstaged_changes(cx: &mut TestAppContext) {
+        let prompt_dir = tempfile::tempdir().expect("a temporary directory");
+        let prompt_file = prompt_dir.path().join("prompt");
+        let bin = fake_claude(&format!(
+            "cat > '{}'; echo 'Edit tracked file'",
+            prompt_file.display()
+        ));
+        let (panel, mut cx) = panel_with_changes(
+            cx,
+            json!({ ".git": {}, "tracked.rs": "tracked", "new.rs": "new" }),
+            &[
+                ("tracked.rs", StatusCode::Modified.worktree()),
+                ("new.rs", FileStatus::Untracked),
+            ],
+            CommitMessageAgent::ClaudeCode,
+            bin.path(),
+        )
+        .await;
+        let cx = &mut cx;
+
+        click(&panel, cx);
+        finish_generating(&panel, cx).await;
+
+        assert_eq!(commit_text(&panel, cx), "Edit tracked file");
+        let prompt = std::fs::read_to_string(&prompt_file).expect("the CLI read a prompt");
+        assert!(prompt.contains("Nothing is staged"), "{prompt}");
+        assert!(prompt.contains("diff --git a/tracked.rs"), "{prompt}");
+        assert!(
+            !prompt.contains("new.rs"),
+            "an untracked file is not in git's diff: {prompt}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_message_for_a_repository_no_longer_shown_is_dropped(cx: &mut TestAppContext) {
+        let bin = fake_claude("cat >/dev/null; echo 'About the old repository'");
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::ClaudeCode, bin.path()).await;
+        let cx = &mut cx;
+
+        click(&panel, cx);
+        panel.update(cx, |panel, _| panel.active_repository = None);
+        finish_generating(&panel, cx).await;
+
+        assert_eq!(commit_text(&panel, cx), "");
+    }
+
+    /// Committing while the agent writes empties the box again; the message,
+    /// about what was just committed, must not then land in it.
+    #[gpui::test]
+    async fn test_a_message_finished_after_the_staged_changes_moved_on_is_dropped(
+        cx: &mut TestAppContext,
+    ) {
+        let go_dir = tempfile::tempdir().expect("a temporary directory");
+        let go = go_dir.path().join("go");
+        let bin = fake_claude(&format!(
+            "cat >/dev/null; while [ ! -e '{}' ]; do sleep 0.02; done; echo 'Describes what was committed'",
+            go.display()
+        ));
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::ClaudeCode, bin.path()).await;
+        let cx = &mut cx;
+
+        click(&panel, cx);
+        panel
+            .read_with(cx, |panel, _| panel.fs.clone())
+            .as_fake()
+            .set_status_for_repo(
+                Path::new(path!("/project/.git")),
+                &[("unstaged.rs", StatusCode::Modified.worktree())],
+            );
+        let staged_anything = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel.active_repository.as_ref().is_some_and(|repository| {
+                    repository
+                        .read(cx)
+                        .cached_status()
+                        .any(|entry| entry.status.staging().has_staged())
+                })
+            })
+        };
+        for _ in 0..500 {
+            if !staged_anything(cx) {
+                break;
+            }
+            while cx.executor().tick() {}
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!staged_anything(cx), "the commit reached the repository");
+        std::fs::write(&go, "").expect("the CLI is let go");
+        finish_generating(&panel, cx).await;
+
+        assert_eq!(commit_text(&panel, cx), "");
+    }
+
+    #[gpui::test]
+    async fn test_the_first_click_offers_the_installed_agents_and_remembers_the_choice(
+        cx: &mut TestAppContext,
+    ) {
+        let bin = fake_claude("cat >/dev/null; echo 'Pick an agent first'");
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::Ask, bin.path()).await;
+        let cx = &mut cx;
+
+        click(&panel, cx);
+        let lookup = panel.update(cx, |panel, _| panel.choosing_commit_message_agent.take());
+        lookup.expect("the installed agents are looked up").await;
+        cx.run_until_parked();
+
+        let menu = panel
+            .read_with(cx, |panel, _| {
+                panel.context_menu.as_ref().map(|menu| menu.0.clone())
+            })
+            .expect("the agents are offered");
+        menu.update_in(cx, |menu, window, cx| {
+            menu.select_first(&Default::default(), window, cx);
+            menu.confirm(&Default::default(), window, cx);
+        });
+        finish_generating(&panel, cx).await;
+        assert_eq!(
+            commit_text(&panel, cx),
+            "Pick an agent first",
+            "the only installed agent is the first one offered, and it runs at once"
+        );
+
+        let fs = panel.read_with(cx, |panel, cx| {
+            panel
+                .workspace
+                .upgrade()
+                .map(|workspace| workspace.read(cx).app_state().fs.clone())
+        });
+        let saved = fs
+            .expect("the workspace")
+            .load(paths::settings_file())
+            .await
+            .expect("the choice is written to the settings file");
+        assert!(saved.contains("\"claude_code\""), "{saved}");
+    }
+
+    #[gpui::test]
+    async fn test_clicking_again_stops_the_agent(cx: &mut TestAppContext) {
+        let pid_dir = tempfile::tempdir().expect("a temporary directory");
+        let pid_file = pid_dir.path().join("pid");
+        let bin = fake_claude(&format!(
+            "sleep 30 & echo $! > '{}'; wait",
+            pid_file.display()
+        ));
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::ClaudeCode, bin.path()).await;
+        let cx = &mut cx;
+
+        click(&panel, cx);
+        // Stepped by hand: `run_until_parked` would wait for the CLI to finish,
+        // and then there would be nothing left to stop.
+        for _ in 0..500 {
+            if pid_file.exists() {
+                break;
+            }
+            while cx.executor().tick() {}
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let pid = std::fs::read_to_string(&pid_file).expect("the CLI started");
+        let pid = pid.trim().to_string();
+        assert!(
+            panel.read_with(cx, |panel, _| panel.is_generating_commit_message()),
+            "still running when Stop is clicked"
+        );
+
+        click(&panel, cx);
+        while cx.executor().tick() {}
+        assert!(!panel.read_with(cx, |panel, _| panel.is_generating_commit_message()));
+
+        let mut gone = false;
+        for _ in 0..200 {
+            if !is_alive(&pid) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(gone, "the CLI (pid {pid}) outlived the stop");
+        assert_eq!(commit_text(&panel, cx), "");
+    }
+
+    #[gpui::test]
+    async fn test_a_failing_agent_leaves_the_message_alone(cx: &mut TestAppContext) {
+        let bin = fake_claude("echo 'Please run /login' >&2; exit 1");
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::ClaudeCode, bin.path()).await;
+        let cx = &mut cx;
+        panel.update_in(cx, |panel, window, cx| {
+            panel
+                .commit_editor
+                .update(cx, |editor, cx| editor.set_text("Draft", window, cx))
+        });
+
+        click(&panel, cx);
+        finish_generating(&panel, cx).await;
+
+        assert_eq!(commit_text(&panel, cx), "Draft");
+        assert!(!panel.read_with(cx, |panel, _| panel.is_generating_commit_message()));
+        let toast = toast_text(&panel, cx).expect("the failure is shown");
+        assert!(toast.contains("failed"), "{toast}");
+    }
+
+    fn toast_text(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) -> Option<String> {
+        panel.read_with(cx, |panel, cx| {
+            let workspace = panel.workspace.upgrade()?;
+            let toast = workspace
+                .read(cx)
+                .toast_layer()
+                .read(cx)
+                .active_toast::<notifications::status_toast::StatusToast>()?;
+            Some(toast.read(cx).text().to_string())
+        })
+    }
+
+    #[gpui::test]
+    async fn test_text_typed_while_the_agent_writes_is_kept(cx: &mut TestAppContext) {
+        let gate_dir = tempfile::tempdir().expect("a temporary directory");
+        let gate = gate_dir.path().join("go");
+        // Waits for the test to type before it answers.
+        let bin = fake_claude(&format!(
+            "cat >/dev/null; while [ ! -e '{}' ]; do sleep 0.01; done; echo 'Update staged files'",
+            gate.display()
+        ));
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::ClaudeCode, bin.path()).await;
+        let cx = &mut cx;
+
+        click(&panel, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            panel
+                .commit_editor
+                .update(cx, |editor, cx| editor.set_text("My own words", window, cx))
+        });
+        std::fs::write(&gate, "").expect("the gate");
+        finish_generating(&panel, cx).await;
+
+        assert_eq!(commit_text(&panel, cx), "My own words");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("Update staged files".to_string()),
+            "the message waits on the clipboard"
+        );
+        let toast = toast_text(&panel, cx).expect("the user is told");
+        assert!(toast.contains("your edits were kept"), "{toast}");
+    }
+
+    /// The field holds one line until the user types more, so a second button stacked under the
+    /// expand button hangs out of its bottom edge onto the commit button.
+    ///
+    /// Measured from a docked panel, since only a frame the window drew itself has `debug_bounds`.
+    #[gpui::test]
+    async fn test_the_sparkle_sits_inside_an_empty_commit_field(cx: &mut TestAppContext) {
+        let bin = fake_claude("cat >/dev/null; echo 'Unused'");
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::ClaudeCode, bin.path()).await;
+        let cx = &mut cx;
+        let workspace = panel.read_with(cx, |panel, _| panel.workspace.clone());
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.add_panel(panel.clone(), window, cx);
+                workspace.open_panel::<GitPanel>(window, cx);
+            })
+            .expect("the fixture's workspace is alive");
+        cx.run_until_parked();
+        panel.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        let field = cx
+            .debug_bounds("commit-editor-container")
+            .expect("the commit field is drawn");
+        let sparkle = cx
+            .debug_bounds("generate-commit-message")
+            .expect("the sparkle is drawn");
+        assert!(
+            sparkle.bottom() <= field.bottom() && sparkle.top() >= field.top(),
+            "the sparkle {sparkle:?} must stay inside the field {field:?}"
+        );
+        assert!(
+            sparkle.right() <= field.right() && sparkle.left() >= field.left(),
+            "the sparkle {sparkle:?} must stay inside the field {field:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_right_click_changes_the_agent_without_writing(cx: &mut TestAppContext) {
+        let bin = fake_claude("cat >/dev/null; echo 'Should not run'");
+        let (panel, mut cx) =
+            panel_with_staged_change(cx, CommitMessageAgent::Codex, bin.path()).await;
+        let cx = &mut cx;
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.change_commit_message_agent(Default::default(), window, cx)
+        });
+        let lookup = panel.update(cx, |panel, _| panel.choosing_commit_message_agent.take());
+        lookup.expect("the installed agents are looked up").await;
+        cx.run_until_parked();
+        let menu = panel
+            .read_with(cx, |panel, _| {
+                panel.context_menu.as_ref().map(|menu| menu.0.clone())
+            })
+            .expect("the agents are offered");
+        menu.update_in(cx, |menu, window, cx| {
+            menu.select_first(&Default::default(), window, cx);
+            menu.confirm(&Default::default(), window, cx);
+        });
+        cx.run_until_parked();
+
+        assert!(
+            !panel.read_with(cx, |panel, _| panel.is_generating_commit_message()),
+            "changing the agent writes nothing"
+        );
+        assert_eq!(commit_text(&panel, cx), "");
+        let fs = panel.read_with(cx, |panel, cx| {
+            panel
+                .workspace
+                .upgrade()
+                .map(|workspace| workspace.read(cx).app_state().fs.clone())
+        });
+        let saved = fs
+            .expect("the workspace")
+            .load(paths::settings_file())
+            .await
+            .expect("the choice is written to the settings file");
+        assert!(saved.contains("\"claude_code\""), "{saved}");
+    }
 }

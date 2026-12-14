@@ -2,7 +2,7 @@ use editor::{EditorSettings, ui_scrollbar_settings_from_raw};
 use gpui::Pixels;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use settings::{RegisterSetting, Settings, StatusStyle};
+use settings::{CommitMessageAgent, RegisterSetting, Settings, StatusStyle};
 use ui::{
     px,
     scrollbars::{ScrollbarVisibility, ShowScrollbar},
@@ -30,6 +30,17 @@ pub struct GitPanelSettings {
     pub diff_stats: bool,
     pub show_count_badge: bool,
     pub starts_open: bool,
+    pub commit_message: CommitMessageSettings,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommitMessageSettings {
+    pub agent: CommitMessageAgent,
+    /// `None` when blank: the agent's own default.
+    pub model: Option<String>,
+    /// `None` when blank: the built-in instructions.
+    pub prompt: Option<String>,
+    pub include_recent_commits: bool,
 }
 
 #[derive(Default)]
@@ -76,6 +87,74 @@ impl Settings for GitPanelSettings {
             diff_stats: git_panel.diff_stats.unwrap(),
             show_count_badge: git_panel.show_count_badge.unwrap(),
             starts_open: git_panel.starts_open.unwrap(),
+            commit_message: {
+                let commit_message = git_panel.commit_message.unwrap();
+                let non_blank =
+                    |value: Option<String>| value.filter(|value| !value.trim().is_empty());
+                CommitMessageSettings {
+                    agent: commit_message.agent.unwrap(),
+                    model: non_blank(commit_message.model.map(String::from)),
+                    prompt: non_blank(commit_message.prompt),
+                    include_recent_commits: commit_message.include_recent_commits.unwrap(),
+                }
+            },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, UpdateGlobal as _};
+    use settings::SettingsStore;
+
+    fn commit_message(cx: &mut TestAppContext) -> CommitMessageSettings {
+        cx.update(|cx| GitPanelSettings::get_global(cx).commit_message.clone())
+    }
+
+    #[gpui::test]
+    fn commit_message_settings_default_to_asking_with_the_agents_own_defaults(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            GitPanelSettings::register(cx);
+        });
+        assert_eq!(
+            commit_message(cx),
+            CommitMessageSettings {
+                agent: CommitMessageAgent::Ask,
+                model: None,
+                prompt: None,
+                include_recent_commits: true,
+            }
+        );
+
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let commit_message = settings
+                        .git_panel
+                        .get_or_insert_default()
+                        .commit_message
+                        .get_or_insert_default();
+                    commit_message.agent = Some(CommitMessageAgent::Codex);
+                    commit_message.model = Some("gpt-5-mini".into());
+                    commit_message.prompt = Some("   ".into());
+                    commit_message.include_recent_commits = Some(false);
+                });
+            });
+        });
+        assert_eq!(
+            commit_message(cx),
+            CommitMessageSettings {
+                agent: CommitMessageAgent::Codex,
+                model: Some("gpt-5-mini".into()),
+                prompt: None,
+                include_recent_commits: false,
+            },
+            "a blank prompt means the built-in one"
+        );
     }
 }

@@ -7988,6 +7988,11 @@ impl Workspace {
         &self.popover_layer
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn toast_layer(&self) -> &Entity<ToastLayer> {
+        &self.toast_layer
+    }
+
     pub fn toggle_status_toast<V: ToastView>(&mut self, entity: Entity<V>, cx: &mut App) {
         self.toast_layer
             .update(cx, |toast_layer, cx| toast_layer.toggle_toast(cx, entity))

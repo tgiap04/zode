@@ -97,6 +97,8 @@ actions!(
         Cancel,
         /// Expands the commit message editor.
         ExpandCommitEditor,
+        /// Writes a commit message with an agent CLI, or stops one being written.
+        GenerateCommitMessage,
         /// Initializes a new git repository.
         Init,
         /// Opens all modified files in the editor.
