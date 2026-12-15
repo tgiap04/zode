@@ -1999,6 +1999,12 @@ impl AgentView {
         // has none, and so is never on.
         let bypass_host = BypassHost::for_project(project.read(cx), cx);
         let session_host = self.session_host.clone();
+        let browser_env = crate::agent_browser_env::agent_browser_env(
+            cx.try_global::<workspace::InIdeBrowser>(),
+            project.read(cx).is_local(),
+            crate::agent_browser_env::bundled_cli().as_deref(),
+            window.window_handle().window_id(),
+        );
         // Read here for the same reason as `default_cwd`. A fork starts in the
         // mode of the session it branches off, which is the id it carries.
         let stored_mode = match &intent {
@@ -2175,7 +2181,14 @@ impl AgentView {
             let terminal = project
                 .update(cx, |project, cx| {
                     project.create_terminal_task(
-                        agent_task(&agent, binary, session.as_ref(), extra_args, cwd),
+                        agent_task(
+                            &agent,
+                            binary,
+                            session.as_ref(),
+                            extra_args,
+                            cwd,
+                            browser_env,
+                        ),
                         cx,
                     )
                 })
@@ -3020,6 +3033,7 @@ fn agent_task(
     session: Option<&AgentCommand>,
     extra_args: Vec<String>,
     cwd: Option<std::path::PathBuf>,
+    env: collections::HashMap<String, String>,
 ) -> SpawnInTerminal {
     let label = builtin_agent(agent.as_ref())
         .map(|builtin| builtin.display_name.to_string())
@@ -3039,6 +3053,7 @@ fn agent_task(
             args
         },
         cwd,
+        env,
         reveal: RevealStrategy::Never,
         hide: HideStrategy::Never,
         show_summary: false,
@@ -4489,6 +4504,7 @@ mod tests {
             Some(&session),
             Vec::new(),
             Some(PathBuf::from("/repos/a/wt")),
+            collections::HashMap::default(),
         );
         assert_eq!(task.args, vec!["--resume".to_string(), "abc".to_string()]);
     }
@@ -4501,6 +4517,7 @@ mod tests {
             None,
             vec!["--dangerously-skip-permissions".to_string()],
             Some(PathBuf::from("/repos/a/wt")),
+            collections::HashMap::default(),
         );
         assert_eq!(
             task.args,
@@ -4520,6 +4537,7 @@ mod tests {
             Some(&session),
             vec!["--dangerously-skip-permissions".to_string()],
             Some(session.cwd.clone()),
+            collections::HashMap::default(),
         );
         assert_eq!(
             task.args,
@@ -5024,6 +5042,7 @@ mod tests {
             None,
             Vec::new(),
             super::launch_cwd(None, Some(here.clone())),
+            collections::HashMap::default(),
         );
         // An `AgentCommand` as the agent's own store hands one over. Its
         // `program` is the bare name the store records and is deliberately
@@ -5039,6 +5058,7 @@ mod tests {
             Some(&resume),
             Vec::new(),
             super::launch_cwd(Some(&resume), Some(here)),
+            collections::HashMap::default(),
         );
 
         // Unchanged for everyone who is not resuming: no arguments, and the cwd is

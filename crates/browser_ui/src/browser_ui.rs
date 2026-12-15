@@ -124,6 +124,7 @@ fn sync_link_routing(cx: &mut App) {
         available,
         opens_links_by_default,
         forward_remote_localhost: BrowserSettings::get_global(cx).forward_remote_localhost,
+        agent_urls_open_in_ide: BrowserSettings::get_global(cx).agent_urls_open_in_ide,
     };
     if cx.try_global::<InIdeBrowser>() != Some(&browser) {
         cx.set_global(browser);

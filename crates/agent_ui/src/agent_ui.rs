@@ -5,6 +5,7 @@
 //! name, and a way back to it.
 
 mod actions;
+mod agent_browser_env;
 mod agent_attention;
 mod agent_roster;
 mod agent_tabs;

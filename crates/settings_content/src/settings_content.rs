@@ -1366,6 +1366,12 @@ pub struct BrowserSettingsContent {
     ///
     /// Default: true
     pub forward_remote_localhost: Option<bool>,
+    /// Whether links that tools run by an agent tab open (a dev server's
+    /// `--open`, a test report) open in a browser tab inside the IDE rather
+    /// than the system browser. Applies to agents started afterwards.
+    ///
+    /// Default: true
+    pub agent_urls_open_in_ide: Option<bool>,
     /// Whether browser tabs record their page's console, network requests,
     /// storage and load timing for the tab's devtools panels. Turn it off for
     /// a site that misbehaves when its `fetch` or `console` is watched. Takes

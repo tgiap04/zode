@@ -9060,7 +9060,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 6] {
+    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Open Links In",
@@ -9138,6 +9138,27 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                             .browser
                             .get_or_insert_default()
                             .forward_remote_localhost = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Open Agent Links In The IDE",
+                description: "Open links that tools run by an agent tab open, such as a dev server's --open or a test report, in a browser tab inside Zode instead of the system browser. Applies to agents started afterwards.",
+                field: Box::new(SettingField {
+                    json_path: Some("browser.agent_urls_open_in_ide"),
+                    pick: |settings_content| {
+                        settings_content
+                            .browser
+                            .as_ref()
+                            .and_then(|browser| browser.agent_urls_open_in_ide.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .browser
+                            .get_or_insert_default()
+                            .agent_urls_open_in_ide = value;
                     },
                 }),
                 metadata: None,
