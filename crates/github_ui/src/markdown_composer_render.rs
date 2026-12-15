@@ -109,6 +109,9 @@ impl MarkdownComposer {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.editor.focus_handle(cx);
         h_flex()
+            .debug_selector(|| "github-composer-format-buttons".into())
+            .min_w_0()
+            .flex_wrap()
             .gap_0p5()
             .children(TOOLBAR.into_iter().map(|(format, id, face, tooltip)| {
                 let face = match face {
@@ -189,6 +192,8 @@ impl Render for MarkdownComposer {
             })
             .child(
                 h_flex()
+                    .debug_selector(|| "github-composer-toolbar".into())
+                    .flex_wrap()
                     .px_2()
                     .py(px(6.))
                     .gap_2()

@@ -4,6 +4,7 @@
 use gpui::{AnyElement, px};
 use ui::{Callout, Tooltip, prelude::*};
 
+use crate::github_view_render::empty_state;
 use crate::issues::issue_list::{IssueList, ListLoad, ListPlaceholder};
 use crate::issues::issue_row_render::ROW_HEIGHT;
 use crate::untrusted_text::reveal_hidden_characters;
@@ -32,25 +33,6 @@ fn skeleton_row(index: usize, cx: &App) -> AnyElement {
         .child(bar([220., 160., 260.][index % 3]))
         .child(div().flex_1())
         .child(bar(48.))
-        .into_any_element()
-}
-
-fn empty_state(
-    icon: IconName,
-    headline: String,
-    hint: &'static str,
-    action: Option<AnyElement>,
-) -> AnyElement {
-    v_flex()
-        .w_full()
-        .py_8()
-        .px_4()
-        .gap_2()
-        .items_center()
-        .child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
-        .child(Label::new(headline))
-        .child(Label::new(hint).size(LabelSize::Small).color(Color::Muted))
-        .children(action)
         .into_any_element()
 }
 

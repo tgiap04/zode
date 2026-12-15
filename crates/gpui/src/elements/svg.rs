@@ -13,6 +13,7 @@ pub struct Svg {
     transformation: Option<Transformation>,
     path: Option<SharedString>,
     external_path: Option<SharedString>,
+    polychrome: bool,
 }
 
 /// Create a new SVG element.
@@ -23,6 +24,7 @@ pub fn svg() -> Svg {
         transformation: None,
         path: None,
         external_path: None,
+        polychrome: false,
     }
 }
 
@@ -36,6 +38,13 @@ impl Svg {
     /// Set the path to the SVG file for this element.
     pub fn external_path(mut self, path: impl Into<SharedString>) -> Self {
         self.external_path = Some(path.into());
+        self
+    }
+
+    /// Draw the SVG in its own colours instead of filling its shape with the text
+    /// colour. Applies to an SVG set with [`Svg::path`], and takes no transformation.
+    pub fn polychrome(mut self) -> Self {
+        self.polychrome = true;
         self
     }
 
@@ -116,7 +125,13 @@ impl Element for Svg {
             window,
             cx,
             |style, window, cx| {
-                if let Some((path, color)) = self.path.as_ref().zip(style.text.color) {
+                if self.polychrome {
+                    if let Some(path) = self.path.as_ref() {
+                        window
+                            .paint_polychrome_svg(bounds, path.clone(), cx)
+                            .log_err();
+                    }
+                } else if let Some((path, color)) = self.path.as_ref().zip(style.text.color) {
                     let transformation = self
                         .transformation
                         .as_ref()
@@ -272,5 +287,63 @@ impl Asset for SvgAsset {
             let bytes = Arc::from(bytes);
             Ok(bytes)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AssetSource, DevicePixels, ScaledPixels, SvgRenderer, TestAppContext};
+    use std::borrow::Cow;
+
+    const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect width="24" height="24" fill="#FF0000"/></svg>"##;
+
+    struct OneIcon;
+
+    impl AssetSource for OneIcon {
+        fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+            Ok((path == "icon.svg").then_some(Cow::Borrowed(ICON)))
+        }
+
+        fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct IconView;
+
+    impl crate::Render for IconView {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut crate::Context<Self>,
+        ) -> impl IntoElement {
+            svg().polychrome().path("icon.svg").size(px(16.))
+        }
+    }
+
+    // The test window runs at 2x, so a 16 px icon covers 32 device pixels and is
+    // rasterized at 64, never at the 24 px the SVG declares.
+    #[gpui::test]
+    fn a_polychrome_svg_is_drawn_in_colour_at_its_size_on_screen(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.svg_renderer = SvgRenderer::new(Arc::new(OneIcon)));
+        let (_view, cx) = cx.add_window_view(|_, _| IconView);
+        cx.run_until_parked();
+
+        cx.update(|window, _| {
+            let scene = &window.rendered_frame.scene;
+            assert!(scene.monochrome_sprites.is_empty());
+            let [sprite] = scene.polychrome_sprites.as_slice() else {
+                panic!("one sprite, got {}", scene.polychrome_sprites.len());
+            };
+            assert_eq!(
+                sprite.bounds.size,
+                size(ScaledPixels(32.), ScaledPixels(32.))
+            );
+            assert_eq!(
+                sprite.tile.bounds.size,
+                size(DevicePixels(64), DevicePixels(64))
+            );
+        });
     }
 }

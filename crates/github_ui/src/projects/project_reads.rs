@@ -1,13 +1,31 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use github::{GithubBackend, GithubError, ProjectV2, ProjectV2Item};
+use github::{GithubBackend, GithubError, GithubResult, ProjectV2, ProjectV2Item, SharedProjects};
 use gpui::{AsyncApp, Context, WeakEntity};
 
 use crate::projects::move_item::show_value;
 use crate::projects::projects_section::{
     PROJECT_ITEM_CAP, PROJECT_READ_SCOPE, ProjectsLoad, ProjectsSection, ProjectsSectionEvent,
+    SharedProjectsNote,
 };
+
+/// Pages of the account's own projects read before the rest are left out.
+const OWN_PROJECT_PAGES: usize = 10;
+
+pub(super) async fn read_own_projects(backend: &dyn GithubBackend) -> GithubResult<Vec<ProjectV2>> {
+    let mut projects = Vec::new();
+    let mut cursor = None;
+    for _ in 0..OWN_PROJECT_PAGES {
+        let page = backend.list_viewer_projects(cursor).await?;
+        projects.extend(page.items);
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(projects)
+}
 
 /// Which items the user added or removed while a read was on its way. Such
 /// a read can predate them: without this it would drop an added item and
@@ -93,10 +111,22 @@ impl ProjectsSection {
         let backend = self.context.backend.clone();
         let repository = self.context.repository.clone();
         self.load_task = Some(cx.spawn(async move |this, cx| {
-            let projects = backend.list_projects(&repository, None).await;
+            let (projects, own, shared) = futures::join!(
+                backend.list_projects(&repository, None),
+                read_own_projects(backend.as_ref()),
+                backend.list_shared_projects()
+            );
+            // The account's own projects come after the repository's; when
+            // they could not be read, the ones listed before stay.
+            let own = own
+                .inspect_err(|error| log::warn!("reading the account's projects: {error}"))
+                .ok();
+            let shared = shared
+                .inspect_err(|error| log::warn!("reading the projects of others: {error}"))
+                .ok();
             let picked = this
                 .update(cx, |this, cx| match projects {
-                    Ok(page) => this.take_projects(page.items, cx),
+                    Ok(page) => this.take_projects(page.items, own, shared, cx),
                     Err(error) => {
                         this.fail(error, cx);
                         None
@@ -112,19 +142,42 @@ impl ProjectsSection {
     }
 
     /// Keeps the picked project when it is still listed, else picks the
-    /// first open one. Returns the project to read.
+    /// repository's first open one. Returns the project to read. `own` and
+    /// `shared` are `None` when that part could not be read; the projects
+    /// listed from it before stay.
     fn take_projects(
         &mut self,
-        projects: Vec<ProjectV2>,
+        mut projects: Vec<ProjectV2>,
+        own: Option<Vec<ProjectV2>>,
+        shared: Option<SharedProjects>,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        self.projects = projects;
+        // A project just made is linked to the repository, though GitHub
+        // may not list it yet.
         if let Some(created) = self.created_project.take()
-            && !self.projects.iter().any(|project| project.id == created.id)
+            && !projects.iter().any(|project| project.id == created.id)
         {
-            self.projects.push(created.clone());
+            projects.push(created.clone());
             self.created_project = Some(created);
         }
+        let earlier = self
+            .projects
+            .get(self.linked_projects..)
+            .unwrap_or_default()
+            .to_vec();
+        self.shared_note = match &shared {
+            None => Some(SharedProjectsNote::Unreadable),
+            Some(shared) => shared.truncated.then_some(SharedProjectsNote::More),
+        };
+        let own = own.unwrap_or_else(|| earlier.clone());
+        let shared = shared.map_or(earlier, |shared| shared.projects);
+        self.linked_projects = projects.len();
+        for project in own.into_iter().chain(shared) {
+            if !projects.iter().any(|listed| listed.id == project.id) {
+                projects.push(project);
+            }
+        }
+        self.projects = projects;
         let kept = self
             .selected_project
             .clone()
@@ -132,11 +185,17 @@ impl ProjectsSection {
         if kept.is_none() {
             self.item_cap = PROJECT_ITEM_CAP;
         }
+        // The account's own projects are there to be picked, never opened
+        // on their own.
+        let linked = self
+            .projects
+            .get(..self.linked_projects)
+            .unwrap_or_default();
         self.selected_project = kept.or_else(|| {
-            self.projects
+            linked
                 .iter()
                 .find(|project| !project.closed)
-                .or_else(|| self.projects.first())
+                .or_else(|| linked.first())
                 .map(|project| project.id.clone())
         });
         self.adopt_project(self.selected_project.clone());

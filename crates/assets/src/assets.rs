@@ -1,5 +1,7 @@
 // This crate was essentially pulled out verbatim from main `zed` crate to avoid having to run RustEmbed macro whenever zed has to be rebuilt. It saves a second or two on an incremental build.
 
+use std::borrow::Cow;
+
 use anyhow::Context as _;
 use gpui::{App, AssetSource, Result, SharedString};
 use rust_embed::RustEmbed;
@@ -15,11 +17,38 @@ use rust_embed::RustEmbed;
 #[exclude = "*.DS_Store"]
 pub struct Assets;
 
+/// Where the built-in file and folder icons live: `theme::FILE_ICON_PREFIX`.
+pub const FILE_ICON_PREFIX: &str = "icons/file_icons/zode/";
+
+/// The file icons' stroke on their 24-unit grid. At 16 px it is 0.83 of a pixel,
+/// which a Retina screen draws across almost two device pixels.
+const FILE_ICON_STROKE: &str = r#"stroke-width="1.25""#;
+
+/// The stroke on Windows and Linux, which mostly run at 1x to 1.5x, where the
+/// drawn stroke is faint: 1.17 pixels at 16 px on a 1x screen. A 2.0 stroke fills
+/// in the small marks inside the icons.
+const HEAVIER_FILE_ICON_STROKE: &str = r#"stroke-width="1.75""#;
+
+fn with_heavier_stroke(data: Cow<'static, [u8]>) -> Cow<'static, [u8]> {
+    let heavier = std::str::from_utf8(&data)
+        .ok()
+        .filter(|svg| svg.contains(FILE_ICON_STROKE))
+        .map(|svg| svg.replacen(FILE_ICON_STROKE, HEAVIER_FILE_ICON_STROKE, 1));
+    match heavier {
+        Some(svg) => Cow::Owned(svg.into_bytes()),
+        None => data,
+    }
+}
+
 impl AssetSource for Assets {
-    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        Self::get(path)
-            .map(|f| Some(f.data))
-            .with_context(|| format!("loading asset at path {path:?}"))
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        let data = Self::get(path)
+            .map(|f| f.data)
+            .with_context(|| format!("loading asset at path {path:?}"))?;
+        if cfg!(not(target_os = "macos")) && path.starts_with(FILE_ICON_PREFIX) {
+            return Ok(Some(with_heavier_stroke(data)));
+        }
+        Ok(Some(data))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -133,6 +162,63 @@ mod tests {
                 "not embedded: {path}\nembedded fonts: {embedded:#?}"
             );
         }
+    }
+
+    // The heavier stroke replaces one exact attribute. An icon drawn with any other
+    // stroke would stay thin on Windows and Linux without a word.
+    #[test]
+    fn every_file_icon_carries_the_stroke_the_heavier_one_replaces() {
+        let icons = Assets::iter()
+            .filter(|path| path.starts_with(FILE_ICON_PREFIX) && path.ends_with(".svg"))
+            .collect::<Vec<_>>();
+        assert!(!icons.is_empty(), "no file icons under {FILE_ICON_PREFIX}");
+        for path in icons {
+            let data = Assets::get(&path).expect("listed").data;
+            let svg = std::str::from_utf8(&data).expect("an SVG is text");
+            assert_eq!(
+                svg.matches(FILE_ICON_STROKE).count(),
+                1,
+                "{path} must set {FILE_ICON_STROKE} once"
+            );
+        }
+    }
+
+    #[test]
+    fn the_heavier_stroke_replaces_only_the_file_icon_stroke() {
+        let svg = r#"<svg stroke-width="1.25"><path d="M0 0"/></svg>"#;
+        let heavier = with_heavier_stroke(Cow::Borrowed(svg.as_bytes()));
+        assert_eq!(
+            std::str::from_utf8(&heavier).expect("text"),
+            r#"<svg stroke-width="1.75"><path d="M0 0"/></svg>"#
+        );
+
+        let other = r#"<svg stroke-width="1.2"/>"#;
+        assert_eq!(
+            &*with_heavier_stroke(Cow::Borrowed(other.as_bytes())),
+            other.as_bytes()
+        );
+    }
+
+    #[test]
+    fn file_icons_load_with_this_platforms_stroke() {
+        let loaded = |path: &str| {
+            let data = Assets.load(path).expect("loads").expect("embedded");
+            String::from_utf8(data.into_owned()).expect("an SVG is text")
+        };
+        let icon = loaded(&format!("{FILE_ICON_PREFIX}dark/rust.svg"));
+        let expected = if cfg!(target_os = "macos") {
+            FILE_ICON_STROKE
+        } else {
+            HEAVIER_FILE_ICON_STROKE
+        };
+        assert!(icon.contains(expected), "{icon}");
+
+        let chevron = "icons/file_icons/chevron_right.svg";
+        assert_eq!(
+            loaded(chevron).as_bytes(),
+            &*Assets::get(chevron).expect("embedded").data,
+            "only the file and folder icons change weight"
+        );
     }
 
     // The welcome and onboarding screens draw the logo by path. A rename or a

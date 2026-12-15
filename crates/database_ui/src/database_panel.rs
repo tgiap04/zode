@@ -191,6 +191,8 @@ pub struct DatabasePanel {
     /// so closing the tab cancels whatever it had in flight. Added to through
     /// [`DatabasePanel::keep_task`], which lets go of the ones that finished.
     pub(crate) tasks: Vec<Task<()>>,
+    /// A read of the project's `.idea` data sources is out.
+    pub(crate) reading_project_connections: bool,
     /// Counted rather than random, so two queries in the same millisecond
     /// cannot share a request id and have `cancel` stop the wrong one.
     pub(crate) request_counter: u64,
@@ -340,6 +342,7 @@ impl DatabasePanel {
             browse_bar: Default::default(),
             scratch: HashMap::default(),
             tasks: Vec::new(),
+            reading_project_connections: false,
             request_counter: 0,
             load_counter: 0,
             context_menu: None,

@@ -13,7 +13,6 @@ use ui::prelude::*;
 
 use crate::askpass_modal::AskPassModal;
 use crate::branch_panel::panel::BranchPanel;
-use crate::git_panel::show_error_toast;
 use crate::remote_output::{RemoteAction, show_remote_output};
 
 /// The network operations the repository menu offers. One in-flight slot per
@@ -38,8 +37,12 @@ impl RemoteOp {
 /// Where a push should go, and whether it has to set the upstream.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PushTarget {
-    /// The branch already tracks a remote; push there.
-    Existing { remote: String },
+    /// The branch already tracks a remote; push to the branch it tracks
+    /// there, which need not share the local branch's name.
+    Existing {
+        remote: String,
+        remote_branch: String,
+    },
     /// No upstream yet. Publishing sets one on this remote.
     Publish { remote: String },
     /// Nothing to push to, or more than one candidate and no way to guess.
@@ -54,12 +57,14 @@ pub(crate) enum PushTarget {
 /// refuses to guess rather than defaulting to `origin`.
 pub(crate) fn choose_push_target(upstream_ref: Option<&str>, remotes: &[String]) -> PushTarget {
     if let Some(upstream) = upstream_ref
-        && let Some(remote) = upstream
+        && let Some((remote, remote_branch)) = upstream
             .strip_prefix("refs/remotes/")
-            .and_then(|rest| rest.split('/').next())
+            .and_then(|rest| rest.split_once('/'))
+        && !remote_branch.is_empty()
     {
         return PushTarget::Existing {
             remote: remote.to_string(),
+            remote_branch: remote_branch.to_string(),
         };
     }
 
@@ -80,7 +85,7 @@ impl BranchPanel {
 
     /// Builds the askpass delegate the same way the git panel does, so a
     /// repository that needs a passphrase prompts identically from either.
-    fn askpass(
+    pub(super) fn askpass(
         &self,
         operation: &'static str,
         window: &mut Window,
@@ -121,33 +126,14 @@ impl BranchPanel {
             RemoteOp::Fetch => self.spawn_fetch(repo, window, cx),
             RemoteOp::Pull => self.spawn_pull(repo, window, cx),
             RemoteOp::Push => {
-                let Some(task) = self.spawn_push(repo, window, cx) else {
+                let branch = repo.read(cx).branch.clone();
+                let Some(task) = self.spawn_push(repo, branch, window, cx) else {
                     return;
                 };
                 task
             }
         };
-
-        self.running_remote_ops.insert(op);
-        cx.notify();
-
-        let workspace = self.workspace.clone();
-        let label = op.git_label();
-        cx.spawn(async move |panel, cx| {
-            let result = task.await;
-            panel
-                .update(cx, |panel, cx| {
-                    panel.running_remote_ops.remove(&op);
-                    cx.notify();
-                })
-                .ok();
-            if let Err(error) = result
-                && let Some(workspace) = workspace.upgrade()
-            {
-                cx.update(|cx| show_error_toast(workspace, label, error, cx));
-            }
-        })
-        .detach();
+        self.track_remote_op(op, task, cx);
     }
 
     fn spawn_fetch(
@@ -197,17 +183,19 @@ impl BranchPanel {
         })
     }
 
-    /// Pushes to the branch's upstream, or sets one up if it has none. The
-    /// second case is what a freshly created branch always hits.
-    fn spawn_push(
+    /// Pushes `branch` to its upstream, or sets one up if it has none. The
+    /// second case is what a freshly created branch always hits. `branch`
+    /// need not be checked out: git pushes a ref, not the working tree.
+    pub(super) fn spawn_push(
         &self,
         repo: Entity<Repository>,
+        branch: Option<git::repository::Branch>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Task<anyhow::Result<()>>> {
         let askpass = self.askpass("git push", window, cx);
         let snapshot = repo.read(cx);
-        let branch = snapshot.branch.as_ref()?.clone();
+        let branch = branch?;
         let name = branch.name().to_string();
 
         // The snapshot only carries origin and upstream URLs, which is exactly
@@ -220,14 +208,19 @@ impl BranchPanel {
             remotes.push("upstream".to_string());
         }
 
-        let (remote, options) = match choose_push_target(
+        let (remote, remote_branch, options) = match choose_push_target(
             branch.upstream.as_ref().map(|up| up.ref_name.as_ref()),
             &remotes,
         ) {
-            PushTarget::Existing { remote } => (remote, None),
-            PushTarget::Publish { remote } => {
-                (remote, Some(git::repository::PushOptions::SetUpstream))
-            }
+            PushTarget::Existing {
+                remote,
+                remote_branch,
+            } => (remote, remote_branch, None),
+            PushTarget::Publish { remote } => (
+                remote,
+                name.clone(),
+                Some(git::repository::PushOptions::SetUpstream),
+            ),
             PushTarget::Undecidable { remotes } if remotes.is_empty() => {
                 return Some(Task::ready(Err(anyhow::anyhow!(
                     "This repository has no remote to push to."
@@ -278,8 +271,8 @@ impl BranchPanel {
             let output = repo
                 .update(cx, |repo, cx| {
                     repo.push(
-                        name.clone().into(),
                         name.into(),
+                        remote_branch.into(),
                         remote.into(),
                         options,
                         askpass,
@@ -342,7 +335,7 @@ impl BranchPanel {
 /// Reports what the network operation actually did, through the same status
 /// toast the git panel uses. Silence on success reads as "nothing happened",
 /// which is exactly wrong after a push.
-fn report_success(
+pub(super) fn report_success(
     panel: gpui::WeakEntity<BranchPanel>,
     workspace: gpui::WeakEntity<workspace::Workspace>,
     repository: &Entity<Repository>,

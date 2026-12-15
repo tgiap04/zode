@@ -171,6 +171,8 @@ impl DatabasePanel {
             })
             .collect();
 
+        self.reading_project_connections = true;
+        cx.notify();
         self.keep_task(cx.spawn_in(window, async move |this, cx| {
             let mut configs = Vec::new();
             for (folder, shared, local) in reads {
@@ -185,7 +187,9 @@ impl DatabasePanel {
                 );
             }
             this.update_in(cx, |this, window, cx| {
-                this.set_project_connections(configs, window, cx)
+                this.reading_project_connections = false;
+                this.set_project_connections(configs, window, cx);
+                cx.notify();
             })
             .ok();
         }));

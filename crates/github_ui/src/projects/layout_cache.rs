@@ -13,11 +13,19 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{ListAlignment, ListState, px};
+use time::{Duration, OffsetDateTime};
 
+use crate::projects::project_filter::{FilterScope, ViewFilter, filtered};
 use crate::projects::project_layout::{
     BoardColumn, ColumnKey, board_columns_in_order, sorted_items,
 };
 use crate::projects::projects_section::ProjectsSection;
+use crate::projects::table_groups::{TableLine, table_lines};
+
+struct CachedScope {
+    scope: FilterScope,
+    valid_until: OffsetDateTime,
+}
 
 /// One column's scrolling list of cards.
 struct ColumnList {
@@ -29,7 +37,17 @@ struct ColumnList {
 #[derive(Default)]
 pub(super) struct LayoutCache {
     order: RefCell<Option<Rc<Vec<usize>>>>,
+    lines: RefCell<Option<Rc<Vec<TableLine>>>>,
+    /// The day the kept layout was filtered for: `@today` and `@current`
+    /// mean another day after midnight.
+    filtered_on: Cell<Option<time::Date>>,
     columns: RefCell<Option<Rc<Vec<BoardColumn>>>>,
+    /// The scope the filters were last worked out for, kept until the day
+    /// it names ends, so a frame does not ask the system for the time zone.
+    scope: RefCell<Option<CachedScope>>,
+    /// The terms of the view's filter this app cannot apply, for the view
+    /// and filter text they were read from.
+    ignored_terms: RefCell<Option<(Option<u64>, String, Rc<Vec<String>>)>>,
     /// Bumped by every [`ProjectsSection::layout_changed`].
     revision: u64,
     column_lists: RefCell<HashMap<ColumnKey, ColumnList>>,
@@ -45,7 +63,9 @@ impl LayoutCache {
 
     fn clear(&mut self) {
         *self.order.get_mut() = None;
+        *self.lines.get_mut() = None;
         *self.columns.get_mut() = None;
+        *self.ignored_terms.get_mut() = None;
         self.revision += 1;
     }
 
@@ -98,34 +118,126 @@ impl ProjectsSection {
         }
     }
 
-    /// Item indices in the view's order.
-    pub(crate) fn sorted_order(&self) -> Option<Rc<Vec<usize>>> {
+    /// Who is signed in and the day, which `@me` and `@today` stand for.
+    pub(crate) fn filter_scope(&self) -> FilterScope {
+        let now = OffsetDateTime::now_utc();
+        let mut cached = self.layout.scope.borrow_mut();
+        if let Some(kept) = cached.as_ref()
+            && now < kept.valid_until
+            && kept.scope.login == self.context.login.as_ref()
+        {
+            return kept.scope.clone();
+        }
+        let scope = FilterScope::now(self.context.login.to_string());
+        // The offset is read again within the hour: it can change under a
+        // running app, with daylight saving or a trip.
+        let an_hour_on = now + Duration::hours(1);
+        let valid_until = scope
+            .today
+            .next_day()
+            .map(|day| day.midnight().assume_offset(scope.offset))
+            .map_or(an_hour_on, |midnight| midnight.min(an_hour_on));
+        *cached = Some(CachedScope {
+            scope: scope.clone(),
+            valid_until,
+        });
+        scope
+    }
+
+    /// The parts of the view's filter that are not applied, read once per
+    /// view and filter text rather than every frame.
+    pub(crate) fn ignored_filter_terms(&self) -> Rc<Vec<String>> {
+        let (Some(details), Some(view)) = (self.details(), self.view()) else {
+            return Rc::default();
+        };
+        let filter = view.filter.as_deref().unwrap_or_default();
+        let mut cached = self.layout.ignored_terms.borrow_mut();
+        if let Some((number, text, terms)) = cached.as_ref()
+            && *number == Some(view.number)
+            && text == filter
+        {
+            return terms.clone();
+        }
+        let terms = Rc::new(ViewFilter::parse(filter, details).ignored);
+        *cached = Some((Some(view.number), filter.to_string(), terms.clone()));
+        terms
+    }
+
+    /// Drops a layout filtered on an earlier day.
+    pub(super) fn forget_another_days_layout(&self, today: time::Date) {
+        if self.layout.filtered_on.replace(Some(today)) != Some(today) {
+            *self.layout.order.borrow_mut() = None;
+            *self.layout.lines.borrow_mut() = None;
+            *self.layout.columns.borrow_mut() = None;
+        }
+    }
+
+    fn shown_items(&self) -> Option<Vec<usize>> {
         let details = self.details()?;
+        let view = self.view();
+        Some(filtered(
+            view.and_then(|view| view.filter.as_deref()),
+            details,
+            self.items(),
+            sorted_items(view, details, self.items()),
+            &self.filter_scope(),
+        ))
+    }
+
+    /// Indices of the items the view's filter lets by, in the view's order.
+    pub(crate) fn sorted_order(&self) -> Option<Rc<Vec<usize>>> {
+        self.forget_another_days_layout(self.filter_scope().today);
         let kept = self.layout.order.borrow().clone();
         if let Some(kept) = kept {
             #[cfg(test)]
             assert_eq!(
-                *kept,
-                sorted_items(self.view(), details, self.items()),
+                Some(&*kept),
+                self.shown_items().as_ref(),
                 "the layout changed without `layout_changed`"
             );
             return Some(kept);
         }
         self.layout.builds.set(self.layout.builds.get() + 1);
-        let order = Rc::new(sorted_items(self.view(), details, self.items()));
+        let order = Rc::new(self.shown_items()?);
         *self.layout.order.borrow_mut() = Some(order.clone());
         Some(order)
+    }
+
+    /// The table's lines: the shown items, under a heading per group when
+    /// the view groups them.
+    pub(crate) fn table_lines(&self) -> Option<Rc<Vec<TableLine>>> {
+        let order = self.sorted_order()?;
+        let details = self.details()?;
+        let kept = self.layout.lines.borrow().clone();
+        if let Some(kept) = kept {
+            #[cfg(test)]
+            assert_eq!(
+                *kept,
+                table_lines(self.view(), details, self.items(), &order),
+                "the layout changed without `layout_changed`"
+            );
+            return Some(kept);
+        }
+        let lines = Rc::new(table_lines(self.view(), details, self.items(), &order));
+        *self.layout.lines.borrow_mut() = Some(lines.clone());
+        Some(lines)
     }
 
     /// The board's columns, items in the view's order.
     pub(crate) fn columns(&self) -> Option<Rc<Vec<BoardColumn>>> {
         let details = self.details()?;
+        self.forget_another_days_layout(self.filter_scope().today);
         let kept = self.layout.columns.borrow().clone();
         if let Some(kept) = kept {
             #[cfg(test)]
             assert_eq!(
                 *kept,
-                crate::projects::project_layout::board_columns(self.view(), details, self.items()),
+                board_columns_in_order(
+                    self.view(),
+                    details,
+                    self.items(),
+                    self.shown_items().unwrap_or_default()
+                ),
                 "the layout changed without `layout_changed`"
             );
             return Some(kept);

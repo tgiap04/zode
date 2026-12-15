@@ -154,10 +154,16 @@ impl PullRequestDetailView {
             badges: Vec::new(),
         };
         let body = match &self.body {
-            Some(body) => body.clone().into_any_element(),
+            Some(body) => div()
+                .debug_selector(|| "github-pr-description-text".into())
+                .child(body.clone())
+                .into_any_element(),
             None => small("No description provided.", Color::Muted).into_any_element(),
         };
-        render_comment_card(header, body, cx)
+        div()
+            .debug_selector(|| "github-pr-description".into())
+            .child(render_comment_card(header, body, cx))
+            .into_any_element()
     }
 
     fn render_comment(
@@ -331,6 +337,7 @@ impl Render for PullRequestDetailView {
                 (Some(main), Some(self.render_sidebar(details, cx)))
             }
         };
+        let stacked = self.sidebar_stacked();
         v_flex()
             .id("github-pull-request-detail")
             .key_context("GithubPullRequestDetail")
@@ -339,8 +346,17 @@ impl Render for PullRequestDetailView {
             .bg(cx.theme().colors().editor_background)
             .child(header)
             .child(
-                h_flex()
+                div()
                     .id("github-pull-request-page")
+                    .relative()
+                    .flex()
+                    .map(|page| {
+                        if stacked {
+                            page.flex_col()
+                        } else {
+                            page.flex_row()
+                        }
+                    })
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -349,8 +365,26 @@ impl Render for PullRequestDetailView {
                     .gap(px(metrics::PR_COLUMN_GAP))
                     .px(px(metrics::PR_HEADER_PADDING_X))
                     .py(px(18.))
-                    .child(div().flex_1().min_w_0().children(main))
-                    .children(sidebar),
+                    .child(self.page_width.probe())
+                    .child(
+                        div()
+                            .debug_selector(|| "github-pr-main".into())
+                            .map(|main| {
+                                if stacked {
+                                    main.w_full()
+                                } else {
+                                    main.flex_1()
+                                }
+                            })
+                            .min_w_0()
+                            .children(main),
+                    )
+                    .children(sidebar.map(|sidebar| {
+                        div()
+                            .flex_none()
+                            .when(stacked, |column| column.w_full())
+                            .child(sidebar)
+                    })),
             )
     }
 }

@@ -92,6 +92,9 @@ pub struct PullRequestDetailView {
     pub(crate) accepted_fork_head: Option<String>,
     /// Where git's password prompt is shown during a checkout's fetch.
     pub(crate) workspace: WeakEntity<Workspace>,
+    /// How wide the page was last drawn: too narrow for the sidebar beside
+    /// the conversation, it goes below.
+    pub(crate) page_width: crate::measured_width::MeasuredWidth,
 }
 
 pub enum PullRequestDetailEvent {}
@@ -218,6 +221,7 @@ impl PullRequestDetailView {
             checkout_task: None,
             accepted_fork_head: None,
             workspace: WeakEntity::new_invalid(),
+            page_width: Default::default(),
         }
     }
 
@@ -338,6 +342,11 @@ impl PullRequestDetailView {
         }
     }
 
+    /// A read of the pull request's details is out.
+    pub(crate) fn is_reloading(&self) -> bool {
+        self.details_task.is_some()
+    }
+
     fn reload_details(&mut self, cx: &mut Context<Self>) {
         let load = self.next_load();
         self.awaited_details = load;
@@ -351,6 +360,7 @@ impl PullRequestDetailView {
                 if this.awaited_details != load {
                     return;
                 }
+                this.details_task = None;
                 this.changing_state = false;
                 match details {
                     Ok(details) => {

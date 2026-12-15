@@ -3,6 +3,7 @@ use gpui::{Context, IntoElement, Render, Window, px};
 use time::OffsetDateTime;
 use ui::{Chip, brand_text_secondary, design_metrics::github as metrics, prelude::*};
 
+use crate::github_view_render::empty_state;
 use crate::issues::{ListLoad, updated_label};
 use crate::pull_requests::pr_labels::{
     branches_label, checks_label, login_label, pull_request_tone, review_decision_label,
@@ -30,6 +31,14 @@ fn pill(text: impl Into<SharedString>, color: Color, cx: &App) -> impl IntoEleme
         .child(Label::new(text).size(LabelSize::XSmall).color(color))
 }
 
+/// Below these list widths a row leaves out its branches, then its author,
+/// then its checks and review, so a side panel still shows the title.
+const BRANCHES_MIN_WIDTH: f32 = 900.;
+const AUTHOR_MIN_WIDTH: f32 = 680.;
+const CHECKS_MIN_WIDTH: f32 = 540.;
+/// What a title keeps in a narrow row.
+const TITLE_MIN_WIDTH: f32 = 120.;
+
 impl PullRequestList {
     /// One row in the design's fixed columns: number, title, branches,
     /// checks and review, state, author, date. The columns have the same
@@ -43,8 +52,19 @@ impl PullRequestList {
         let number = pull_request.number;
         let (state, _) = state_label(pull_request);
         let state_color = Color::Custom(pull_request_tone(pull_request).color(cx));
+        // The columns a narrow panel cannot fit go, least useful first, so the
+        // title keeps its room; they line up still, since every row drops the
+        // same ones.
+        let width = &self.row_width;
+        let show_branches = !width.narrower_than(BRANCHES_MIN_WIDTH);
+        let show_author = !width.narrower_than(AUTHOR_MIN_WIDTH);
+        let show_checks = !width.narrower_than(CHECKS_MIN_WIDTH);
+        // Narrow, the fixed columns size to what they hold instead: the widths
+        // that line them up would leave the title nothing.
+        let narrow = !show_checks;
         h_flex()
             .id(("github-pr-row", number as usize))
+            .debug_selector(move || format!("github-pr-row-{number}"))
             .w_full()
             .h(px(metrics::PULL_REQUEST_ROW_HEIGHT))
             .flex_none()
@@ -60,75 +80,94 @@ impl PullRequestList {
             .child(
                 div()
                     .flex_none()
-                    .w(px(metrics::PULL_REQUEST_NUMBER_WIDTH))
+                    .when(!narrow, |cell| {
+                        cell.w(px(metrics::PULL_REQUEST_NUMBER_WIDTH))
+                    })
                     .child(small(format!("#{number}"), Color::Muted).buffer_font(cx)),
             )
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
+                    .when(narrow, |column| column.min_w(px(TITLE_MIN_WIDTH)))
                     .gap_2()
                     .child(
-                        div().min_w_0().flex_shrink().child(
-                            Label::new(reveal_hidden_characters(&pull_request.title).into_owned())
+                        div()
+                            .debug_selector(move || format!("github-pr-title-{number}"))
+                            .min_w_0()
+                            .flex_shrink()
+                            .child(
+                                Label::new(
+                                    reveal_hidden_characters(&pull_request.title).into_owned(),
+                                )
                                 .weight(gpui::FontWeight::MEDIUM)
                                 .single_line()
                                 .truncate(),
-                        ),
+                            ),
                     )
                     .when(pull_request.is_draft, |row| row.child(Chip::new("Draft"))),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(metrics::PULL_REQUEST_BRANCHES_WIDTH))
-                    .child(
-                        small(branches_label(pull_request), Color::Muted)
-                            .size(LabelSize::Caption)
-                            .buffer_font(cx)
-                            .single_line()
-                            .truncate(),
-                    ),
-            )
+            .when(show_branches, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .w(px(metrics::PULL_REQUEST_BRANCHES_WIDTH))
+                        .child(
+                            small(branches_label(pull_request), Color::Muted)
+                                .size(LabelSize::Caption)
+                                .buffer_font(cx)
+                                .single_line()
+                                .truncate(),
+                        ),
+                )
+            })
+            .when(show_checks, |row| {
+                row.child(
+                    h_flex()
+                        .flex_none()
+                        .w(px(metrics::PULL_REQUEST_CHECKS_WIDTH))
+                        .gap_1()
+                        .when_some(pull_request.checks, |row, checks| {
+                            let (text, color) = checks_label(checks);
+                            row.child(pill(text, color, cx))
+                        })
+                        .when_some(pull_request.review_decision, |row, decision| {
+                            let (text, color) = review_decision_label(decision);
+                            row.child(pill(text, color, cx))
+                        }),
+                )
+            })
             .child(
                 h_flex()
+                    .debug_selector(move || format!("github-pr-state-{number}"))
                     .flex_none()
-                    .w(px(metrics::PULL_REQUEST_CHECKS_WIDTH))
-                    .gap_1()
-                    .when_some(pull_request.checks, |row, checks| {
-                        let (text, color) = checks_label(checks);
-                        row.child(pill(text, color, cx))
+                    .when(!narrow, |cell| {
+                        cell.w(px(metrics::PULL_REQUEST_STATE_WIDTH))
                     })
-                    .when_some(pull_request.review_decision, |row, decision| {
-                        let (text, color) = review_decision_label(decision);
-                        row.child(pill(text, color, cx))
-                    }),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .w(px(metrics::PULL_REQUEST_STATE_WIDTH))
                     .when(!pull_request.is_draft, |cell| {
                         cell.child(pill(state, state_color, cx))
                     }),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(metrics::PULL_REQUEST_AUTHOR_WIDTH))
-                    .child(
-                        small(
-                            login_label(pull_request.author.as_deref()),
-                            Color::Custom(brand_text_secondary(cx)),
-                        )
-                        .single_line()
-                        .truncate(),
-                    ),
-            )
+            .when(show_author, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .w(px(metrics::PULL_REQUEST_AUTHOR_WIDTH))
+                        .child(
+                            small(
+                                login_label(pull_request.author.as_deref()),
+                                Color::Custom(brand_text_secondary(cx)),
+                            )
+                            .single_line()
+                            .truncate(),
+                        ),
+                )
+            })
             .child(
                 h_flex()
+                    .debug_selector(move || format!("github-pr-date-{number}"))
                     .flex_none()
-                    .w(px(metrics::PULL_REQUEST_DATE_WIDTH))
+                    .when(!narrow, |cell| cell.w(px(metrics::PULL_REQUEST_DATE_WIDTH)))
                     .justify_end()
                     .child(small(
                         updated_label(&pull_request.updated_at, now),
@@ -150,11 +189,17 @@ impl Render for PullRequestList {
         let status = match self.load_state() {
             ListLoad::Loading => Some(small("Loading pull requests…", Color::Muted)),
             ListLoad::Failed(error) => Some(small(error.to_string(), Color::Warning)),
-            ListLoad::Idle if rows.is_empty() => {
-                Some(small("No pull requests match.", Color::Muted))
-            }
             ListLoad::Idle | ListLoad::LoadingMore => None,
         };
+        let empty = (*self.load_state() == ListLoad::Idle && rows.is_empty() && !self.has_more())
+            .then(|| {
+                empty_state(
+                    IconName::PullRequest,
+                    "No pull requests here".to_string(),
+                    "Change the filters to see more.",
+                    None,
+                )
+            });
         let loading_more = *self.load_state() == ListLoad::LoadingMore;
         v_flex()
             .size_full()
@@ -169,8 +214,11 @@ impl Render for PullRequestList {
             .child(
                 crate::github_view_render::well(cx)
                     .id("github-pr-rows")
+                    .relative()
+                    .child(self.row_width.probe())
                     .overflow_y_scroll()
                     .child(v_flex().children(rows))
+                    .children(empty)
                     .when(self.has_more(), |column| {
                         column.child(
                             Button::new(

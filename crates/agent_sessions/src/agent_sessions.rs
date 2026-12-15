@@ -37,6 +37,31 @@ mod session_index;
 mod summary;
 pub mod wire;
 
+/// The first line of every prompt this editor sends an agent CLI for a one-off
+/// answer (a commit message), so a session the CLI saves for it is recognised
+/// and left out of the history: it is not a conversation the user had.
+pub const EDITOR_PROMPT_MARKER: &str = "[zode:one-off-prompt]";
+
+/// How the empty directory a one-off prompt runs in is named. Every agent
+/// records the directory a session ran in, so this catches the sessions whose
+/// store keeps no first message to see the marker in.
+pub const EDITOR_DIRECTORY_PREFIX: &str = "zode-one-off-";
+
+/// Whether `session` is one the editor started for a one-off answer rather
+/// than a conversation the user had.
+pub fn is_editor_session(session: &SessionSummary) -> bool {
+    session
+        .cwd
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(EDITOR_DIRECTORY_PREFIX))
+        || session.title.trim_start().starts_with(EDITOR_PROMPT_MARKER)
+        || session
+            .preview
+            .trim_start()
+            .starts_with(EDITOR_PROMPT_MARKER)
+}
+
 pub use antigravity::AntigravityProvider;
 pub use claude::{
     ClaudeProvider, PermissionModeLine, PermissionModeScan,
@@ -91,7 +116,11 @@ pub fn list_all(providers: &[Arc<dyn SessionProvider>]) -> Vec<SessionSummary> {
     let mut sessions = Vec::new();
     for provider in providers {
         match provider.list() {
-            Ok(mut found) => sessions.append(&mut found),
+            Ok(found) => sessions.extend(
+                found
+                    .into_iter()
+                    .filter(|session| !is_editor_session(session)),
+            ),
             Err(error) => log::warn!(
                 "listing {} sessions failed: {error}",
                 provider.agent().label()
@@ -105,6 +134,105 @@ pub fn list_all(providers: &[Arc<dyn SessionProvider>]) -> Vec<SessionSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session(cwd: &str, title: &str, preview: &str) -> SessionSummary {
+        SessionSummary {
+            id: Arc::from("id"),
+            agent: AgentKind::Codex,
+            title: title.to_string(),
+            preview: preview.to_string(),
+            preview_speaker: None,
+            cwd: std::path::PathBuf::from(cwd),
+            branch: None,
+            model: None,
+            updated_at: std::time::SystemTime::UNIX_EPOCH,
+            log_path: None,
+            log_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn a_session_the_editor_started_is_recognised() {
+        let marked = format!("{EDITOR_PROMPT_MARKER}\nWrite a git commit message");
+        assert!(is_editor_session(&session("/home/me/app", &marked, "")));
+        assert!(is_editor_session(&session("/home/me/app", "", &marked)));
+        assert!(is_editor_session(&session(
+            &format!("/tmp/{EDITOR_DIRECTORY_PREFIX}AbC123"),
+            "Some title the agent chose",
+            ""
+        )));
+
+        assert!(!is_editor_session(&session(
+            "/home/me/app",
+            "Fix the login bug",
+            ""
+        )));
+        assert!(
+            !is_editor_session(&session(
+                &format!("/tmp/{EDITOR_DIRECTORY_PREFIX}x/src"),
+                "Work in a subdirectory",
+                ""
+            )),
+            "only the directory itself, not one inside a folder of that name"
+        );
+        assert!(
+            !is_editor_session(&session(
+                "/home/me/app",
+                &format!("Explain {EDITOR_PROMPT_MARKER}"),
+                ""
+            )),
+            "a conversation about the marker is still a conversation"
+        );
+    }
+
+    struct Listing(Vec<SessionSummary>);
+
+    impl SessionProvider for Listing {
+        fn agent(&self) -> AgentKind {
+            AgentKind::Codex
+        }
+        fn availability(&self) -> Availability {
+            Availability::Ready
+        }
+        fn list(&self) -> anyhow::Result<Vec<SessionSummary>> {
+            Ok(self.0.clone())
+        }
+        fn find(&self, _id: &str) -> anyhow::Result<Option<SessionSummary>> {
+            Ok(None)
+        }
+        fn new_session_command(&self, _id: &str, _cwd: &std::path::Path) -> Option<AgentCommand> {
+            None
+        }
+        fn counts(&self, _session: &SessionSummary) -> anyhow::Result<SessionCounts> {
+            Ok(SessionCounts::default())
+        }
+        fn resume_command(&self, _session: &SessionSummary, _fork: Fork) -> Option<AgentCommand> {
+            None
+        }
+        fn deletion(&self, _session: &SessionSummary) -> Deletion {
+            Deletion::Nothing
+        }
+    }
+
+    #[test]
+    fn the_history_leaves_out_what_the_editor_started() {
+        let marked = format!("{EDITOR_PROMPT_MARKER}\nWrite a git commit message");
+        let provider: Arc<dyn SessionProvider> = Arc::new(Listing(vec![
+            session("/home/me/app", "Fix the login bug", ""),
+            session("/home/me/app", &marked, ""),
+            session(
+                &format!("/tmp/{EDITOR_DIRECTORY_PREFIX}1"),
+                "Agent title",
+                "",
+            ),
+        ]));
+        let listed = list_all(&[provider]);
+        let titles: Vec<&str> = listed
+            .iter()
+            .map(|session| session.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Fix the login bug"]);
+    }
 
     /// A store left out of the defaults is a history list that never shows.
     #[test]

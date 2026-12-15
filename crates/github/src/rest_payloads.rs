@@ -144,6 +144,9 @@ pub(crate) struct IssuePayload {
     /// Missing on answers from before sub-issues existed.
     #[serde(default)]
     pub sub_issues_summary: Option<SubIssuesSummaryPayload>,
+    /// `https://api.github.com/repos/<owner>/<name>/issues/<number>`.
+    #[serde(default)]
+    pub parent_issue_url: Option<String>,
     #[serde(default)]
     pub comments: u64,
     pub html_url: String,
@@ -179,6 +182,17 @@ impl IssuePayload {
             ))
         })
     }
+}
+
+/// The repository and number in an issue's API address.
+fn parse_issue_api_url(url: &str) -> Option<(RepositoryId, u64)> {
+    let path = url.strip_prefix(&format!("{}/repos/", crate::rest::API_BASE))?;
+    let mut parts = path.split('/');
+    let (owner, name, kind, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if kind != "issues" || parts.next().is_some() {
+        return None;
+    }
+    Some((RepositoryId::new(owner, name)?, number.parse().ok()?))
 }
 
 impl From<IssuePayload> for Issue {
@@ -220,6 +234,10 @@ impl From<IssuePayload> for Issue {
                     completed: summary.completed,
                 })
                 .unwrap_or_default(),
+            parent: payload
+                .parent_issue_url
+                .as_deref()
+                .and_then(parse_issue_api_url),
             comment_count: payload.comments,
             html_url: payload.html_url,
             created_at: payload.created_at,

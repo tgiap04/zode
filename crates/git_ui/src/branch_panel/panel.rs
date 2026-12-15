@@ -93,6 +93,10 @@ pub struct BranchPanel {
     /// rebuilt on the next render rather than on the event, so a burst of
     /// events costs one rebuild instead of one each.
     pub(crate) stale: bool,
+    /// Rows the panel keeps open or closed itself (`RowKey::kept_by_panel`)
+    /// that the reader flipped from their default. Not in the shared record:
+    /// see `kept_by_panel` for why.
+    pub(crate) flipped_rows: collections::HashSet<crate::branch_panel::tree::RowKey>,
     /// How many times the tree has actually been rebuilt. The performance
     /// invariant this panel is built around -- a hidden panel does no work --
     /// is otherwise only true by construction, and construction is not
@@ -117,6 +121,10 @@ pub struct BranchPanel {
     /// Network operations currently in flight, one slot per kind. Leaning on
     /// the fetch button must not spawn a queue of git processes.
     pub(crate) running_remote_ops: HashSet<crate::branch_panel::remote::RemoteOp>,
+    /// Whether a branch switch is between its first stash or checkout and its
+    /// last pop. A second switch started then would stash, check out or pop
+    /// in the middle of the first one's steps.
+    pub(crate) switching: bool,
     /// Whether a reload the user asked for is still running, which is what turns the
     /// header's reload icon into a spinner.
     pub(crate) reloading: bool,

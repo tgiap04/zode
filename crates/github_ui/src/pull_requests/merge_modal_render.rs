@@ -1,6 +1,7 @@
 use gpui::{IntoElement, Render, Window};
 use ui::{Checkbox, Modal, ModalFooter, ModalHeader, Section, ToggleState, prelude::*};
 
+use crate::detail_ui::dialog_width;
 use crate::issues::{render_target, target_line};
 use crate::pull_requests::merge_modal::{MergeDialog, MergePhase};
 use crate::untrusted_text::reveal_hidden_characters;
@@ -80,7 +81,7 @@ impl MergeDialog {
 }
 
 impl Render for MergeDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let confirming = self.phase == MergePhase::Confirming;
         let target = target_line(&self.login, &self.key.repository, self.visibility);
         let branch_choice = self.render_branch_choice(cx);
@@ -90,7 +91,7 @@ impl Render for MergeDialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &menu::Cancel, _window, cx| this.cancel(cx)))
             .elevation_3(cx)
-            .w(rems(34.))
+            .w(dialog_width(rems(34.), window))
             .child(
                 Modal::new("github-merge-pull-request", None)
                     .header(ModalHeader::new().headline("Merge pull request"))

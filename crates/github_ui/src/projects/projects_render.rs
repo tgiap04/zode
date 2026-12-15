@@ -37,7 +37,7 @@ impl Render for ProjectsSection {
             ProjectsLoad::Failed(error) => Some(error.to_string()),
             _ => None,
         };
-        let filter = self.view().and_then(|view| view.filter.clone());
+        let filter = self.render_filter_note();
         let capped = self.has_more_items() && *self.load_state() == ProjectsLoad::Idle;
         let board = shows_board(self.view());
         let body = if self.details().is_none() {
@@ -48,6 +48,7 @@ impl Render for ProjectsSection {
             self.render_table(window, cx)
         };
         let panel = board.then(|| self.render_item_panel(window, cx)).flatten();
+        let stacked = self.card_panel_stacked();
         // A board draws a card's menu by the card; a table has no card.
         let row_menu = (!board)
             .then(|| {
@@ -61,16 +62,7 @@ impl Render for ProjectsSection {
             .size_full()
             .gap_2()
             .child(self.render_toolbar(window, cx))
-            .when_some(filter, |column, filter| {
-                column.child(
-                    Label::new(format!(
-                        "View filter: {} (shown for reference; all items are listed)",
-                        reveal_hidden_characters(&filter)
-                    ))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-                )
-            })
+            .children(filter)
             .when(self.write_scope_missing(), |column| {
                 column.child(self.render_scope_guidance(
                     "github-projects-write-guidance",
@@ -140,12 +132,36 @@ impl Render for ProjectsSection {
                 )
             })
             .child(
-                h_flex()
+                div()
+                    .relative()
+                    .flex()
+                    .map(|row| {
+                        if stacked {
+                            row.flex_col()
+                        } else {
+                            row.flex_row()
+                        }
+                    })
                     .flex_1()
                     .min_h_0()
                     .items_start()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().h_full().child(body))
+                    .child(self.body_width.probe())
+                    .child(
+                        div()
+                            .debug_selector(|| "github-project-body".to_string())
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .map(|body| {
+                                if stacked {
+                                    body.w_full()
+                                } else {
+                                    body.h_full()
+                                }
+                            })
+                            .child(body),
+                    )
                     .children(panel),
             )
             .children(row_menu)
@@ -155,6 +171,65 @@ impl Render for ProjectsSection {
 }
 
 impl ProjectsSection {
+    /// The view's filter, how many items it lets by, and any part of it
+    /// this app cannot apply.
+    fn render_filter_note(&self) -> Option<AnyElement> {
+        let filter = self.view()?.filter.clone()?;
+        let shown = self.sorted_order().map_or(0, |order| order.len());
+        let ignored = self.ignored_filter_terms();
+        Some(
+            v_flex()
+                .debug_selector(|| "github-project-filter".to_string())
+                .child(
+                    Label::new(format!(
+                        "Filtered by {} · {shown} of {} {}items",
+                        reveal_hidden_characters(&filter),
+                        self.items().len(),
+                        if self.has_more_items() { "loaded " } else { "" }
+                    ))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                )
+                .when(!ignored.is_empty(), |note| {
+                    note.child(
+                        Label::new(format!(
+                            "Not applied here: {}",
+                            reveal_hidden_characters(&ignored.join(" "))
+                        ))
+                        .size(LabelSize::Small)
+                        .color(Color::Warning),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Which account the token is for and what it may do, and, after "Check
+    /// again", that it still may not: without it a check that changed
+    /// nothing looks like one that never ran.
+    fn render_token_scopes(&self) -> Option<AnyElement> {
+        let github::OAuthScopes::Granted(granted) = &self.scopes else {
+            return None;
+        };
+        let mut granted = granted.clone();
+        granted.sort();
+        let listed = if granted.is_empty() {
+            "no scopes".to_string()
+        } else {
+            granted.join(", ")
+        };
+        let mut text = format!("@{}'s token has: {listed}.", self.context.login);
+        if self.rechecked {
+            text.insert_str(0, "Checked again — still no `read:project`. ");
+        }
+        Some(
+            div()
+                .debug_selector(|| "github-projects-token-scopes".into())
+                .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+                .into_any_element(),
+        )
+    }
+
     fn render_scope_guidance(
         &self,
         selector: &'static str,
@@ -169,10 +244,15 @@ impl ProjectsSection {
             .gap_2()
             .child(
                 Callout::new()
-                    .severity(Severity::Info)
+                    .severity(if self.rechecked {
+                        Severity::Warning
+                    } else {
+                        Severity::Info
+                    })
                     .title(title)
                     .description(guidance),
             )
+            .children(self.render_token_scopes())
             .child(
                 h_flex()
                     .gap_2()
@@ -218,12 +298,21 @@ impl ProjectsSection {
         let this = cx.entity().downgrade();
         let selected = self.selected_project().map(|project| project.id.clone());
         let projects = self.projects().to_vec();
+        let linked = self.linked_project_count();
+        let shared_note = self.shared_note();
+        let menu_is_empty = projects.is_empty();
         let project_label = self
             .selected_project()
-            .map(|project| reveal_hidden_characters(&project.title).into_owned())
+            .map(|project| shortened(&reveal_hidden_characters(&project.title)))
             .unwrap_or_else(|| "No project".to_string());
         let project_menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
-            for project in projects {
+            for (position, project) in projects.into_iter().enumerate() {
+                if position == linked {
+                    if position > 0 {
+                        menu = menu.separator();
+                    }
+                    menu = menu.header("Other projects you can edit");
+                }
                 let this = this.clone();
                 let mut shown = reveal_hidden_characters(&project.title).into_owned();
                 if project.closed {
@@ -240,6 +329,12 @@ impl ProjectsSection {
                         this.update(cx, |this, cx| this.select_project(id, cx)).ok();
                     },
                 );
+            }
+            if let Some(note) = shared_note {
+                if !menu_is_empty {
+                    menu = menu.separator();
+                }
+                menu = menu.header(note.text());
             }
             menu
         });
@@ -296,6 +391,7 @@ impl ProjectsSection {
             })
             .child(
                 IconButton::new("github-projects-reload", IconName::RotateCw)
+                    .loading(matches!(self.load_state(), ProjectsLoad::Loading))
                     .tooltip(ui::Tooltip::text("Reload projects"))
                     .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
             )
@@ -360,4 +456,33 @@ fn open_grant_terminal(window: &mut Window, cx: &mut App) {
         })
         .detach_and_prompt_err("Failed to open a terminal", window, cx, |_, _, _| None);
     });
+}
+
+/// The picker's trigger cannot cut its text short, so a long project title
+/// is cut here; the menu still shows it whole.
+fn shortened(title: &str) -> String {
+    const LIMIT: usize = 40;
+    if title.chars().count() <= LIMIT {
+        return title.to_string();
+    }
+    let mut cut: String = title.chars().take(LIMIT - 1).collect();
+    cut.push('…');
+    cut
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortened;
+
+    #[test]
+    fn a_long_project_title_is_cut_at_forty_characters() {
+        assert_eq!(shortened(""), "");
+        let forty = "a".repeat(40);
+        assert_eq!(shortened(&forty), forty, "forty fit");
+        let cut = shortened(&"a".repeat(41));
+        assert_eq!(cut.chars().count(), 40);
+        assert!(cut.ends_with('…'));
+        let wide = shortened(&"dự án ".repeat(10));
+        assert_eq!(wide.chars().count(), 40, "counted in characters, not bytes");
+    }
 }

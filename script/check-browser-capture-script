@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Tests the script the in-IDE browser injects into pages to feed its devtools
+# panels. It is JavaScript, so `cargo test` does not run it.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+node --test crates/browser_ui/src/devtools/capture.test.mjs

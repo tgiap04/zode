@@ -810,6 +810,10 @@ impl PlatformWindow for WindowsWindow {
         true
     }
 
+    fn can_draw_over_native_views(&self) -> bool {
+        self.state.renderer.borrow().can_draw_over_native_views()
+    }
+
     fn set_title(&mut self, title: &str) {
         unsafe { SetWindowTextW(self.0.hwnd, &HSTRING::from(title)) }
             .inspect_err(|e| log::error!("Set title failed: {e}"))

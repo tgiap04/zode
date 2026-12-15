@@ -618,6 +618,106 @@ async fn an_existing_branch_is_asked_about_before_it_is_reused(cx: &mut TestAppC
     assert_eq!(*git.commands.borrow(), vec!["switch pr-7-fix"]);
 }
 
+#[gpui::test]
+async fn a_long_description_is_shown_whole(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let mut long = details(1);
+    long.body = (1..=200)
+        .map(|line| format!("Paragraph {line}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let backend: Arc<dyn GithubBackend> =
+        Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), long));
+    open(&workspace, backend, 1, cx);
+    cx.run_until_parked();
+
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let text = cx
+        .debug_bounds("github-pr-description-text")
+        .expect("the description is drawn");
+    let card = cx
+        .debug_bounds("github-pr-description")
+        .expect("the description card is drawn");
+    assert!(
+        text.size.height > viewport.height,
+        "all 200 paragraphs are laid out: {:?}",
+        text.size.height
+    );
+    assert!(
+        card.bottom() >= text.bottom(),
+        "the card reaches past its last line: card {card:?}, text {text:?}"
+    );
+}
+
+/// In a side panel the sidebar goes below the conversation rather than
+/// squeezing it, and neither runs past the panel's edge.
+#[gpui::test]
+async fn a_narrow_panel_puts_the_sidebar_below(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let mut narrow = details(1);
+    narrow.pull_request.head_ref_name =
+        "feature/a-very-long-branch-name-that-does-not-fit-a-panel".to_string();
+    narrow.pull_request.base_ref_name = "release/2026-12-the-next-stable-line".to_string();
+    let backend: Arc<dyn GithubBackend> =
+        Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), narrow));
+    open(&workspace, backend, 1, cx);
+    cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(800.)));
+    // No refresh of our own: the frame the resize draws measures the width
+    // and has to ask for the frame laid out by it.
+    cx.run_until_parked();
+
+    let main = cx
+        .debug_bounds("github-pr-main")
+        .expect("the conversation is drawn");
+    let sidebar = cx
+        .debug_bounds("github-pr-sidebar")
+        .expect("the sidebar is drawn");
+    assert!(
+        main.size.width >= gpui::px(280.),
+        "the conversation keeps its width: {main:?}"
+    );
+    assert!(
+        sidebar.top() >= main.bottom(),
+        "the sidebar {sidebar:?} sits below the conversation {main:?}"
+    );
+    for (name, bounds) in [("conversation", main), ("sidebar", sidebar)] {
+        assert!(
+            bounds.right() <= gpui::px(360.5),
+            "the {name} {bounds:?} runs past a 360px panel"
+        );
+    }
+    for selector in [
+        "github-pr-header-buttons",
+        "github-pr-tabs",
+        "github-pr-branches",
+    ] {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        assert!(
+            bounds.right() <= gpui::px(360.5),
+            "{selector} {bounds:?} runs past a 360px panel"
+        );
+    }
+
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    // No refresh of our own: the frame the resize draws measures the width
+    // and has to ask for the frame laid out by it.
+    cx.run_until_parked();
+    let main = cx
+        .debug_bounds("github-pr-main")
+        .expect("the conversation is drawn");
+    let sidebar = cx
+        .debug_bounds("github-pr-sidebar")
+        .expect("the sidebar is drawn");
+    assert!(
+        sidebar.left() >= main.right() && sidebar.top() == main.top(),
+        "a wide tab keeps the sidebar beside the conversation: {main:?} {sidebar:?}"
+    );
+}
+
 fn open(
     workspace: &Entity<Workspace>,
     backend: Arc<dyn GithubBackend>,
@@ -1382,4 +1482,25 @@ async fn a_linked_issue_opens_in_a_tab_of_its_own(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     });
     assert_eq!(opened, vec![26]);
+}
+
+#[gpui::test]
+async fn reload_spins_until_the_details_land(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake =
+        Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), details(7)));
+    let view = open(&workspace, fake, 7, cx);
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.is_reloading()));
+    view.update(cx, |view, cx| view.reload(cx));
+    assert!(
+        view.read_with(cx, |view, _| view.is_reloading()),
+        "spinning"
+    );
+    cx.run_until_parked();
+    assert!(
+        !view.read_with(cx, |view, _| view.is_reloading()),
+        "stopped once read"
+    );
 }

@@ -333,3 +333,64 @@ async fn test_fake_commit_data_reader_fails_while_an_error_is_simulated(
     fs.set_commit_data_error(dot_git, None);
     assert!(repository.commit_data_reader().is_ok());
 }
+
+/// A repository opened at a path given without a drive still sees its files:
+/// on Windows the fake file system lists them from `C:\`, and a plain prefix
+/// match against `/project` found none, so every tracked file read as
+/// deleted and the checkout never came out clean.
+#[gpui::test]
+async fn test_fake_status_sees_files_under_a_path_given_without_a_drive(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/project",
+        json!({".git": {}, ".gitignore": "target", "src": {"main.rs": "one"}, "target": {"out": "x"}}),
+    )
+    .await;
+    fs.set_status_for_repo(
+        Path::new("/project/.git"),
+        &[(
+            "src/main.rs",
+            git::status::FileStatus::Tracked(git::status::TrackedStatus {
+                index_status: git::status::StatusCode::Modified,
+                worktree_status: git::status::StatusCode::Unmodified,
+            }),
+        )],
+    );
+    fs.set_head_and_index_for_repo(
+        Path::new("/project/.git"),
+        &[
+            (".gitignore", "target".into()),
+            ("src/main.rs", "one".into()),
+        ],
+    );
+    let repo = fs
+        .open_repo(Path::new("/project/.git"), None)
+        .expect("should open fake repo");
+    let root = git::repository::RepoPath::new("").expect("the root is a repo path");
+
+    let status = repo.status(std::slice::from_ref(&root)).await.unwrap();
+    assert!(
+        status.entries.is_empty(),
+        "a file matching HEAD is clean, got {:?}",
+        status.entries
+    );
+
+    fs.insert_file("/project/src/main.rs", b"two".to_vec())
+        .await;
+    let status = repo.status(&[root]).await.unwrap();
+    let entries = status
+        .entries
+        .iter()
+        .map(|(path, status)| (path.as_unix_str().to_string(), *status))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        entries,
+        vec![(
+            "src/main.rs".to_string(),
+            git::status::FileStatus::Tracked(git::status::TrackedStatus {
+                index_status: git::status::StatusCode::Unmodified,
+                worktree_status: git::status::StatusCode::Modified,
+            })
+        )]
+    );
+}

@@ -82,6 +82,23 @@ pub struct FakeGitRepositoryState {
     pub graph_commits: Vec<Arc<InitialGraphCommitData>>,
     pub graph_commit_details: HashMap<Oid, GraphCommitData>,
     pub stash_entries: GitStash,
+    /// What each stash entry took out of the working tree, by the entry's oid:
+    /// the file's content, or `None` for a file that was deleted. Entries a
+    /// test put in `stash_entries` by hand have nothing here, and pop as empty.
+    pub stashed_files: HashMap<Oid, Vec<(RepoPath, Option<String>)>>,
+    /// What each stash entry took out of the index, by the entry's oid, as
+    /// `stashed_files` does for the working tree.
+    pub stashed_index: HashMap<Oid, Vec<(RepoPath, Option<String>)>>,
+    /// Makes the next stash apply fail on these paths with git's conflict
+    /// output, leaving the entry in the stash.
+    pub simulated_stash_apply_conflicts: Vec<RepoPath>,
+    /// Counts stashes made, so each gets an oid of its own.
+    pub stash_serial: u64,
+    /// What `recent_commit_subjects` answers, newest first.
+    pub recent_commit_subjects: Vec<String>,
+    /// The remote ref each local branch tracks, by branch name, and how far
+    /// apart the two are.
+    pub upstreams: HashMap<String, (String, git::repository::UpstreamTrackingStatus)>,
 }
 
 impl FakeGitRepositoryState {
@@ -106,15 +123,47 @@ impl FakeGitRepositoryState {
             oids: Default::default(),
             remotes: HashMap::default(),
             remote_refs: HashMap::default(),
+            upstreams: HashMap::default(),
             graph_commits: Vec::new(),
             graph_commit_details: HashMap::default(),
             commit_history: Vec::new(),
             stash_entries: Default::default(),
+            stashed_files: Default::default(),
+            stashed_index: Default::default(),
+            simulated_stash_apply_conflicts: Vec::new(),
+            stash_serial: 0,
+            recent_commit_subjects: Vec::new(),
         }
     }
 }
 
 impl FakeGitRepository {
+    /// Writes `files` into the working tree, removing those given as `None`.
+    async fn write_working_files(
+        &self,
+        workdir: &Path,
+        files: Vec<(RepoPath, Option<String>)>,
+    ) -> Result<()> {
+        for (path, content) in files {
+            let abs_path = workdir.join(path.as_std_path());
+            match content {
+                Some(content) => self.fs.insert_file(abs_path, content.into_bytes()).await,
+                None => {
+                    self.fs
+                        .remove_file(
+                            &abs_path,
+                            RemoveOptions {
+                                ignore_if_not_exists: true,
+                                ..Default::default()
+                            },
+                        )
+                        .await?
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn with_state_async<F, T>(&self, write: bool, f: F) -> BoxFuture<'static, Result<T>>
     where
         F: 'static + Send + FnOnce(&mut FakeGitRepositoryState) -> Result<T>,
@@ -133,7 +182,16 @@ impl FakeGitRepository {
     fn edit_ref(&self, edit: RefEdit) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, move |state| {
             match edit {
-                RefEdit::Update { ref_name, commit } => {
+                RefEdit::Update {
+                    ref_name,
+                    commit,
+                    expected_old,
+                } => {
+                    if let Some(expected_old) = expected_old
+                        && state.refs.get(&ref_name) != Some(&expected_old)
+                    {
+                        bail!("cannot lock ref '{ref_name}': is not '{expected_old}'");
+                    }
                     state.refs.insert(ref_name, commit);
                 }
                 RefEdit::Delete { ref_name } => {
@@ -281,6 +339,18 @@ impl GitRepository for FakeGitRepository {
 
     /// A ref the fake knows answers with its commit, as `git show` would;
     /// anything else is taken to be a commit already.
+    fn recent_commit_subjects(&self, count: usize) -> BoxFuture<'_, Result<Vec<String>>> {
+        let subjects = self.fs.with_git_state(&self.dot_git_path, false, |state| {
+            state
+                .recent_commit_subjects
+                .iter()
+                .take(count)
+                .cloned()
+                .collect()
+        });
+        future::ready(subjects).boxed()
+    }
+
     fn show(&self, commit: String) -> BoxFuture<'_, Result<CommitDetails>> {
         // Answered at once, without the simulated delay the other calls take:
         // `show` runs while a repository loads, and a delay here reorders what
@@ -428,10 +498,13 @@ impl GitRepository for FakeGitRepository {
             .iter()
             .filter_map(|path| {
                 // TODO better simulate git status output in the case of submodules and worktrees
-                let repo_path = path.strip_prefix(workdir_path).ok()?;
+                let repo_path = crate::fake_relative_path(path, workdir_path)?;
                 let mut is_ignored = repo_path.starts_with(".git");
+                // Matched under the work directory, which is where the ignore
+                // files were rooted; `path` may carry a drive they lack.
+                let ignore_path = workdir_path.join(&repo_path);
                 for ignore in &ignores {
-                    match ignore.matched_path_or_any_parents(path, false) {
+                    match ignore.matched_path_or_any_parents(&ignore_path, false) {
                         ignore::Match::None => {}
                         ignore::Match::Ignore(_) => is_ignored = true,
                         ignore::Match::Whitelist(_) => break,
@@ -442,7 +515,7 @@ impl GitRepository for FakeGitRepository {
                     .read_file_sync(path)
                     .ok()
                     .map(|content| String::from_utf8(content).unwrap())?;
-                let repo_path = RelPath::new(repo_path, PathStyle::local()).ok()?;
+                let repo_path = RelPath::new(&repo_path, PathStyle::local()).ok()?;
                 Some((RepoPath::from_rel_path(&repo_path), (content, is_ignored)))
             })
             .collect();
@@ -561,17 +634,37 @@ impl GitRepository for FakeGitRepository {
                 .iter()
                 .map(|branch_name| {
                     let ref_name = if branch_name.starts_with("refs/") {
-                        branch_name.into()
+                        branch_name.clone()
                     } else if branch_name.contains('/') {
-                        format!("refs/remotes/{branch_name}").into()
+                        format!("refs/remotes/{branch_name}")
                     } else {
-                        format!("refs/heads/{branch_name}").into()
+                        format!("refs/heads/{branch_name}")
                     };
+                    // A ref with a commit in `refs` reports it, as a fetched
+                    // remote-tracking branch does.
+                    let most_recent_commit =
+                        state
+                            .refs
+                            .get(&ref_name)
+                            .map(|sha| git::repository::CommitSummary {
+                                sha: sha.clone().into(),
+                                subject: Default::default(),
+                                commit_timestamp: 0,
+                                author_name: Default::default(),
+                                has_parent: true,
+                            });
+                    let upstream = state
+                        .upstreams
+                        .get(branch_name)
+                        .map(|(remote_ref, status)| git::repository::Upstream {
+                            ref_name: remote_ref.clone().into(),
+                            tracking: (*status).into(),
+                        });
                     Branch {
                         is_head: Some(branch_name) == current_branch.as_ref(),
-                        ref_name,
-                        most_recent_commit: None,
-                        upstream: None,
+                        ref_name: ref_name.into(),
+                        most_recent_commit,
+                        upstream,
                     }
                 })
                 .collect::<Vec<_>>();
@@ -1073,20 +1166,204 @@ impl GitRepository for FakeGitRepository {
         })
     }
 
+    /// As `git stash push --include-untracked [-m <message>] -- <paths>`: the
+    /// paths' working tree and index contents go into a new `stash@{0}`, and
+    /// the paths go back to what HEAD has -- or away, for a file HEAD does
+    /// not have.
     fn stash_paths(
         &self,
-        _paths: Vec<RepoPath>,
+        paths: Vec<RepoPath>,
+        message: Option<String>,
         _env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
-        unimplemented!()
+        Box::pin(async move {
+            anyhow::ensure!(!paths.is_empty(), "No local changes to save");
+            let workdir = self
+                .dot_git_path
+                .parent()
+                .context("the .git path has no parent")?
+                .to_path_buf();
+            let mut saved = Vec::with_capacity(paths.len());
+            for path in &paths {
+                let content = self.fs.load(&workdir.join(path.as_std_path())).await.ok();
+                saved.push((path.clone(), content));
+            }
+            let restored = self
+                .with_state_async(true, move |state| {
+                    // As git: paths that match HEAD leave nothing to save, and
+                    // the push succeeds without making an entry.
+                    let changed = saved
+                        .iter()
+                        .any(|(path, content)| content.as_ref() != state.head_contents.get(path));
+                    if !changed {
+                        return Ok(Vec::new());
+                    }
+                    state.stash_serial += 1;
+                    let mut bytes = [0u8; 20];
+                    bytes[12..].copy_from_slice(&state.stash_serial.to_be_bytes());
+                    let oid = Oid::from_bytes(&bytes)?;
+                    let branch = state.current_branch_name.clone();
+                    // As `git stash list` reads back: a message given with
+                    // `-m` is listed after the branch, as it was written.
+                    let message = message.unwrap_or_else(|| {
+                        format!("WIP on {}", branch.as_deref().unwrap_or("(no branch)"))
+                    });
+                    let entry = git::stash::StashEntry {
+                        index: 0,
+                        oid,
+                        message,
+                        branch,
+                        timestamp: 0,
+                    };
+                    let entries = std::iter::once(entry)
+                        .chain(
+                            state
+                                .stash_entries
+                                .entries
+                                .iter()
+                                .cloned()
+                                .map(|mut entry| {
+                                    entry.index += 1;
+                                    entry
+                                }),
+                        )
+                        .collect::<Vec<_>>();
+                    state.stash_entries = GitStash {
+                        entries: entries.into(),
+                    };
+                    state.stashed_files.insert(oid, saved);
+                    let staged = paths
+                        .iter()
+                        .map(|path| (path.clone(), state.index_contents.get(path).cloned()))
+                        .collect();
+                    state.stashed_index.insert(oid, staged);
+                    let mut restored = Vec::with_capacity(paths.len());
+                    for path in paths {
+                        let content = state.head_contents.get(&path).cloned();
+                        match &content {
+                            Some(content) => {
+                                state.index_contents.insert(path.clone(), content.clone());
+                            }
+                            None => {
+                                state.index_contents.remove(&path);
+                            }
+                        }
+                        restored.push((path, content));
+                    }
+                    Ok(restored)
+                })
+                .await?;
+            self.write_working_files(&workdir, restored).await
+        })
     }
 
+    /// As `git stash pop`: the entry's files come back into the working tree
+    /// and the entry goes.
     fn stash_pop(
         &self,
-        _index: Option<usize>,
+        index: Option<usize>,
         _env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
-        unimplemented!()
+        Box::pin(async move {
+            let workdir = self
+                .dot_git_path
+                .parent()
+                .context("the .git path has no parent")?
+                .to_path_buf();
+            let index = index.unwrap_or(0);
+            let files = self
+                .with_state_async(true, move |state| {
+                    let entry = state
+                        .stash_entries
+                        .entries
+                        .iter()
+                        .find(|entry| entry.index == index)
+                        .cloned()
+                        .with_context(|| format!("stash@{{{index}}} does not exist"))?;
+                    let entries = state
+                        .stash_entries
+                        .entries
+                        .iter()
+                        .filter(|other| other.index != index)
+                        .cloned()
+                        .map(|mut other| {
+                            if other.index > index {
+                                other.index -= 1;
+                            }
+                            other
+                        })
+                        .collect::<Vec<_>>();
+                    state.stash_entries = GitStash {
+                        entries: entries.into(),
+                    };
+                    state.stashed_index.remove(&entry.oid);
+                    Ok(state.stashed_files.remove(&entry.oid).unwrap_or_default())
+                })
+                .await?;
+            self.write_working_files(&workdir, files).await
+        })
+    }
+
+    /// As `git stash apply --index`: the entry's files and staged contents
+    /// come back, and the entry stays.
+    fn stash_apply_restoring_index(
+        &self,
+        index: usize,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let workdir = self
+                .dot_git_path
+                .parent()
+                .context("the .git path has no parent")?
+                .to_path_buf();
+            let files = self
+                .with_state_async(true, move |state| {
+                    let entry = state
+                        .stash_entries
+                        .entries
+                        .iter()
+                        .find(|entry| entry.index == index)
+                        .cloned()
+                        .with_context(|| format!("stash@{{{index}}} does not exist"))?;
+                    let conflicts = std::mem::take(&mut state.simulated_stash_apply_conflicts);
+                    if !conflicts.is_empty() {
+                        let lines = conflicts
+                            .iter()
+                            .map(|path| {
+                                format!(
+                                    "CONFLICT (content): Merge conflict in {}",
+                                    path.as_unix_str()
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        bail!("Failed to apply stash:\n{lines}");
+                    }
+                    for (path, content) in state
+                        .stashed_index
+                        .get(&entry.oid)
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        match content {
+                            Some(content) => {
+                                state.index_contents.insert(path, content);
+                            }
+                            None => {
+                                state.index_contents.remove(&path);
+                            }
+                        }
+                    }
+                    Ok(state
+                        .stashed_files
+                        .get(&entry.oid)
+                        .cloned()
+                        .unwrap_or_default())
+                })
+                .await?;
+            self.write_working_files(&workdir, files).await
+        })
     }
 
     fn stash_apply(
@@ -1099,10 +1376,38 @@ impl GitRepository for FakeGitRepository {
 
     fn stash_drop(
         &self,
-        _index: Option<usize>,
+        index: Option<usize>,
         _env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
-        unimplemented!()
+        self.with_state_async(true, move |state| {
+            let index = index.unwrap_or(0);
+            let entry = state
+                .stash_entries
+                .entries
+                .iter()
+                .find(|entry| entry.index == index)
+                .cloned()
+                .with_context(|| format!("stash@{{{index}}} does not exist"))?;
+            let entries = state
+                .stash_entries
+                .entries
+                .iter()
+                .filter(|other| other.index != index)
+                .cloned()
+                .map(|mut other| {
+                    if other.index > index {
+                        other.index -= 1;
+                    }
+                    other
+                })
+                .collect::<Vec<_>>();
+            state.stash_entries = GitStash {
+                entries: entries.into(),
+            };
+            state.stashed_files.remove(&entry.oid);
+            state.stashed_index.remove(&entry.oid);
+            Ok(())
+        })
     }
 
     fn commit(
@@ -1230,8 +1535,81 @@ impl GitRepository for FakeGitRepository {
         future::ready(Ok(Vec::new())).boxed()
     }
 
-    fn diff(&self, _diff: git::repository::DiffType) -> BoxFuture<'_, Result<String>> {
-        future::ready(Ok(String::new())).boxed()
+    /// A diff of whole files: every line of the old side removed, every line of
+    /// the new side added. Enough for a caller that reads which files changed and
+    /// how, not for one that applies hunks.
+    fn diff(&self, diff: git::repository::DiffType) -> BoxFuture<'_, Result<String>> {
+        let worktree = match diff {
+            git::repository::DiffType::HeadToIndex => None,
+            git::repository::DiffType::HeadToWorktree => {
+                let Some(workdir) = self.dot_git_path.parent() else {
+                    return future::ready(Ok(String::new())).boxed();
+                };
+                let mut files = HashMap::default();
+                for (path, content) in self.fs.files_with_contents(workdir) {
+                    let Some(relative) = crate::fake_relative_path(&path, workdir) else {
+                        continue;
+                    };
+                    if relative.starts_with(".git") {
+                        continue;
+                    }
+                    let Ok(relative) = RelPath::new(&relative, util::paths::PathStyle::local())
+                    else {
+                        continue;
+                    };
+                    files.insert(
+                        RepoPath::from_rel_path(&relative),
+                        String::from_utf8_lossy(&content).into_owned(),
+                    );
+                }
+                Some(files)
+            }
+            git::repository::DiffType::MergeBase { .. } => {
+                return future::ready(Ok(String::new())).boxed();
+            }
+        };
+        let result = self.fs.with_git_state(&self.dot_git_path, false, |state| {
+            // As git: the staged diff is HEAD against the index, the unstaged
+            // one the index against the files, untracked files left out.
+            let (old_side, new_side, mut paths) = match &worktree {
+                None => (
+                    &state.head_contents,
+                    &state.index_contents,
+                    state
+                        .head_contents
+                        .keys()
+                        .chain(state.index_contents.keys())
+                        .collect::<Vec<&RepoPath>>(),
+                ),
+                Some(files) => (
+                    &state.index_contents,
+                    files,
+                    state.index_contents.keys().collect(),
+                ),
+            };
+            paths.sort();
+            paths.dedup();
+            let mut text = String::new();
+            for path in paths {
+                let old = old_side.get(path);
+                let new = new_side.get(path);
+                if old == new {
+                    continue;
+                }
+                let name = path.as_unix_str();
+                text.push_str(&format!(
+                    "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n"
+                ));
+                for line in old.map(|old| old.lines()).into_iter().flatten() {
+                    text.push_str(&format!("-{line}\n"));
+                }
+                for line in new.map(|new| new.lines()).into_iter().flatten() {
+                    text.push_str(&format!("+{line}\n"));
+                }
+            }
+            text
+        });
+        future::ready(result).boxed()
     }
 
     fn diff_head_to_worktree_scoped(
@@ -1285,7 +1663,7 @@ impl GitRepository for FakeGitRepository {
             .files()
             .iter()
             .filter_map(|path| {
-                let repo_path = path.strip_prefix(&workdir_path).ok()?;
+                let repo_path = crate::fake_relative_path(path, &workdir_path)?;
                 if repo_path.starts_with(".git") {
                     return None;
                 }
@@ -1294,7 +1672,7 @@ impl GitRepository for FakeGitRepository {
                     .read_file_sync(path)
                     .ok()
                     .and_then(|bytes| String::from_utf8(bytes).ok())?;
-                let repo_path = RelPath::new(repo_path, PathStyle::local()).ok()?;
+                let repo_path = RelPath::new(&repo_path, PathStyle::local()).ok()?;
                 Some((RepoPath::from_rel_path(&repo_path), content))
             })
             .collect();
@@ -1617,7 +1995,24 @@ impl GitRepository for FakeGitRepository {
     }
 
     fn update_ref(&self, ref_name: String, commit: String) -> BoxFuture<'_, Result<()>> {
-        self.edit_ref(RefEdit::Update { ref_name, commit })
+        self.edit_ref(RefEdit::Update {
+            ref_name,
+            commit,
+            expected_old: None,
+        })
+    }
+
+    fn update_ref_from(
+        &self,
+        ref_name: String,
+        commit: String,
+        expected_old: String,
+    ) -> BoxFuture<'_, Result<()>> {
+        self.edit_ref(RefEdit::Update {
+            ref_name,
+            commit,
+            expected_old: Some(expected_old),
+        })
     }
 
     fn delete_ref(&self, ref_name: String) -> BoxFuture<'_, Result<()>> {

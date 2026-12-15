@@ -2,7 +2,7 @@
 //!
 //! The artwork lives in `assets/icons/file_icons/zode/<appearance>/<key>.svg`, one
 //! file per key and appearance, with the tint baked into the stroke: the icons are
-//! drawn as images, so the theme's text colour never reaches them.
+//! drawn in their own colours, so the theme's text colour never reaches them.
 //!
 //! Every name below is lowercase, one canonical spelling per association:
 //! `FileIcons::get_icon` lowercases the real file name before looking it up, so
@@ -13,7 +13,7 @@ use collections::HashMap;
 
 use crate::Appearance;
 
-/// Where the embedded icons live. Paths under it are drawn as full-colour images.
+/// Where the embedded icons live. Paths under it are drawn in their own colours.
 pub const FILE_ICON_PREFIX: &str = "icons/file_icons/zode/";
 
 /// `(key, file names, suffixes)`. A file name is matched whole and wins over a

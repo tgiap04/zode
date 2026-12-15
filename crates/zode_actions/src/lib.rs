@@ -328,6 +328,11 @@ pub struct CreateWorktree {
     /// being left behind -- which looks identical from the tab.
     #[serde(default)]
     pub agent: Option<String>,
+    /// Opens a terminal in the new worktree once its workspace is open, for
+    /// the same reason `agent` waits: a terminal opened before would start in
+    /// the checkout being left.
+    #[serde(default)]
+    pub terminal: bool,
     /// An absolute directory to put the checkout in, overriding
     /// `git.worktree_directory` for this one creation. `None` uses the setting.
     ///
@@ -1183,6 +1188,17 @@ pub mod browser {
             /// Keeps the developer tools' window above the editor, or lets it
             /// fall behind like any other window.
             ToggleDevToolsOnTop,
+            /// Shows or hides the page's console log in a panel over the page.
+            ToggleConsole,
+            /// Shows or hides the page's network requests in a panel over the
+            /// page.
+            ToggleNetwork,
+            /// Shows or hides the page's local storage, session storage and
+            /// cookies in a panel over the page.
+            ToggleStorage,
+            /// Shows or hides the page's load timing and vitals in a panel over
+            /// the page.
+            TogglePerformance,
             /// Opens the page in the system's default browser.
             OpenInSystemBrowser,
             /// Opens the page in a window of its own that floats above other

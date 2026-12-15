@@ -4075,6 +4075,139 @@ mod agent_cli {
         );
     }
 
+    /// The CLI runs on the server, in a directory of its own rather than the
+    /// project, and its answer comes back to the client.
+    #[gpui::test]
+    async fn test_remote_agent_print_runs_on_the_server(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        server_cx.executor().allow_parking();
+        let fs = FakeFs::new(server_cx.executor());
+        fs.insert_tree(path!("/project"), json!({})).await;
+        let (project, headless) = init_test(&fs, cx, server_cx).await;
+        let bin = server_bin_dir(Some(
+            "#!/bin/sh\nprintf 'from %s: ' \"$(basename \"$PWD\")\"; cat\n",
+        ));
+        point_server_path_at(&headless, bin.path(), server_cx);
+
+        let answer = client_store(&project, cx)
+            .update(cx, |store, cx| {
+                store.run_agent_print(
+                    &AgentId::new(CLAUDE_CODE_AGENT_ID),
+                    None,
+                    "Fix the login bug".into(),
+                    cx,
+                )
+            })
+            .await
+            .expect("the server runs its CLI and answers");
+
+        let (place, prompt) = answer
+            .strip_prefix("from ")
+            .and_then(|rest| rest.split_once(": "))
+            .expect("the fake CLI's shape");
+        assert_eq!(prompt, "Fix the login bug");
+        assert!(
+            place.starts_with(agent_sessions::EDITOR_DIRECTORY_PREFIX),
+            "an empty directory of its own, which Agent History knows to leave out: {place}"
+        );
+    }
+
+    /// Stopping on the client stops the CLI on the server too, child processes
+    /// included, rather than leaving it to run out its time there.
+    #[gpui::test]
+    async fn test_stopping_a_remote_agent_print_kills_it_on_the_server(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        server_cx.executor().allow_parking();
+        let fs = FakeFs::new(server_cx.executor());
+        fs.insert_tree(path!("/project"), json!({})).await;
+        let (project, headless) = init_test(&fs, cx, server_cx).await;
+        let pid_dir = tempfile::tempdir().expect("a temporary directory");
+        let pid_file = pid_dir.path().join("pid");
+        let bin = server_bin_dir(Some(&format!(
+            "#!/bin/sh\nsleep 30 & echo $! > '{}'; wait\n",
+            pid_file.display()
+        )));
+        point_server_path_at(&headless, bin.path(), server_cx);
+
+        let run = client_store(&project, cx).update(cx, |store, cx| {
+            store.run_agent_print(&AgentId::new(CLAUDE_CODE_AGENT_ID), None, "x".into(), cx)
+        });
+        // Stepped by hand: `run_until_parked` would wait for the CLI to end.
+        let step = |cx: &mut TestAppContext, server_cx: &mut TestAppContext| {
+            while cx.executor().tick() || server_cx.executor().tick() {}
+        };
+        for _ in 0..500 {
+            if pid_file.exists() {
+                break;
+            }
+            step(cx, server_cx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid = std::fs::read_to_string(&pid_file).expect("the CLI started on the server");
+        let pid = pid.trim().to_string();
+
+        drop(run);
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a test waiting on `kill -0`, which returns at once"
+        )]
+        fn is_alive(pid: &str) -> bool {
+            std::process::Command::new("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+        let mut gone = false;
+        for _ in 0..500 {
+            step(cx, server_cx);
+            if !is_alive(&pid) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(gone, "the CLI's child (pid {pid}) outlived the Stop");
+        step(cx, server_cx);
+        assert_eq!(
+            server_store(&headless, server_cx)
+                .read_with(server_cx, |store, _| { store.print_runs_in_progress() }),
+            0,
+            "the server forgets a stopped run"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_remote_agent_print_without_the_cli_says_how_to_install_it(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(server_cx.executor());
+        fs.insert_tree(path!("/project"), json!({})).await;
+        let (project, headless) = init_test(&fs, cx, server_cx).await;
+        let empty = server_bin_dir(None);
+        point_server_path_at(&headless, empty.path(), server_cx);
+
+        let error = client_store(&project, cx)
+            .update(cx, |store, cx| {
+                store.run_agent_print(&AgentId::new(CLAUDE_CODE_AGENT_ID), None, "x".into(), cx)
+            })
+            .await
+            .expect_err("no CLI, no answer");
+
+        let claude = builtin_agent(CLAUDE_CODE_AGENT_ID).expect("claude is a builtin");
+        assert!(
+            format!("{error:#}").contains(claude.install_command_for(PathStyle::local())),
+            "{error:#}"
+        );
+    }
+
     #[gpui::test]
     async fn test_remote_probe_runs_on_the_server(
         cx: &mut TestAppContext,

@@ -1,7 +1,7 @@
 use crate::agent_attention::AgentAttention;
 use crate::agent_tabs;
 use crate::{RenameAgent, RestartAgentWithoutPrompts};
-use crate::{agent_icon, agent_working_color};
+use crate::{agent_color, agent_icon, agent_working_color};
 use agent_sessions::{AgentCommand, AgentKind, Fork, PermissionModeScan};
 use editor::Editor;
 use gpui::{
@@ -3042,6 +3042,9 @@ impl Focusable for AgentView {
     }
 }
 
+/// One size for the agent's glyph and the typing mark that takes its place.
+const AGENT_TAB_MARK_SIZE: IconSize = IconSize::Small;
+
 impl workspace::item::Item for AgentView {
     type Event = AgentViewEvent;
 
@@ -3130,7 +3133,7 @@ impl workspace::item::Item for AgentView {
                     agent_icon(self.agent.as_ref()),
                     agent_working_color(self.agent.as_ref()),
                 )
-                .size(IconSize::Small)
+                .size(AGENT_TAB_MARK_SIZE)
                 .background(tab_background)
             }))
             .children(self.runs_without_prompts().then(|| {
@@ -3219,6 +3222,18 @@ impl workspace::item::Item for AgentView {
     /// animated: only an element can, and this returns an icon.
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
         (!self.responding).then(|| Icon::new(agent_icon(self.agent.as_ref())))
+    }
+
+    /// The vendor's own colour, as the rail draws the same mark.
+    fn tab_icon_color(&self, _cx: &App) -> Option<Color> {
+        Some(Color::Custom(agent_color(self.agent.as_ref())))
+    }
+
+    /// The size the typing mark is drawn at in this same slot, so the tab
+    /// keeps its size when the agent starts answering. Claude's twelve rays
+    /// also need it: at the shared twelve pixels they read as a fuzzy dot.
+    fn tab_icon_size(&self, _cx: &App) -> Option<IconSize> {
+        Some(AGENT_TAB_MARK_SIZE)
     }
 
     fn is_busy(&self, _cx: &App) -> bool {
@@ -3372,7 +3387,19 @@ impl Render for AgentView {
             )
             .into_any_element(),
             State::MissingBinary(missing) => {
-                crate::missing_binary::render(&cx.entity(), &self.display_name, missing, cx)
+                // "Check Again" looks for the CLI in the background; the screen
+                // stays until that answers.
+                let checking = self
+                    ._startup
+                    .as_ref()
+                    .is_some_and(|startup| !startup.is_ready());
+                crate::missing_binary::render(
+                    &cx.entity(),
+                    &self.display_name,
+                    missing,
+                    checking,
+                    cx,
+                )
             }
             State::SessionGone => pane_state(
                 Icon::new(IconName::HistoryRerun)
@@ -3783,6 +3810,30 @@ mod tests {
                 view.runs_without_prompts(),
                 "the mark describes the argv this session was spawned with, not \
                  what the checkout's setting says a minute later"
+            );
+        });
+    }
+
+    /// Greyed out at tab size, Claude's spark reads as a blurred asterisk; in
+    /// its own orange it is the mark the rail draws.
+    #[gpui::test]
+    async fn the_tab_draws_the_agent_mark_in_the_vendors_colour(cx: &mut TestAppContext) {
+        use workspace::item::Item as _;
+
+        let (view, cx) = bypass_view(cx).await;
+
+        cx.update(|_, cx| {
+            assert_eq!(
+                view.read(cx).tab_icon_color(cx),
+                Some(Color::Custom(agent_color(project::CLAUDE_CODE_AGENT_ID))),
+            );
+            assert!(
+                view.read(cx).tab_icon_size(cx) == Some(AGENT_TAB_MARK_SIZE),
+                "the glyph and the typing mark share one slot, so one size"
+            );
+            assert!(
+                AGENT_TAB_MARK_SIZE != IconSize::XSmall,
+                "at the twelve pixels other tab icons get, Claude's rays blur together"
             );
         });
     }

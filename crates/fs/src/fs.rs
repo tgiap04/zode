@@ -1605,6 +1605,23 @@ pub static FS_DOT_GIT: std::sync::LazyLock<&'static OsStr> =
     std::sync::LazyLock::new(|| OsStr::new(".git"));
 
 #[cfg(feature = "test-support")]
+/// `path` below `base`, ignoring a drive on either side. The fake file system
+/// lists its files from the drive root (`C:\` on Windows), but a path given
+/// without a drive, such as a test's `/repo`, keeps none when canonicalized,
+/// so a plain `strip_prefix` between the two matches nothing there.
+pub(crate) fn fake_relative_path(path: &Path, base: &Path) -> Option<PathBuf> {
+    fn without_drive(path: &Path) -> PathBuf {
+        path.components()
+            .filter(|component| !matches!(component, Component::Prefix(_)))
+            .collect()
+    }
+    without_drive(path)
+        .strip_prefix(without_drive(base))
+        .ok()
+        .map(Path::to_path_buf)
+}
+
+#[cfg(feature = "test-support")]
 impl FakeFs {
     /// We need to use something large enough for Windows and Unix to consider this a new file.
     /// https://doc.rust-lang.org/nightly/std/time/struct.SystemTime.html#platform-specific-behavior
@@ -2281,7 +2298,10 @@ impl FakeFs {
             for (path, content) in workdir_contents {
                 use util::{paths::PathStyle, rel_path::RelPath};
 
-                let repo_path = RelPath::new(path.strip_prefix(&workdir_path).unwrap(), PathStyle::local()).unwrap();
+                let Some(relative) = fake_relative_path(&path, workdir_path) else {
+                    continue;
+                };
+                let repo_path = RelPath::new(&relative, PathStyle::local()).unwrap();
                 let repo_path = RepoPath::from_rel_path(&repo_path);
                 let status = statuses
                     .iter()
@@ -2439,7 +2459,7 @@ impl FakeFs {
         while let Some((path, entry)) = queue.pop_front() {
             match entry {
                 FakeFsEntry::File { content, .. } => {
-                    if path.starts_with(prefix) {
+                    if fake_relative_path(&path, prefix).is_some() {
                         result.push((path, content.clone()));
                     }
                 }

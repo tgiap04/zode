@@ -95,6 +95,9 @@ pub struct IssueList {
     /// One write per issue: a second to the same issue is refused until
     /// the first settles, while other issues' writes go ahead.
     pub(crate) row_writes: HashMap<u64, Task<()>>,
+    /// How wide the rows were last drawn, so a narrow panel drops the row's
+    /// side details rather than the title.
+    pub(crate) row_width: crate::measured_width::MeasuredWidth,
 }
 
 impl EventEmitter<IssueListEvent> for IssueList {}
@@ -131,6 +134,7 @@ impl IssueList {
             saved_draft: IssueDraftText::default(),
             context_menu: None,
             row_writes: HashMap::default(),
+            row_width: Default::default(),
         }
     }
 

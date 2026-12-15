@@ -31,7 +31,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use ui::{Color, Icon, IntoElement, Label, LabelCommon};
+use ui::{Color, Icon, IconSize, IntoElement, Label, LabelCommon};
 use util::ResultExt;
 
 pub const LEADER_UPDATE_THROTTLE: Duration = Duration::from_millis(200);
@@ -199,6 +199,22 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
+        None
+    }
+
+    /// A colour the tab draws `tab_icon` in, in place of the muted grey every
+    /// other tab icon gets.
+    ///
+    /// For a mark that is only recognisable in its own colour, such as an
+    /// agent vendor's logo: greyed out at tab size, Claude's spark reads as a
+    /// blurred asterisk.
+    fn tab_icon_color(&self, _cx: &App) -> Option<Color> {
+        None
+    }
+
+    /// A size for `tab_icon` other than the one every tab icon shares, for a
+    /// mark too detailed to read at that size.
+    fn tab_icon_size(&self, _cx: &App) -> Option<IconSize> {
         None
     }
 
@@ -492,6 +508,8 @@ pub trait ItemHandle: 'static + Send {
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString;
     fn suggested_filename(&self, cx: &App) -> SharedString;
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon>;
+    fn tab_icon_color(&self, cx: &App) -> Option<Color>;
+    fn tab_icon_size(&self, cx: &App) -> Option<IconSize>;
     fn is_busy(&self, cx: &App) -> bool;
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString>;
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent>;
@@ -647,6 +665,14 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon> {
         self.read(cx).tab_icon(window, cx)
+    }
+
+    fn tab_icon_color(&self, cx: &App) -> Option<Color> {
+        self.read(cx).tab_icon_color(cx)
+    }
+
+    fn tab_icon_size(&self, cx: &App) -> Option<IconSize> {
+        self.read(cx).tab_icon_size(cx)
     }
 
     fn is_busy(&self, cx: &App) -> bool {

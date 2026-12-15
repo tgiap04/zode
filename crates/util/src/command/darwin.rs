@@ -74,6 +74,7 @@ pub struct Command {
     stdout_cfg: Option<Stdio>,
     stderr_cfg: Option<Stdio>,
     kill_on_drop: bool,
+    own_process_group: bool,
 }
 
 impl Command {
@@ -88,6 +89,7 @@ impl Command {
             stdout_cfg: None,
             stderr_cfg: None,
             kill_on_drop: false,
+            own_process_group: false,
         }
     }
 
@@ -170,6 +172,13 @@ impl Command {
         self
     }
 
+    /// Starts the child as the leader of a process group of its own, whose id
+    /// is its pid, so that it and everything it starts can be signalled at once.
+    pub fn own_process_group(&mut self) -> &mut Self {
+        self.own_process_group = true;
+        self
+    }
+
     pub fn spawn(&mut self) -> io::Result<Child> {
         let current_dir = self
             .current_dir
@@ -207,6 +216,7 @@ impl Command {
             self.stdout_cfg.unwrap_or_default(),
             self.stderr_cfg.unwrap_or_default(),
             self.kill_on_drop,
+            self.own_process_group,
         )
     }
 
@@ -530,6 +540,7 @@ fn spawn_posix_spawn(
     stdout_cfg: Stdio,
     stderr_cfg: Stdio,
     kill_on_drop: bool,
+    own_process_group: bool,
 ) -> io::Result<Child> {
     let program_cstr = CString::new(program.as_bytes()).map_err(|_| invalid_input_error())?;
 
@@ -609,9 +620,14 @@ fn spawn_posix_spawn(
         cvt_nz(libc::posix_spawnattr_init(&mut attr))?;
         cvt_nz(libc::posix_spawn_file_actions_init(&mut file_actions))?;
 
+        let mut flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+        if own_process_group {
+            flags |= libc::POSIX_SPAWN_SETPGROUP;
+            cvt_nz(libc::posix_spawnattr_setpgroup(&mut attr, 0))?;
+        }
         cvt_nz(libc::posix_spawnattr_setflags(
             &mut attr,
-            libc::POSIX_SPAWN_CLOEXEC_DEFAULT as libc::c_short,
+            flags as libc::c_short,
         ))?;
 
         cvt_nz(posix_spawnattr_setexceptionports_np(

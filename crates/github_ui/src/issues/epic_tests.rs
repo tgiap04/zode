@@ -49,6 +49,24 @@ fn epic_fake() -> FakeGithubBackend {
         .with_sub_issue(&repository(), 1, closed(3, "Third"))
 }
 
+/// #1 is an epic over #6 and #7, which the repository's list does not hold.
+fn unlisted_epic_fake() -> FakeGithubBackend {
+    FakeGithubBackend::new()
+        .with_issue(&repository(), fake_issue(1, "Epic"))
+        .with_issue(&repository(), fake_issue(4, "Fourth"))
+        .with_sub_issue(&repository(), 1, fake_issue(6, "Sixth"))
+        .with_sub_issue(&repository(), 1, closed(7, "Seventh"))
+}
+
+fn tree(list: &Entity<IssueList>, cx: &mut VisualTestContext) -> Vec<(usize, u64)> {
+    list.read_with(cx, |list, _| {
+        list.tree_rows()
+            .into_iter()
+            .map(|row| (row.depth, row.issue.number))
+            .collect()
+    })
+}
+
 fn key(number: u64) -> DetailKey {
     DetailKey {
         repository: repository(),
@@ -92,20 +110,10 @@ fn epic_error(view: &Entity<IssueDetailView>, cx: &mut VisualTestContext) -> Opt
 }
 
 #[gpui::test]
-async fn a_parent_row_shows_its_progress_and_opens_its_sub_issues_on_demand(
-    cx: &mut TestAppContext,
-) {
+async fn a_listed_sub_issue_sits_under_its_parent_which_folds_it_away(cx: &mut TestAppContext) {
     init(cx);
     let (_workspace, cx) = workspace_window(cx).await;
     let list = list_over(Arc::new(epic_fake()), cx);
-    let rows = |cx: &mut VisualTestContext| {
-        list.read_with(cx, |list, _| {
-            list.tree_rows()
-                .into_iter()
-                .map(|row| (row.depth, row.issue.number))
-                .collect::<Vec<_>>()
-        })
-    };
     let epic = list.read_with(cx, |list, _| list.rows()[0].clone());
     assert_eq!(
         epic.sub_issues_summary,
@@ -119,7 +127,37 @@ async fn a_parent_row_shows_its_progress_and_opens_its_sub_issues_on_demand(
         Some("1/2 done")
     );
     assert_eq!(progress_label(SubIssuesSummary::default()), None);
-    assert_eq!(rows(cx), vec![(0, 1), (0, 2), (0, 4), (0, 5)]);
+    assert_eq!(
+        tree(&list, cx),
+        vec![(0, 1), (1, 2), (0, 4), (0, 5)],
+        "#2 is under #1 and not again at the top; closed #3 is filtered out"
+    );
+
+    list.update(cx, |list, cx| list.toggle_sub_issues(key(1), cx));
+    assert_eq!(tree(&list, cx), vec![(0, 1), (0, 4), (0, 5)], "folded");
+    assert_eq!(
+        list.read_with(cx, |list, _| list.sub_issues_of(&key(1)).cloned()),
+        None,
+        "and nothing was read for it"
+    );
+    list.update(cx, |list, cx| list.toggle_sub_issues(key(1), cx));
+    assert_eq!(tree(&list, cx), vec![(0, 1), (1, 2), (0, 4), (0, 5)]);
+
+    list.update(cx, |list, cx| list.set_state(IssueStateFilter::All, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        tree(&list, cx),
+        vec![(0, 1), (1, 2), (1, 3), (0, 4), (0, 5)],
+        "children keep the list's order under their parent"
+    );
+}
+
+#[gpui::test]
+async fn a_parent_whose_sub_issues_are_not_listed_reads_them_on_demand(cx: &mut TestAppContext) {
+    init(cx);
+    let (_workspace, cx) = workspace_window(cx).await;
+    let list = list_over(Arc::new(unlisted_epic_fake()), cx);
+    assert_eq!(tree(&list, cx), vec![(0, 1), (0, 4)]);
     assert_eq!(
         list.read_with(cx, |list, _| list.sub_issues_of(&key(1)).cloned()),
         None,
@@ -130,15 +168,25 @@ async fn a_parent_row_shows_its_progress_and_opens_its_sub_issues_on_demand(
     cx.run_until_parked();
     assert!(matches!(
         list.read_with(cx, |list, _| list.sub_issues_of(&key(1)).cloned()),
-        Some(ChildrenLoad::Loaded(children)) if numbers(&children) == vec![2, 3]
+        Some(ChildrenLoad::Loaded(children)) if numbers(&children) == vec![6, 7]
     ));
-    assert_eq!(
-        rows(cx),
-        vec![(0, 1), (1, 2), (1, 3), (0, 2), (0, 4), (0, 5)]
-    );
+    assert_eq!(tree(&list, cx), vec![(0, 1), (1, 6), (1, 7), (0, 4)]);
 
     list.update(cx, |list, cx| list.toggle_sub_issues(key(1), cx));
-    assert_eq!(rows(cx), vec![(0, 1), (0, 2), (0, 4), (0, 5)]);
+    assert_eq!(tree(&list, cx), vec![(0, 1), (0, 4)]);
+}
+
+#[gpui::test]
+async fn issues_that_are_each_others_parents_are_still_listed(cx: &mut TestAppContext) {
+    init(cx);
+    let (_workspace, cx) = workspace_window(cx).await;
+    let fake = FakeGithubBackend::new()
+        .with_issue(&repository(), fake_issue(1, "One"))
+        .with_issue(&repository(), fake_issue(2, "Two"))
+        .with_sub_issue(&repository(), 1, fake_issue(2, "Two"))
+        .with_sub_issue(&repository(), 2, fake_issue(1, "One"));
+    let list = list_over(Arc::new(fake), cx);
+    assert_eq!(tree(&list, cx), vec![(0, 1), (1, 2)]);
 }
 
 #[gpui::test]
@@ -671,7 +719,7 @@ fn paging_stops_at_the_item_limit_and_a_failure_ends_it() {
 async fn the_kept_rows_always_match_the_rows_built_now(cx: &mut TestAppContext) {
     init(cx);
     let (_workspace, cx) = workspace_window(cx).await;
-    let fake = Arc::new(epic_fake());
+    let fake = Arc::new(unlisted_epic_fake().with_issue(&repository(), closed(3, "Third")));
     let list = list_over(fake.clone(), cx);
     let check = |step: &str, cx: &mut VisualTestContext| {
         list.update(cx, |list, _| {
@@ -706,4 +754,40 @@ async fn the_kept_rows_always_match_the_rows_built_now(cx: &mut TestAppContext) 
     list.update(cx, |list, cx| list.reload(cx));
     cx.run_until_parked();
     check("reloaded", cx);
+}
+
+/// Drawn, a parent's chevron does not push its icon off its neighbours',
+/// and a sub-issue's icon sits one step in, under the parent's title.
+#[gpui::test]
+async fn parent_child_and_plain_rows_line_up(cx: &mut TestAppContext) {
+    init(cx);
+    let backend: Arc<dyn GithubBackend> = Arc::new(epic_fake());
+    let (list, cx) = cx.add_window_view(|_window, cx| {
+        let mut list = IssueList::new(context(backend));
+        list.reload(cx);
+        list
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(tree(&list, cx), vec![(0, 1), (1, 2), (0, 4), (0, 5)]);
+    let [parent, child, plain] = [
+        "github-issue-state-0",
+        "github-issue-state-1",
+        "github-issue-state-2",
+    ]
+    .map(|selector| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+    });
+    assert_eq!(
+        parent.left(),
+        plain.left(),
+        "the chevron takes no extra room"
+    );
+    assert_eq!(
+        child.left() - parent.left(),
+        parent.size.width + gpui::px(ui::design_metrics::github::ISSUE_ROW_GAP),
+        "one step in: under the parent's title"
+    );
 }

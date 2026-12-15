@@ -5,7 +5,7 @@ use crate::graphql_projects;
 pub(crate) use crate::graphql_pull_requests::{parse_pull_request, parse_pull_request_details};
 use crate::model::{
     GithubUser, IssueState, IssueType, ParentIssue, ProjectItemContent, ProjectV2, ProjectV2Item,
-    RepositoryId,
+    RepositoryId, SharedProjects,
 };
 
 /// The queries and mutations sent to `POST /graphql`. Each file is checked
@@ -20,6 +20,8 @@ pub(crate) mod documents {
         include_str!("graphql_documents/reprioritize_sub_issue.graphql");
     pub const REPOSITORY_PROJECTS: &str =
         include_str!("graphql_documents/repository_projects.graphql");
+    pub const VIEWER_PROJECTS: &str = include_str!("graphql_documents/viewer_projects.graphql");
+    pub const SHARED_PROJECTS: &str = include_str!("graphql_documents/shared_projects.graphql");
     pub const PROJECT_DETAILS: &str = include_str!("graphql_documents/project_details.graphql");
     pub const PROJECT_ITEMS: &str = include_str!("graphql_documents/project_items.graphql");
     pub const UPDATE_PROJECT_ITEM_FIELD: &str =
@@ -212,6 +214,55 @@ pub(crate) fn parse_project(node: &Value) -> GithubResult<ProjectV2> {
     })
 }
 
+/// The projects of others in a `viewer` answer that the account may change:
+/// recent ones first, then each organization's. A node that does not read is
+/// left out rather than failing the list.
+pub(crate) fn parse_shared_projects(viewer: &Value) -> SharedProjects {
+    fn nodes(connection: Option<&Value>) -> &[Value] {
+        connection
+            .and_then(|connection| connection.get("nodes"))
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
+    fn has_more(connection: Option<&Value>) -> bool {
+        connection
+            .and_then(|connection| connection.get("pageInfo"))
+            .is_some_and(|page_info| bool_at(page_info, "hasNextPage"))
+    }
+    let recent = viewer.get("recentProjects");
+    let organizations = viewer.get("organizations");
+    let mut truncated = has_more(recent) || has_more(organizations);
+    let organization_lists = nodes(organizations)
+        .iter()
+        .map(|organization| organization.get("projectsV2"))
+        .inspect(|list| truncated |= has_more(*list))
+        .collect::<Vec<_>>();
+    let mut listed = std::collections::HashSet::new();
+    let mut projects = Vec::new();
+    let candidates = nodes(recent).iter().chain(
+        organization_lists
+            .iter()
+            .flat_map(|list| nodes(*list).iter()),
+    );
+    for node in candidates {
+        if !bool_at(node, "viewerCanUpdate") {
+            continue;
+        }
+        match parse_project(node) {
+            Ok(project) => {
+                if listed.insert(project.id.clone()) {
+                    projects.push(project);
+                }
+            }
+            Err(error) => log::warn!("skipping a project that does not read: {error}"),
+        }
+    }
+    SharedProjects {
+        projects,
+        truncated,
+    }
+}
+
 pub(crate) fn parse_project_item(node: &Value) -> GithubResult<ProjectV2Item> {
     let content = match (
         node.get("type").and_then(Value::as_str),
@@ -232,6 +283,9 @@ pub(crate) fn parse_project_item(node: &Value) -> GithubResult<ProjectV2Item> {
         sub_issues: visible_content.and_then(graphql_projects::parse_sub_issues),
         labels: visible_content.map_or_else(Vec::new, graphql_projects::parse_labels),
         field_values: graphql_projects::parse_field_values(node),
+        info: visible_content
+            .map(|content| graphql_projects::parse_item_info(node, content))
+            .unwrap_or_default(),
         content,
     })
 }

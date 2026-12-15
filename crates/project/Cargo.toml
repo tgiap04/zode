@@ -62,6 +62,7 @@ image.workspace = true
 itertools.workspace = true
 indexmap.workspace = true
 language.workspace = true
+libc.workspace = true
 log.workspace = true
 lsp.workspace = true
 markdown.workspace = true
@@ -106,6 +107,9 @@ zeroize.workspace = true
 zlog.workspace = true
 ztracing.workspace = true
 tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
 
 [dev-dependencies]
 client = { workspace = true, features = ["test-support"] }

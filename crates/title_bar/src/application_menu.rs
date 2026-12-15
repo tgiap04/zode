@@ -1,4 +1,4 @@
-use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, actions};
+use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, actions, img};
 use settings::Settings;
 
 use schemars::JsonSchema;
@@ -16,6 +16,10 @@ use crate::title_bar_settings::TitleBarSettings;
 /// supplies `TITLE_BAR_MENU_PADDING_X` (8) and `TITLE_BAR_MENU_RADIUS` (6), so
 /// only the height is set here.
 const MENU_LABEL_HEIGHT: f32 = 16.;
+
+/// The app's logo ahead of the menus. Windows and Linux draw their own title
+/// bar, which otherwise carries no sign of which app it is.
+const APP_LOGO_SIZE: f32 = 16.;
 
 actions!(
     app_menu,
@@ -349,7 +353,15 @@ impl Render for ApplicationMenu {
             .key_context("ApplicationMenu")
             .flex()
             .flex_row()
+            .items_center()
             .gap_x_1()
+            .child(
+                div()
+                    .debug_selector(|| "title-bar-app-logo".into())
+                    .flex_none()
+                    .pl_1()
+                    .child(img("images/zode_app_icon.png").size(px(APP_LOGO_SIZE))),
+            )
             .when(!all_menus_shown && !self.entries.is_empty(), |this| {
                 this.child(self.render_application_menu(&self.entries[0]))
             })
@@ -412,6 +424,25 @@ mod tests {
             cx.debug_bounds("ICON-Menu").is_some(),
             "a collapsible menu still draws the hamburger"
         );
+    }
+
+    #[gpui::test]
+    async fn the_app_logo_leads_the_menus_collapsed_or_not(cx: &mut TestAppContext) {
+        for always_inline in [true, false] {
+            let (_menu, cx) = menu_window(always_inline, cx);
+            let logo = cx
+                .debug_bounds("title-bar-app-logo")
+                .expect("the logo is drawn");
+            let first = cx
+                .debug_bounds(if always_inline {
+                    "File-menu-item"
+                } else {
+                    "ICON-Menu"
+                })
+                .expect("the first menu is drawn");
+            assert!(logo.right() <= first.left(), "the logo comes first");
+            assert_eq!(logo.size.height, px(APP_LOGO_SIZE));
+        }
     }
 
     #[gpui::test]

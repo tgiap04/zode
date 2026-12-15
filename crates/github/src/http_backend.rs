@@ -17,7 +17,7 @@ use crate::model::{
     Comment, GithubUser, Issue, IssueFilter, IssueState, IssueStateFilter, IssueType, IssueUpdate,
     Label, Milestone, NewIssue, Page, ParentIssue, ProjectV2, ProjectV2Item, PullRequest,
     PullRequestStateFilter, RateLimits, RepositoryId, RepositoryPermission, RepositoryVisibility,
-    SubIssuePosition, Viewer,
+    SharedProjects, SubIssuePosition, Viewer,
 };
 use crate::projects::{ProjectDetails, ProjectFieldInput, ProjectOwners};
 use crate::pull_requests::{MergeMethod, PullRequestDetails};
@@ -777,6 +777,30 @@ impl GithubBackend for HttpBackend {
                 repository_of(&data)?.get("projectsV2"),
                 graphql::parse_project,
             )
+        })
+    }
+
+    fn list_viewer_projects(&self, cursor: Option<String>) -> GithubFuture<Page<ProjectV2>> {
+        self.run(move |transport| async move {
+            let data = transport
+                .graphql(documents::VIEWER_PROJECTS, json!({ "after": cursor }))
+                .await?;
+            let viewer = data
+                .get("viewer")
+                .ok_or_else(|| unexpected("`viewer` is missing"))?;
+            graphql_page(viewer.get("projectsV2"), graphql::parse_project)
+        })
+    }
+
+    fn list_shared_projects(&self) -> GithubFuture<SharedProjects> {
+        self.run(move |transport| async move {
+            let data = transport
+                .graphql(documents::SHARED_PROJECTS, json!({}))
+                .await?;
+            let viewer = data
+                .get("viewer")
+                .ok_or_else(|| unexpected("`viewer` is missing"))?;
+            Ok(graphql::parse_shared_projects(viewer))
         })
     }
 

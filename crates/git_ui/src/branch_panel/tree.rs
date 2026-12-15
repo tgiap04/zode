@@ -25,12 +25,38 @@ pub(crate) enum RowKey {
     /// two repositories can both have a `main`. The path is what a checkout
     /// actually is.
     WorktreeAgents(RepositoryId, Arc<std::path::Path>),
+    /// The agents that ran in this workspace but in no checkout.
+    LooseAgents,
+    /// A repository's list of local branches no checkout has out.
+    Branches(RepositoryId),
+    /// The agents that ran on one of those branches, by its name.
+    BranchAgents(RepositoryId, SharedString),
 }
 
 impl RowKey {
-    pub(crate) fn repository_id(&self) -> RepositoryId {
+    /// `None` for the one row that belongs to no repository.
+    pub(crate) fn repository_id(&self) -> Option<RepositoryId> {
         match self {
-            RowKey::Repo(id) | RowKey::WorktreeAgents(id, _) => *id,
+            RowKey::Repo(id)
+            | RowKey::WorktreeAgents(id, _)
+            | RowKey::Branches(id)
+            | RowKey::BranchAgents(id, _) => Some(*id),
+            RowKey::LooseAgents => None,
+        }
+    }
+
+    /// Whether the panel keeps this row's open state itself rather than in the
+    /// shared record, and which way round it starts.
+    ///
+    /// The branch rows are kept here: a branch list is rebuilt from git on
+    /// every change and its names come and go, so the record -- written to
+    /// disk and shared between windows -- would only collect names of branches
+    /// long deleted.
+    pub(crate) fn kept_by_panel(&self) -> Option<bool> {
+        match self {
+            RowKey::Branches(_) => Some(true),
+            RowKey::BranchAgents(..) | RowKey::LooseAgents => Some(false),
+            RowKey::Repo(_) | RowKey::WorktreeAgents(..) => None,
         }
     }
 }
@@ -65,6 +91,31 @@ pub(crate) enum TreeRow {
     /// -- `git worktree list` always names the main one. Without this the panel
     /// would go blank instead of saying something is wrong.
     Empty { label: SharedString },
+    /// The heading over a repository's local branches that no checkout has
+    /// out: the ones a switch can move this window's checkout to.
+    Branches {
+        id: RepositoryId,
+        count: usize,
+        expanded: bool,
+    },
+    /// One of those branches, with the agents that ran on it.
+    ///
+    /// A finished session is drawn here rather than under the checkout it ran
+    /// in when it recorded this branch: the checkout has since moved on, and
+    /// the branch is where that work lives.
+    Branch {
+        id: RepositoryId,
+        branch: Branch,
+        agents: Arc<[AgentEntry]>,
+        expanded: bool,
+    },
+    /// Agents of this workspace that ran in no checkout of any repository: a
+    /// folder outside git, or one beside the repository rather than in it.
+    /// Without this row they ran here and the panel never said so.
+    LooseAgents {
+        agents: Arc<[AgentEntry]>,
+        expanded: bool,
+    },
 }
 
 /// One agent of a checkout.
@@ -241,6 +292,13 @@ impl TreeRow {
                 *id,
                 Arc::from(worktree.path.as_path()),
             )),
+            TreeRow::LooseAgents { agents, .. } if !agents.is_empty() => Some(RowKey::LooseAgents),
+            TreeRow::Branches { id, .. } => Some(RowKey::Branches(*id)),
+            TreeRow::Branch {
+                id, branch, agents, ..
+            } if !agents.is_empty() => {
+                Some(RowKey::BranchAgents(*id, branch.name().to_string().into()))
+            }
             _ => None,
         }
     }
@@ -275,6 +333,11 @@ pub(crate) struct RepoData {
     /// Already run through `branch_service::process_branches`, so a remote ref
     /// that a local branch tracks has been folded away.
     pub(crate) branches: Vec<Branch>,
+    /// The local branches no checkout has out, most recent first: the ones the
+    /// panel offers to switch to.
+    pub(crate) local_branches: Vec<Branch>,
+    /// Finished agents per entry of `local_branches`, by branch name.
+    pub(crate) branch_agents: collections::HashMap<SharedString, Arc<[AgentEntry]>>,
     /// Agents per checkout, keyed by the worktree's own path and gathered once
     /// per rebuild so `build_rows` stays a pure function of its input.
     pub(crate) agents: collections::HashMap<Arc<std::path::Path>, std::sync::Arc<[AgentEntry]>>,

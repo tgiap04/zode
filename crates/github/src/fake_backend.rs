@@ -16,7 +16,8 @@ use crate::model::{
     Comment, GithubUser, Issue, IssueFilter, IssueState, IssueStateFilter, IssueType, IssueUpdate,
     Label, Milestone, NewIssue, OAuthScopes, Page, ParentIssue, ProjectItemContent, ProjectV2,
     ProjectV2Item, PullRequest, PullRequestState, PullRequestStateFilter, RateLimits, RepositoryId,
-    RepositoryPermission, RepositoryVisibility, SubIssuePosition, SubIssuesSummary, Viewer,
+    RepositoryPermission, RepositoryVisibility, SharedProjects, SubIssuePosition, SubIssuesSummary,
+    Viewer,
 };
 use crate::projects::{
     ProjectDetails, ProjectFieldInput, ProjectFieldKind, ProjectFieldValue, ProjectOwner,
@@ -72,6 +73,11 @@ struct FakeState {
     sub_issues: Vec<(RepositoryId, u64, Issue)>,
     issue_types: Vec<(RepositoryId, IssueType)>,
     projects: Vec<(RepositoryId, ProjectV2)>,
+    viewer_projects: Vec<ProjectV2>,
+    /// What reading the account's own projects answers with instead.
+    viewer_projects_failure: Option<GithubError>,
+    shared_projects: SharedProjects,
+    shared_projects_failure: Option<GithubError>,
     project_items: Vec<(String, ProjectV2Item)>,
     project_details: Vec<(String, ProjectDetails)>,
     project_owners: Vec<(RepositoryId, ProjectOwners)>,
@@ -141,6 +147,7 @@ pub fn fake_issue(number: u64, title: &str) -> Issue {
         milestone: None,
         issue_type: None,
         sub_issues_summary: SubIssuesSummary::default(),
+        parent: None,
         comment_count: 0,
         html_url: format!("https://github.com/octo/repo/issues/{number}"),
         created_at: "2026-11-01T00:00:00Z".to_string(),
@@ -264,6 +271,21 @@ impl FakeGithubBackend {
         self.with_state(|state| state.projects.push((repository.clone(), project)))
     }
 
+    /// A project the signed-in account owns, listed whatever it is linked to.
+    pub fn with_viewer_project(self, project: ProjectV2) -> Self {
+        self.with_state(|state| state.viewer_projects.push(project))
+    }
+
+    /// A project of others the account may change.
+    pub fn with_shared_project(self, project: ProjectV2) -> Self {
+        self.with_state(|state| state.shared_projects.projects.push(project))
+    }
+
+    /// Marks the shared projects as only some of what GitHub holds.
+    pub fn with_shared_projects_truncated(self) -> Self {
+        self.with_state(|state| state.shared_projects.truncated = true)
+    }
+
     pub fn with_project_item(self, project_id: &str, item: ProjectV2Item) -> Self {
         self.with_state(|state| state.project_items.push((project_id.to_string(), item)))
     }
@@ -364,6 +386,16 @@ impl FakeGithubBackend {
         if let Ok(issue) = issue_mut(&mut self.state.lock(), repository, number) {
             change(issue);
         }
+    }
+
+    /// Fails reading the projects of others alone.
+    pub fn set_shared_projects_failure(&self, failure: Option<GithubError>) {
+        self.state.lock().shared_projects_failure = failure;
+    }
+
+    /// Fails reading the account's own projects alone.
+    pub fn set_viewer_projects_failure(&self, failure: Option<GithubError>) {
+        self.state.lock().viewer_projects_failure = failure;
     }
 
     pub fn set_failure(&self, failure: Option<GithubError>) {
@@ -840,7 +872,16 @@ impl GithubBackend for FakeGithubBackend {
         let (issues, hold) = {
             let mut state = self.state.lock();
             let hold = state.held_issue_lists.pop_front();
-            (filtered_issues(&state, repository, filter), hold)
+            let mut issues = filtered_issues(&state, repository, filter);
+            // As GitHub's list does, each issue names its parent.
+            for issue in &mut issues {
+                issue.parent = state
+                    .sub_issues
+                    .iter()
+                    .find(|(_, _, sub_issue)| sub_issue.node_id == issue.node_id)
+                    .map(|(owner, parent, _)| (owner.clone(), *parent));
+            }
+            (issues, hold)
         };
         let page = self.page(issues, cursor);
         held_until(hold, self.answer(|_| page))
@@ -1342,6 +1383,35 @@ impl GithubBackend for FakeGithubBackend {
         self.answer(|_| page)
     }
 
+    fn list_viewer_projects(&self, cursor: Option<String>) -> GithubFuture<Page<ProjectV2>> {
+        let (projects, failure) = {
+            let state = self.state.lock();
+            (
+                state.viewer_projects.clone(),
+                state.viewer_projects_failure.clone(),
+            )
+        };
+        if let Some(failure) = failure {
+            return futures::future::ready(Err(failure)).boxed();
+        }
+        let page = self.page(projects, cursor);
+        self.answer(|_| page)
+    }
+
+    fn list_shared_projects(&self) -> GithubFuture<SharedProjects> {
+        let (shared, failure) = {
+            let state = self.state.lock();
+            (
+                state.shared_projects.clone(),
+                state.shared_projects_failure.clone(),
+            )
+        };
+        if let Some(failure) = failure {
+            return futures::future::ready(Err(failure)).boxed();
+        }
+        self.answer(|_| Ok(shared))
+    }
+
     fn list_project_items(
         &self,
         project_id: String,
@@ -1509,6 +1579,7 @@ impl GithubBackend for FakeGithubBackend {
                     sub_issues: None,
                     labels: Vec::new(),
                     field_values: Vec::new(),
+                    info: Default::default(),
                 },
             ));
             Ok(item_id)

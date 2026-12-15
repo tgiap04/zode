@@ -1,10 +1,12 @@
 pub mod agent_bypass;
+pub mod agent_print_mode;
 pub mod agent_server_store;
 pub mod agent_session_host;
 pub mod bookmark_store;
 pub mod buffer_store;
 pub mod color_extractor;
 pub mod command_host;
+pub mod commit_message_generation;
 pub mod connection_manager;
 pub mod context_server_store;
 pub mod debounced_delay;

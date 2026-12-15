@@ -8,11 +8,14 @@ use crate::untrusted_text::reveal_hidden_characters;
 
 const RESULT_HEIGHT: f32 = 32.;
 const RESULTS_MAX_HEIGHT: f32 = 240.;
+const PERSON_CHIP_MAX_WIDTH: f32 = 200.;
 
 /// An account as a chip: its picture or initials, then `@login`.
 pub(crate) fn render_person_chip(user: &GithubUser, cx: &App) -> impl IntoElement {
     h_flex()
         .flex_none()
+        .max_w(px(PERSON_CHIP_MAX_WIDTH))
+        .min_w_0()
         .h(px(22.))
         .gap_1()
         .pl_0p5()
@@ -29,19 +32,28 @@ pub(crate) fn render_person_chip(user: &GithubUser, cx: &App) -> impl IntoElemen
             cx,
         ))
         .child(
-            Label::new(format!("@{}", reveal_hidden_characters(&user.login)))
-                .size(LabelSize::Small)
-                .single_line(),
+            div().min_w_0().child(
+                Label::new(format!("@{}", reveal_hidden_characters(&user.login)))
+                    .size(LabelSize::Small)
+                    .single_line()
+                    .truncate(),
+            ),
         )
 }
 
 fn message_row(icon: IconName, text: String, color: Color) -> AnyElement {
+    // A long error wraps onto more lines rather than being cut off.
     h_flex()
-        .h(px(RESULT_HEIGHT))
+        .min_h(px(RESULT_HEIGHT))
         .px_2()
+        .py_1()
         .gap_2()
         .child(Icon::new(icon).size(IconSize::Small).color(color))
-        .child(Label::new(text).size(LabelSize::Small).color(color))
+        .child(
+            div()
+                .min_w_0()
+                .child(Label::new(text).size(LabelSize::Small).color(color)),
+        )
         .into_any_element()
 }
 

@@ -4,7 +4,7 @@
 
 use editor::Editor;
 use github::{ProjectField, ProjectFieldKind, ProjectItemContent, ProjectV2Item};
-use gpui::{DismissEvent, Entity, Focusable as _, Pixels, Point, WeakEntity, Window};
+use gpui::{DismissEvent, Entity, Focusable as _, Pixels, Point, WeakEntity, Window, relative};
 use ui::{ContextMenu, DropdownMenu, IconPosition, prelude::*};
 
 use crate::projects::field_editor::{FieldEdit, FieldEditing, FieldMenu, field_editing};
@@ -12,6 +12,10 @@ use crate::projects::move_item::column_key_of;
 use crate::projects::project_layout::{ColumnKey, cell_text, item_title, value_of};
 use crate::projects::projects_section::ProjectsSection;
 use crate::untrusted_text::reveal_hidden_characters;
+
+/// About two card panels (18rem each) side by side: narrower, the board
+/// would be squeezed beside the panel.
+const CARD_PANEL_MIN_ROW_WIDTH: f32 = 600.;
 
 /// What drawing an open editor needs, cheap to hand to a table's rows.
 #[derive(Clone)]
@@ -198,6 +202,12 @@ impl ProjectsSection {
         )
     }
 
+    /// The board needs at least the card panel's width beside it; with less,
+    /// the panel goes below the board.
+    pub(super) fn card_panel_stacked(&self) -> bool {
+        self.body_width.narrower_than(CARD_PANEL_MIN_ROW_WIDTH)
+    }
+
     /// The picked card's fields on a board: typed ones edited in place,
     /// choices from a menu, the issue's own sent to the issue.
     pub(super) fn render_item_panel(
@@ -272,9 +282,14 @@ impl ProjectsSection {
             v_flex()
                 .id("github-project-item-panel")
                 .debug_selector(|| "github-project-item-panel".to_string())
-                .w(rems(18.))
                 .flex_none()
-                .h_full()
+                .map(|panel| {
+                    if self.card_panel_stacked() {
+                        panel.w_full().max_h(relative(0.5))
+                    } else {
+                        panel.w(rems(18.)).h_full()
+                    }
+                })
                 .gap_2()
                 .p_2()
                 .rounded_md()

@@ -10,6 +10,15 @@ use ui::{
 use crate::markdown_composer::MarkdownComposer;
 use crate::untrusted_text::reveal_hidden_characters;
 
+/// A dialog `width` wide, or narrower in a window that cannot hold it: the
+/// modal layer sizes to its dialog, so a narrow window would otherwise cut
+/// both of its sides off.
+pub(crate) fn dialog_width(width: Rems, window: &gpui::Window) -> Pixels {
+    let room = (window.viewport_size().width - px(DIALOG_MARGIN * 2.)).max(px(0.));
+    width.to_pixels(window.rem_size()).min(room)
+}
+
+const DIALOG_MARGIN: f32 = 12.;
 /// What a state is drawn in. Only the pill, the tab icon and the counters
 /// read it; the words always say the state too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,7 +239,10 @@ pub(crate) fn card_background(cx: &App) -> Hsla {
 
 /// A bordered, rounded frame that clips what it holds.
 pub(crate) fn card_frame(cx: &App) -> Div {
+    // Clipping lets a flex parent shrink the card below its text, so a long
+    // body inside a scrolling column would be cut to the column's height.
     v_flex()
+        .flex_none()
         .w_full()
         .min_w_0()
         .rounded(px(metrics::CARD_RADIUS))
@@ -242,6 +254,7 @@ pub(crate) fn card_frame(cx: &App) -> Div {
 /// The issue or pull request's own text, in its card.
 pub(crate) fn render_body_card(body: impl IntoElement, cx: &App) -> AnyElement {
     card_frame(cx)
+        .debug_selector(|| "github-body-card".into())
         .bg(card_background(cx))
         .px(px(metrics::CARD_BODY_PADDING_X))
         .py(px(metrics::CARD_BODY_PADDING_Y))
@@ -373,15 +386,23 @@ pub(crate) fn render_composer_footer(
         .border_color(colors.border)
         .bg(card_background(cx))
         .child(
-            Label::new(hint)
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-                .single_line()
-                .truncate(),
+            // The hint gives way to the buttons in a narrow panel.
+            div().flex_1().min_w_0().child(
+                Label::new(hint)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .single_line()
+                    .truncate(),
+            ),
         )
-        .child(div().flex_1())
-        .children(secondary)
-        .child(primary)
+        .child(
+            h_flex()
+                .debug_selector(|| "github-composer-buttons".into())
+                .flex_none()
+                .gap_2()
+                .children(secondary)
+                .child(primary),
+        )
         .into_any_element()
 }
 

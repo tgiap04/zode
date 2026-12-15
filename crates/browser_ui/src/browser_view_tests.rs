@@ -17,7 +17,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use workspace::{InIdeBrowser, MultiWorkspace, Workspace, item::test::TestItem};
 use zode_actions::browser::{OpenUrlInBrowser, ToggleBrowser};
 
-fn init_test(cx: &mut TestAppContext, fail: bool) -> Rc<RefCell<FakePageLog>> {
+pub(crate) fn init_test(cx: &mut TestAppContext, fail: bool) -> Rc<RefCell<FakePageLog>> {
     let log = Rc::new(RefCell::new(FakePageLog::default()));
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
@@ -33,7 +33,9 @@ fn init_test(cx: &mut TestAppContext, fail: bool) -> Rc<RefCell<FakePageLog>> {
     log
 }
 
-async fn test_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+pub(crate) async fn test_workspace(
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
     let fs = FakeFs::new(cx.executor());
     let project = Project::test(fs, [], cx).await;
     let (multi_workspace, cx) =
@@ -43,7 +45,7 @@ async fn test_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Vis
     (workspace, cx)
 }
 
-fn add_tab(
+pub(crate) fn add_tab(
     workspace: &Entity<Workspace>,
     url: &str,
     cx: &mut VisualTestContext,
@@ -1329,5 +1331,182 @@ async fn a_page_stays_on_screen_when_its_pane_is_zoomed(cx: &mut TestAppContext)
     assert!(
         view.read_with(cx, |view, _| view.shows_page()),
         "nothing should cover the page of a zoomed pane"
+    );
+}
+
+/// A modal: its backdrop covers the whole window and blocks the mouse, as the
+/// command palette's does, so the page under it is covered.
+struct CoveringModal(gpui::FocusHandle);
+
+impl gpui::EventEmitter<gpui::DismissEvent> for CoveringModal {}
+
+impl gpui::Focusable for CoveringModal {
+    fn focus_handle(&self, _cx: &gpui::App) -> gpui::FocusHandle {
+        self.0.clone()
+    }
+}
+
+impl workspace::ModalView for CoveringModal {}
+
+impl gpui::Render for CoveringModal {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::InteractiveElement as _;
+        gpui::div().track_focus(&self.0)
+    }
+}
+
+fn cover_page(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_modal(window, cx, |_, cx| CoveringModal(cx.focus_handle()))
+    });
+    cx.run_until_parked();
+}
+
+fn uncover_page(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
+    cx.run_until_parked();
+}
+
+fn painted_holes(cx: &mut VisualTestContext) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    cx.update(|window, _| window.native_view_holes())
+}
+
+#[gpui::test]
+async fn a_covered_page_stays_on_screen_and_stops_taking_the_mouse(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+    assert_eq!(log.borrow().visible, Some(true));
+    assert_eq!(log.borrow().inputs, [true]);
+
+    cover_page(&workspace, cx);
+    assert_eq!(
+        log.borrow().hides,
+        0,
+        "the page stays beneath what covers it"
+    );
+    assert_eq!(log.borrow().visible, Some(true));
+    assert_eq!(
+        log.borrow().inputs,
+        [true, false],
+        "clicks over a covered page belong to what covers it"
+    );
+    assert!(view.read_with(cx, |view, _| view.shows_page()));
+    assert!(
+        cx.debug_bounds("browser-page-placeholder").is_none(),
+        "nothing is drawn in the page's place"
+    );
+
+    // The page is laid out again on every frame of a resize.
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(700.)));
+    cx.run_until_parked();
+    assert_eq!(log.borrow().inputs, [true, false]);
+
+    uncover_page(&workspace, cx);
+    assert_eq!(
+        log.borrow().inputs,
+        [true, false, true],
+        "told once of each change, however many frames it lasts"
+    );
+    assert_eq!(log.borrow().hides, 0);
+}
+
+#[gpui::test]
+async fn a_page_made_again_is_told_it_takes_input(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+    view.update(cx, |view, cx| view.release_page(cx));
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("https://example.test/again".into(), window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(log.borrow().created.len(), 2);
+    assert_eq!(
+        log.borrow().inputs,
+        [true, true],
+        "the new page knows nothing of what the old one was told"
+    );
+}
+
+#[gpui::test]
+async fn page_calls_for_covering_run_outside_any_update(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    add_tab(&workspace, "https://example.test", cx);
+    cover_page(&workspace, cx);
+    uncover_page(&workspace, cx);
+
+    let log = log.borrow();
+    assert_eq!(log.app_free_at_input.len(), 3);
+    assert!(log.app_free_at_input.iter().all(|free| *free));
+}
+
+#[gpui::test]
+async fn the_window_lets_the_page_show_through_where_it_is(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+    let page = log.borrow().bounds.expect("the page was placed");
+    assert_eq!(painted_holes(cx), vec![page]);
+
+    cover_page(&workspace, cx);
+    assert_eq!(
+        painted_holes(cx),
+        vec![page],
+        "a covered page still shows through, beneath what covers it"
+    );
+    uncover_page(&workspace, cx);
+
+    view.update_in(cx, |view, window, cx| {
+        view.set_viewport(
+            crate::browser_viewport::ViewportPreset::Iphone15,
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let device = log.borrow().bounds.expect("the new page was placed");
+    assert!(device.size.width < page.size.width);
+    assert_eq!(
+        painted_holes(cx),
+        vec![device],
+        "only where a device-sized page is, not the whole page area"
+    );
+
+    view.update(cx, |view, cx| view.rotate_viewport(cx));
+    cx.run_until_parked();
+    let rotated = log.borrow().bounds.expect("the page was moved");
+    assert_ne!(rotated, device);
+    assert_eq!(
+        painted_holes(cx),
+        vec![rotated],
+        "the hole follows the page where it moved"
+    );
+}
+
+#[gpui::test]
+async fn a_page_that_is_not_shown_leaves_no_hole(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    add_tab(&workspace, "about:blank", cx);
+    assert_eq!(log.borrow().visible, Some(false));
+    assert!(
+        painted_holes(cx).is_empty(),
+        "the new-tab page is drawn where a blank tab's page would be"
+    );
+
+    let view = add_tab(&workspace, "https://example.test", cx);
+    assert_eq!(painted_holes(cx).len(), 1);
+    view.update(cx, |view, cx| view.release_page(cx));
+    cx.run_until_parked();
+    assert!(
+        painted_holes(cx).is_empty(),
+        "a released page's place shows its placeholder"
     );
 }

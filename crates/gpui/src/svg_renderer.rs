@@ -85,6 +85,8 @@ pub const SMOOTH_SVG_SCALE_FACTOR: f32 = 2.;
 pub struct RenderSvgParams {
     pub path: SharedString,
     pub size: Size<DevicePixels>,
+    /// Keeps the SVG's own colours, rather than reducing it to a mask the text colour fills.
+    pub polychrome: bool,
 }
 
 #[derive(Clone)]
@@ -194,7 +196,9 @@ impl SvgRenderer {
         })
     }
 
-    pub(crate) fn render_alpha_mask(
+    /// Renders an SVG at `params.size`: an alpha mask, or BGRA pixels in the
+    /// SVG's own colours when `params.polychrome` is set.
+    pub(crate) fn render_sprite(
         &self,
         params: &RenderSvgParams,
         bytes: Option<&[u8]>,
@@ -204,18 +208,25 @@ impl SvgRenderer {
         let render_pixmap = |bytes| {
             let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
 
-            // Convert the pixmap's pixels into an alpha mask.
             let size = Size::new(
                 DevicePixels(pixmap.width() as i32),
                 DevicePixels(pixmap.height() as i32),
             );
-            let alpha_mask = pixmap
-                .pixels()
-                .iter()
-                .map(|p| p.alpha())
-                .collect::<Vec<_>>();
+            let pixels = if params.polychrome {
+                let mut pixels = pixmap.take();
+                for pixel in pixels.chunks_exact_mut(4) {
+                    swap_rgba_pa_to_bgra(pixel);
+                }
+                pixels
+            } else {
+                pixmap
+                    .pixels()
+                    .iter()
+                    .map(|p| p.alpha())
+                    .collect::<Vec<_>>()
+            };
 
-            Ok(Some((size, alpha_mask)))
+            Ok(Some((size, pixels)))
         };
 
         if let Some(bytes) = bytes {
@@ -311,6 +322,39 @@ mod tests {
         db.load_font_data(IBM_PLEX_REGULAR.to_vec());
         db.load_font_data(LILEX_REGULAR.to_vec());
         db
+    }
+
+    const RED_SQUARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect width="24" height="24" fill="#FF0000"/></svg>"##;
+
+    fn render_red_square(polychrome: bool) -> (Size<DevicePixels>, Vec<u8>) {
+        let params = RenderSvgParams {
+            path: "red_square.svg".into(),
+            size: Size::new(DevicePixels(16), DevicePixels(16)),
+            polychrome,
+        };
+        SvgRenderer::new(Arc::new(()))
+            .render_sprite(&params, Some(RED_SQUARE))
+            .expect("renders")
+            .expect("has bytes")
+    }
+
+    // A file icon is rendered for the pixels it covers: rasterized from the 24 px
+    // the SVG declares and shrunk on the GPU, a 1x screen skips whole rows of
+    // pixels and thin strokes come out broken.
+    #[test]
+    fn a_polychrome_svg_is_rendered_at_the_requested_size_in_its_own_colours() {
+        let (size, pixels) = render_red_square(true);
+        assert_eq!(size, Size::new(DevicePixels(16), DevicePixels(16)));
+        assert_eq!(pixels.len(), 16 * 16 * 4);
+        assert_eq!(&pixels[..4], &[0x00, 0x00, 0xFF, 0xFF], "BGRA red");
+    }
+
+    #[test]
+    fn a_monochrome_svg_is_rendered_as_an_alpha_mask() {
+        let (size, pixels) = render_red_square(false);
+        assert_eq!(size, Size::new(DevicePixels(16), DevicePixels(16)));
+        assert_eq!(pixels.len(), 16 * 16);
+        assert!(pixels.iter().all(|alpha| *alpha == 0xFF));
     }
 
     #[test]

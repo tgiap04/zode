@@ -8,6 +8,7 @@ pub struct BrowserSettings {
     pub unload_hidden_tabs_after_minutes: u64,
     pub search_url: String,
     pub forward_remote_localhost: bool,
+    pub devtools_capture: bool,
 }
 
 impl Settings for BrowserSettings {
@@ -22,6 +23,7 @@ impl Settings for BrowserSettings {
                 .search_url
                 .unwrap_or_else(|| crate::browser_url::DEFAULT_SEARCH_URL.to_string()),
             forward_remote_localhost: browser.forward_remote_localhost.unwrap_or(true),
+            devtools_capture: browser.devtools_capture.unwrap_or(true),
         }
     }
 }

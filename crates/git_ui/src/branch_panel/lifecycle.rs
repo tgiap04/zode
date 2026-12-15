@@ -77,11 +77,13 @@ impl BranchPanel {
                 row_kinds: Vec::new(),
                 is_active: false,
                 stale: true,
+                flipped_rows: HashSet::default(),
                 rebuild_count: 0,
                 repos: Vec::new(),
                 last_known_agents: HashMap::default(),
                 rows: Vec::new(),
                 running_remote_ops: collections::HashSet::default(),
+                switching: false,
                 reloading: false,
                 _reload_task: None,
                 context_menu: None,
@@ -273,6 +275,7 @@ impl BranchPanel {
         self.stale = false;
         self.rebuild_count += 1;
         self.repos = self.collect_repos(cx);
+        self.prune_flipped_rows();
         self.hold_known_agents(cx);
         self.prune_dead_checkouts(cx);
 
@@ -304,10 +307,21 @@ impl BranchPanel {
             // builder's filter stays for whatever exposes one next.
             build_rows(
                 &self.repos,
-                &|key| Self::row_open_for(state, &paths, key),
+                &|key| match key.kept_by_panel() {
+                    Some(_) => self.panel_row_open(key),
+                    None => Self::row_open_for(state, &paths, key),
+                },
                 "",
             )
         };
+        let mut rows = rows;
+        let loose = self.loose_agents(cx);
+        if !loose.is_empty() {
+            rows.push(TreeRow::LooseAgents {
+                agents: loose,
+                expanded: self.panel_row_open(&RowKey::LooseAgents),
+            });
+        }
         self.rows = rows;
         self.sync_list_state();
         self.track_agent_tab_names(cx);
@@ -509,7 +523,9 @@ impl BranchPanel {
     /// rebuild follows.
     pub(crate) fn track_agent_activity(&mut self, cx: &mut Context<Self>) {
         let live = self.rows.iter().any(|row| match row {
-            TreeRow::Worktree { agents, .. } => agents
+            TreeRow::Worktree { agents, .. }
+            | TreeRow::Branch { agents, .. }
+            | TreeRow::LooseAgents { agents, .. } => agents
                 .iter()
                 .any(|agent| agent.activity(cx) != AgentActivity::Gone),
             _ => false,
@@ -579,10 +595,11 @@ impl BranchPanel {
         paths: &HashMap<RepositoryId, Arc<Path>>,
         key: &RowKey,
     ) -> bool {
-        let Some(path) = paths.get(&key.repository_id()) else {
+        let Some(path) = key.repository_id().and_then(|id| paths.get(&id)) else {
             return matches!(key, RowKey::Repo(_));
         };
-        state.is_open(&StoredKey::from_row_key(key, &path.to_string_lossy()))
+        StoredKey::from_row_key(key, &path.to_string_lossy())
+            .is_some_and(|stored| state.is_open(&stored))
     }
 
     /// The same question as `row_open_for`, for callers outside a rebuild --
@@ -594,29 +611,66 @@ impl BranchPanel {
     /// instead of paying for a fresh scan of `self.repos`.
     #[cfg(test)]
     pub(crate) fn row_is_open(&self, key: &RowKey, cx: &App) -> bool {
+        if key.kept_by_panel().is_some() {
+            return self.panel_row_open(key);
+        }
         let Some(repo) = self
             .repos
             .iter()
-            .find(|repo| repo.id == key.repository_id())
+            .find(|repo| Some(repo.id) == key.repository_id())
         else {
             return matches!(key, RowKey::Repo(_));
         };
         let anchor = repo.anchor.to_string_lossy();
-        self.checkout_state
-            .read(cx)
-            .is_open(&StoredKey::from_row_key(key, &anchor))
+        StoredKey::from_row_key(key, &anchor)
+            .is_some_and(|stored| self.checkout_state.read(cx).is_open(&stored))
+    }
+
+    /// Forgets a flip for a row that can no longer be drawn -- a deleted
+    /// branch, a repository gone from the store -- so the set holds no more
+    /// than the rows there are.
+    fn prune_flipped_rows(&mut self) {
+        let repos = &self.repos;
+        self.flipped_rows.retain(|key| match key {
+            RowKey::LooseAgents => true,
+            RowKey::Branches(id) => repos.iter().any(|repo| repo.id == *id),
+            RowKey::BranchAgents(id, name) => repos.iter().any(|repo| {
+                repo.id == *id
+                    && repo
+                        .local_branches
+                        .iter()
+                        .any(|branch| branch.name() == name.as_ref())
+            }),
+            RowKey::Repo(_) | RowKey::WorktreeAgents(..) => false,
+        });
+    }
+
+    /// Open state of a row the panel keeps itself: its default, unless the
+    /// reader flipped it.
+    pub(crate) fn panel_row_open(&self, key: &RowKey) -> bool {
+        key.kept_by_panel().unwrap_or(false) != self.flipped_rows.contains(key)
     }
 
     pub(crate) fn toggle_row(&mut self, key: RowKey, cx: &mut Context<Self>) {
+        if key.kept_by_panel().is_some() {
+            if !self.flipped_rows.remove(&key) {
+                self.flipped_rows.insert(key);
+            }
+            self.stale = true;
+            cx.notify();
+            return;
+        }
         let Some(path) = self
             .repos
             .iter()
-            .find(|repo| repo.id == key.repository_id())
+            .find(|repo| Some(repo.id) == key.repository_id())
             .map(|repo| repo.anchor.to_string_lossy().to_string())
         else {
             return;
         };
-        let stored = StoredKey::from_row_key(&key, &path);
+        let Some(stored) = StoredKey::from_row_key(&key, &path) else {
+            return;
+        };
         self.checkout_state
             .update(cx, |state, cx| state.toggle(stored, cx));
         self.stale = true;

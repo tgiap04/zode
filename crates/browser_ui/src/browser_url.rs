@@ -1,3 +1,5 @@
+use gpui::http_client::{Host, Url};
+
 /// Where text that is not an address is searched for when the setting is empty
 /// or is not itself an address.
 pub(crate) const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q=%s";
@@ -13,6 +15,49 @@ pub(crate) fn is_page_url(url: &str) -> bool {
 pub(crate) fn is_web_url(url: &str) -> bool {
     let lowercase = url.trim_start().to_ascii_lowercase();
     lowercase.starts_with("http://") || lowercase.starts_with("https://")
+}
+
+/// Whether two addresses share scheme, host and port, a default port
+/// counting as the one it stands for.
+pub(crate) fn same_origin(first: &str, second: &str) -> bool {
+    match (Url::parse(first.trim()), Url::parse(second.trim())) {
+        (Ok(first), Ok(second)) => {
+            let origin = first.origin();
+            origin.is_tuple() && origin == second.origin()
+        }
+        _ => false,
+    }
+}
+
+/// Whether `url` reaches this machine or its local network, which a request
+/// a page named must not make the app call. One that cannot be read counts.
+pub(crate) fn is_private_network_url(url: &str) -> bool {
+    let Ok(url) = Url::parse(url.trim()) else {
+        return true;
+    };
+    match url.host() {
+        Some(Host::Domain(host)) => {
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local")
+        }
+        Some(Host::Ipv4(address)) => is_private_ipv4(address),
+        Some(Host::Ipv6(address)) => {
+            let first = address.segments()[0];
+            address.is_loopback()
+                || address.is_unspecified()
+                || first & 0xfe00 == 0xfc00
+                || first & 0xffc0 == 0xfe80
+                || address.to_ipv4_mapped().is_some_and(is_private_ipv4)
+        }
+        None => true,
+    }
+}
+
+fn is_private_ipv4(address: std::net::Ipv4Addr) -> bool {
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_unspecified()
 }
 
 /// Whether a saved address may be loaded again: anything a person could have
@@ -128,6 +173,50 @@ mod tests {
     use super::*;
 
     const SEARCH: &str = "https://duckduckgo.com/?q=%s";
+
+    #[test]
+    fn an_origin_is_scheme_host_and_port() {
+        assert!(same_origin("https://a.test/x?y", "https://A.test:443/z"));
+        assert!(!same_origin("https://a.test/", "http://a.test/"));
+        assert!(!same_origin("https://a.test/", "https://b.a.test/"));
+        assert!(!same_origin("http://a.test:8080/", "http://a.test/"));
+        assert!(!same_origin("about:blank", "about:blank"));
+        assert!(!same_origin("not an address", "https://a.test/"));
+    }
+
+    #[test]
+    fn local_and_private_addresses_are_known() {
+        for url in [
+            "http://localhost:3000/",
+            "http://api.localhost/",
+            "http://printer.local/",
+            "http://127.0.0.1/",
+            "http://127.8.9.1/",
+            "http://10.0.0.1/",
+            "http://172.16.0.1/",
+            "http://172.31.255.255/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://0.0.0.0/",
+            "http://[::1]/",
+            "http://[fd00::1]/",
+            "http://[fe80::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://LOCALHOST./",
+            "nonsense",
+        ] {
+            assert!(is_private_network_url(url), "{url}");
+        }
+        for url in [
+            "https://example.com/",
+            "http://172.32.0.1/",
+            "http://8.8.8.8/",
+            "http://[2001:db8::1]/",
+            "https://localhost.example.com/",
+        ] {
+            assert!(!is_private_network_url(url), "{url}");
+        }
+    }
 
     fn resolve(input: &str) -> Option<String> {
         resolve_address_input(input, SEARCH)

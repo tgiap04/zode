@@ -26,7 +26,7 @@ fn fields_and_views_are_read() {
                  "completedIterations": [{"id": "it_1", "title": "Sprint 1", "startDate": "2026-11-02"}]
              }},
             {"__typename": "ProjectV2Field", "id": "F_points", "name": "Points", "dataType": "NUMBER"},
-            {"__typename": "ProjectV2Field", "id": "F_reviewers", "name": "Reviewers", "dataType": "REVIEWERS"},
+            {"__typename": "ProjectV2Field", "id": "F_tags", "name": "Tags", "dataType": "MULTI_SELECT"},
             {}
         ]},
         "views": {"nodes": [
@@ -96,8 +96,8 @@ fn fields_and_views_are_read() {
                 kind: ProjectFieldKind::Number,
             },
             ProjectField {
-                id: "F_reviewers".into(),
-                name: "Reviewers".into(),
+                id: "F_tags".into(),
+                name: "Tags".into(),
                 kind: ProjectFieldKind::Other,
             },
         ],

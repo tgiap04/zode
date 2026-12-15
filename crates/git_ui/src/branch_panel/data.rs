@@ -204,6 +204,17 @@ impl BranchPanel {
                     &pinned,
                     &manual_order,
                 );
+                let branches = process_branches(&repo.branch_list);
+                let mut local_branches = branches_to_switch_to(&branches, &checkouts);
+                // Pinned first, the rest keeping their order (`sort_by_key` is stable).
+                local_branches.sort_by_key(|branch| {
+                    !pinned.contains(&crate::branch_panel::branch_menu::branch_pin_key(
+                        &repo.original_repo_abs_path,
+                        branch.name(),
+                    ))
+                });
+                let (agents, branch_agents) =
+                    self.agents_by_checkout(&checkouts, &local_branches, cx);
                 RepoData {
                     id: repo.id,
                     path: repo.work_directory_abs_path.clone(),
@@ -213,9 +224,11 @@ impl BranchPanel {
                         .branch
                         .as_ref()
                         .map(|branch| SharedString::from(branch.name().to_string())),
-                    branches: process_branches(&repo.branch_list),
-                    worktrees: std::sync::Arc::from(checkouts.clone()),
-                    agents: self.agents_by_checkout(&checkouts, cx),
+                    branches,
+                    local_branches,
+                    branch_agents,
+                    worktrees: std::sync::Arc::from(checkouts),
+                    agents,
                 }
             })
             .collect();
@@ -243,12 +256,18 @@ impl BranchPanel {
     ///   answers -- and a tab running in another worktree shows under that one. Whether it is working is
     ///   the mark's business, not this list's.
     /// - **Finished**: from the shared session index, under the innermost
-    ///   checkout holding the directory each one ran in.
+    ///   checkout holding the directory each one ran in -- unless it recorded
+    ///   one of `local_branches`, which no checkout has out any more: then it
+    ///   goes under that branch, the second map.
     fn agents_by_checkout(
         &self,
         worktrees: &[git::repository::Worktree],
+        local_branches: &[git::repository::Branch],
         cx: &App,
-    ) -> collections::HashMap<Arc<Path>, Arc<[AgentEntry]>> {
+    ) -> (
+        collections::HashMap<Arc<Path>, Arc<[AgentEntry]>>,
+        collections::HashMap<SharedString, Arc<[AgentEntry]>>,
+    ) {
         let mut by_path: collections::HashMap<Arc<Path>, Vec<AgentEntry>> = Default::default();
         // Sessions an open tab is already showing. Their transcripts are on
         // disk and the index finds them, so without this the same session is
@@ -305,8 +324,12 @@ impl BranchPanel {
             .as_ref()
             .map(|store| store.read(cx).index().clone())
         else {
-            return finish(by_path);
+            return (finish(by_path), Default::default());
         };
+        let branch_names: collections::HashSet<&str> =
+            local_branches.iter().map(|branch| branch.name()).collect();
+        let mut past_by_branch: collections::HashMap<SharedString, Vec<AgentEntry>> =
+            Default::default();
 
         let names = agent_ui::SessionNames::try_global(cx);
         let names = names.as_ref().map(|names| names.read(cx));
@@ -322,21 +345,33 @@ impl BranchPanel {
             else {
                 continue;
             };
-            let past = index
+            for session in index
                 .sessions_for(directory)
                 .filter(|session| !open_sessions.contains(session.id.as_ref()))
-                .map(|session| AgentEntry::Past {
+            {
+                let entry = AgentEntry::Past {
                     label: names
                         .and_then(|names| names.name(&session.id).cloned())
                         .unwrap_or_else(|| session.title.clone().into()),
                     agent: session.agent.builtin_agent_id().into(),
                     id: session.id.clone(),
                     updated_at: session.updated_at,
-                });
-            past_by_path
-                .entry(Arc::from(checkout.path.as_path()))
-                .or_default()
-                .extend(past);
+                };
+                match session
+                    .branch
+                    .as_deref()
+                    .filter(|branch| branch_names.contains(branch))
+                {
+                    Some(branch) => past_by_branch
+                        .entry(SharedString::from(branch.to_string()))
+                        .or_default()
+                        .push(entry),
+                    None => past_by_path
+                        .entry(Arc::from(checkout.path.as_path()))
+                        .or_default()
+                        .push(entry),
+                }
+            }
         }
         for (path, mut past) in past_by_path {
             if past.is_empty() {
@@ -347,16 +382,117 @@ impl BranchPanel {
             past.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at()));
             by_path.entry(path).or_default().extend(past);
         }
+        for past in past_by_branch.values_mut() {
+            past.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at()));
+        }
 
-        finish(by_path)
+        (finish(by_path), finish(past_by_branch))
     }
+}
+
+impl BranchPanel {
+    /// The agents of this workspace that ran in no checkout of any repository
+    /// the panel lists: open tabs of this workspace first, then finished
+    /// sessions, newest first.
+    ///
+    /// A finished session counts only when it ran inside one of this
+    /// workspace's folders. The index holds every session on the machine, and
+    /// a session from an unrelated project is not "outside a checkout" of this
+    /// one -- it is simply not this workspace's.
+    pub(crate) fn loose_agents(&self, cx: &App) -> Arc<[AgentEntry]> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Arc::from([]);
+        };
+        let roots = workspace.read(cx).root_paths(cx);
+        let checkouts: Vec<git::repository::Worktree> = self
+            .repos
+            .iter()
+            .flat_map(|repo| repo.worktrees.iter().cloned())
+            .collect();
+        let in_a_checkout = |paths: &[Arc<Path>]| checkout_containing(&checkouts, paths).is_some();
+
+        let mut entries = Vec::new();
+        // As in `agents_by_checkout`: only a tab drawn here hides its session's
+        // finished row, so a session open elsewhere is not lost from this list.
+        let mut open_sessions: collections::HashSet<String> = Default::default();
+        if !in_a_checkout(&roots) {
+            for view in agent_ui::all_agent_tabs(cx) {
+                let tab = view.read(cx);
+                if tab.workspace().upgrade().as_ref() != Some(&workspace) {
+                    continue;
+                }
+                if let Some(id) = tab.session_id() {
+                    open_sessions.insert(id.to_string());
+                }
+                entries.push(AgentEntry::Open {
+                    label: tab.tab_label(),
+                    agent: tab.agent_id().to_string().into(),
+                    view: view.downgrade(),
+                });
+            }
+        }
+
+        let Some(index) = self
+            .session_store
+            .as_ref()
+            .map(|store| store.read(cx).index().clone())
+        else {
+            return Arc::from(entries);
+        };
+        let names = agent_ui::SessionNames::try_global(cx);
+        let names = names.as_ref().map(|names| names.read(cx));
+        let mut past = Vec::new();
+        for directory in index.directories() {
+            let in_this_workspace = roots.iter().any(|root| directory.starts_with(root));
+            if !in_this_workspace || in_a_checkout(std::slice::from_ref(directory)) {
+                continue;
+            }
+            past.extend(
+                index
+                    .sessions_for(directory)
+                    .filter(|session| !open_sessions.contains(session.id.as_ref()))
+                    .map(|session| AgentEntry::Past {
+                        label: names
+                            .and_then(|names| names.name(&session.id).cloned())
+                            .unwrap_or_else(|| session.title.clone().into()),
+                        agent: session.agent.builtin_agent_id().into(),
+                        id: session.id.clone(),
+                        updated_at: session.updated_at,
+                    }),
+            );
+        }
+        past.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at()));
+        entries.extend(past);
+        Arc::from(entries)
+    }
+}
+
+/// The local branches the panel offers to switch to: every one no checkout has
+/// out, in `process_branches`' order (most recent first).
+///
+/// A branch another checkout has out is left off: git refuses to check one
+/// branch out twice, and that checkout's own card already stands for it.
+pub(crate) fn branches_to_switch_to(
+    branches: &[git::repository::Branch],
+    checkouts: &[git::repository::Worktree],
+) -> Vec<git::repository::Branch> {
+    let checked_out: collections::HashSet<&str> = checkouts
+        .iter()
+        .filter_map(|checkout| checkout.ref_name.as_ref().map(|name| name.as_ref()))
+        .collect();
+    branches
+        .iter()
+        .filter(|branch| branch.ref_name.starts_with("refs/heads/"))
+        .filter(|branch| !branch.is_head && !checked_out.contains(branch.ref_name.as_ref()))
+        .cloned()
+        .collect()
 }
 
 /// Freezes the gathered lists so a branch row can clone an `Arc` rather than a
 /// `Vec` on every rebuild.
-fn finish(
-    by_path: collections::HashMap<Arc<Path>, Vec<AgentEntry>>,
-) -> collections::HashMap<Arc<Path>, Arc<[AgentEntry]>> {
+fn finish<K: std::hash::Hash + Eq>(
+    by_path: collections::HashMap<K, Vec<AgentEntry>>,
+) -> collections::HashMap<K, Arc<[AgentEntry]>> {
     by_path
         .into_iter()
         .map(|(path, entries)| (path, Arc::from(entries)))
@@ -1086,6 +1222,273 @@ mod tests {
         cx.run_until_parked();
         panel.update_in(cx, |panel, _, cx| panel.refresh_if_stale(cx));
         assert_eq!(listed(&panel, cx), (0, 2));
+    }
+
+    /// Finished sessions at fixed places, for the rows outside every checkout.
+    /// `(id, cwd, branch)`: a session sorts newer the later it is listed.
+    struct SessionsAt(Vec<(&'static str, &'static str, Option<&'static str>)>);
+
+    impl agent_sessions::SessionProvider for SessionsAt {
+        fn agent(&self) -> agent_sessions::AgentKind {
+            agent_sessions::AgentKind::Claude
+        }
+        fn availability(&self) -> agent_sessions::Availability {
+            agent_sessions::Availability::Ready
+        }
+        fn list(&self) -> anyhow::Result<Vec<agent_sessions::SessionSummary>> {
+            Ok(self
+                .0
+                .iter()
+                .enumerate()
+                .map(|(ix, (id, cwd, branch))| agent_sessions::SessionSummary {
+                    id: std::sync::Arc::from(*id),
+                    agent: agent_sessions::AgentKind::Claude,
+                    title: (*id).into(),
+                    preview: String::new(),
+                    preview_speaker: None,
+                    cwd: std::path::PathBuf::from(cwd),
+                    branch: branch.map(str::to_string),
+                    model: None,
+                    updated_at: std::time::SystemTime::UNIX_EPOCH
+                        + std::time::Duration::from_secs(ix as u64),
+                    log_path: None,
+                    log_bytes: 0,
+                })
+                .collect())
+        }
+        fn find(&self, _id: &str) -> anyhow::Result<Option<agent_sessions::SessionSummary>> {
+            Ok(None)
+        }
+        fn new_session_command(
+            &self,
+            _id: &str,
+            _cwd: &std::path::Path,
+        ) -> Option<agent_sessions::AgentCommand> {
+            None
+        }
+        fn counts(
+            &self,
+            _session: &agent_sessions::SessionSummary,
+        ) -> anyhow::Result<agent_sessions::SessionCounts> {
+            Ok(Default::default())
+        }
+        fn resume_command(
+            &self,
+            _s: &agent_sessions::SessionSummary,
+            _f: agent_sessions::Fork,
+        ) -> Option<agent_sessions::AgentCommand> {
+            None
+        }
+        fn deletion(&self, _session: &agent_sessions::SessionSummary) -> agent_sessions::Deletion {
+            agent_sessions::Deletion::Nothing
+        }
+    }
+
+    async fn panel_over<'a>(
+        roots: &[&str],
+        sessions: Vec<(&'static str, &'static str, Option<&'static str>)>,
+        cx: &'a mut TestAppContext,
+    ) -> (gpui::Entity<BranchPanel>, &'a mut VisualTestContext) {
+        init_test(cx);
+        let fs = fs::FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/repos",
+            serde_json::json!({
+                "zode": { ".git": {}, "src": { "main.rs": "" } },
+                "notes": { "todo.md": "", "drafts": { "a.md": "" } },
+            }),
+        )
+        .await;
+        fs.insert_branches(
+            std::path::Path::new("/repos/zode/.git"),
+            &["main", "feature", "spike"],
+        );
+        let roots = roots.iter().map(|root| std::path::Path::new(*root));
+        let project = Project::test(fs.clone(), roots, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| {
+            agent_ui::SessionStore::install_global_for_test(
+                vec![std::sync::Arc::new(SessionsAt(sessions))],
+                cx,
+            );
+        });
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            BranchPanel::new(workspace, window, cx)
+        });
+        panel.update_in(cx, |panel, window, cx| {
+            panel.set_active(true, window, cx);
+            panel.ensure_session_store(cx);
+            panel.refresh_if_stale(cx);
+        });
+        cx.run_until_parked();
+        panel.update_in(cx, |panel, _, cx| panel.refresh_if_stale(cx));
+        (panel, cx)
+    }
+
+    fn loose(panel: &gpui::Entity<BranchPanel>, cx: &mut VisualTestContext) -> Vec<String> {
+        panel.read_with(cx, |panel, cx| {
+            panel
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    crate::branch_panel::tree::TreeRow::LooseAgents { agents, .. } => Some(agents),
+                    _ => None,
+                })
+                .flat_map(|agents| agents.iter().map(|agent| agent.label(cx).to_string()))
+                .collect()
+        })
+    }
+
+    /// A session from a folder outside git, opened beside a repository, is
+    /// listed on its own row, newest first -- and only this workspace's: the
+    /// index holds every session on the machine.
+    #[gpui::test]
+    async fn sessions_outside_every_checkout_get_their_own_row(cx: &mut TestAppContext) {
+        let (panel, cx) = panel_over(
+            &["/repos/zode", "/repos/notes"],
+            vec![
+                ("in-the-repo", "/repos/zode/src", None),
+                ("notes-old", "/repos/notes", None),
+                ("elsewhere", "/somewhere/else", None),
+                ("notes-new", "/repos/notes/drafts", None),
+            ],
+            cx,
+        )
+        .await;
+        assert_eq!(loose(&panel, cx), ["notes-new", "notes-old"]);
+        let last_is_loose = panel.read_with(cx, |panel, _| {
+            matches!(
+                panel.rows.last(),
+                Some(crate::branch_panel::tree::TreeRow::LooseAgents {
+                    expanded: false,
+                    ..
+                })
+            )
+        });
+        assert!(last_is_loose, "drawn last and closed until opened");
+
+        panel.update_in(cx, |panel, _, cx| {
+            panel.toggle_row(crate::branch_panel::tree::RowKey::LooseAgents, cx);
+            panel.refresh_if_stale(cx);
+        });
+        let opened = panel.read_with(cx, |panel, _| {
+            matches!(
+                panel.rows.last(),
+                Some(crate::branch_panel::tree::TreeRow::LooseAgents { expanded: true, .. })
+            )
+        });
+        assert!(opened, "the row opens like a checkout's agents");
+    }
+
+    /// A workspace with no repository at all still shows its agents, where the
+    /// panel used to show nothing.
+    #[gpui::test]
+    async fn a_folder_without_git_still_lists_its_agents(cx: &mut TestAppContext) {
+        let (panel, cx) =
+            panel_over(&["/repos/notes"], vec![("notes", "/repos/notes", None)], cx).await;
+        assert_eq!(loose(&panel, cx), ["notes"]);
+    }
+
+    /// Every session of a repository's workspace ran in a checkout: no extra row.
+    #[gpui::test]
+    async fn a_repository_alone_draws_no_extra_row(cx: &mut TestAppContext) {
+        let (panel, cx) = panel_over(
+            &["/repos/zode"],
+            vec![("in-the-repo", "/repos/zode", None)],
+            cx,
+        )
+        .await;
+        assert!(loose(&panel, cx).is_empty());
+    }
+
+    /// Only local branches no checkout has out: not the head, not one a linked
+    /// worktree holds (git refuses a second checkout of it), not a remote ref.
+    #[test]
+    fn the_branches_to_switch_to_are_the_local_ones_nobody_has_out() {
+        let branch = |ref_name: &str, is_head: bool| git::repository::Branch {
+            is_head,
+            ref_name: ref_name.to_string().into(),
+            upstream: None,
+            most_recent_commit: None,
+        };
+        let checkout = |path: &str, ref_name: &str, is_main: bool| git::repository::Worktree {
+            path: std::path::PathBuf::from(path),
+            ref_name: Some(ref_name.to_string().into()),
+            sha: "abc".into(),
+            is_main,
+            is_bare: false,
+            is_prunable: false,
+        };
+        let branches = [
+            branch("refs/heads/main", true),
+            branch("refs/heads/feature", false),
+            branch("refs/heads/in-a-worktree", false),
+            branch("refs/remotes/origin/only-remote", false),
+            branch("refs/heads/spike", false),
+        ];
+        let checkouts = [
+            checkout("/repos/zode", "refs/heads/main", true),
+            checkout("/repos/zode-wt", "refs/heads/in-a-worktree", false),
+        ];
+        let names: Vec<String> = super::branches_to_switch_to(&branches, &checkouts)
+            .iter()
+            .map(|branch| branch.name().to_string())
+            .collect();
+        assert_eq!(names, ["feature", "spike"]);
+    }
+
+    /// A finished session goes under the local branch it recorded when no
+    /// checkout has that branch out; the rest stay with their checkout.
+    #[gpui::test]
+    async fn a_session_on_a_branch_no_checkout_has_out_is_listed_under_that_branch(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, cx) = panel_over(
+            &["/repos/zode"],
+            vec![
+                ("on-feature", "/repos/zode", Some("feature")),
+                ("on-main", "/repos/zode/src", Some("main")),
+                ("on-a-deleted-branch", "/repos/zode", Some("gone")),
+                ("no-branch", "/repos/zode", None),
+                ("feature-later", "/repos/zode/src", Some("feature")),
+            ],
+            cx,
+        )
+        .await;
+        let (branches, under_branch, under_checkout) = panel.read_with(cx, |panel, cx| {
+            let repo = &panel.repos[0];
+            let names =
+                |agents: Option<&std::sync::Arc<[crate::branch_panel::tree::AgentEntry]>>| {
+                    agents
+                        .map(|agents| {
+                            agents
+                                .iter()
+                                .map(|agent| agent.label(cx).to_string())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                };
+            (
+                repo.local_branches
+                    .iter()
+                    .map(|branch| branch.name().to_string())
+                    .collect::<Vec<_>>(),
+                names(repo.branch_agents.get("feature")),
+                names(repo.agents.get(&repo.path)),
+            )
+        });
+        assert_eq!(
+            branches,
+            ["feature", "spike"],
+            "every local branch but the one checked out"
+        );
+        assert_eq!(under_branch, ["feature-later", "on-feature"]);
+        assert_eq!(
+            under_checkout,
+            ["no-branch", "on-a-deleted-branch", "on-main"],
+            "the checked-out branch, an unknown one and none stay with the checkout"
+        );
     }
 
     /// A workspace opened on a subdirectory of the repository runs its agent

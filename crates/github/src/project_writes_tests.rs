@@ -36,6 +36,7 @@ fn draft(id: &str) -> ProjectV2Item {
         sub_issues: None,
         labels: Vec::new(),
         field_values: Vec::new(),
+        info: Default::default(),
     }
 }
 

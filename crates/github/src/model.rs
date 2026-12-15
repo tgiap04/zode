@@ -251,6 +251,8 @@ pub struct Issue {
     pub issue_type: Option<String>,
     /// All zero when the issue has no sub-issues.
     pub sub_issues_summary: SubIssuesSummary,
+    /// The issue this one is a sub-issue of: its repository and number.
+    pub parent: Option<(RepositoryId, u64)>,
     pub comment_count: u64,
     pub html_url: String,
     pub created_at: String,
@@ -327,6 +329,14 @@ pub struct IssueUpdate {
     pub state_reason: Option<StateReason>,
 }
 
+/// Projects of others the account may change. `truncated` is set when
+/// GitHub holds more than one answer's worth, so the list is not all of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SharedProjects {
+    pub projects: Vec<ProjectV2>,
+    pub truncated: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectV2 {
     pub id: String,
@@ -384,6 +394,22 @@ pub struct ProjectV2Item {
     pub labels: Vec<Label>,
     /// Only the kinds a board or table draws; the rest are left out.
     pub field_values: Vec<crate::projects::ProjectFieldValue>,
+    pub info: ProjectItemInfo,
+}
+
+/// What a project's built-in fields show besides title, people, labels and
+/// repository; empty for a hidden item.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectItemInfo {
+    /// Logins, and `a team` for each team asked.
+    pub reviewers: Vec<String>,
+    /// `owner/repo#number` and the title of the issue this one belongs to.
+    pub parent: Option<(String, String)>,
+    pub issue_type: Option<String>,
+    /// ISO 8601 times as GitHub sent them.
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub closed_at: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

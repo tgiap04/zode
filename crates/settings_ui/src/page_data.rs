@@ -5655,7 +5655,7 @@ fn panels_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn git_panel_section() -> [SettingsPageItem; 14] {
+    fn git_panel_section() -> [SettingsPageItem; 18] {
         [
             SettingsPageItem::SectionHeader("Git Panel"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -5846,6 +5846,110 @@ fn panels_page(cx: &App) -> SettingsPage {
                             .git_panel
                             .get_or_insert_default()
                             .diff_stats = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Commit Message Agent",
+                description: "Which agent's CLI writes a commit message. \"Ask\" asks the first time. The staged diff is sent to that agent's provider.",
+                field: Box::new(SettingField {
+                    json_path: Some("git_panel.commit_message.agent"),
+                    pick: |settings_content| {
+                        settings_content
+                            .git_panel
+                            .as_ref()?
+                            .commit_message
+                            .as_ref()?
+                            .agent
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .git_panel
+                            .get_or_insert_default()
+                            .commit_message
+                            .get_or_insert_default()
+                            .agent = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Commit Message Model",
+                description: "The model to ask that agent for, in its own naming. Pick one the agent's CLI lists, or type any name. Empty uses the agent's default.",
+                field: Box::new(SettingField {
+                    json_path: Some("git_panel.commit_message.model"),
+                    pick: |settings_content| {
+                        settings_content
+                            .git_panel
+                            .as_ref()?
+                            .commit_message
+                            .as_ref()?
+                            .model
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .git_panel
+                            .get_or_insert_default()
+                            .commit_message
+                            .get_or_insert_default()
+                            .model = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Commit Message Instructions",
+                description: "Instructions that replace the built-in ones. Empty uses the built-in ones.",
+                field: Box::new(SettingField {
+                    json_path: Some("git_panel.commit_message.prompt"),
+                    pick: |settings_content| {
+                        settings_content
+                            .git_panel
+                            .as_ref()?
+                            .commit_message
+                            .as_ref()?
+                            .prompt
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .git_panel
+                            .get_or_insert_default()
+                            .commit_message
+                            .get_or_insert_default()
+                            .prompt = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Recent Commits to the Agent",
+                description: "Show the agent the last few commit subjects, so the message follows the repository's style.",
+                field: Box::new(SettingField {
+                    json_path: Some("git_panel.commit_message.include_recent_commits"),
+                    pick: |settings_content| {
+                        settings_content
+                            .git_panel
+                            .as_ref()?
+                            .commit_message
+                            .as_ref()?
+                            .include_recent_commits
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .git_panel
+                            .get_or_insert_default()
+                            .commit_message
+                            .get_or_insert_default()
+                            .include_recent_commits = value;
                     },
                 }),
                 metadata: None,
