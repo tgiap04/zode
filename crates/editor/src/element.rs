@@ -7681,6 +7681,13 @@ impl EditorElement {
                                 }
                             };
 
+                            // Claimed whether or not the editor moved: at the end of a long
+                            // line, Shift and the wheel must not scroll the list the editor
+                            // sits in up and down instead.
+                            window.take_scroll_axes(
+                                !delta.x.is_zero() && position_map.scroll_max.x > 0.,
+                                !delta.y.is_zero(),
+                            );
                             let current_scroll_position = position_map.snapshot.scroll_position();
                             let x = (current_scroll_position.x
                                 * ScrollPixelOffset::from(glyph_width)

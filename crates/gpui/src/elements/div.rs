@@ -2741,21 +2741,36 @@ impl Interactivity {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
                     let delta = event.delta.pixel_delta(line_height);
+                    // Handlers run innermost first. A delta an inner container
+                    // already took is not turned onto this one's other axis:
+                    // Shift and the wheel over a row that scrolls sideways
+                    // would otherwise scroll the list around it too.
+                    let taken = window.scroll_axes_taken();
 
                     let mut delta_x = Pixels::ZERO;
                     if overflow.x == Overflow::Scroll {
                         if !delta.x.is_zero() {
                             delta_x = delta.x;
-                        } else if !restrict_scroll_to_axis && overflow.y != Overflow::Scroll {
+                            window.take_scroll_axes(true, false);
+                        } else if !restrict_scroll_to_axis
+                            && overflow.y != Overflow::Scroll
+                            && !taken.y
+                        {
                             delta_x = delta.y;
+                            window.take_scroll_axes(false, true);
                         }
                     }
                     let mut delta_y = Pixels::ZERO;
                     if overflow.y == Overflow::Scroll {
                         if !delta.y.is_zero() {
                             delta_y = delta.y;
-                        } else if !restrict_scroll_to_axis && overflow.x != Overflow::Scroll {
+                            window.take_scroll_axes(false, true);
+                        } else if !restrict_scroll_to_axis
+                            && overflow.x != Overflow::Scroll
+                            && !taken.x
+                        {
                             delta_y = delta.x;
+                            window.take_scroll_axes(true, false);
                         }
                     }
                     if !allow_concurrent_scroll && !delta_x.is_zero() && !delta_y.is_zero() {
@@ -3635,8 +3650,85 @@ impl ScrollHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AppContext as _, Context, InputEvent, MouseMoveEvent, TestAppContext};
+    use crate::{
+        AppContext as _, Context, InputEvent, Modifiers, MouseMoveEvent, ScrollDelta,
+        TestAppContext,
+    };
     use std::rc::Weak;
+
+    /// A list that scrolls up and down, holding a row that scrolls sideways
+    /// and then enough below it to scroll the list.
+    fn draw_list_with_a_sideways_row(
+        cx: &mut crate::VisualTestContext,
+    ) -> (ScrollHandle, ScrollHandle) {
+        struct ListView {
+            list: ScrollHandle,
+            row: ScrollHandle,
+        }
+        impl Render for ListView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("list")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.list)
+                    .child(
+                        div()
+                            .id("row")
+                            .w_full()
+                            .h(px(40.))
+                            .overflow_x_scroll()
+                            .track_scroll(&self.row)
+                            .child(div().w(px(400.)).h(px(40.))),
+                    )
+                    .child(div().w_full().h(px(400.)))
+            }
+        }
+
+        let list = ScrollHandle::new();
+        let row = ScrollHandle::new();
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, cx| {
+            let (list, row) = (list.clone(), row.clone());
+            cx.new(|_| ListView { list, row }).into_any_element()
+        });
+        (list, row)
+    }
+
+    fn sideways_scroll_at(position: Point<Pixels>) -> ScrollWheelEvent {
+        // What Windows sends for Shift and the wheel, and what a sideways
+        // swipe on a trackpad sends anywhere.
+        ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(-30.), px(0.))),
+            modifiers: Modifiers::shift(),
+            ..Default::default()
+        }
+    }
+
+    /// The list turns a sideways delta into its own when nothing under the
+    /// pointer scrolls sideways; a row that does takes it, and the list must
+    /// not take the same delta a second time.
+    #[crate::test]
+    fn a_sideways_scroll_a_row_takes_does_not_also_scroll_its_list(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let (list, row) = draw_list_with_a_sideways_row(cx);
+
+        cx.simulate_event(sideways_scroll_at(point(px(10.), px(10.))));
+
+        assert_eq!(row.offset().x, px(-30.), "the row scrolls sideways");
+        assert_eq!(list.offset().y, px(0.), "the list stays put");
+    }
+
+    #[crate::test]
+    fn a_sideways_scroll_beside_the_row_still_scrolls_the_list(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let (list, row) = draw_list_with_a_sideways_row(cx);
+
+        cx.simulate_event(sideways_scroll_at(point(px(10.), px(80.))));
+
+        assert_eq!(row.offset().x, px(0.));
+        assert_eq!(list.offset().y, px(-30.));
+    }
 
     struct TestTooltipView;
 

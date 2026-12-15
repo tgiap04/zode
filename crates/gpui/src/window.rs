@@ -997,6 +997,10 @@ pub struct Window {
     default_prevented: bool,
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
+    /// The axes of the scroll-wheel event being dispatched that a scroll
+    /// container has already taken, so one further out does not take that
+    /// delta again, turned onto its other axis.
+    scroll_axes_taken: Point<bool>,
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
@@ -1626,6 +1630,7 @@ impl Window {
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
+            scroll_axes_taken: Point::default(),
             modifiers,
             capslock,
             scale_factor,
@@ -4327,6 +4332,21 @@ impl Window {
         self.next_frame.dispatch_tree.set_view_id(view_id);
     }
 
+    /// Records that a scroll-wheel handler used the current event's delta on
+    /// these axes, so scroll containers further out do not turn the same delta
+    /// onto their other axis. A handler that scrolls by itself, rather than
+    /// through an element's overflow, calls this for the axes it moved.
+    pub fn take_scroll_axes(&mut self, x: bool, y: bool) {
+        self.scroll_axes_taken.x |= x;
+        self.scroll_axes_taken.y |= y;
+    }
+
+    /// The axes of the current scroll-wheel event that a handler nearer the
+    /// pointer already used. See [`Self::take_scroll_axes`].
+    pub fn scroll_axes_taken(&self) -> Point<bool> {
+        self.scroll_axes_taken
+    }
+
     /// Get the entity ID for the currently rendering view
     pub fn current_view(&self) -> EntityId {
         self.invalidator.debug_assert_paint_or_prepaint();
@@ -4696,6 +4716,10 @@ impl Window {
             self.handle_inspector_mouse_event(event, cx);
             // When inspector is picking, all other mouse handling is skipped.
             return;
+        }
+
+        if event.is::<crate::ScrollWheelEvent>() {
+            self.scroll_axes_taken = Point::default();
         }
 
         let mut mouse_listeners = mem::take(&mut self.rendered_frame.mouse_listeners);
