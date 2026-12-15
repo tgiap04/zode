@@ -13,7 +13,7 @@ use futures::future;
 
 use futures::{FutureExt, StreamExt};
 use git_ui::{file_diff_view::FileDiffView, multi_diff_view::MultiDiffView};
-use gpui::{App, AsyncApp, Global, WindowHandle};
+use gpui::{App, AsyncApp, Global, WindowHandle, WindowId};
 use onboarding::FIRST_OPEN;
 use onboarding::show_onboarding_view;
 use recent_projects::{RemoteSettings, navigate_to_positions, open_remote_project};
@@ -41,6 +41,10 @@ pub struct OpenRequest {
     pub open_channel_notes: Vec<(u64, Option<String>)>,
     pub join_channel: Option<u64>,
     pub remote_connection: Option<RemoteConnectionOptions>,
+    /// http and https addresses, opened in a browser tab inside the IDE.
+    pub web_urls: Vec<String>,
+    /// The window `web_urls` should open in, when the caller named one.
+    pub web_url_window: Option<WindowId>,
 }
 
 pub enum OpenRequestKind {
@@ -170,6 +174,8 @@ impl OpenRequest {
                         this.open_channel_notes.push((channel_id, heading));
                     }
                 }
+            } else if url.starts_with("http://") || url.starts_with("https://") {
+                this.web_urls.push(url);
             } else {
                 log::error!("unhandled url: {}", url);
             }
@@ -429,6 +435,67 @@ pub async fn open_paths_with_positions(
     Ok((multi_workspace, items))
 }
 
+/// The window an agent tab named for the links its tools open, read from the
+/// environment the CLI forwards. Only some platforms forward it; elsewhere the
+/// links go to the active window.
+pub(crate) fn agent_window_from_env(
+    env: Option<&collections::HashMap<String, String>>,
+) -> Option<WindowId> {
+    let id = env?.get(workspace::AGENT_WINDOW_ENV_VAR)?;
+    id.parse::<u64>().ok().map(WindowId::from)
+}
+
+/// The workspace window web links should open in: the one the caller named
+/// while it is still open, else the one the user is in, else any.
+pub(crate) fn window_for_web_urls(
+    preferred: Option<WindowId>,
+    cx: &App,
+) -> Option<WindowHandle<MultiWorkspace>> {
+    let windows = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .collect::<Vec<_>>();
+    let named = preferred.and_then(|preferred| {
+        windows
+            .iter()
+            .find(|window| window.window_id() == preferred)
+            .copied()
+    });
+    named
+        .or_else(|| {
+            cx.active_window()
+                .and_then(|window| window.downcast::<MultiWorkspace>())
+                .filter(|window| windows.contains(window))
+        })
+        .or_else(|| {
+            cx.window_stack()?
+                .into_iter()
+                .filter_map(|window| window.downcast::<MultiWorkspace>())
+                .find(|window| windows.contains(window))
+        })
+        .or_else(|| windows.into_iter().next())
+}
+
+/// Opens web links handed over by the CLI, which is what `$BROWSER` names in an
+/// agent tab. With no workspace window to hold a browser tab they go to the
+/// system browser instead of opening a window just for them.
+pub(crate) fn open_web_urls(urls: Vec<String>, preferred: Option<WindowId>, cx: &mut App) {
+    let Some(target) = window_for_web_urls(preferred, cx) else {
+        for url in &urls {
+            cx.open_url(url);
+        }
+        return;
+    };
+    target
+        .update(cx, |_, window, cx| {
+            for url in &urls {
+                workspace::open_link(url, workspace::OpenLinkTarget::Ide, window, cx);
+            }
+        })
+        .log_err();
+}
+
 pub async fn handle_cli_connection(
     (mut requests, responses): (
         mpsc::UnboundedReceiver<CliRequest>,
@@ -463,7 +530,8 @@ pub async fn handle_cli_connection(
                             },
                             cx,
                         ) {
-                            Ok(open_request) => {
+                            Ok(mut open_request) => {
+                                open_request.web_url_window = agent_window_from_env(env.as_ref());
                                 cx.activate(true);
                                 handle_open_request(open_request, app_state.clone(), cx);
                                 responses.send(CliResponse::Exit { status: 0 }).log_err();
@@ -939,6 +1007,7 @@ mod tests {
     use super::*;
     use crate::zode::{open_listener::open_local_workspace, tests::init_test};
     use cli::CliResponse;
+    use collections::HashMap;
     use editor::Editor;
     use futures::poll;
     use gpui::{AppContext as _, TestAppContext};
@@ -1038,6 +1107,124 @@ mod tests {
         });
         assert!(request.remote_connection.is_none());
         assert_eq!(request.open_paths, vec![local_path]);
+    }
+
+    #[gpui::test]
+    fn test_parse_web_urls_are_kept_for_the_in_ide_browser(cx: &mut TestAppContext) {
+        let _app_state = init_test(cx);
+        let request = cx.update(|cx| {
+            OpenRequest::parse(
+                RawOpenRequest {
+                    urls: vec![
+                        "http://localhost:5173/".into(),
+                        "https://example.com/a?b=c".into(),
+                        "zode://settings".into(),
+                    ],
+                    ..Default::default()
+                },
+                cx,
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            request.web_urls,
+            vec![
+                "http://localhost:5173/".to_string(),
+                "https://example.com/a?b=c".to_string()
+            ]
+        );
+        assert!(matches!(
+            request.kind,
+            Some(OpenRequestKind::Setting { setting_path: None })
+        ));
+        assert!(request.open_paths.is_empty());
+    }
+
+    #[gpui::test]
+    fn test_parse_leaves_other_schemes_out_of_web_urls(cx: &mut TestAppContext) {
+        let _app_state = init_test(cx);
+        let request = cx.update(|cx| {
+            OpenRequest::parse(
+                RawOpenRequest {
+                    urls: vec![
+                        "javascript:alert(1)".into(),
+                        "httpx://example.com".into(),
+                        "ftp://example.com".into(),
+                    ],
+                    ..Default::default()
+                },
+                cx,
+            )
+            .unwrap()
+        });
+        assert!(request.web_urls.is_empty());
+    }
+
+    #[gpui::test]
+    async fn test_web_urls_go_to_the_window_the_agent_named(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({"a": {}, "b": {}}))
+            .await;
+        let separate = workspace::OpenOptions {
+            workspace_matching: workspace::WorkspaceMatching::None,
+            ..Default::default()
+        };
+        open_workspace_file(path!("/root/a"), separate.clone(), app_state.clone(), cx).await;
+        open_workspace_file(path!("/root/b"), separate, app_state.clone(), cx).await;
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(windows.len(), 2);
+        let first = windows[0].downcast::<MultiWorkspace>().unwrap();
+        let second = windows[1].downcast::<MultiWorkspace>().unwrap();
+        cx.update(|cx| {
+            first
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap()
+        });
+        cx.run_until_parked();
+
+        let named = cx.update(|cx| window_for_web_urls(Some(second.window_id()), cx));
+        assert_eq!(named, Some(second), "the agent's own window wins");
+
+        let unnamed = cx.update(|cx| window_for_web_urls(None, cx));
+        assert_eq!(unnamed, Some(first), "with no window named, the active one");
+
+        let closed_id = gpui::WindowId::from(u64::MAX);
+        let stale = cx.update(|cx| window_for_web_urls(Some(closed_id), cx));
+        assert_eq!(
+            stale,
+            Some(first),
+            "a window since closed falls back to the active one"
+        );
+    }
+
+    #[gpui::test]
+    fn test_web_urls_with_no_window_open_in_the_system_browser(cx: &mut TestAppContext) {
+        let _app_state = init_test(cx);
+        assert!(cx.update(|cx| window_for_web_urls(None, cx)).is_none());
+        cx.update(|cx| open_web_urls(vec!["http://localhost:3000/".into()], None, cx));
+        assert_eq!(cx.opened_url(), Some("http://localhost:3000/".to_string()));
+    }
+
+    #[test]
+    fn test_agent_window_is_read_from_the_cli_environment() {
+        let env = HashMap::from_iter([(
+            workspace::AGENT_WINDOW_ENV_VAR.to_string(),
+            "42".to_string(),
+        )]);
+        assert_eq!(
+            agent_window_from_env(Some(&env)),
+            Some(gpui::WindowId::from(42))
+        );
+        let garbled = HashMap::from_iter([(
+            workspace::AGENT_WINDOW_ENV_VAR.to_string(),
+            "not-a-number".to_string(),
+        )]);
+        assert_eq!(agent_window_from_env(Some(&garbled)), None);
+        assert_eq!(agent_window_from_env(Some(&HashMap::default())), None);
+        assert_eq!(agent_window_from_env(None), None);
     }
 
     #[gpui::test]

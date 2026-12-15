@@ -91,7 +91,9 @@ use notifications::{
     DetachAndPromptErr, Notifications, dismiss_app_notification,
     simple_message_notification::MessageNotification,
 };
-pub use open_link::{InIdeBrowser, OpenLinkTarget, link_menu_entries, open_link};
+pub use open_link::{
+    AGENT_WINDOW_ENV_VAR, InIdeBrowser, OpenLinkTarget, link_menu_entries, open_link,
+};
 pub use pane::*;
 pub use pane_group::{
     ActivePaneDecorator, HANDLE_HITBOX_SIZE, Member, PaneAxis, PaneGroup, PaneRenderContext,
