@@ -380,13 +380,6 @@ fn locate_binary(
     } else {
         search_path
     };
-    // The process, and every shell it spawns, keeps the PATH it was started
-    // with; the registry also has what was installed since.
-    #[cfg(windows)]
-    let search_path = match crate::windows_registry_path::registry_path() {
-        Some(fresh) => crate::windows_registry_path::with_missing_entries(&search_path, &fresh),
-        None => search_path,
-    };
     // `cwd` only affects relative `PATH` entries, which are vanishingly rare; an
     // unreadable working directory must not fail the lookup.
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -933,9 +926,34 @@ impl AgentServerStore {
     /// The environment task is shared and cached by `ProjectEnvironment`, so the
     /// login shell is spawned at most once; this is still called on demand rather
     /// than at startup, since nothing before the first click needs the answer.
+    /// [`Self::recheck_agent_binary`] is the one lookup that loads it afresh.
     pub fn resolve_agent_binary(
         &self,
         agent: &AgentId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<AgentBinary>> {
+        self.locate_agent_binary(agent, false, cx)
+    }
+
+    /// [`Self::resolve_agent_binary`] for "Check Again": the shell environment
+    /// is loaded from a new shell first, so a CLI installed since the last
+    /// lookup, whose folder only a fresh profile puts on `PATH`, is found.
+    ///
+    /// Only asked for, never done on any miss: terminals, git and language
+    /// servers share that environment, and a CLI that stays uninstalled would
+    /// otherwise cost each of them a new login shell.
+    pub fn recheck_agent_binary(
+        &self,
+        agent: &AgentId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<AgentBinary>> {
+        self.locate_agent_binary(agent, true, cx)
+    }
+
+    fn locate_agent_binary(
+        &self,
+        agent: &AgentId,
+        afresh: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<AgentBinary>> {
         let Some(builtin) = builtin_agent(agent.as_ref()) else {
@@ -963,6 +981,7 @@ impl AgentServerStore {
                     .request(proto::LocateAgentCli {
                         project_id: *project_id,
                         agent_id: agent.to_string(),
+                        reload_environment: afresh,
                     });
                 let timer = cx.background_executor().timer(REMOTE_LOCATE_TIMEOUT);
                 return cx.spawn(async move |_, _| {
@@ -982,7 +1001,12 @@ impl AgentServerStore {
         let search_path_override = self.search_path_override();
         cx.spawn(async move |_, cx| {
             let environment = project_environment
-                .update(cx, |environment, cx| environment.default_environment(cx))?
+                .update(cx, |environment, cx| {
+                    if afresh {
+                        environment.forget_default_environment(cx);
+                    }
+                    environment.default_environment(cx)
+                })?
                 .await
                 .unwrap_or_default();
 
@@ -1014,18 +1038,7 @@ impl AgentServerStore {
 
             Ok(match found {
                 Some(path) => AgentBinary::Found(path),
-                None => {
-                    // A miss must not be the answer for the rest of the
-                    // session: the next lookup ("Check Again", once the CLI is
-                    // installed) loads the shell's environment afresh, which is
-                    // what sees a `PATH` its profile has gained since.
-                    project_environment
-                        .update(cx, |environment, cx| {
-                            environment.forget_default_environment(cx)
-                        })
-                        .log_err();
-                    AgentBinary::Missing(builtin.missing(PathStyle::local()))
-                }
+                None => AgentBinary::Missing(builtin.missing(PathStyle::local())),
             })
         })
     }
@@ -1395,8 +1408,11 @@ impl AgentServerStore {
         mut cx: AsyncApp,
     ) -> Result<proto::LocateAgentCliResponse> {
         let agent = AgentId::new(envelope.payload.agent_id);
+        let afresh = envelope.payload.reload_environment;
         let binary = this
-            .update(&mut cx, |this, cx| this.resolve_agent_binary(&agent, cx))
+            .update(&mut cx, |this, cx| {
+                this.locate_agent_binary(&agent, afresh, cx)
+            })
             .await?;
         Ok(proto::LocateAgentCliResponse {
             path: match binary {
@@ -1916,6 +1932,15 @@ mod tests {
     }
 
     fn create_agent_server_store(cx: &mut TestAppContext) -> gpui::Entity<AgentServerStore> {
+        create_agent_server_store_with_environment(cx).0
+    }
+
+    fn create_agent_server_store_with_environment(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<AgentServerStore>,
+        gpui::Entity<crate::ProjectEnvironment>,
+    ) {
         cx.update(|cx| {
             let fs: Arc<dyn Fs> = fs::FakeFs::new(cx.background_executor().clone());
             let worktree_store =
@@ -1923,7 +1948,8 @@ mod tests {
             let project_environment = cx.new(|cx| {
                 crate::ProjectEnvironment::new(None, worktree_store.downgrade(), None, false, cx)
             });
-            cx.new(|cx| AgentServerStore::local(project_environment, cx))
+            let store = cx.new(|cx| AgentServerStore::local(project_environment.clone(), cx));
+            (store, project_environment)
         })
     }
 
@@ -2343,6 +2369,59 @@ mod tests {
     /// This is the test that would fail if a future change re-introduced a
     /// registration path — and with it a network fetch on the cold-start path,
     /// which is the thing the fork removed.
+    /// Terminals, git and language servers share the shell environment a
+    /// lookup loads. A CLI that is simply not installed must not cost each of
+    /// them a new login shell every time some menu asks about it.
+    #[gpui::test]
+    async fn a_missing_cli_keeps_the_shared_shell_environment(cx: &mut TestAppContext) {
+        init_test_settings(cx);
+        let (store, environment) = create_agent_server_store_with_environment(cx);
+        let empty = tempfile::tempdir().expect("a directory holding no CLI");
+        store.update(cx, |store, _| {
+            store.set_search_path_for_test(Some(empty.path().to_string_lossy().into_owned()))
+        });
+        environment.update(cx, |environment, cx| {
+            environment.cache_default_environment_for_test(cx)
+        });
+
+        let binary = store
+            .update(cx, |store, cx| {
+                store.resolve_agent_binary(&AgentId::new(CLAUDE_CODE_AGENT_ID), cx)
+            })
+            .await;
+
+        assert!(matches!(binary, Ok(AgentBinary::Missing(_))));
+        assert!(environment.read_with(cx, |environment, cx| {
+            environment.default_environment_is_cached_for_test(cx)
+        }));
+    }
+
+    /// "Check Again" is the lookup that must see a `PATH` the shell profile
+    /// gained since the environment was loaded.
+    #[gpui::test]
+    async fn a_recheck_drops_the_cached_shell_environment(cx: &mut TestAppContext) {
+        init_test_settings(cx);
+        let (store, environment) = create_agent_server_store_with_environment(cx);
+        let empty = tempfile::tempdir().expect("a directory holding no CLI");
+        store.update(cx, |store, _| {
+            store.set_search_path_for_test(Some(empty.path().to_string_lossy().into_owned()))
+        });
+        environment.update(cx, |environment, cx| {
+            environment.cache_default_environment_for_test(cx)
+        });
+
+        store
+            .update(cx, |store, cx| {
+                store.recheck_agent_binary(&AgentId::new(CLAUDE_CODE_AGENT_ID), cx)
+            })
+            .await
+            .expect("the lookup answers");
+
+        assert!(!environment.read_with(cx, |environment, cx| {
+            environment.default_environment_is_cached_for_test(cx)
+        }));
+    }
+
     #[gpui::test]
     async fn a_store_with_no_settings_registers_no_agents(cx: &mut TestAppContext) {
         init_test_settings(cx);

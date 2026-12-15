@@ -35,6 +35,10 @@ message AgentServerCommand {
 message LocateAgentCli {
   uint64 project_id = 1;
   string agent_id = 2;
+  // Load the host's shell environment afresh before looking ("Check Again"),
+  // so a CLI installed since the last lookup is found. An older host ignores
+  // it and answers from the environment it has.
+  bool reload_environment = 3;
 }
 
 message LocateAgentCliResponse {

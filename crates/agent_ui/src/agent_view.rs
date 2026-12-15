@@ -653,7 +653,7 @@ impl AgentView {
         };
         agent_tabs::register(cx);
         view.watch_attention(window, cx);
-        view.start(window, cx);
+        view.start(false, window, cx);
         view
     }
 
@@ -1764,7 +1764,16 @@ impl AgentView {
         // as weak handles, but an audit does not survive the next change, which
         // is what the check is for.
         self.end_previous_mode(cx);
-        self.start(window, cx);
+        self.start(false, window, cx);
+        cx.notify();
+    }
+
+    /// [`Self::restart`] from the "not installed" screen: the CLI is looked
+    /// for with the shell environment loaded afresh, since installing it may
+    /// have put its folder on a `PATH` the cached environment predates.
+    pub(crate) fn check_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_previous_mode(cx);
+        self.start(true, window, cx);
         cx.notify();
     }
 
@@ -1787,7 +1796,7 @@ impl AgentView {
         // title the tab inherited, which is a different field.
         self.custom_name = None;
         self.state = State::Starting;
-        self.start(window, cx);
+        self.start(false, window, cx);
         cx.emit(AgentViewEvent::UpdateTab);
         cx.notify();
     }
@@ -1969,7 +1978,7 @@ impl AgentView {
         })
     }
 
-    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start(&mut self, recheck_binary: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_launch_mode();
         let agent = self.agent.clone();
         let intent = self.origin.intent.clone();
@@ -2007,7 +2016,13 @@ impl AgentView {
         self._startup = Some(cx.spawn_in(window, async move |this, cx| {
             // `store` and `project` are strong handles owned by this task, so the
             // updates cannot fail — only `this` is weak, and it is checked.
-            let resolve = store.update(cx, |store, cx| store.resolve_agent_binary(&agent, cx));
+            let resolve = store.update(cx, |store, cx| {
+                if recheck_binary {
+                    store.recheck_agent_binary(&agent, cx)
+                } else {
+                    store.resolve_agent_binary(&agent, cx)
+                }
+            });
 
             let binary = match resolve.await {
                 Ok(AgentBinary::Found(path)) => path,
@@ -4076,6 +4091,47 @@ mod tests {
             assert!(!view.turns.tool_pending());
             assert_eq!(view.ticks_since_screen_read, 0);
         });
+    }
+
+    /// "Check Again" has to look with a shell environment loaded afresh, or a
+    /// CLI whose folder a fresh profile puts on `PATH` stays "not installed"
+    /// until a restart. A plain restart keeps the environment other consumers
+    /// share.
+    #[gpui::test]
+    async fn check_again_reloads_the_shell_environment_and_a_restart_does_not(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let view = workspace.update_in(cx, |workspace, _window, cx| {
+            let handle = workspace.weak_handle();
+            cx.new(|cx| {
+                AgentView::test_new(
+                    AgentId::new(project::CLAUDE_CODE_AGENT_ID.to_string()),
+                    AgentViewMode::Terminal,
+                    project.clone(),
+                    handle,
+                    SessionOrigin::default(),
+                    cx,
+                )
+            })
+        });
+        let environment = project.read_with(cx, |project, _| project.environment().clone());
+        let cached = |cx: &mut gpui::VisualTestContext| {
+            environment.read_with(cx, |environment, cx| {
+                environment.default_environment_is_cached_for_test(cx)
+            })
+        };
+        environment.update(cx, |environment, cx| {
+            environment.cache_default_environment_for_test(cx)
+        });
+
+        view.update_in(cx, |view, window, cx| view.restart(window, cx));
+        cx.run_until_parked();
+        assert!(cached(cx), "a restart keeps the shared environment");
+
+        view.update_in(cx, |view, window, cx| view.check_again(window, cx));
+        cx.run_until_parked();
+        assert!(!cached(cx), "Check Again loads it afresh");
     }
 
     /// A restart re-runs the launch, so a fork tab branches off its source
