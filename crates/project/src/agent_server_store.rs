@@ -380,6 +380,13 @@ fn locate_binary(
     } else {
         search_path
     };
+    // The process, and every shell it spawns, keeps the PATH it was started
+    // with; the registry also has what was installed since.
+    #[cfg(windows)]
+    let search_path = match crate::windows_registry_path::registry_path() {
+        Some(fresh) => crate::windows_registry_path::with_missing_entries(&search_path, &fresh),
+        None => search_path,
+    };
     // `cwd` only affects relative `PATH` entries, which are vanishingly rare; an
     // unreadable working directory must not fail the lookup.
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -971,10 +978,10 @@ impl AgentServerStore {
             }
         };
 
-        let environment = project_environment.downgrade();
+        let project_environment = project_environment.downgrade();
         let search_path_override = self.search_path_override();
         cx.spawn(async move |_, cx| {
-            let environment = environment
+            let environment = project_environment
                 .update(cx, |environment, cx| environment.default_environment(cx))?
                 .await
                 .unwrap_or_default();
@@ -1007,7 +1014,18 @@ impl AgentServerStore {
 
             Ok(match found {
                 Some(path) => AgentBinary::Found(path),
-                None => AgentBinary::Missing(builtin.missing(PathStyle::local())),
+                None => {
+                    // A miss must not be the answer for the rest of the
+                    // session: the next lookup ("Check Again", once the CLI is
+                    // installed) loads the shell's environment afresh, which is
+                    // what sees a `PATH` its profile has gained since.
+                    project_environment
+                        .update(cx, |environment, cx| {
+                            environment.forget_default_environment(cx)
+                        })
+                        .log_err();
+                    AgentBinary::Missing(builtin.missing(PathStyle::local()))
+                }
             })
         })
     }
