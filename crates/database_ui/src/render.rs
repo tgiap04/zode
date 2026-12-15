@@ -488,6 +488,9 @@ impl DatabasePanel {
     /// out as a row, and `uniform_list` has no intrinsic height -- under one it
     /// draws full width and zero rows, silently and without a panic.
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.side_by_side() || self.active.is_none() {
+            self.drawn_tree_height.clear();
+        }
         let rows = self.rows();
         let count = rows.len();
         let rows = std::rc::Rc::new(rows);
@@ -525,6 +528,7 @@ impl DatabasePanel {
                     .border_color(cx.theme().colors().border)
                 } else if self.active.is_some() {
                     tree.h(self.tree_height)
+                        .child(self.drawn_tree_height.measure())
                 } else {
                     tree.flex_1()
                 }
@@ -577,17 +581,21 @@ impl DatabasePanel {
         // `h(..)` without `flex_none`, the way the tree is: a statement dragged
         // taller than the panel has room for gives way instead of running past
         // its bottom edge, where the editor's last lines could never be
-        // scrolled into view.
+        // scrolled into view. Not below the height a drag stops at, though:
+        // shorter is a box with no line left to type in.
         v_flex()
             .h(self.sql_height)
             .w_full()
-            .min_h_0()
-            .border_t_1()
-            .border_color(cx.theme().colors().border)
+            .min_h(crate::panel_layout::MIN_REGION_HEIGHT)
+            // Measured here, and the border drawn inside: a canvas measures
+            // within its parent's border, and `h(..)` is to its outer edge.
+            .child(self.drawn_sql_height.measure())
             .debug_selector(|| "database-query-input".into())
             .child(
                 div()
                     .size_full()
+                    .border_t_1()
+                    .border_color(cx.theme().colors().border)
                     .pt_1()
                     .overflow_hidden()
                     .child(self.sql_editor.clone()),

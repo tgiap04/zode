@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{AnyElement, AnyView, ClickEvent, ElementId, FontWeight, SharedString};
 use ui::{Disclosure, SplitGrip, prelude::*};
@@ -22,7 +22,40 @@ pub(crate) fn section_resize_handle<T: 'static>(
         .into_any_element()
 }
 
-const SECTION_HEADER_HEIGHT: Rems = rems(1.75);
+/// The height a section's content was last drawn at. A section yields to a short dock, so this
+/// can be less than the height it was dragged to, and a drag has to start from what is on screen:
+/// from the stored height, the seam would stay put while that crawled down to the drawn one.
+#[derive(Clone, Default)]
+pub(crate) struct DrawnHeight(Rc<Cell<Option<Pixels>>>);
+
+impl DrawnHeight {
+    /// `stored`, or the drawn height when that is less.
+    pub(crate) fn fit(&self, stored: Pixels) -> Pixels {
+        self.0.get().map_or(stored, |drawn| stored.min(drawn))
+    }
+
+    /// Forgets the measurement of content that is not drawn: a section folded, or laid out where
+    /// its height is not the one a drag changes, would otherwise hand a stale height to the next
+    /// drag, which keeps it.
+    pub(crate) fn clear(&self) {
+        self.0.set(None);
+    }
+
+    /// Measures the element it is a child of, taking no room and no input. Read on the next
+    /// drag rather than redrawn for, so it records without a notify.
+    pub(crate) fn measure(&self) -> AnyElement {
+        let drawn = self.0.clone();
+        gpui::canvas(
+            move |bounds, _, _| drawn.set(Some(bounds.size.height)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+}
+
+pub(crate) const SECTION_HEADER_HEIGHT: Rems = rems(1.75);
 const SECTION_HEADER_PADDING_LEFT: f32 = 10.;
 const SECTION_HEADER_PADDING_RIGHT: f32 = 10.;
 
@@ -48,6 +81,7 @@ pub(crate) struct PanelSection {
     /// A fixed content height. Set for sections whose content is unbounded (a commit log, a
     /// graph): they scroll inside this height instead of growing the panel.
     height: Option<Pixels>,
+    drawn_height: Option<DrawnHeight>,
     /// Rendered on the section's top edge, above the header, so it sits on the boundary with the
     /// section that gives up the space rather than against the bottom of the panel.
     resize_handle: Option<AnyElement>,
@@ -73,6 +107,7 @@ impl PanelSection {
             badge: None,
             fills_height: false,
             height: None,
+            drawn_height: None,
             resize_handle: None,
             badge_tooltip: None,
             on_badge_click: None,
@@ -108,15 +143,21 @@ impl PanelSection {
         self
     }
 
-    /// Pin the content to `height` and hang `resize_handle` underneath it. The content is expected
-    /// to manage its own scrolling; the box only clips. Mutually exclusive with
-    /// [`Self::fills_height`].
-    pub(crate) fn fixed_height(mut self, height: Pixels, resize_handle: impl IntoElement) -> Self {
+    /// Pin the content to `height`, recording into `drawn` what it is drawn at, and hang
+    /// `resize_handle` on it. The content is expected to manage its own scrolling; the box only
+    /// clips. Mutually exclusive with [`Self::fills_height`].
+    pub(crate) fn fixed_height(
+        mut self,
+        height: Pixels,
+        drawn: &DrawnHeight,
+        resize_handle: impl IntoElement,
+    ) -> Self {
         debug_assert!(
             !self.fills_height,
             "a section cannot both fill the panel and hold a fixed height"
         );
         self.height = Some(height);
+        self.drawn_height = Some(drawn.clone());
         self.resize_handle = Some(resize_handle.into_any_element());
         self
     }
@@ -160,6 +201,9 @@ impl RenderOnce for PanelSection {
         let content_selector = format!("{}-content", self.id);
         let content_id = ElementId::Name(content_selector.clone().into());
         let expanded = self.expanded;
+        if !expanded && let Some(drawn) = &self.drawn_height {
+            drawn.clear();
+        }
         let on_toggle = self.on_toggle;
         // Taken before the closures below capture the rest of `self`.
         let resize_handle = self.resize_handle;
@@ -264,6 +308,7 @@ impl RenderOnce for PanelSection {
             .when(expanded, |this| {
                 let fills_height = self.fills_height;
                 let height = self.height;
+                let drawn_height = self.drawn_height;
                 this.when(fills_height, |this| this.flex_1()).child(
                     v_flex()
                         .id(content_id)
@@ -276,6 +321,7 @@ impl RenderOnce for PanelSection {
                         .when_some(height, |this, height| this.h(height))
                         .min_h_0()
                         .overflow_hidden()
+                        .children(drawn_height.map(|drawn| drawn.measure()))
                         .children(self.children),
                 )
             })

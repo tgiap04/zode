@@ -209,6 +209,8 @@ pub struct DatabasePanel {
     pub(crate) tree_filter: TreeFilter,
     pub(crate) tree_height: Pixels,
     pub(crate) sql_height: Pixels,
+    pub(crate) drawn_tree_height: panel_layout::DrawnHeight,
+    pub(crate) drawn_sql_height: panel_layout::DrawnHeight,
     /// How wide the table list stands when it stands beside the data. Only read
     /// there: stacked, the list is as wide as the view and there is no second
     /// region beside it to take the space from.
@@ -350,6 +352,8 @@ impl DatabasePanel {
             tree_filter: TreeFilter::default(),
             tree_height: panel_layout::DEFAULT_TREE_HEIGHT,
             sql_height: panel_layout::DEFAULT_SQL_HEIGHT,
+            drawn_tree_height: Default::default(),
+            drawn_sql_height: Default::default(),
             tree_width: panel_layout::DEFAULT_TREE_WIDTH,
             split_drag: None,
             sql_editor_style: None,

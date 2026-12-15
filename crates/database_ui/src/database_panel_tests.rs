@@ -8492,3 +8492,49 @@ async fn a_statement_taller_than_the_panel_still_fits_inside_it(cx: &mut TestApp
         rows.size.height
     );
 }
+
+/// A statement squeezed shorter than the height it was dragged to is drawn at
+/// the squeezed height; a drag has to start from that one, or the handle stays
+/// put while the stored height crawls down to where it is drawn.
+#[gpui::test]
+async fn dragging_a_squeezed_statement_moves_its_edge_with_the_pointer(cx: &mut TestAppContext) {
+    use crate::panel_layout::Split;
+    use gpui::px;
+
+    let (_workspace, panel, cx) = workspace_with_panel(cx).await;
+    set_connections(cx, &[("local", "/tmp/a.sqlite")]);
+    panel.update(cx, |panel, cx| {
+        panel.sql_height = px(1200.);
+        cx.notify();
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let before = cx
+        .debug_bounds("database-query-input")
+        .expect("the statement box is drawn")
+        .size
+        .height;
+
+    panel.update(cx, |panel, cx| {
+        // Toward the statement, whichever side of the handle it is drawn on.
+        let (from, to) = if panel.side_by_side() {
+            (px(300.), px(340.))
+        } else {
+            (px(340.), px(300.))
+        };
+        panel.drag_split(Split::SqlAndResults, from, cx);
+        panel.drag_split(Split::SqlAndResults, to, cx);
+    });
+    cx.run_until_parked();
+
+    let after = cx
+        .debug_bounds("database-query-input")
+        .expect("the statement box is drawn")
+        .size
+        .height;
+    let travelled = before - after;
+    assert!(
+        (travelled - px(40.)).abs() < px(1.),
+        "the statement gave up {travelled:?} to a 40px drag"
+    );
+}

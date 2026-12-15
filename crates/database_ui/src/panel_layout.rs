@@ -25,7 +25,7 @@ pub(crate) const DEFAULT_TREE_WIDTH: Pixels = px(330.0);
 
 /// Below this a region is a sliver that cannot be read or dragged back, which
 /// is a state the user cannot undo with the same gesture that caused it.
-const MIN_REGION_HEIGHT: Pixels = px(56.0);
+pub(crate) const MIN_REGION_HEIGHT: Pixels = px(56.0);
 
 /// How tall a region may be dragged. Generous, and only a backstop: the panel's
 /// own height is the real limit, and a region past it is shrunk by the flexbox
@@ -54,6 +54,40 @@ pub(crate) const ROW_DETAIL_BESIDE_WIDTH: Pixels = px(1100.0);
 /// table list gives way first, since it scrolls and the rows are what was asked
 /// for.
 pub(crate) const MIN_RESULTS_HEIGHT: Pixels = px(120.0);
+
+/// The height a region was last drawn at. A region yields to a short panel, so
+/// this can be less than the height it was dragged to, and a drag has to start
+/// from what is on screen: from the stored height, the handle would stay put
+/// while that crawled down to the drawn one.
+#[derive(Clone, Default)]
+pub(crate) struct DrawnHeight(std::rc::Rc<std::cell::Cell<Option<Pixels>>>);
+
+impl DrawnHeight {
+    /// `stored`, or the drawn height when that is less.
+    fn fit(&self, stored: Pixels) -> Pixels {
+        self.0.get().map_or(stored, |drawn| stored.min(drawn))
+    }
+
+    /// Forgets the measurement of a region not drawn at a height a drag changes:
+    /// the next drag would otherwise keep a stale one.
+    pub(crate) fn clear(&self) {
+        self.0.set(None);
+    }
+
+    /// Measures the element it is a child of, taking no room and no input.
+    /// Read on the next drag rather than redrawn for, so it records without a
+    /// notify.
+    pub(crate) fn measure(&self) -> gpui::AnyElement {
+        let drawn = self.0.clone();
+        gpui::canvas(
+            move |bounds, _, _| drawn.set(Some(bounds.size.height)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+}
 
 /// The width the table list is drawn at: the one it was given, held to its
 /// share of the view.
@@ -114,8 +148,14 @@ impl DatabasePanel {
 
         // The first move of a drag only sets the reference the rest measure
         // against. Moving on it would jump the region by the distance from
-        // wherever the pointer last was.
+        // wherever the pointer last was. It is also where both stacked regions
+        // take the height they are drawn at: with either squeezed, moving one
+        // handle changes how much the other yields, and the handle jumps.
         let Some(last) = previous else {
+            if !self.side_by_side() {
+                self.tree_height = self.drawn_tree_height.fit(self.tree_height);
+            }
+            self.sql_height = self.drawn_sql_height.fit(self.sql_height);
             return;
         };
 

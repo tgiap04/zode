@@ -83,7 +83,7 @@ mod render_header;
 mod status_letter;
 
 use graph_section::GraphSectionState;
-use panel_section::{PanelSection, section_resize_handle};
+use panel_section::{DrawnHeight, PanelSection, SECTION_HEADER_HEIGHT, section_resize_handle};
 
 actions!(
     git_panel,
@@ -772,13 +772,16 @@ pub struct GitPanel {
     /// the user drags the section's bottom edge, after which the height no longer follows the
     /// number of repositories.
     repositories_section_height: Option<Pixels>,
+    repositories_drawn_height: DrawnHeight,
     repositories_resize_drag_start: Option<Pixels>,
     commits_section: Option<CommitsSectionState>,
     commits_section_height: Pixels,
+    commits_drawn_height: DrawnHeight,
     /// Pointer position at the last resize step, so the drag can move by delta.
     commits_resize_drag_start: Option<Pixels>,
     graph_section: Option<GraphSectionState>,
     graph_section_height: Pixels,
+    graph_drawn_height: DrawnHeight,
     graph_resize_drag_start: Option<Pixels>,
 }
 
@@ -1088,12 +1091,15 @@ impl GitPanel {
                 reloading_repositories: false,
                 _reload_repositories_task: None,
                 repositories_section_height: None,
+                repositories_drawn_height: DrawnHeight::default(),
                 repositories_resize_drag_start: None,
                 commits_section: None,
                 commits_section_height: COMMITS_SECTION_DEFAULT_HEIGHT,
+                commits_drawn_height: DrawnHeight::default(),
                 commits_resize_drag_start: None,
                 graph_section: None,
                 graph_section_height: COMMITS_SECTION_DEFAULT_HEIGHT,
+                graph_drawn_height: DrawnHeight::default(),
                 graph_resize_drag_start: None,
             };
 
