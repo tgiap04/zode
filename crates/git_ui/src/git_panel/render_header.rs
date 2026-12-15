@@ -348,9 +348,12 @@ impl GitPanel {
 
         // The handle goes under the section rather than through `PanelSection::fixed_height`, which
         // hangs it on the top edge: that edge borders the title row, which has nothing to give.
+        // Shrinkable like the sections themselves, so a short dock squeezes the rows (which scroll)
+        // instead of pushing everything under them past the panel's bottom edge.
         v_flex()
             .w_full()
-            .flex_none()
+            .flex_shrink()
+            .min_h_0()
             .child(section)
             .when(expanded && has_rows, |this| {
                 this.child(self.render_repositories_resize_handle(cx))

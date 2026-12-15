@@ -574,10 +574,14 @@ impl DatabasePanel {
     }
 
     fn render_sql(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `h(..)` without `flex_none`, the way the tree is: a statement dragged
+        // taller than the panel has room for gives way instead of running past
+        // its bottom edge, where the editor's last lines could never be
+        // scrolled into view.
         v_flex()
             .h(self.sql_height)
             .w_full()
-            .flex_none()
+            .min_h_0()
             .border_t_1()
             .border_color(cx.theme().colors().border)
             .debug_selector(|| "database-query-input".into())

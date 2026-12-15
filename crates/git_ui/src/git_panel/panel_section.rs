@@ -22,6 +22,7 @@ pub(crate) fn section_resize_handle<T: 'static>(
         .into_any_element()
 }
 
+const SECTION_HEADER_HEIGHT: Rems = rems(1.75);
 const SECTION_HEADER_PADDING_LEFT: f32 = 10.;
 const SECTION_HEADER_PADDING_RIGHT: f32 = 10.;
 
@@ -156,7 +157,8 @@ impl RenderOnce for PanelSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let hover_group = SharedString::from(format!("{}-hover", self.id));
         let disclosure_id = ElementId::Name(format!("{}-disclosure", self.id).into());
-        let content_id = ElementId::Name(format!("{}-content", self.id).into());
+        let content_selector = format!("{}-content", self.id);
+        let content_id = ElementId::Name(content_selector.clone().into());
         let expanded = self.expanded;
         let on_toggle = self.on_toggle;
         // Taken before the closures below capture the rest of `self`.
@@ -164,7 +166,12 @@ impl RenderOnce for PanelSection {
 
         v_flex()
             .w_full()
-            .flex_none()
+            // Shrinkable, down to its header, rather than `flex_none`: in a dock too short for the
+            // heights the sections were dragged to, a section that held its height ran past the
+            // panel's bottom edge, and the list inside, sized to the height it was given rather
+            // than the one on screen, could never scroll its last rows into view.
+            .flex_shrink()
+            .min_h(SECTION_HEADER_HEIGHT)
             // On the section's own top edge, which is the boundary it shares with the section above
             // — the section that yields the space. A handle under the content would put the last
             // section's handle against the bottom of the panel, and would grow a section downwards
@@ -174,7 +181,7 @@ impl RenderOnce for PanelSection {
                 h_flex()
                     .id(ElementId::Name(self.id))
                     .group(hover_group.clone())
-                    .h(rems(1.75))
+                    .h(SECTION_HEADER_HEIGHT)
                     .w_full()
                     .flex_none()
                     .items_center()
@@ -257,19 +264,20 @@ impl RenderOnce for PanelSection {
             .when(expanded, |this| {
                 let fills_height = self.fills_height;
                 let height = self.height;
-                this.when(fills_height, |this| this.flex_1().min_h_0())
-                    .child(
-                        v_flex()
-                            .id(content_id)
-                            .when(fills_height, |this| this.flex_1().min_h_0())
-                            .w_full()
-                            // Clip in both cases: a fixed-height section's content scrolls itself
-                            // (a `uniform_list`), and a second scroll region stacked on top of that
-                            // would fight it for the wheel.
-                            .when_some(height, |this, height| this.h(height))
-                            .overflow_hidden()
-                            .children(self.children),
-                    )
+                this.when(fills_height, |this| this.flex_1()).child(
+                    v_flex()
+                        .id(content_id)
+                        .debug_selector(move || content_selector)
+                        .when(fills_height, |this| this.flex_1().min_h_0())
+                        .w_full()
+                        // Clip in both cases: a fixed-height section's content scrolls itself
+                        // (a `uniform_list`), and a second scroll region stacked on top of that
+                        // would fight it for the wheel.
+                        .when_some(height, |this, height| this.h(height))
+                        .min_h_0()
+                        .overflow_hidden()
+                        .children(self.children),
+                )
             })
     }
 }
