@@ -7681,12 +7681,17 @@ impl EditorElement {
                                 }
                             };
 
+                            let forbid_vertical_scroll =
+                                editor.scroll_manager.forbid_vertical_scroll();
                             // Claimed whether or not the editor moved: at the end of a long
                             // line, Shift and the wheel must not scroll the list the editor
-                            // sits in up and down instead.
+                            // sits in up and down instead. An axis the editor cannot scroll
+                            // at all is left to whatever is around it.
                             window.take_scroll_axes(
                                 !delta.x.is_zero() && position_map.scroll_max.x > 0.,
-                                !delta.y.is_zero(),
+                                !delta.y.is_zero()
+                                    && position_map.scroll_max.y > 0.
+                                    && !forbid_vertical_scroll,
                             );
                             let current_scroll_position = position_map.snapshot.scroll_position();
                             let x = (current_scroll_position.x
@@ -7699,8 +7704,6 @@ impl EditorElement {
                                 / ScrollPixelOffset::from(line_height);
                             let mut scroll_position =
                                 point(x, y).clamp(&point(0., 0.), &position_map.scroll_max);
-                            let forbid_vertical_scroll =
-                                editor.scroll_manager.forbid_vertical_scroll();
                             if forbid_vertical_scroll {
                                 scroll_position.y = current_scroll_position.y;
                             }
@@ -12672,6 +12675,71 @@ mod tests {
             snapshot: snapshot,
             row_infos: &ROW_INFOS,
         }
+    }
+
+    /// A strip that scrolls sideways turns the wheel into its own scroll when
+    /// nothing under the pointer scrolls up and down. A one-line editor does
+    /// not, so it must not claim the wheel and leave the strip stuck.
+    #[gpui::test]
+    async fn test_editor_with_nothing_to_scroll_up_and_down_leaves_the_wheel_to_a_sideways_strip(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple("hello", cx);
+            Editor::new(
+                EditorMode::AutoHeight {
+                    min_lines: 1,
+                    max_lines: Some(1),
+                },
+                buffer,
+                None,
+                window,
+                cx,
+            )
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).unwrap();
+        let style = cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+        let strip = gpui::ScrollHandle::new();
+
+        struct Strip {
+            editor: Entity<Editor>,
+            style: EditorStyle,
+            scroll: gpui::ScrollHandle,
+        }
+        impl Render for Strip {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("strip")
+                    .size_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        div()
+                            .w(px(600.))
+                            .h_full()
+                            .child(EditorElement::new(&self.editor, self.style.clone())),
+                    )
+            }
+        }
+        cx.draw(Default::default(), size(px(200.), px(100.)), |_, cx| {
+            let scroll = strip.clone();
+            let (editor, style) = (editor.clone(), style.clone());
+            cx.new(|_| Strip {
+                editor,
+                style,
+                scroll,
+            })
+            .into_any_element()
+        });
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(20.), px(5.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+            ..Default::default()
+        });
+
+        assert_eq!(strip.offset().x, px(-30.));
     }
 
     #[gpui::test]
