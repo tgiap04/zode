@@ -3959,12 +3959,14 @@ impl Workspace {
         cx.spawn(async move |_, cx| {
             // A new window is asked for without matching what is open, so a
             // project open elsewhere has to be looked for here.
-            if open_mode == OpenMode::NewWindow
-                && let Some(workspace) = cx.update(|cx| {
-                    crate::multi_workspace::activate_local_workspace_elsewhere(&paths, None, cx)
-                })
-            {
-                return Ok(workspace);
+            if open_mode == OpenMode::NewWindow {
+                let canonical =
+                    crate::multi_workspace::canonical_paths(app_state.fs.as_ref(), &paths).await;
+                if let Some(workspace) = cx.update(|cx| {
+                    crate::multi_workspace::activate_local_workspace_elsewhere(&canonical, None, cx)
+                }) {
+                    return Ok(workspace);
+                }
             }
             let OpenResult { workspace, .. } = cx
                 .update(|cx| {

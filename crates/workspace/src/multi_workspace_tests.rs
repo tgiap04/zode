@@ -3926,6 +3926,11 @@ async fn opening_a_project_open_in_another_window_goes_to_that_window(cx: &mut T
     window_a
         .read_with(cx, |mw, _| assert_eq!(mw.workspace(), &workspace_a))
         .unwrap();
+    assert_eq!(
+        cx.update(|cx| cx.active_window()),
+        Some(window_a.into()),
+        "the window with the project is brought forward"
+    );
 }
 
 #[gpui::test]
@@ -3955,4 +3960,87 @@ async fn opening_in_a_new_window_a_project_open_elsewhere_makes_no_window(cx: &m
 
     assert_eq!(opened.await.unwrap(), workspace_a);
     assert_eq!(cx.update(|_, cx| cx.windows().len()), windows_before);
+}
+
+/// `Add` puts the folders in this window without bringing anything forward,
+/// so another window showing them is no reason to go there.
+#[gpui::test]
+async fn adding_a_project_open_in_another_window_adds_it_here(cx: &mut TestAppContext) {
+    let (_window_a, workspace_a, empty_window) = a_project_window_and_an_empty_one(cx).await;
+
+    let opened = empty_window
+        .update(cx, |mw, window, cx| {
+            mw.open_project(
+                vec![PathBuf::from(path!("/project_a"))],
+                OpenMode::Add,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let opened = opened.await.unwrap();
+    assert_ne!(opened, workspace_a);
+    empty_window
+        .read_with(cx, |mw, _| {
+            assert!(mw.workspaces().any(|workspace| workspace == &opened))
+        })
+        .unwrap();
+}
+
+/// With the same folders already open in two windows, picking them in one of
+/// them stays there rather than jumping to the other.
+#[gpui::test]
+async fn opening_a_project_this_window_has_stays_in_this_window(cx: &mut TestAppContext) {
+    let (window_a, workspace_a, _empty_window) = a_project_window_and_an_empty_one(cx).await;
+    let fs = workspace_a.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let duplicate = Project::test(fs, [path!("/project_a").as_ref()], cx).await;
+    let _window_b = cx.add_window(|window, cx| MultiWorkspace::test_new(duplicate, window, cx));
+    cx.run_until_parked();
+
+    let opened = window_a
+        .update(cx, |mw, window, cx| {
+            mw.open_project(
+                vec![PathBuf::from(path!("/project_a"))],
+                OpenMode::Activate,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(opened.await.unwrap(), workspace_a);
+}
+
+/// Workspace roots are canonical; the folder asked for may be reached through
+/// a symlink.
+#[gpui::test]
+async fn opening_a_project_through_a_symlink_finds_the_window_it_is_open_in(
+    cx: &mut TestAppContext,
+) {
+    let (_window_a, workspace_a, empty_window) = a_project_window_and_an_empty_one(cx).await;
+    let fs = workspace_a.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    fs.as_fake()
+        .insert_symlink(path!("/link_a"), PathBuf::from(path!("/project_a")))
+        .await;
+
+    let opened = empty_window
+        .update(cx, |mw, window, cx| {
+            mw.open_project(
+                vec![PathBuf::from(path!("/link_a"))],
+                OpenMode::Activate,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(opened.await.unwrap(), workspace_a);
 }
