@@ -30,6 +30,8 @@ mod events;
 #[cfg(target_os = "windows")]
 mod keyboard;
 #[cfg(target_os = "windows")]
+mod native_view_input;
+#[cfg(target_os = "windows")]
 mod notifications;
 #[cfg(target_os = "windows")]
 mod platform;
