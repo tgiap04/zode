@@ -88,6 +88,11 @@ impl NativeViewInput {
 /// whole view is covered (by a menu, a modal, a drag), and its owner takes
 /// that view's input itself. Cutting all of it away would also stop the view
 /// from being drawn, and a page under a small menu would vanish.
+///
+/// "Whole" allows a pixel on each side: the native view is placed with its
+/// position and size each rounded to the nearest pixel, while a region is
+/// rounded outward from its edges, and at a fractional scale the two can
+/// differ by one. Such a region would cut away all of the view but a strip.
 fn cutouts_for_child(child: RECT, blocked: &[Bounds<Pixels>], scale_factor: f32) -> Vec<RECT> {
     let (width, height) = (child.right - child.left, child.bottom - child.top);
     blocked
@@ -106,13 +111,10 @@ fn cutouts_for_child(child: RECT, blocked: &[Bounds<Pixels>], scale_factor: f32)
                 bottom: bottom.min(height),
             };
             let empty = cutout.left >= cutout.right || cutout.top >= cutout.bottom;
-            let whole = cutout
-                == RECT {
-                    left: 0,
-                    top: 0,
-                    right: width,
-                    bottom: height,
-                };
+            let whole = cutout.left <= 1
+                && cutout.top <= 1
+                && cutout.right >= width - 1
+                && cutout.bottom >= height - 1;
             (!empty && !whole).then_some(cutout)
         })
         .collect()
@@ -329,6 +331,16 @@ mod tests {
             "under the panel after the move"
         );
         assert!(windows.child_takes(350, 200), "where the cutout was before");
+    }
+
+    /// At 150%, a view at x = 255 and 601 wide is placed from round(382.5)
+    /// = 383 and round(901.5) = 902 pixels wide, so it ends at 1285; its own
+    /// bounds rounded outward end at ceil(1284) = 1284.
+    #[test]
+    fn the_whole_view_at_a_fractional_scale_is_left_to_its_owner() {
+        let child = rect(383, 0, 1285, 900);
+        let cutouts = cutouts_for_child(child, &[bounds(255., 0., 601., 600.)], 1.5);
+        assert!(cutouts.is_empty(), "{cutouts:?}");
     }
 
     #[test]
