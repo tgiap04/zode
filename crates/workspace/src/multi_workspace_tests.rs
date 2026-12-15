@@ -3865,3 +3865,94 @@ async fn deleting_a_linked_worktree_does_not_add_it_to_the_rail(cx: &mut TestApp
         );
     });
 }
+
+/// One window showing `/project_a`, and a second one with nothing open: the
+/// state after "New Window" next to a project already open.
+async fn a_project_window_and_an_empty_one(
+    cx: &mut TestAppContext,
+) -> (
+    WindowHandle<MultiWorkspace>,
+    Entity<Workspace>,
+    WindowHandle<MultiWorkspace>,
+) {
+    init_test(cx);
+    let app_state = cx.update(AppState::test);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/project_a"), json!({ "file_a.txt": "" }))
+        .await;
+
+    let project_a = Project::test(app_state.fs.clone(), [path!("/project_a").as_ref()], cx).await;
+    let window_a = cx.add_window(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
+    let empty_project = Project::test(app_state.fs.clone(), [], cx).await;
+    let empty_window =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(empty_project, window, cx));
+    cx.run_until_parked();
+
+    let workspace_a = window_a
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    (window_a, workspace_a, empty_window)
+}
+
+/// A second workspace for the same folders restores the same agent sessions and
+/// runs them twice, so opening a project already open elsewhere goes to it.
+#[gpui::test]
+async fn opening_a_project_open_in_another_window_goes_to_that_window(cx: &mut TestAppContext) {
+    let (window_a, workspace_a, empty_window) = a_project_window_and_an_empty_one(cx).await;
+
+    let opened = empty_window
+        .update(cx, |mw, window, cx| {
+            mw.open_project(
+                vec![PathBuf::from(path!("/project_a"))],
+                OpenMode::Activate,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(opened.await.unwrap(), workspace_a);
+    empty_window
+        .read_with(cx, |mw, cx| {
+            assert_eq!(
+                mw.workspaces().count(),
+                1,
+                "no second workspace for project_a"
+            );
+            assert!(mw.workspace().read(cx).root_paths(cx).is_empty());
+        })
+        .unwrap();
+    window_a
+        .read_with(cx, |mw, _| assert_eq!(mw.workspace(), &workspace_a))
+        .unwrap();
+}
+
+#[gpui::test]
+async fn opening_in_a_new_window_a_project_open_elsewhere_makes_no_window(cx: &mut TestAppContext) {
+    let (_window_a, workspace_a, empty_window) = a_project_window_and_an_empty_one(cx).await;
+    let windows_before = cx.update(|cx| cx.windows().len());
+
+    let empty_workspace = empty_window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    // Not empty, or opening would take this window over instead.
+    let cx = &mut VisualTestContext::from_window(empty_window.into(), cx);
+    let dirty_item = cx.new(|cx| TestItem::new(cx).with_dirty(true));
+    empty_workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_item_to_active_pane(Box::new(dirty_item), None, true, window, cx);
+    });
+
+    let opened = empty_workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_workspace_for_paths(
+            OpenMode::NewWindow,
+            vec![PathBuf::from(path!("/project_a"))],
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    assert_eq!(opened.await.unwrap(), workspace_a);
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), windows_before);
+}

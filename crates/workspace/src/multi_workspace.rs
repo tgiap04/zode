@@ -3,9 +3,9 @@ use collections::HashMap;
 use fs::Fs;
 
 use gpui::{
-    AnyView, App, Context, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Hsla, ManagedView, MouseButton, Pixels, Render, SharedString, Subscription, Task, Tiling,
-    WeakEntity, Window, WindowId, actions, deferred, px,
+    AnyView, AnyWindowHandle, App, Context, DragMoveEvent, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, Hsla, ManagedView, MouseButton, Pixels, Render, SharedString,
+    Subscription, Task, Tiling, WeakEntity, Window, WindowId, actions, deferred, px,
 };
 pub use project::ProjectGroupKey;
 use project::{DisableAiSettings, Project, ProjectActivity, WorktreePaths};
@@ -3201,6 +3201,12 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
+        // A match in this window is found below, where the empty workspace it
+        // replaces is also tidied away.
+        let this_window = window.window_handle();
+        if let Some(workspace) = activate_local_workspace_elsewhere(&paths, Some(this_window), cx) {
+            return Task::ready(Ok(workspace));
+        }
         if self.multi_workspace_enabled(cx) {
             let empty_workspace = if self
                 .active_workspace
@@ -3271,6 +3277,39 @@ impl MultiWorkspace {
             })
         }
     }
+}
+
+/// Brings forward the window, other than `except`, already showing exactly
+/// `paths` as a local project, with that project active, and returns it.
+///
+/// Opening those folders again would give them a second workspace, which
+/// restores the same agent sessions and so runs each of them twice.
+pub fn activate_local_workspace_elsewhere(
+    paths: &[PathBuf],
+    except: Option<AnyWindowHandle>,
+    cx: &mut App,
+) -> Option<Entity<Workspace>> {
+    let path_list = PathList::new(paths);
+    if path_list.is_empty() {
+        return None;
+    }
+    let (window, workspace) = crate::local_workspace_windows(cx)
+        .into_iter()
+        .filter(|window| Some(AnyWindowHandle::from(*window)) != except)
+        .find_map(|window| {
+            let workspace = window
+                .read(cx)
+                .ok()?
+                .workspace_for_paths(&path_list, None, cx)?;
+            Some((window, workspace))
+        })?;
+    window
+        .update(cx, |multi_workspace, window, cx| {
+            window.activate_window();
+            multi_workspace.activate(workspace.clone(), None, window, cx);
+        })
+        .log_err()?;
+    Some(workspace)
 }
 
 impl Render for MultiWorkspace {

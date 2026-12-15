@@ -3957,6 +3957,15 @@ impl Workspace {
         let app_state = self.app_state.clone();
 
         cx.spawn(async move |_, cx| {
+            // A new window is asked for without matching what is open, so a
+            // project open elsewhere has to be looked for here.
+            if open_mode == OpenMode::NewWindow
+                && let Some(workspace) = cx.update(|cx| {
+                    crate::multi_workspace::activate_local_workspace_elsewhere(&paths, None, cx)
+                })
+            {
+                return Ok(workspace);
+            }
             let OpenResult { workspace, .. } = cx
                 .update(|cx| {
                     open_paths(
