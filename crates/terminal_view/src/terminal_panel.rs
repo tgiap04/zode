@@ -392,6 +392,24 @@ impl TerminalPanel {
         Ok(terminal_panel)
     }
 
+    /// Fades every terminal outside the active pane, but only while the panel
+    /// is split: with one pane there is nothing to tell apart.
+    fn refresh_pane_dimming(&self, cx: &mut Context<Self>) {
+        let panes: Vec<Entity<Pane>> = self.center.panes().into_iter().cloned().collect();
+        let split = panes.len() > 1;
+        for pane in panes {
+            let dimmed = split && pane != self.active_pane;
+            let terminals: Vec<Entity<TerminalView>> = pane
+                .read(cx)
+                .items()
+                .filter_map(|item| item.downcast::<TerminalView>())
+                .collect();
+            for terminal in terminals {
+                terminal.update(cx, |terminal, cx| terminal.set_dimmed(dimmed, cx));
+            }
+        }
+    }
+
     fn handle_pane_event(
         &mut self,
         pane: &Entity<Pane>,
@@ -408,6 +426,7 @@ impl TerminalPanel {
             pane::Event::Remove { focus_on_pane } => {
                 let pane_count_before_removal = self.center.panes().len();
                 let _removal_result = self.center.remove(pane, cx);
+                self.refresh_pane_dimming(cx);
                 if pane_count_before_removal == 1 {
                     self.center.first_pane().update(cx, |pane, cx| {
                         pane.set_zoomed(false, cx);
@@ -445,6 +464,7 @@ impl TerminalPanel {
                 }
                 self.serialize(cx);
                 cx.emit(TerminalPanelEvent::TerminalsChanged);
+                self.refresh_pane_dimming(cx);
             }
             &pane::Event::Split { direction, mode } => {
                 match mode {
@@ -489,6 +509,7 @@ impl TerminalPanel {
             }
             pane::Event::Focus => {
                 self.active_pane = pane.clone();
+                self.refresh_pane_dimming(cx);
             }
             pane::Event::ItemPinned | pane::Event::ItemUnpinned => {
                 self.serialize(cx);
@@ -1467,6 +1488,8 @@ pub fn new_terminal_pane(
         pane.set_can_navigate(false, cx);
         pane.display_nav_history_buttons(None);
         pane.set_should_display_tab_bar(|_, _| true);
+        // The shorter strip of 26px pills, the way Orca draws its terminal tabs.
+        pane.set_compact_tab_bar(true);
         pane.set_zoom_out_on_close(false);
 
         let split_closure_terminal_panel = terminal_panel.downgrade();

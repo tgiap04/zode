@@ -33,6 +33,7 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use util::ResultExt as _;
 
+mod tab_glyph;
 mod terminal_tab;
 
 /// Whether that many writes inside [`RESPONDING_WINDOW`] means an answer is
@@ -1071,11 +1072,23 @@ impl AgentView {
         self.reports_turns() && (self.attention.unread() || self.turns.awaiting_approval())
     }
 
+    /// The glyph that leads this tab. See [`tab_glyph::AgentTabGlyph`].
+    fn tab_glyph(&self) -> tab_glyph::AgentTabGlyph {
+        let reports_turns = self.reports_turns();
+        tab_glyph::AgentTabGlyph::for_state(
+            self.responding,
+            reports_turns && self.turns.awaiting_approval(),
+            reports_turns && self.attention.unread(),
+        )
+    }
+
     fn refresh_attention(&mut self, cx: &mut Context<Self>) {
         let needs = self.needs_attention();
         if needs != self.attention_shown {
             self.attention_shown = needs;
             cx.emit(AgentViewEvent::Attention);
+            // The tab's leading glyph reads the same state.
+            cx.notify();
         }
     }
 
@@ -3154,18 +3167,20 @@ impl workspace::item::Item for AgentView {
             // The same typing mark, in the same colour, the worktree panel gives
             // the same fact. A second vocabulary for one meaning is how a mark
             // stops carrying information.
-            .children(self.responding.then(|| {
-                AgentTypingMark::new(
-                    // Keyed by the tab: every agent tab shares this call site,
-                    // and one id for all of them is one animation state for all
-                    // of them.
-                    ("agent-tab-typing", self.self_handle.entity_id()),
-                    agent_icon(self.agent.as_ref()),
-                    agent_working_color(self.agent.as_ref()),
-                )
-                .size(AGENT_TAB_MARK_SIZE)
-                .background(tab_background)
-            }))
+            .children(
+                (self.tab_glyph() == tab_glyph::AgentTabGlyph::Working).then(|| {
+                    AgentTypingMark::new(
+                        // Keyed by the tab: every agent tab shares this call site,
+                        // and one id for all of them is one animation state for all
+                        // of them.
+                        ("agent-tab-typing", self.self_handle.entity_id()),
+                        agent_icon(self.agent.as_ref()),
+                        agent_working_color(self.agent.as_ref()),
+                    )
+                    .size(AGENT_TAB_MARK_SIZE)
+                    .background(tab_background)
+                }),
+            )
             .children(self.runs_without_prompts().then(|| {
                 // The same glyph and colour the checkout card uses for the same
                 // fact. A second vocabulary for one meaning is how a mark stops
@@ -3251,12 +3266,21 @@ impl workspace::item::Item for AgentView {
     /// swap has to happen there and not here because an [`Icon`] cannot be
     /// animated: only an element can, and this returns an icon.
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        (!self.responding).then(|| Icon::new(agent_icon(self.agent.as_ref())))
+        let glyph = self.tab_glyph();
+        match glyph.status_icon() {
+            Some((icon, _)) => Some(Icon::new(icon)),
+            None => (glyph != tab_glyph::AgentTabGlyph::Working)
+                .then(|| Icon::new(agent_icon(self.agent.as_ref()))),
+        }
     }
 
-    /// The vendor's own colour, as the rail draws the same mark.
+    /// The vendor's own colour, as the rail draws the same mark, unless the tab
+    /// shows a status glyph, which takes the status colour.
     fn tab_icon_color(&self, _cx: &App) -> Option<Color> {
-        Some(Color::Custom(agent_color(self.agent.as_ref())))
+        Some(match self.tab_glyph().status_icon() {
+            Some((_, color)) => color,
+            None => Color::Custom(agent_color(self.agent.as_ref())),
+        })
     }
 
     /// The size the typing mark is drawn at in this same slot, so the tab

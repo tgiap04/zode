@@ -332,10 +332,11 @@ pub mod github {
     pub const BRANCH_PILL_RADIUS: f32 = 6.;
 }
 
-/// The space around the cells of a terminal pane.
+/// The space around the cells of a terminal pane: Orca's 4px on every side,
+/// so the cells run close to the pane's edge.
 pub mod terminal {
-    pub const CONTENT_PADDING_X: f32 = 8.;
-    pub const CONTENT_PADDING_Y: f32 = 6.;
+    pub const CONTENT_PADDING_X: f32 = 4.;
+    pub const CONTENT_PADDING_Y: f32 = 4.;
 }
 
 /// The strip between two split panes, and the grip drawn on it.

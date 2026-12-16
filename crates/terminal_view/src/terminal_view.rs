@@ -181,6 +181,9 @@ pub struct BlockContext<'a, 'b> {
 }
 
 ///A terminal view, maintains the PTY's file handles and communicates with the terminal
+/// How faded the inactive panes of a split terminal panel are drawn: Orca's 0.9.
+const INACTIVE_PANE_OPACITY: f32 = 0.9;
+
 pub struct TerminalView {
     terminal: Entity<Terminal>,
     workspace: WeakEntity<Workspace>,
@@ -202,6 +205,8 @@ pub struct TerminalView {
     show_breadcrumbs: bool,
     block_below_cursor: Option<Rc<BlockProperties>>,
     align_rows_to_bottom: bool,
+    /// Drawn faded: another pane of a split terminal panel is the active one.
+    dimmed: bool,
     agent_line_height: bool,
     scroll_top: Pixels,
     scroll_handle: TerminalScrollHandle,
@@ -353,6 +358,7 @@ impl TerminalView {
             show_breadcrumbs: TerminalSettings::get_global(cx).toolbar.breadcrumbs,
             block_below_cursor: None,
             align_rows_to_bottom: false,
+            dimmed: false,
             agent_line_height: false,
             scroll_top: Pixels::ZERO,
             scroll_handle,
@@ -384,6 +390,15 @@ impl TerminalView {
     /// so the bottom row sits on the pane's bottom inset. For a program that
     /// keeps its input on the last rows, which would otherwise float up to a row
     /// clear of that inset.
+    /// Fades the terminal, the way Orca draws the panes of a split that are
+    /// not the active one, so the eye finds the pane that takes the keys.
+    pub fn set_dimmed(&mut self, dimmed: bool, cx: &mut Context<Self>) {
+        if self.dimmed != dimmed {
+            self.dimmed = dimmed;
+            cx.notify();
+        }
+    }
+
     pub fn set_align_rows_to_bottom(&mut self, align: bool, cx: &mut Context<Self>) {
         self.align_rows_to_bottom = align;
         cx.notify();
@@ -1454,6 +1469,9 @@ impl Render for TerminalView {
                     .debug_selector(|| "terminal-view-container".into())
                     .size_full()
                     .bg(cx.theme().colors().terminal_background)
+                    .when(self.dimmed, |container| {
+                        container.opacity(INACTIVE_PANE_OPACITY)
+                    })
                     .child(
                         div()
                             .size_full()
@@ -3383,11 +3401,11 @@ mod tests {
         );
     }
 
-    /// A terminal pane keeps its cells 8 in from the sides and 6 in from the
-    /// top and bottom: enough to keep text off the pane's edge, little enough
-    /// that a terminal in a narrow pane keeps its columns.
+    /// A terminal pane keeps its cells 4 in on every side, the way Orca does:
+    /// enough to keep text off the pane's edge, little enough that a terminal in
+    /// a narrow pane keeps its columns.
     #[gpui::test]
-    async fn a_standalone_terminal_is_inset_8_across_and_6_down(cx: &mut TestAppContext) {
+    async fn a_standalone_terminal_is_inset_4_on_every_side(cx: &mut TestAppContext) {
         let (project, workspace) = init_test(cx).await;
         let (_terminal_view, cx) = cx.add_window_view(|window, cx| {
             let terminal = cx.new(|cx| {
@@ -3419,10 +3437,10 @@ mod tests {
         let cells = cx
             .debug_bounds("terminal-view-content")
             .expect("its cells are drawn");
-        assert_eq!(cells.left() - pane.left(), px(8.));
-        assert_eq!(pane.right() - cells.right(), px(8.));
-        assert_eq!(cells.top() - pane.top(), px(6.));
-        assert_eq!(pane.bottom() - cells.bottom(), px(6.));
+        assert_eq!(cells.left() - pane.left(), px(4.));
+        assert_eq!(pane.right() - cells.right(), px(4.));
+        assert_eq!(cells.top() - pane.top(), px(4.));
+        assert_eq!(pane.bottom() - cells.bottom(), px(4.));
     }
 
     /// The space the terminal leaves for its rows, the rows' geometry, and the
