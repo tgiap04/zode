@@ -20,25 +20,39 @@ pub struct SwitchPlan {
 
 #[derive(Default)]
 pub struct DeviceOwnership {
-    owners: HashMap<DeviceKey, OwnerId>,
+    /// Every project that booted, ran or showed the device, the latest last.
+    /// One entry per open project at most, so a scan stays cheap.
+    owners: HashMap<DeviceKey, Vec<OwnerId>>,
 }
 
 impl DeviceOwnership {
-    /// The last project to boot, run or show a device owns it.
+    /// A device used by several projects stays on screen in each of them.
     pub fn record(&mut self, device: DeviceKey, owner: OwnerId) {
-        self.owners.insert(device, owner);
+        let owners = self.owners.entry(device).or_default();
+        owners.retain(|existing| *existing != owner);
+        owners.push(owner);
     }
 
+    /// The project that used the device last.
     pub fn owner_of(&self, device: &DeviceKey) -> Option<OwnerId> {
-        self.owners.get(device).copied()
+        self.owners.get(device)?.last().copied()
     }
 
-    /// Drops a closed project's claims and returns the devices it held, which
-    /// nobody owns from now on.
+    /// Whether a project in `owners` used the device. An unowned device is
+    /// owned by nobody, so this is false for it.
+    pub fn is_owned_by_any(&self, device: &DeviceKey, owners: &HashSet<OwnerId>) -> bool {
+        self.owners
+            .get(device)
+            .is_some_and(|device_owners| device_owners.iter().any(|owner| owners.contains(owner)))
+    }
+
+    /// Drops a closed project's claims and returns the devices no other
+    /// project holds, which nobody owns from now on.
     pub fn release_owner(&mut self, owner: OwnerId) -> Vec<DeviceKey> {
         let mut released = Vec::new();
-        self.owners.retain(|device, device_owner| {
-            let keep = *device_owner != owner;
+        self.owners.retain(|device, device_owners| {
+            device_owners.retain(|device_owner| *device_owner != owner);
+            let keep = !device_owners.is_empty();
             if !keep {
                 released.push(device.clone());
             }
@@ -52,12 +66,13 @@ impl DeviceOwnership {
         self.owners.remove(device);
     }
 
-    /// Devices owned by a project on screen in any window are shown; devices
-    /// owned by any other project are hidden; unowned devices are left alone.
+    /// Devices used by a project on screen in any window are shown; devices
+    /// used only by projects out of sight are hidden; unowned devices are
+    /// left alone.
     pub fn plan_switch(&self, visible_owners: &HashSet<OwnerId>) -> SwitchPlan {
         let mut plan = SwitchPlan::default();
-        for (device, owner) in &self.owners {
-            if visible_owners.contains(owner) {
+        for device in self.owners.keys() {
+            if self.is_owned_by_any(device, visible_owners) {
                 plan.show.push(device.clone());
             } else {
                 plan.hide.push(device.clone());

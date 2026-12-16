@@ -38,19 +38,51 @@ fn leaving_a_project_hides_its_devices_and_shows_the_new_ones() {
 }
 
 #[test]
-fn a_shared_device_belongs_to_the_project_that_used_it_last() {
+fn a_shared_device_stays_on_screen_in_every_project_that_used_it() {
     let mut ownership = DeviceOwnership::default();
     ownership.record(simulator("shared"), A);
     ownership.record(simulator("shared"), B);
 
     assert_eq!(ownership.owner_of(&simulator("shared")), Some(B));
-    let plan = ownership.plan_switch(&visible(&[B]));
-    assert!(plan.hide.is_empty());
-    assert_eq!(plan.show, vec![simulator("shared")]);
+    for project in [A, B] {
+        let plan = ownership.plan_switch(&visible(&[project]));
+        assert!(plan.hide.is_empty(), "{project:?}");
+        assert_eq!(plan.show, vec![simulator("shared")], "{project:?}");
+        assert!(ownership.is_owned_by_any(&simulator("shared"), &visible(&[project])));
+    }
 
-    let plan = ownership.plan_switch(&visible(&[A]));
+    let plan = ownership.plan_switch(&visible(&[C]));
     assert_eq!(plan.hide, vec![simulator("shared")]);
     assert!(plan.show.is_empty());
+    assert!(!ownership.is_owned_by_any(&simulator("shared"), &visible(&[C])));
+}
+
+#[test]
+fn using_a_shared_device_again_makes_that_project_its_latest_owner() {
+    let mut ownership = DeviceOwnership::default();
+    ownership.record(simulator("shared"), A);
+    ownership.record(simulator("shared"), B);
+    ownership.record(simulator("shared"), A);
+
+    assert_eq!(ownership.owner_of(&simulator("shared")), Some(A));
+}
+
+#[test]
+fn closing_one_of_two_projects_leaves_a_shared_device_with_the_other() {
+    let mut ownership = DeviceOwnership::default();
+    ownership.record(simulator("shared"), A);
+    ownership.record(simulator("shared"), B);
+
+    assert!(ownership.release_owner(B).is_empty());
+
+    assert_eq!(ownership.owner_of(&simulator("shared")), Some(A));
+    assert_eq!(
+        ownership.plan_switch(&visible(&[C])).hide,
+        vec![simulator("shared")]
+    );
+    assert_eq!(ownership.release_owner(A), vec![simulator("shared")]);
+    assert_eq!(ownership.owner_of(&simulator("shared")), None);
+    assert_eq!(ownership.plan_switch(&visible(&[C])), SwitchPlan::default());
 }
 
 #[test]
