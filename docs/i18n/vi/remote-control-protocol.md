@@ -661,6 +661,7 @@ nằm ở đâu.
 - **Tên.** `name` trống hoặc chỉ có khoảng trắng là `malformed`. Mọi tên khác
   được làm sạch theo cùng một cách trên mọi hệ thống, để đường dẫn đưa vào
   prompt hay dòng lệnh shell đều an toàn:
+
   1. Chỉ giữ thành phần cuối, tách theo `/` và `\`.
   2. Giữ chữ cái và chữ số của mọi hệ chữ, `.`, `-` và `_`; mọi ký tự khác
      (khoảng trắng, dấu câu, cú pháp shell, ký tự điều khiển, ký tự vô hình
@@ -675,6 +676,7 @@ nằm ở đâu.
      thì thêm `_` ở đầu.
 
   Tên không còn gì, như `..` hay `dir/`, thì gọi là `upload`.
+
 - **Dọn dẹp.** Thư mục tải lên mà cả thư mục lẫn file mới nhất trong đó đều cũ
   hơn 24 giờ thì bị xoá bởi một lượt dọn. Lượt dọn chạy khi một yêu cầu tải lên
   đã qua các bước kiểm tra của chính nó và thư mục tải lên đã được xác minh, tối

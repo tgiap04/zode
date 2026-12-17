@@ -59,16 +59,16 @@ Muốn mở link `localhost` đúng như viết, không forward, thì tắt đi:
 
 Tab agent mở trong project local hoặc WSL được Zode cấp các công cụ trình duyệt qua MCP. Nhờ vậy agent mở và thao tác trang ngay trong tab trình duyệt của Zode, không cần mở một trình duyệt riêng. Trang đầu tiên mở ở một khung bên cạnh agent; các trang sau dùng lại tab đó, trừ khi agent xin tab mới.
 
-| Công cụ | Việc nó làm |
-|---|---|
-| `browser_open` | Mở địa chỉ http hoặc https (hoặc tên máy như `localhost:3000`) và chờ trang tải xong |
-| `browser_snapshot` | Liệt kê tiêu đề, chữ, link, nút và ô nhập trên trang, mỗi phần tử điều khiển có một mã như `e12` |
-| `browser_click` | Bấm vào phần tử theo mã |
-| `browser_type` | Gõ vào ô nhập theo mã, hoặc chọn một mục của danh sách chọn; có thể nhấn Enter sau đó |
-| `browser_press_key` | Gửi một phím như `Escape` tới phần tử đang được chọn |
-| `browser_eval` | Chạy JavaScript trong trang và trả về kết quả; dùng được `await` |
-| `browser_wait_for` | Chờ tối đa 30 giây cho tới khi một đoạn chữ xuất hiện |
-| `browser_close` | Đóng tab hiện tại của agent |
+| Công cụ             | Việc nó làm                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------ |
+| `browser_open`      | Mở địa chỉ http hoặc https (hoặc tên máy như `localhost:3000`) và chờ trang tải xong             |
+| `browser_snapshot`  | Liệt kê tiêu đề, chữ, link, nút và ô nhập trên trang, mỗi phần tử điều khiển có một mã như `e12` |
+| `browser_click`     | Bấm vào phần tử theo mã                                                                          |
+| `browser_type`      | Gõ vào ô nhập theo mã, hoặc chọn một mục của danh sách chọn; có thể nhấn Enter sau đó            |
+| `browser_press_key` | Gửi một phím như `Escape` tới phần tử đang được chọn                                             |
+| `browser_eval`      | Chạy JavaScript trong trang và trả về kết quả; dùng được `await`                                 |
+| `browser_wait_for`  | Chờ tối đa 30 giây cho tới khi một đoạn chữ xuất hiện                                            |
+| `browser_close`     | Đóng tab hiện tại của agent                                                                      |
 
 Các công cụ chỉ chạm được vào những tab agent tự mở bằng `browser_open`, không bao giờ đụng tới tab của bạn. Chúng dùng chung cookie của trình duyệt, nên trang nào bạn đã đăng nhập trong Zode thì agent cũng đang ở trạng thái đăng nhập: agent chạy ở chế độ không hỏi quyền có thể thao tác trên trang đó với tư cách của bạn. Chữ agent đọc được là của trang web, không phải của bạn, và có thể tìm cách điều khiển agent.
 

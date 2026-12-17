@@ -664,6 +664,7 @@ told where it was put.
 - **Name.** A `name` that is empty or only whitespace is `malformed`. Any other
   name is cleaned, the same way on every system, so the path is safe to put in
   a prompt or a shell line:
+
   1. Only its last component, split on `/` and `\`, is kept.
   2. Letters and digits of any script, `.`, `-` and `_` are kept; every other
      character (spaces, punctuation, shell syntax, control, invisible and
@@ -678,6 +679,7 @@ told where it was put.
      front.
 
   A name left with nothing, such as `..` or `dir/`, is called `upload`.
+
 - **Clean-up.** An upload folder whose folder and newest file are both older
   than 24 hours is removed by a sweep. The sweep runs when an upload request has
   passed its own checks and the uploads folder has been verified, at most once a
