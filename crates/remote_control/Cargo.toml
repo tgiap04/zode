@@ -46,6 +46,9 @@ worktree.workspace = true
 zode_account.workspace = true
 zode_actions.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 base64.workspace = true
 collections.workspace = true

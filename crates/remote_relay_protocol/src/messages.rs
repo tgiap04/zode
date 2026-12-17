@@ -283,6 +283,23 @@ pub enum Control {
         size: u64,
         stream_id: u32,
     },
+    /// Sends a file to the host. The device follows it at once with `size`
+    /// bytes on `stream_id`, one of its own stream ids, ended by an empty data
+    /// frame. Sent only to a host that announced `upload`.
+    FileUpload {
+        request_id: u32,
+        /// What the file was called on the device. Only its last component is
+        /// kept, and cleaned, so it cannot name a place on the host.
+        name: String,
+        size: u64,
+        stream_id: u32,
+    },
+    /// The upload is written and flushed at `path`, absolute on the host. Sent
+    /// once the stream has ended.
+    FileUploaded {
+        request_id: u32,
+        path: String,
+    },
     DiffRequest {
         request_id: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]

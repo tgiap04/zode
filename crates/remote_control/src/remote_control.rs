@@ -14,6 +14,9 @@
 
 mod agent_mirror;
 mod file_browse;
+mod file_upload;
+mod file_upload_name;
+mod file_upload_storage;
 mod host_environment;
 mod hosting;
 mod ide_bridge;
@@ -32,6 +35,10 @@ mod trusted_devices_modal;
 
 #[cfg(test)]
 mod file_browse_tests;
+#[cfg(test)]
+mod file_upload_name_tests;
+#[cfg(test)]
+mod file_upload_tests;
 #[cfg(test)]
 mod remote_control_tests;
 #[cfg(test)]

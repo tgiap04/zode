@@ -11,6 +11,7 @@ use remote_relay_protocol::{
 
 use crate::{
     file_browse::FileRequest,
+    file_upload::UploadRequest,
     session_history::{SessionRequest, clamp_limit, parse_wire_id},
 };
 
@@ -18,7 +19,8 @@ use crate::{
 /// session history are not in the list: advertising what is not served would
 /// only invite requests that have to be refused. They are added by
 /// [`HostFacts::files_available`], [`HostFacts::ide_available`] and
-/// [`HostFacts::sessions_available`].
+/// [`HostFacts::sessions_available`], and followed by [`UPLOAD_CAPABILITY`] and
+/// [`PUSH_CAPABILITY`] in that order, which the protocol documents.
 pub const HOST_CAPABILITIES: [&str; 1] = ["terminal"];
 
 /// The capability that says this host lists, reads and diffs the folders open
@@ -31,6 +33,10 @@ pub const IDE_CAPABILITY: &str = "ide";
 /// The capability that says this host lists the agent sessions of the folders
 /// open on it, and opens a tab on one for a device.
 pub const SESSIONS_CAPABILITY: &str = "sessions";
+
+/// The capability that says this host takes files a device sends it with
+/// `file_upload`. Always announced: all it needs is the system temp folder.
+pub const UPLOAD_CAPABILITY: &str = "upload";
 
 /// The capability that says this host reads push subscriptions and page
 /// visibility, and may send `push_status`. Always announced: push being
@@ -113,6 +119,8 @@ pub enum RouterAction {
         request_id: u32,
         request: FileRequest,
     },
+    /// Take the file the device is about to send on the request's stream.
+    Upload(UploadRequest),
     /// List the agent sessions of the open folders, or open a tab on one, and
     /// answer `request_id`.
     Sessions {
@@ -182,6 +190,7 @@ pub fn hello_ack(facts: &HostFacts<'_>) -> Control {
     if facts.sessions_available {
         capabilities.push(SESSIONS_CAPABILITY.to_string());
     }
+    capabilities.push(UPLOAD_CAPABILITY.to_string());
     capabilities.push(PUSH_CAPABILITY.to_string());
     Control::HelloAck {
         relay_protocol: RELAY_PROTOCOL_VERSION,
@@ -372,6 +381,28 @@ pub fn route_control(
             request_id,
             worktree_id.map(|worktree_id| FileRequest::Read { worktree_id, path }),
         )],
+        Control::FileUpload {
+            request_id,
+            name,
+            size,
+            stream_id,
+        } => {
+            // Only the stream id is judged here. Everything else is refused by
+            // the host, which then has to keep the stream to drop what follows.
+            if let Some(problem) = client_stream_problem(stream_id) {
+                return vec![RouterAction::Reply(request_error(
+                    error_code::MALFORMED,
+                    problem,
+                    request_id,
+                ))];
+            }
+            vec![RouterAction::Upload(UploadRequest {
+                request_id,
+                name,
+                size,
+                stream_id,
+            })]
+        }
         Control::DiffRequest {
             request_id,
             worktree_id,
@@ -436,6 +467,7 @@ pub fn route_control(
         | Control::IdeOpened { .. }
         | Control::FilesListReply { .. }
         | Control::FileReadReply { .. }
+        | Control::FileUploaded { .. }
         | Control::DiffReply { .. }
         | Control::SessionsListReply { .. }
         | Control::SessionResumed { .. }
@@ -528,7 +560,7 @@ mod tests {
                 relay_protocol: 1,
                 app_version: "9.9.9".into(),
                 rpc_protocol: 1,
-                capabilities: vec!["terminal".into(), "push".into()],
+                capabilities: vec!["terminal".into(), "upload".into(), "push".into()],
             })]
         );
         assert!(state.hello_done());
@@ -783,14 +815,14 @@ mod tests {
         assert!(matches!(
             &actions[0],
             RouterAction::Reply(Control::HelloAck { capabilities, .. })
-                if capabilities == &["terminal".to_string(), "ide".to_string(), "push".to_string()]
+                if capabilities == &["terminal".to_string(), "ide".to_string(), "upload".to_string(), "push".to_string()]
         ));
         let mut without = RouterState::default();
         let actions = route_control(&mut without, hello(1), &facts(false));
         assert!(matches!(
             &actions[0],
             RouterAction::Reply(Control::HelloAck { capabilities, .. })
-                if capabilities == &["terminal".to_string(), "push".to_string()]
+                if capabilities == &["terminal".to_string(), "upload".to_string(), "push".to_string()]
         ));
     }
 
@@ -882,14 +914,14 @@ mod tests {
         assert!(matches!(
             &actions[0],
             RouterAction::Reply(Control::HelloAck { capabilities, .. })
-                if capabilities == &["terminal".to_string(), "files".to_string(), "push".to_string()]
+                if capabilities == &["terminal".to_string(), "files".to_string(), "upload".to_string(), "push".to_string()]
         ));
         let mut without = RouterState::default();
         let actions = route_control(&mut without, hello(1), &facts(false));
         assert!(matches!(
             &actions[0],
             RouterAction::Reply(Control::HelloAck { capabilities, .. })
-                if capabilities == &["terminal".to_string(), "push".to_string()]
+                if capabilities == &["terminal".to_string(), "upload".to_string(), "push".to_string()]
         ));
     }
 
@@ -949,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_capability_comes_last_but_push_and_only_when_sessions_are_served() {
+    fn sessions_comes_after_the_others_and_only_when_served_then_upload_then_push() {
         let advertised = |facts: &HostFacts<'_>| {
             let mut state = RouterState::default();
             let actions = route_control(&mut state, hello(1), facts);
@@ -958,10 +990,10 @@ mod tests {
             };
             capabilities.clone()
         };
-        assert_eq!(advertised(&facts(false)), ["terminal", "push"]);
+        assert_eq!(advertised(&facts(false)), ["terminal", "upload", "push"]);
         assert_eq!(
             advertised(&sessions_facts()),
-            ["terminal", "sessions", "push"]
+            ["terminal", "sessions", "upload", "push"]
         );
         let everything = HostFacts {
             ide_available: true,
@@ -971,7 +1003,7 @@ mod tests {
         };
         assert_eq!(
             advertised(&everything),
-            ["terminal", "files", "ide", "sessions", "push"]
+            ["terminal", "files", "ide", "sessions", "upload", "push"]
         );
     }
 
@@ -1385,6 +1417,64 @@ mod tests {
             Control::PushStatus {
                 enabled: true,
                 reason: None,
+            },
+            &facts(false),
+        );
+        assert_eq!(error_code_of(&actions[0]), error_code::MALFORMED);
+        assert!(matches!(&actions[0], RouterAction::Reply(_)));
+    }
+
+    fn file_upload(stream_id: u32) -> Control {
+        Control::FileUpload {
+            request_id: 12,
+            name: "photo.png".into(),
+            size: 3,
+            stream_id,
+        }
+    }
+
+    #[test]
+    fn an_upload_becomes_an_action_with_what_the_device_declared() {
+        let mut state = greeted();
+        assert_eq!(
+            route_control(&mut state, file_upload(7), &facts(false)),
+            vec![RouterAction::Upload(UploadRequest {
+                request_id: 12,
+                name: "photo.png".into(),
+                size: 3,
+                stream_id: 7,
+            })]
+        );
+    }
+
+    #[test]
+    fn an_upload_on_a_stream_a_device_may_not_pick_is_malformed_and_the_session_lives() {
+        let mut state = greeted();
+        for stream_id in [0, HOST_STREAM_BASE, u32::MAX] {
+            let actions = route_control(&mut state, file_upload(stream_id), &facts(false));
+            assert!(
+                matches!(
+                    &actions[..],
+                    [RouterAction::Reply(Control::Error { code, request_id: Some(12), .. })]
+                        if code == error_code::MALFORMED
+                ),
+                "{stream_id}: {actions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn uploads_are_not_acted_on_before_hello_and_file_uploaded_is_not_a_devices_to_send() {
+        let mut fresh = RouterState::default();
+        let actions = route_control(&mut fresh, file_upload(7), &facts(false));
+        assert!(matches!(&actions[0], RouterAction::Refuse(_)));
+
+        let mut state = greeted();
+        let actions = route_control(
+            &mut state,
+            Control::FileUploaded {
+                request_id: 12,
+                path: "/tmp/x".into(),
             },
             &facts(false),
         );

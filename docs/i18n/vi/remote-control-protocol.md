@@ -216,6 +216,8 @@ trong frame data trên `stream_id` mà phản hồi nêu tên.
 | `files_list_reply`    | `request_id`, `entries`: `[{name, kind, size?, worktree_id?}]`, `truncated`, `more` | Zode → trình duyệt |
 | `file_read`           | `request_id`, `worktree_id`, `path`                                                 | trình duyệt → Zode |
 | `file_read_reply`     | `request_id`, `size`, `stream_id`                                                   | Zode → trình duyệt |
+| `file_upload`         | `request_id`, `name`, `size`, `stream_id`                                           | thiết bị → Zode    |
+| `file_uploaded`       | `request_id`, `path`                                                                | Zode → thiết bị    |
 | `diff_request`        | `request_id`, `worktree_id`                                                         | trình duyệt → Zode |
 | `diff_reply`          | `request_id`, `stream_id`, `truncated`                                              | Zode → trình duyệt |
 | `sessions_list`       | `request_id`, `before` và `limit` tuỳ chọn                                          | trình duyệt → Zode |
@@ -240,7 +242,7 @@ trường này thì bỏ qua chúng.
 
 `capabilities` trong `hello_ack` liệt kê những gì host phục vụ: luôn có `terminal`,
 rồi `files`, `ide` và `sessions` theo thứ tự đó, mỗi cái chỉ khi nó được phục vụ,
-và cuối cùng luôn có `push`.
+rồi `upload` khi nó được phục vụ, và cuối cùng luôn có `push`.
 Yêu cầu mà capability của nó thiếu sẽ được trả lời bằng `error` code
 `unsupported`.
 
@@ -419,8 +421,8 @@ chương trình nào được chạy để tạo diff.
   các công việc git khác của repository.
 - **Stream do host mở.** `stream_id` trong phản hồi do host chọn
   và từ `0x80000000` trở lên, nên không bao giờ trùng id trình duyệt chọn cho
-  stream của nó; trình duyệt không được chọn id cao như vậy cho `terminal_attach`
-  hay `ide_open`, những yêu cầu đó được trả lời bằng `malformed`. Frame data dài tối đa
+  stream của nó; trình duyệt không được chọn id cao như vậy cho `terminal_attach`,
+  `ide_open` hay `file_upload`, những yêu cầu đó được trả lời bằng `malformed`. Frame data dài tối đa
   một frame; phản hồi được gửi trước frame đầu tiên.
 - **Cái gì có thể được gọi tên.** Đường dẫn chỉ được tra trong các file host đã
   quét trong thư mục đó, không bao giờ trên đĩa của nó. Mọi thứ khác -- `..`, đường dẫn
@@ -602,6 +604,78 @@ Lỗi, trong thông điệp `error` kèm `request_id`:
 
 Thiết bị gửi `sessions_list_reply` hoặc `session_resumed` sẽ nhận `malformed`:
 đó là phản hồi, không phải yêu cầu.
+
+### Tải file lên
+
+```
+→ {"t":"file_upload","request_id":4,"name":"photo.png","size":1024,"stream_id":13}
+→ frame data trên stream 13: 1024 byte, rồi một frame data rỗng
+← {"t":"file_uploaded","request_id":4,"path":"/tmp/zode-uploads-501/0123456789abcdef/photo.png"}
+```
+
+Thiết bị gửi cho host một file, ví dụ ảnh cho agent đọc, và được báo lại file
+nằm ở đâu.
+
+- **Capability.** Host liệt kê `upload` trong `capabilities` của `hello_ack` khi
+  nó nhận file tải lên, tức là khi nó ghi được vào thư mục tạm của hệ thống.
+  Thiết bị chỉ gửi `file_upload` cho host có liệt kê nó.
+- **Stream.** `stream_id` do thiết bị chọn: từ 1 tới `0x7fffffff`, và không
+  trùng stream mà phiên này đang dùng cho terminal, project server hay một lần
+  tải lên khác; ngoài ra là `malformed`. Ngay sau `file_upload`, không chờ trả
+  lời, thiết bị gửi `size` byte bằng frame data trên stream đó và kết thúc bằng
+  một frame data rỗng.
+- **Trả lời.** Khi stream đã kết thúc và file đã được ghi hẳn xuống đĩa, host trả
+  `file_uploaded` kèm `path` tuyệt đối của file trên host. Mọi lời từ chối là
+  `error` kèm `request_id`. Sau khi từ chối, host bỏ đi mọi thứ còn tới trên
+  stream đó cho tới hết, vì chúng đã trên đường tới; không nói gì thêm về nó.
+- **Lưu ở đâu.** Mỗi lần tải lên có một thư mục riêng trong thư mục tạm của hệ
+  thống, riêng cho từng người dùng: `<temp>/zode-uploads-<uid>/<16 chữ số hex ngẫu nhiên>/<name>`
+  trên macOS và Linux, `<temp>\zode-uploads\<16 chữ số hex ngẫu nhiên>\<name>` trên
+  Windows. Chỉ người dùng của host đọc được (`0600`, các thư mục `0700`). Trên
+  macOS và Linux, host tạo `zode-uploads-<uid>` với quyền `0700` nếu chưa có, và
+  từ chối bằng `internal` nếu thứ đang nằm đó là liên kết, không phải thư mục,
+  thuộc người dùng khác, hoặc nhóm hay người khác mở được.
+- **Tên.** `name` trống hoặc chỉ có khoảng trắng là `malformed`. Mọi tên khác
+  được làm sạch theo cùng một cách trên mọi hệ thống, để đường dẫn đưa vào
+  prompt hay dòng lệnh shell đều an toàn:
+  1. Chỉ giữ thành phần cuối, tách theo `/` và `\`.
+  2. Giữ chữ cái và chữ số của mọi hệ chữ, `.`, `-` và `_`; mọi ký tự khác
+     (khoảng trắng, dấu câu, cú pháp shell, ký tự điều khiển, ký tự vô hình
+     và ký tự đổi chiều chữ) thành `-`, và nhiều `-` liền nhau gộp thành một.
+  3. Bỏ `.` và `-` ở đầu, và `.` và `-` ở cuối.
+  4. Cắt còn tối đa 100 byte UTF-8, không bao giờ cắt giữa một ký tự, giữ phần
+     mở rộng nếu phần đó, tính cả dấu chấm, không quá 16 byte; `.` hay `-` mà
+     lần cắt để lại ở cuối cũng bị bỏ.
+  5. Nếu phần trước dấu chấm đầu tiên khi đó là tên thiết bị của Windows
+     (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` tới `COM9`, `LPT0`
+     tới `LPT9`, `COM¹` tới `COM³`, `LPT¹` tới `LPT³`, hoa thường gì cũng vậy)
+     thì thêm `_` ở đầu.
+
+  Tên không còn gì, như `..` hay `dir/`, thì gọi là `upload`.
+- **Dọn dẹp.** Thư mục tải lên mà cả thư mục lẫn file mới nhất trong đó đều cũ
+  hơn 24 giờ thì bị xoá bởi một lượt dọn. Lượt dọn chạy khi một yêu cầu tải lên
+  đã qua các bước kiểm tra của chính nó và thư mục tải lên đã được xác minh, tối
+  đa mỗi phút một lần, và trước khi đo thư mục theo các giới hạn bên dưới, nên
+  thứ đã quá hạn không bao giờ chặn một lần tải lên. Lượt dọn để yên thư mục của
+  những file chưa được trả lời và không bao giờ đi theo liên kết. File của phiên
+  kết thúc trước khi stream kết thúc thì bị xoá, file 60 giây không có dữ liệu
+  cũng vậy: host trả `internal`, giải phóng chỗ của nó và bỏ những gì còn tới
+  trên stream đó.
+- **Giới hạn.** Tối đa 20 MiB mỗi file, và mỗi phiên nhận cùng lúc tối đa hai
+  file. Lần tải lên mới bị từ chối bằng `too_large` khi các file đã có trong thư
+  mục tải lên, cộng `size` đã khai của mọi lần tải lên chưa được trả lời, cộng
+  `size` của chính nó, vượt quá 200 MiB, hoặc khi thư mục tải lên đã có 500 thư
+  mục con, kể cả thư mục rỗng.
+
+| Code           | Khi nào                                                                                                                                 |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `malformed`    | `name` trống hoặc chỉ có khoảng trắng, `stream_id` thiết bị không được chọn hoặc đang dùng, hoặc số byte khác `size`.                   |
+| `too_large`    | `size`, hoặc số byte thực sự gửi, vượt 20 MiB; hoặc thư mục tải lên sẽ vượt 200 MiB nếu nhận thêm file này, hoặc đã có 500 thư mục con. |
+| `rate_limited` | Phiên này đang nhận hai file rồi.                                                                                                       |
+| `internal`     | Host không ghi được file, thư mục tải lên của nó không riêng tư, hoặc 60 giây không có dữ liệu.                                         |
+| `unsupported`  | Host không nhận file tải lên.                                                                                                           |
+
+Thiết bị gửi `file_uploaded` sẽ nhận `malformed`.
 
 ### Push
 

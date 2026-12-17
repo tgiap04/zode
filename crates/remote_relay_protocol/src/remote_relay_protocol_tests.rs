@@ -225,6 +225,16 @@ fn sample_controls() -> Vec<Control> {
             size: 10,
             stream_id: 9,
         },
+        Control::FileUpload {
+            request_id: 4,
+            name: "photo.png".into(),
+            size: 1024,
+            stream_id: 13,
+        },
+        Control::FileUploaded {
+            request_id: 4,
+            path: "/tmp/zode-uploads/0123456789abcdef/photo.png".into(),
+        },
         Control::DiffRequest {
             request_id: 6,
             worktree_id: Some("7".into()),
@@ -319,6 +329,28 @@ fn the_push_messages_encode_to_the_published_vectors() {
     );
 }
 
+/// The strings the phone and the browser assert too; a change to either side
+/// breaks both.
+#[test]
+fn the_upload_messages_encode_to_the_published_vectors() {
+    assert_encodes_to(
+        &Control::FileUpload {
+            request_id: 4,
+            name: "photo.png".into(),
+            size: 1024,
+            stream_id: 13,
+        },
+        r#"{"t":"file_upload","request_id":4,"name":"photo.png","size":1024,"stream_id":13}"#,
+    );
+    assert_encodes_to(
+        &Control::FileUploaded {
+            request_id: 4,
+            path: "/tmp/zode-uploads/0123456789abcdef/photo.png".into(),
+        },
+        r#"{"t":"file_uploaded","request_id":4,"path":"/tmp/zode-uploads/0123456789abcdef/photo.png"}"#,
+    );
+}
+
 const SESSION_ID: &str = "0d6c6a52-9a3f-4a51-9f0e-6c1b2a3d4e5f";
 
 fn cursor() -> SessionCursor {
@@ -354,7 +386,7 @@ fn every_control_message_round_trips() {
         let tag = value["t"].as_str().expect("tagged").to_string();
         assert!(tags.insert(tag), "two messages share a tag");
     }
-    assert_eq!(tags.len(), 29);
+    assert_eq!(tags.len(), 31);
 }
 
 fn assert_encodes_to(control: &Control, expected: &str) {

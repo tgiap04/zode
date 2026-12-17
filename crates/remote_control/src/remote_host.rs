@@ -1010,6 +1010,13 @@ impl RemoteHost {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_upload_root(&mut self, root: std::path::PathBuf) {
+        if let Some(running) = self.running.as_mut() {
+            running.set_upload_root(root);
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_next_host_stream(&mut self, session_id: u32, stream_id: u32) {
         if let Some(running) = self.running.as_mut() {
             running.set_next_host_stream(session_id, stream_id);
@@ -1026,6 +1033,18 @@ impl RemoteHost {
     ) {
         if let Some(running) = self.running.as_mut() {
             running.finish_file_request(session_id, ticket, request_id, reply, cx);
+        }
+    }
+
+    pub(crate) fn finish_upload(
+        &mut self,
+        session_id: u32,
+        ticket: u64,
+        reply: Control,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(running) = self.running.as_mut() {
+            running.finish_upload(session_id, ticket, reply, cx);
         }
     }
 

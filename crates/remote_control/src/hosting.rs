@@ -30,6 +30,8 @@ use zode_account::PlanSummary;
 use crate::{
     agent_mirror::AgentMirror,
     file_browse::{self, BrowseError, FileBrowser, FileReply, FileRequest},
+    file_upload::Uploads,
+    file_upload_storage::{self, UploadStore},
     ide_bridge::{self, IdeBridge, IdeLaunch, IdeOutput},
     ide_heartbeat::RequestDetector,
     pairing_flow::{
@@ -46,6 +48,9 @@ use crate::{
     },
     terminal_mirror::{AttachError, TerminalMirror},
 };
+
+#[path = "hosting_uploads.rs"]
+mod uploads;
 
 /// How often waiting handshakes, abandoned pairings and quiet sessions are
 /// looked at.
@@ -159,6 +164,11 @@ pub(crate) struct ActiveSession {
     /// phone that locked or a browser that died without saying so.
     pub(crate) page_visible_since: Option<Instant>,
     pub(crate) page_agent: Option<String>,
+    /// Files this device is sending, by its stream id. Dropped with the
+    /// session, which deletes what is half written.
+    uploads: Uploads,
+    /// Finished uploads being written through to the disk, by ticket.
+    upload_syncs: HashMap<u64, uploads::SyncingUpload>,
 }
 
 /// What a finished request had been holding, so that it can be given back.
@@ -436,6 +446,8 @@ pub(crate) struct Hosting {
     /// lookup compares it with the clock, and the next insert drops what has
     /// passed.
     resume_cooldowns: HashMap<String, Instant>,
+    /// Where files devices upload are written, a folder per upload.
+    upload_store: UploadStore,
     /// Numbers the file requests of every session, so that an answer can tell
     /// whether the request it answers is still waiting.
     next_file_ticket: u64,
@@ -543,6 +555,7 @@ impl Hosting {
             host_name: local_device_name(),
             sessions_available: parts.sessions_available,
             resume_cooldowns: HashMap::default(),
+            upload_store: UploadStore::new(file_upload_storage::default_root()),
             next_file_ticket: 0,
             pairing: PairingFlow::resume(parts.pairing_history),
             ide_launch: None,
@@ -1263,6 +1276,8 @@ impl Hosting {
                 next_host_stream: HOST_STREAM_BASE,
                 page_visible_since: None,
                 page_agent: None,
+                uploads: Uploads::default(),
+                upload_syncs: HashMap::default(),
             },
         );
     }
@@ -1413,6 +1428,10 @@ impl Hosting {
                 self.note_activity(session_id, cx);
                 self.serve_sessions(session_id, request_id, request, cx);
             }
+            RouterAction::Upload(request) => {
+                self.note_activity(session_id, cx);
+                self.begin_upload(session_id, request, cx);
+            }
             RouterAction::PushSubscribe { keys } => self.subscribe_push(session_id, keys, cx),
             RouterAction::PushUnsubscribe => self.unsubscribe_push(session_id, cx),
             RouterAction::PageVisibility { visible, agent_id } => {
@@ -1457,6 +1476,7 @@ impl Hosting {
             .ide
             .as_ref()
             .is_some_and(|ide| ide.stream_id == stream_id)
+            || session.uploads.uses_stream(stream_id)
         {
             self.queue_control(
                 session_id,
@@ -1544,6 +1564,12 @@ impl Hosting {
             self.on_ide_data(session_id, frame, now, cx);
             return;
         }
+        if self.on_upload_data(session_id, &frame, now, cx) {
+            return;
+        }
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return;
+        };
         let Some(terminal) = session.streams.get(&frame.stream_id).cloned() else {
             log::debug!("input on a stream that is not attached");
             return;
@@ -1596,7 +1622,7 @@ impl Hosting {
             self.queue_control(session_id, refusal, cx);
             return;
         }
-        if session.streams.contains_key(&stream_id) {
+        if session.streams.contains_key(&stream_id) || session.uploads.uses_stream(stream_id) {
             let refusal = refusal(error_code::MALFORMED, "that stream is already in use");
             self.queue_control(session_id, refusal, cx);
             return;
@@ -2230,6 +2256,7 @@ impl Hosting {
     /// nobody answered, and devices that have been silent too long.
     pub(crate) fn housekeeping(&mut self, cx: &mut Context<RemoteHost>) {
         let now = Self::now(cx);
+        self.expire_uploads(now, cx);
 
         for session_id in self.handshakes.expire(now) {
             log::debug!("session {session_id} never started its handshake");
@@ -2314,6 +2341,11 @@ impl Hosting {
             });
             remaining -= size;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_upload_root(&mut self, root: std::path::PathBuf) {
+        self.upload_store = UploadStore::new(root);
     }
 
     #[cfg(test)]

@@ -656,7 +656,7 @@ async fn a_paired_browser_sees_the_lists_and_can_drive_a_terminal(cx: &mut TestA
         matches!(
             &controls[0],
             Control::HelloAck { relay_protocol: 1, rpc_protocol: 1, app_version, capabilities }
-                if app_version == "9.9.9" && capabilities == &vec!["terminal".to_string(), "push".to_string()]
+                if app_version == "9.9.9" && capabilities == &vec!["terminal".to_string(), "upload".to_string(), "push".to_string()]
         ),
         "{controls:?}"
     );
@@ -4133,7 +4133,7 @@ mod project_server {
             matches!(
                 &controls[0],
                 Control::HelloAck { capabilities, .. }
-                    if capabilities == &vec!["terminal".to_string(), "ide".to_string(), "push".to_string()]
+                    if capabilities == &vec!["terminal".to_string(), "ide".to_string(), "upload".to_string(), "push".to_string()]
             ),
             "{controls:?}"
         );

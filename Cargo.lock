@@ -13214,6 +13214,7 @@ dependencies = [
  "gpui",
  "http_client",
  "keep_awake",
+ "libc",
  "log",
  "menu",
  "parking_lot",
