@@ -1068,7 +1068,9 @@ impl TerminalPanel {
         .detach();
     }
 
-    fn add_terminal_shell(
+    /// Opens a shell in the panel, in `cwd` when one is given and otherwise
+    /// where the shell itself starts.
+    pub fn add_terminal_shell(
         &mut self,
         cwd: Option<PathBuf>,
         reveal_strategy: RevealStrategy,
@@ -1155,6 +1157,10 @@ impl TerminalPanel {
                     result
                 }
                 Err(error) => {
+                    terminal_panel.update(cx, |terminal_panel, _| {
+                        terminal_panel.pending_terminals_to_add =
+                            terminal_panel.pending_terminals_to_add.saturating_sub(1);
+                    })?;
                     pane.update_in(cx, |pane, window, cx| {
                         let focus = pane.has_focus(window, cx);
                         let failed_to_spawn = cx.new(|cx| FailedToSpawnTerminal {
@@ -1312,6 +1318,12 @@ impl TerminalPanel {
 
             Ok(new_terminal.downgrade())
         })
+    }
+
+    /// How many terminals are being started and are not in a pane yet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pending_terminals(&self) -> usize {
+        self.pending_terminals_to_add
     }
 
     fn has_no_terminals(&self, cx: &App) -> bool {
@@ -2275,6 +2287,10 @@ pub(crate) mod tests {
                             .items()
                             .any(|item| item.downcast::<FailedToSpawnTerminal>().is_some()),
                         "should spawn `FailedToSpawnTerminal` pane"
+                    );
+                    assert_eq!(
+                        terminal_panel.pending_terminals_to_add, 0,
+                        "a shell that failed to start is no longer waited for"
                     );
                 })
             })

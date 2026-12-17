@@ -49,6 +49,8 @@ use crate::{
     terminal_mirror::{AttachError, TerminalMirror},
 };
 
+#[path = "hosting_open.rs"]
+pub(crate) mod open;
 #[path = "hosting_uploads.rs"]
 mod uploads;
 
@@ -169,6 +171,10 @@ pub(crate) struct ActiveSession {
     uploads: Uploads,
     /// Finished uploads being written through to the disk, by ticket.
     upload_syncs: HashMap<u64, uploads::SyncingUpload>,
+    /// Waits for the answer to this session's open, if one is being opened.
+    /// Dropping it drops only the answer: the opening runs on, and holds its
+    /// device's slot, until it is done.
+    opening: Option<Task<()>>,
 }
 
 /// What a finished request had been holding, so that it can be given back.
@@ -177,6 +183,8 @@ pub(crate) enum RequestSlot {
     Ticket(u64),
     /// The session being opened.
     Resume,
+    /// The terminal or agent tab being opened.
+    Open,
 }
 
 /// A control message waiting for the relay, sealed only when it has room.
@@ -446,6 +454,13 @@ pub(crate) struct Hosting {
     /// lookup compares it with the clock, and the next insert drops what has
     /// passed.
     resume_cooldowns: HashMap<String, Instant>,
+    /// When each device started the opens still inside the rolling window, by
+    /// device id, so reconnecting does not reset the count.
+    open_starts: HashMap<String, open::OpenStarts>,
+    /// Holds every open back until the gate opens, so tests can catch one
+    /// still running.
+    #[cfg(test)]
+    pub(crate) open_gate: Option<crate::project_open::OpenGate>,
     /// Where files devices upload are written, a folder per upload.
     upload_store: UploadStore,
     /// Numbers the file requests of every session, so that an answer can tell
@@ -555,6 +570,9 @@ impl Hosting {
             host_name: local_device_name(),
             sessions_available: parts.sessions_available,
             resume_cooldowns: HashMap::default(),
+            open_starts: HashMap::default(),
+            #[cfg(test)]
+            open_gate: None,
             upload_store: UploadStore::new(file_upload_storage::default_root()),
             next_file_ticket: 0,
             pairing: PairingFlow::resume(parts.pairing_history),
@@ -1278,6 +1296,7 @@ impl Hosting {
                 page_agent: None,
                 uploads: Uploads::default(),
                 upload_syncs: HashMap::default(),
+                opening: None,
             },
         );
     }
@@ -1427,6 +1446,13 @@ impl Hosting {
             } => {
                 self.note_activity(session_id, cx);
                 self.serve_sessions(session_id, request_id, request, cx);
+            }
+            RouterAction::Open {
+                request_id,
+                request,
+            } => {
+                self.note_activity(session_id, cx);
+                self.serve_open(session_id, request_id, request, cx);
             }
             RouterAction::Upload(request) => {
                 self.note_activity(session_id, cx);
@@ -1909,6 +1935,7 @@ impl Hosting {
         let was_waiting = match slot {
             RequestSlot::Ticket(ticket) => session.file_tasks.remove(&ticket).is_some(),
             RequestSlot::Resume => session.resume.take().is_some(),
+            RequestSlot::Open => session.opening.take().is_some(),
         };
         if !was_waiting {
             return;
@@ -2399,6 +2426,8 @@ mod tests {
             title: None,
             session_id: None,
             agent: None,
+            worktree_id: None,
+            project: None,
         }
     }
 
@@ -2431,6 +2460,8 @@ mod tests {
                     title: "a title that is not short ".repeat(4),
                     columns: 80,
                     rows: 24,
+                    worktree_id: None,
+                    project: None,
                 })
                 .collect(),
         }
@@ -2554,9 +2585,9 @@ mod tests {
         assert_eq!(
             sent.iter().map(String::as_str).collect::<Vec<_>>(),
             [
-                "AgentUpdate { agent: AgentSummary { id: \"agent-2\", name: \"Claude Code\", status: Working, title: None, session_id: None, agent: None } }",
+                "AgentUpdate { agent: AgentSummary { id: \"agent-2\", name: \"Claude Code\", status: Working, title: None, session_id: None, agent: None, worktree_id: None, project: None } }",
                 "terminal list of 2",
-                "AgentUpdate { agent: AgentSummary { id: \"agent-1\", name: \"Claude Code\", status: Finished, title: None, session_id: None, agent: None } }",
+                "AgentUpdate { agent: AgentSummary { id: \"agent-1\", name: \"Claude Code\", status: Finished, title: None, session_id: None, agent: None, worktree_id: None, project: None } }",
                 "TerminalResized { terminal_id: \"terminal-1\", columns: 100, rows: 24 }",
                 "TerminalResized { terminal_id: \"terminal-2\", columns: 90, rows: 24 }",
             ],

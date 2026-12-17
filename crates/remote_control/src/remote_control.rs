@@ -22,8 +22,11 @@ mod hosting;
 mod ide_bridge;
 mod ide_heartbeat;
 mod indicator;
+mod open_notice;
 mod pairing_flow;
 mod pairing_modal;
+mod project_open;
+mod project_place;
 mod push_notifications;
 mod qr_pairing_modal;
 mod remote_control_settings;
@@ -31,6 +34,7 @@ mod remote_host;
 mod session_history;
 mod session_router;
 mod terminal_mirror;
+mod terminal_owners;
 mod trusted_devices_modal;
 
 #[cfg(test)]
@@ -39,6 +43,10 @@ mod file_browse_tests;
 mod file_upload_name_tests;
 #[cfg(test)]
 mod file_upload_tests;
+#[cfg(test)]
+mod project_place_naming_tests;
+#[cfg(test)]
+mod project_place_tests;
 #[cfg(test)]
 mod remote_control_tests;
 #[cfg(test)]

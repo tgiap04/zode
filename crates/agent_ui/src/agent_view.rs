@@ -341,6 +341,12 @@ impl AgentView {
         }
     }
 
+    /// The folder this tab was opened to start in, when it was given one
+    /// rather than the project's first.
+    pub fn start_in(&self) -> Option<&std::path::Path> {
+        self.origin.start_in.as_deref()
+    }
+
     /// This tab's agent, for the vendor mark and colour a list wants to draw.
     pub fn agent_id(&self) -> &AgentId {
         &self.agent
@@ -697,6 +703,23 @@ impl AgentView {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        Self::open_tracked_view(workspace, agent, origin, prompts, true, window, cx).detach();
+    }
+
+    /// [`Self::open_tracked_with_prompts`], handing back the tab once it is
+    /// open. Only if `in_front` is the tab shown and focused; otherwise it is
+    /// added behind the active tab of the active pane. `None` when no tab was
+    /// opened: the session was already being opened, or the workspace went
+    /// away first.
+    pub fn open_tracked_view(
+        workspace: &mut Workspace,
+        agent: &str,
+        origin: SessionOrigin,
+        prompts: PermissionPrompts,
+        in_front: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Task<Option<Entity<Self>>> {
         let agent_id = AgentId::new(agent.to_string());
         // Claimed here, before the tab is deferred, and not by the deferred
         // closure: a second request for the same session can land before that
@@ -709,7 +732,7 @@ impl AgentView {
         if let Some(id) = &claim
             && !agent_tabs::begin_opening(&agent_id, id, cx)
         {
-            return;
+            return Task::ready(None);
         }
         let project = workspace.project().clone();
         let weak_workspace = workspace.weak_handle();
@@ -722,7 +745,7 @@ impl AgentView {
         // it is leased aborts the process.
         cx.spawn_in(window, async move |workspace, cx| {
             let claimed_by = agent_id.clone();
-            workspace
+            let view = workspace
                 .update_in(cx, |workspace, window, cx| {
                     let view = cx.new(|cx| {
                         Self::new(
@@ -736,7 +759,39 @@ impl AgentView {
                             cx,
                         )
                     });
-                    workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+                    // Kept behind the active tab only when there is one, and
+                    // adding cannot close it to stay within `max_tabs`;
+                    // otherwise it is made active the usual way.
+                    let pane = workspace.active_pane().read(cx);
+                    let fills_pane =
+                        <workspace::WorkspaceSettings as settings::Settings>::get_global(cx)
+                            .max_tabs
+                            .is_some_and(|max_tabs| pane.items_len() >= max_tabs.get());
+                    let behind = !in_front && pane.items_len() > 0 && !fills_pane;
+                    if !behind {
+                        workspace.add_item_to_active_pane(
+                            Box::new(view.clone()),
+                            None,
+                            in_front,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        // Behind the tab the person is in: neither shown nor
+                        // focused, so nothing they type goes astray.
+                        workspace.active_pane().update(cx, |pane, cx| {
+                            pane.add_item_inner(
+                                Box::new(view.clone()),
+                                false,
+                                false,
+                                false,
+                                None,
+                                window,
+                                cx,
+                            )
+                        });
+                    }
+                    view
                 })
                 .log_err();
             // Whether or not a tab came of it: the claim is for the gap before
@@ -744,8 +799,8 @@ impl AgentView {
             if let Some(id) = claim {
                 app.update(|cx| agent_tabs::finish_opening(&claimed_by, &id, cx));
             }
+            view
         })
-        .detach();
     }
 
     /// A view that never starts its agent.
@@ -1150,6 +1205,15 @@ impl AgentView {
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_cli_alive(&mut self, alive: bool, cx: &mut Context<Self>) {
         self.cli_alive_for_tests = alive;
+        cx.notify();
+    }
+
+    /// Stands in for the agent's CLI starting in `terminal`, which needs the
+    /// CLI to be installed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_terminal(&mut self, terminal: Entity<TerminalView>, cx: &mut Context<Self>) {
+        self.state = State::Terminal(terminal);
+        cx.emit(AgentViewEvent::UpdateTab);
         cx.notify();
     }
 
@@ -2008,11 +2072,13 @@ impl AgentView {
         // Read here, on the main thread, because the decision about where a
         // never-run session should start is made on a background thread where the
         // project cannot be read.
-        let default_cwd = project
-            .read(cx)
-            .visible_worktrees(cx)
-            .next()
-            .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
+        let default_cwd = self.origin.start_in.clone().or_else(|| {
+            project
+                .read(cx)
+                .visible_worktrees(cx)
+                .next()
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        });
         // A remote checkout's bypass is recorded against its host; a guest's
         // has none, and so is never on.
         let bypass_host = BypassHost::for_project(project.read(cx), cx);
@@ -2392,6 +2458,9 @@ pub struct SessionOrigin {
     /// is not necessarily the one that was vetted. The tab runs this one and
     /// reads this one's transcript.
     anchor: Option<SessionSummary>,
+    /// Where a session that has no directory of its own starts, in place of the
+    /// project's first folder. A resumed session still runs where it ran.
+    start_in: Option<std::path::PathBuf>,
 }
 
 impl SessionOrigin {
@@ -2416,7 +2485,15 @@ impl SessionOrigin {
             intent,
             title,
             anchor: None,
+            start_in: None,
         }
+    }
+
+    /// Starts a session that has no directory of its own in `directory`, one
+    /// of the project's folders, rather than in the first of them.
+    pub fn starting_in(mut self, directory: std::path::PathBuf) -> Self {
+        self.start_in = Some(directory);
+        self
     }
 
     /// Pins the origin to the very session `session` is, for a tab that

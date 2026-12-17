@@ -147,13 +147,13 @@ fn session(id: &str, agent: AgentKind, cwd: &Path, secs: u64) -> SessionSummary 
 /// A folder that exists on the real disk, because whether a session's
 /// directory is still there is read from it, and on the fake one the project
 /// scans.
-struct Folder {
+pub(super) struct Folder {
     _directory: tempfile::TempDir,
-    root: PathBuf,
+    pub(super) root: PathBuf,
 }
 
 impl Folder {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let directory = tempfile::tempdir().expect("a temporary folder");
         // `dunce`, not `std::fs::canonicalize`: on Windows the standard one
         // returns a `\\?\C:\...` verbatim path, while a worktree's path has that
@@ -169,7 +169,7 @@ impl Folder {
         }
     }
 
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         self.root
             .file_name()
             .expect("a name")
@@ -207,7 +207,7 @@ async fn connected(
     (rig, browser, connected)
 }
 
-async fn greeted(cx: &mut TestAppContext) -> (Rig, Browser, Connected) {
+pub(super) async fn greeted(cx: &mut TestAppContext) -> (Rig, Browser, Connected) {
     let (rig, browser, mut connected) = connected(cx, false, true).await;
     connected.controls(&browser);
     (rig, browser, connected)
@@ -226,7 +226,7 @@ fn install_sessions(cx: &mut TestAppContext, sessions: Vec<SessionSummary>) -> A
 /// One window holding a workspace for each folder. The first is put in the
 /// background and the last is in front, which is where a person who has been
 /// switching between projects leaves them.
-async fn window<'a>(
+pub(super) async fn window<'a>(
     cx: &'a mut TestAppContext,
     folders: &[&Folder],
 ) -> (Vec<Entity<Workspace>>, &'a mut VisualTestContext) {
@@ -270,7 +270,7 @@ async fn window_over<'a>(
     (workspaces, cx)
 }
 
-fn worktree_id_of(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+pub(super) fn worktree_id_of(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
     workspace.read_with(cx, |workspace, cx| {
         workspace
             .project()
@@ -346,7 +346,7 @@ fn pages(controls: Vec<Control>) -> Vec<(Vec<SessionEntry>, bool, Option<Session
 
 /// The requests that were refused, by code and request id. Unlike
 /// [`only_error`] it tolerates the tab updates a session being opened sends.
-fn request_errors(controls: &[Control]) -> Vec<(&str, u32)> {
+pub(super) fn request_errors(controls: &[Control]) -> Vec<(&str, u32)> {
     controls
         .iter()
         .filter_map(|control| match control {
@@ -360,7 +360,7 @@ fn request_errors(controls: &[Control]) -> Vec<(&str, u32)> {
         .collect()
 }
 
-fn only_error(controls: &[Control]) -> (&str, u32) {
+pub(super) fn only_error(controls: &[Control]) -> (&str, u32) {
     match controls {
         [
             Control::Error {
@@ -401,11 +401,15 @@ async fn the_sessions_capability_is_advertised_only_when_it_is_switched_on(
 ) {
     for (with_files, on, expected) in [
         (false, false, vec!["terminal", "upload", "push"]),
-        (false, true, vec!["terminal", "sessions", "upload", "push"]),
+        (
+            false,
+            true,
+            vec!["terminal", "sessions", "upload", "open", "push"],
+        ),
         (
             true,
             true,
-            vec!["terminal", "files", "sessions", "upload", "push"],
+            vec!["terminal", "files", "sessions", "upload", "open", "push"],
         ),
     ] {
         let (_rig, browser, mut connected) = connected(cx, with_files, on).await;
@@ -1023,7 +1027,10 @@ async fn a_session_opened_a_moment_ago_cannot_be_opened_again_until_the_cooldown
 }
 
 /// What each of `connections` was sent, in order.
-fn controls_of(browser: &Browser, connections: &mut [&mut Connected]) -> Vec<Vec<Control>> {
+pub(super) fn controls_of(
+    browser: &Browser,
+    connections: &mut [&mut Connected],
+) -> Vec<Vec<Control>> {
     let mut found = vec![Vec::new(); connections.len()];
     for (session_id, payload) in browser.client.take_binary() {
         let Some(position) = connections

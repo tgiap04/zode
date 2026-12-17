@@ -39,7 +39,13 @@ use remote_relay_protocol::{MAX_INNER_PAYLOAD_LEN, TerminalSummary};
 use terminal::{REMOTE_SNAPSHOT_HISTORY_LINES, RemoteOutputChunk, RemoteTap, Terminal};
 use util::ResultExt as _;
 
-use crate::agent_mirror::terminal_id;
+use terminal_view::TerminalView;
+
+use crate::{
+    agent_mirror::terminal_id,
+    project_place::{Places, observe_folder_changes},
+    terminal_owners::terminal_workspaces,
+};
 
 /// How much live output may wait for one slow session before it is given a
 /// fresh snapshot instead.
@@ -486,6 +492,8 @@ pub struct TerminalMirror {
     /// cannot starve another attached to the same session.
     last_served: HashMap<u32, EntityId>,
     _observe_new: Subscription,
+    _observe_views: Subscription,
+    _observe_folders: Subscription,
 }
 
 impl EventEmitter<TerminalMirrorEvent> for TerminalMirror {}
@@ -502,11 +510,32 @@ impl TerminalMirror {
             let entity = cx.entity();
             this.update(cx, |this, cx| this.track(entity, cx)).log_err();
         });
+        // A terminal is listed as it is made, before it is in a workspace; its
+        // view is made in the update that places it, so once that is over the
+        // workspace, and with it the terminal's folder, is known.
+        let this = cx.weak_entity();
+        let observe_views = cx.observe_new::<TerminalView>(move |_view, _window, cx| {
+            let this = this.clone();
+            cx.defer(move |cx| {
+                // Gone with the mirror, which then has nothing to tell.
+                this.update(cx, |this, cx| this.places_changed(cx)).ok();
+            });
+        });
         Self {
             terminals: HashMap::default(),
             active: false,
             last_served: HashMap::default(),
             _observe_new: observe_new,
+            _observe_views: observe_views,
+            _observe_folders: observe_folder_changes(Self::places_changed, cx),
+        }
+    }
+
+    /// The folders, or the workspaces terminals are in, changed: the list is
+    /// sent again, since each terminal's folder is part of it.
+    fn places_changed(&mut self, cx: &mut Context<Self>) {
+        if self.active && !self.terminals.is_empty() {
+            cx.emit(TerminalMirrorEvent::ListChanged);
         }
     }
 
@@ -793,6 +822,8 @@ impl TerminalMirror {
 
     /// Every terminal, in a stable order.
     pub fn summaries(&self, cx: &App) -> Vec<TerminalSummary> {
+        let places = Places::gather(cx);
+        let owners = terminal_workspaces(cx);
         let mut listed: Vec<(EntityId, TerminalSummary)> = self
             .terminals
             .iter()
@@ -800,6 +831,9 @@ impl TerminalMirror {
                 let terminal = mirrored.terminal.upgrade()?;
                 let terminal = terminal.read(cx);
                 let (columns, rows) = terminal.remote_dimensions();
+                // A shell on a remote host has no directory that can be read
+                // from here, so it is in the first folder of its workspace.
+                let place = places.of_item(owners.get(id).copied(), terminal.working_directory());
                 Some((
                     *id,
                     TerminalSummary {
@@ -807,6 +841,8 @@ impl TerminalMirror {
                         title: terminal.title(false),
                         columns,
                         rows,
+                        worktree_id: place.as_ref().map(|place| place.worktree_id.clone()),
+                        project: place.map(|place| place.project),
                     },
                 ))
             })

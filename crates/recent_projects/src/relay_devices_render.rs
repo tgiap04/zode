@@ -240,6 +240,8 @@ impl RelayDevices {
                     title: display_text(&terminal.title),
                     columns: terminal.columns,
                     rows: terminal.rows,
+                    worktree_id: terminal.worktree_id.clone(),
+                    project: terminal.project.as_deref().map(display_text),
                 })
                 .collect();
             let agents = session
@@ -903,6 +905,8 @@ mod tests {
                 title: format!("shell {index}"),
                 columns: 80,
                 rows: 24,
+                worktree_id: None,
+                project: None,
             })
             .collect();
         host.update(cx, |host, cx| {
@@ -940,6 +944,8 @@ mod tests {
             title: "Claude Code".into(),
             columns: 80,
             rows: 24,
+            worktree_id: None,
+            project: None,
         }];
         let agents = vec![remote_relay_protocol::AgentSummary {
             id: "terminal-1".into(),
@@ -948,6 +954,8 @@ mod tests {
             title: Some("Fix the build".into()),
             session_id: None,
             agent: Some("claude".into()),
+            worktree_id: None,
+            project: None,
         }];
         host.update(cx, |host, cx| {
             host.send_control(session_id, &Control::TerminalList { terminals }, cx);
@@ -1022,6 +1030,8 @@ mod tests {
             title: terminal_title.into(),
             columns: 80,
             rows: 24,
+            worktree_id: None,
+            project: None,
         };
         view.update_in(cx, |view, window, cx| {
             view.open_terminal(session.clone(), terminal, window, cx)
@@ -1280,6 +1290,8 @@ mod tests {
                 title: "bash".into(),
                 columns: 80,
                 rows: 24,
+                worktree_id: None,
+                project: None,
             };
             view.open_terminal(session.clone(), terminal, window, cx)
         });

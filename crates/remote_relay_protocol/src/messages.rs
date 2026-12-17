@@ -73,6 +73,13 @@ pub struct AgentSummary {
     /// host has no name for. The same words as [`SessionEntry::agent`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The open folder this tab works in, by the id `files_list` gives it at
+    /// the top level. Absent when the host cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<String>,
+    /// What that folder is called. Present exactly when `worktree_id` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +88,13 @@ pub struct TerminalSummary {
     pub title: String,
     pub columns: u16,
     pub rows: u16,
+    /// The open folder this terminal's shell is in, by the id `files_list`
+    /// gives it at the top level. Absent when the host cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<String>,
+    /// What that folder is called. Present exactly when `worktree_id` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +365,32 @@ pub enum Control {
         request_id: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         open_agent_id: Option<String>,
+    },
+    /// Opens a terminal shell in the open folder `worktree_id` names, the id
+    /// `files_list` gives it at the top level. Sent only to a host that
+    /// announced `open`.
+    TerminalOpen {
+        request_id: u32,
+        worktree_id: String,
+    },
+    /// The terminal is open, listed under `terminal_id` in `terminal_list`.
+    TerminalOpened {
+        request_id: u32,
+        terminal_id: String,
+    },
+    /// Opens a new agent tab, `claude`, `codex`, `copilot` or `opencode`,
+    /// working in the open folder `worktree_id` names. Sent only to a host
+    /// that announced `open`.
+    AgentOpen {
+        request_id: u32,
+        worktree_id: String,
+        agent: String,
+    },
+    /// The tab is open, listed under `agent_id` in `agent_list` and
+    /// `agent_update`.
+    AgentOpened {
+        request_id: u32,
+        agent_id: String,
     },
     /// The keys a browser's push subscription encrypts with, base64url as
     /// `PushSubscription.getKey()` gives them. They travel only inside this

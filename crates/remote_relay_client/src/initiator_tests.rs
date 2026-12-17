@@ -521,6 +521,8 @@ async fn pings_are_answered_and_lists_are_remembered(cx: &mut TestAppContext) {
                     title: None,
                     session_id: None,
                     agent: None,
+                    worktree_id: None,
+                    project: None,
                 },
             },
             cx,

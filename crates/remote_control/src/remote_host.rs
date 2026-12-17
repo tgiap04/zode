@@ -237,6 +237,17 @@ pub struct RemoteHost {
 impl EventEmitter<RemoteHostEvent> for RemoteHost {}
 
 impl RemoteHost {
+    /// Holds every open back until the returned sender is used or dropped.
+    #[cfg(test)]
+    pub(crate) fn stall_opens(&mut self) -> futures::channel::oneshot::Sender<()> {
+        use futures::FutureExt as _;
+        let (release, gate) = futures::channel::oneshot::channel();
+        if let Some(hosting) = self.running.as_mut() {
+            hosting.open_gate = Some(gate.shared());
+        }
+        release
+    }
+
     pub fn global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalRemoteHost>()
             .map(|global| global.0.clone())

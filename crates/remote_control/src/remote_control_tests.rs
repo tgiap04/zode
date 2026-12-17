@@ -364,10 +364,20 @@ async fn build_rig(
 
 #[cfg(unix)]
 pub(crate) async fn shell_terminal(script: &str, cx: &mut TestAppContext) -> Entity<Terminal> {
+    shell_terminal_in(None, script, cx).await
+}
+
+/// [`shell_terminal`], with the shell started in `directory`.
+#[cfg(unix)]
+pub(crate) async fn shell_terminal_in(
+    directory: Option<std::path::PathBuf>,
+    script: &str,
+    cx: &mut TestAppContext,
+) -> Entity<Terminal> {
     let builder = cx
         .update(|cx| {
             TerminalBuilder::new(
-                None,
+                directory,
                 None,
                 Shell::WithArguments {
                     program: "/bin/sh".to_string(),
@@ -3824,6 +3834,8 @@ async fn what_the_host_pushes_to_a_device_slow_to_read_is_replaced_and_never_end
             title: None,
             session_id: None,
             agent: None,
+            worktree_id: None,
+            project: None,
         },
     };
     for round in 0..200 {
@@ -4952,6 +4964,11 @@ mod project_server {
     }
 }
 
+mod agent_folder_changes;
 mod file_requests;
+mod open_request_folder_checks;
+mod open_request_guards;
+mod open_request_slots;
+mod open_requests;
 mod push_requests;
 mod session_requests;
