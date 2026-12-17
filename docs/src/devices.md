@@ -45,11 +45,11 @@ The line under the header counts the running simulators and emulators and the fr
 
 ## Devices follow your project
 
-On macOS, a simulator or emulator belongs to the project that last booted it, ran an app on it, or showed its window. When you switch to another project in the same window, its window is minimized; when you switch back, it returns where it was. The device keeps running the whole time, so the app on it does not restart.
+On macOS, a simulator or emulator belongs to the projects that booted it, ran an app on it, or showed its window. When you switch to a project that has not used it, its window is minimized; when you switch back, it returns where it was. The device keeps running the whole time, so the app on it does not restart.
 
-- A device used by two projects belongs to the one that used it last.
+- A device used by two projects stays on screen in both; it is minimized only when neither is on screen.
 - Closing a project brings its hidden devices back.
-- A hidden device's row says _Hidden — belongs to_ and the project's name.
+- A hidden device's row says _Hidden — belongs to_ and the name of the project that used it last.
 - Zode needs **Accessibility** permission to minimize and place each window. Until you allow it, the panel shows **Open Settings**; after you allow Zode in System Settings › Privacy & Security › Accessibility, open the panel again. Zode uses the permission only to read the titles and positions of the Simulator and emulator windows and to minimize and move those windows; it does not read anything else on screen.
 - Without the permission, an emulator is still hidden, as a whole application. Simulators all live in one Simulator application, so they stay on screen.
 - Two simulators with the same name and iOS version cannot be told apart by their windows; they are left as they are, and the row says so.

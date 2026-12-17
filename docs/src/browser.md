@@ -55,6 +55,37 @@ To open `localhost` links as written, without forwarding, turn it off:
 }
 ```
 
+## Browser tools for agents
+
+An agent tab started in a local or WSL project gets Zode's browser tools over MCP, so the agent opens and works pages in a browser tab here instead of starting a separate browser. Its first page opens in a pane beside the agent; later pages reuse that tab unless it asks for a new one.
+
+| Tool | What it does |
+|---|---|
+| `browser_open` | Opens an http or https address (or a bare host such as `localhost:3000`) and waits for it to load |
+| `browser_snapshot` | Lists the page's headings, text, links, buttons and fields, each control with a ref such as `e12` |
+| `browser_click` | Clicks an element by its ref |
+| `browser_type` | Types into a field by its ref, or picks an option of a select; can press Enter after |
+| `browser_press_key` | Sends a key such as `Escape` to whatever has focus |
+| `browser_eval` | Runs JavaScript in the page and answers with the result; `await` works |
+| `browser_wait_for` | Waits up to 30 seconds for text to appear |
+| `browser_close` | Closes the agent's current tab |
+
+The tools reach only the tabs the agent opened with `browser_open`; your own tabs are never touched. They share the browser's cookies, so a site you signed in to in Zode is signed in for the agent too: an agent running without permission prompts can act on that site as you. Page text the agent reads is the page's, not yours, and may try to steer it.
+
+Claude Code, Codex, Copilot and opencode get the tools; Antigravity has no way to take an MCP server for one session and does not. The agent asks before its first use of each tool, as it does for any MCP tool, unless it runs without permission prompts. Check that the tools are there with `/mcp` in Claude Code, where the server is called `zode`.
+
+In a WSL project the agent reaches the tools by running Zode's Windows executable from inside WSL, so WSL's Windows interop must be on, as it is by default. Projects over SSH and in containers do not get the tools: an agent there has no way to reach this computer.
+
+To turn the tools off for agents started afterwards:
+
+```json
+{
+  "browser": {
+    "agent_browser_tools": false
+  }
+}
+```
+
 ## The toolbar
 
 Back, forward, reload (stop while loading), the address bar, the preview size, developer tools and **Open in Default Browser**. Text in the address bar that is not an address is searched for, with the address in `browser.search_url` (`%s` stands for the text); an empty or relative value falls back to DuckDuckGo. `localhost` and IP addresses open over `http`, other addresses over `https`.

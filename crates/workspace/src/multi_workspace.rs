@@ -3,9 +3,9 @@ use collections::HashMap;
 use fs::Fs;
 
 use gpui::{
-    AnyView, App, Context, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Hsla, ManagedView, MouseButton, Pixels, Render, SharedString, Subscription, Task, Tiling,
-    WeakEntity, Window, WindowId, actions, deferred, px,
+    AnyView, AnyWindowHandle, App, Context, DragMoveEvent, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, Hsla, ManagedView, MouseButton, Pixels, Render, SharedString,
+    Subscription, Task, Tiling, WeakEntity, Window, WindowId, actions, deferred, px,
 };
 pub use project::ProjectGroupKey;
 use project::{DisableAiSettings, Project, ProjectActivity, WorktreePaths};
@@ -3201,6 +3201,44 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
+        // `Add` asks for the folders in this window and nothing brought forward.
+        if open_mode == OpenMode::Add {
+            return self.open_project_here(paths, open_mode, window, cx);
+        }
+        let this_window = window.window_handle();
+        let fs = self.workspace().read(cx).app_state().fs.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let canonical = canonical_paths(fs.as_ref(), &paths).await;
+            // A match in this window wins, even when another window has the
+            // same folders too; it is found below, where the empty workspace it
+            // replaces is also tidied away.
+            let open_here = this.read_with(cx, |this, cx| {
+                this.workspace_for_paths(&PathList::new(&canonical), None, cx)
+                    .is_some()
+            })?;
+            if !open_here
+                && let Some(workspace) = cx.update(|_, cx| {
+                    activate_local_workspace_elsewhere(&canonical, Some(this_window), cx)
+                })?
+            {
+                return Ok(workspace);
+            }
+            // Canonical, as the match above was made: `open_project_here` matches
+            // against the roots it has, and a symlinked path would miss them.
+            this.update_in(cx, |this, window, cx| {
+                this.open_project_here(canonical, open_mode, window, cx)
+            })?
+            .await
+        })
+    }
+
+    fn open_project_here(
+        &mut self,
+        paths: Vec<PathBuf>,
+        open_mode: OpenMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Workspace>>> {
         if self.multi_workspace_enabled(cx) {
             let empty_workspace = if self
                 .active_workspace
@@ -3271,6 +3309,50 @@ impl MultiWorkspace {
             })
         }
     }
+}
+
+/// `paths` as workspace roots are kept: canonical where the file system can
+/// say, as given where it cannot.
+pub(crate) async fn canonical_paths(fs: &dyn Fs, paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut canonical = Vec::with_capacity(paths.len());
+    for path in paths {
+        canonical.push(fs.canonicalize(path).await.unwrap_or_else(|_| path.clone()));
+    }
+    canonical
+}
+
+/// Brings forward the window, other than `except`, already showing exactly
+/// `paths` (as [`canonical_paths`] gives them) as a local project, with that
+/// project active, and returns it.
+///
+/// Opening those folders again would give them a second workspace, which
+/// restores the same agent sessions and so runs each of them twice.
+pub fn activate_local_workspace_elsewhere(
+    paths: &[PathBuf],
+    except: Option<AnyWindowHandle>,
+    cx: &mut App,
+) -> Option<Entity<Workspace>> {
+    let path_list = PathList::new(paths);
+    if path_list.is_empty() {
+        return None;
+    }
+    let (window, workspace) = crate::local_workspace_windows(cx)
+        .into_iter()
+        .filter(|window| Some(AnyWindowHandle::from(*window)) != except)
+        .find_map(|window| {
+            let workspace = window
+                .read(cx)
+                .ok()?
+                .workspace_for_paths(&path_list, None, cx)?;
+            Some((window, workspace))
+        })?;
+    window
+        .update(cx, |multi_workspace, window, cx| {
+            window.activate_window();
+            multi_workspace.activate(workspace.clone(), None, window, cx);
+        })
+        .log_err()?;
+    Some(workspace)
 }
 
 impl Render for MultiWorkspace {

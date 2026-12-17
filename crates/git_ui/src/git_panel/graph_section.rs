@@ -207,6 +207,7 @@ impl GitPanel {
             .actions(self.render_graph_toolbar(cx))
             .fixed_height(
                 self.graph_section_height,
+                &self.graph_drawn_height,
                 self.render_graph_resize_handle(cx),
             )
             .when(expanded, |section| {
@@ -640,9 +641,12 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         let position = event.event.position.y;
-        if let Some(previous) = self.graph_resize_drag_start {
-            self.graph_section_height =
-                height_dragged_from_top_edge(self.graph_section_height, previous, position);
+        match self.graph_resize_drag_start {
+            Some(previous) => {
+                self.graph_section_height =
+                    height_dragged_from_top_edge(self.graph_section_height, previous, position);
+            }
+            None => self.fit_sections_to_drawn_heights(),
         }
         self.graph_resize_drag_start = Some(position);
         cx.notify();

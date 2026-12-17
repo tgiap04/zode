@@ -976,6 +976,26 @@ async fn browser_settings_default_to_forwarding_remote_localhost(cx: &mut TestAp
     assert!(!cx.update(|_, cx| cx.global::<InIdeBrowser>().forward_remote_localhost));
 }
 
+#[gpui::test]
+async fn agent_links_open_in_the_ide_until_the_setting_turns_it_off(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (_workspace, cx) = test_workspace(cx).await;
+
+    assert!(cx.update(|_, cx| cx.global::<InIdeBrowser>().agent_urls_open_in_ide));
+
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .browser
+                    .get_or_insert_default()
+                    .agent_urls_open_in_ide = Some(false);
+            });
+        });
+    });
+    assert!(!cx.update(|_, cx| cx.global::<InIdeBrowser>().agent_urls_open_in_ide));
+}
+
 fn set_ui_font_size(cx: &mut VisualTestContext, size: f32) {
     cx.update(|_, cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {

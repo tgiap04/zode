@@ -196,36 +196,42 @@ Requests carry a `request_id` chosen by the sender, and the reply repeats it.
 File contents, diffs and terminal output do not travel in a control message but
 in data frames on the `stream_id` the reply names.
 
-| `t`                   | Fields                                                                              | Direction         |
-| --------------------- | ----------------------------------------------------------------------------------- | ----------------- |
-| `hello`               | `relay_protocol`, `app_version`, `rpc_protocol`, `capabilities`                     | browser → Zode    |
-| `hello_ack`           | same as `hello`                                                                     | Zode → browser    |
-| `error`               | `code`, `message`, optional `request_id`                                            | either            |
-| `ping` / `pong`       | none                                                                                | either            |
-| `agent_list`          | `agents`: `[{id, name, status, title?, session_id?, agent?}]`                       | Zode → browser    |
-| `agent_update`        | `agent`: `{id, name, status, title?, session_id?, agent?}`                          | Zode → browser    |
-| `terminal_list`       | `terminals`: `[{id, title, columns, rows}]`                                         | Zode → browser    |
-| `terminal_attach`     | `terminal_id`, `stream_id`                                                          | browser → Zode    |
-| `terminal_attached`   | `terminal_id`, `stream_id`, `columns`, `rows`                                       | Zode → browser    |
-| `terminal_detach`     | `terminal_id`                                                                       | browser → Zode    |
-| `terminal_resized`    | `terminal_id`, `columns`, `rows`                                                    | either            |
-| `terminal_closed`     | `terminal_id`, optional `exit_code`                                                 | Zode → browser    |
-| `ide_open`            | `request_id`, `path`, optional `line`, `stream_id`, `app_version`, `proto_version`  | controller → Zode |
-| `ide_opened`          | `request_id`, `stream_id`, `path_style`, `shell`, `default_shell`                   | Zode → controller |
-| `files_list`          | `request_id`, optional `worktree_id`, `path`                                        | browser → Zode    |
-| `files_list_reply`    | `request_id`, `entries`: `[{name, kind, size?, worktree_id?}]`, `truncated`, `more` | Zode → browser    |
-| `file_read`           | `request_id`, `worktree_id`, `path`                                                 | browser → Zode    |
-| `file_read_reply`     | `request_id`, `size`, `stream_id`                                                   | Zode → browser    |
-| `diff_request`        | `request_id`, `worktree_id`                                                         | browser → Zode    |
-| `diff_reply`          | `request_id`, `stream_id`, `truncated`                                              | Zode → browser    |
-| `sessions_list`       | `request_id`, optional `before`, `limit`                                            | browser → Zode    |
-| `sessions_list_reply` | `request_id`, `sessions`: `[entry]`, `more`, optional `next`, `unavailable_hosts`   | Zode → browser    |
-| `session_resume`      | `request_id`, `session_id`, `fork`                                                  | browser → Zode    |
-| `session_resumed`     | `request_id`, optional `open_agent_id`                                              | Zode → browser    |
-| `push_subscribe`      | `p256dh`, `auth`                                                                    | browser → Zode    |
-| `push_unsubscribe`    | none                                                                                | browser → Zode    |
-| `page_visibility`     | `visible`, optional `agent_id`                                                      | browser → Zode    |
-| `push_status`         | `enabled`, optional `reason`                                                        | Zode → browser    |
+| `t`                   | Fields                                                                                | Direction         |
+| --------------------- | ------------------------------------------------------------------------------------- | ----------------- |
+| `hello`               | `relay_protocol`, `app_version`, `rpc_protocol`, `capabilities`                       | browser → Zode    |
+| `hello_ack`           | same as `hello`                                                                       | Zode → browser    |
+| `error`               | `code`, `message`, optional `request_id`                                              | either            |
+| `ping` / `pong`       | none                                                                                  | either            |
+| `agent_list`          | `agents`: `[{id, name, status, title?, session_id?, agent?, worktree_id?, project?}]` | Zode → browser    |
+| `agent_update`        | `agent`: `{id, name, status, title?, session_id?, agent?, worktree_id?, project?}`    | Zode → browser    |
+| `terminal_list`       | `terminals`: `[{id, title, columns, rows, worktree_id?, project?}]`                   | Zode → browser    |
+| `terminal_attach`     | `terminal_id`, `stream_id`                                                            | browser → Zode    |
+| `terminal_attached`   | `terminal_id`, `stream_id`, `columns`, `rows`                                         | Zode → browser    |
+| `terminal_detach`     | `terminal_id`                                                                         | browser → Zode    |
+| `terminal_resized`    | `terminal_id`, `columns`, `rows`                                                      | either            |
+| `terminal_closed`     | `terminal_id`, optional `exit_code`                                                   | Zode → browser    |
+| `ide_open`            | `request_id`, `path`, optional `line`, `stream_id`, `app_version`, `proto_version`    | controller → Zode |
+| `ide_opened`          | `request_id`, `stream_id`, `path_style`, `shell`, `default_shell`                     | Zode → controller |
+| `files_list`          | `request_id`, optional `worktree_id`, `path`                                          | browser → Zode    |
+| `files_list_reply`    | `request_id`, `entries`: `[{name, kind, size?, worktree_id?}]`, `truncated`, `more`   | Zode → browser    |
+| `file_read`           | `request_id`, `worktree_id`, `path`                                                   | browser → Zode    |
+| `file_read_reply`     | `request_id`, `size`, `stream_id`                                                     | Zode → browser    |
+| `file_upload`         | `request_id`, `name`, `size`, `stream_id`                                             | device → Zode     |
+| `file_uploaded`       | `request_id`, `path`                                                                  | Zode → device     |
+| `diff_request`        | `request_id`, `worktree_id`                                                           | browser → Zode    |
+| `diff_reply`          | `request_id`, `stream_id`, `truncated`                                                | Zode → browser    |
+| `sessions_list`       | `request_id`, optional `before`, `limit`                                              | browser → Zode    |
+| `sessions_list_reply` | `request_id`, `sessions`: `[entry]`, `more`, optional `next`, `unavailable_hosts`     | Zode → browser    |
+| `session_resume`      | `request_id`, `session_id`, `fork`                                                    | browser → Zode    |
+| `session_resumed`     | `request_id`, optional `open_agent_id`                                                | Zode → browser    |
+| `terminal_open`       | `request_id`, `worktree_id`                                                           | device → Zode     |
+| `terminal_opened`     | `request_id`, `terminal_id`                                                           | Zode → device     |
+| `agent_open`          | `request_id`, `worktree_id`, `agent`                                                  | device → Zode     |
+| `agent_opened`        | `request_id`, `agent_id`                                                              | Zode → device     |
+| `push_subscribe`      | `p256dh`, `auth`                                                                      | browser → Zode    |
+| `push_unsubscribe`    | none                                                                                  | browser → Zode    |
+| `page_visibility`     | `visible`, optional `agent_id`                                                        | browser → Zode    |
+| `push_status`         | `enabled`, optional `reason`                                                          | Zode → browser    |
 
 `status` is one of `working`, `waiting_for_input`, `idle`, `finished`,
 `failed`; a value a reader does not know is read as unknown rather than
@@ -238,9 +244,29 @@ which is `claude`, `codex`, `copilot` or `opencode` and is left out for a custom
 agent. A tab opened as a fork has no `session_id`. A reader that does not know the two
 fields ignores them.
 
+An agent summary and a terminal summary may also say which open folder they
+are in: `worktree_id`, the id `files_list` gives that folder at the top level
+(with the host's token in front, `{token}:{id}`, for a folder on a remote host,
+as in a session entry), and `project`, its name, at most 200 characters. The
+folder is the deepest open one that holds the directory the agent's CLI or the
+terminal's shell runs in, looked for first among the folders of the tab's or
+the terminal's own workspace, so a folder open in two windows is named by the
+copy in the window the item is in. A tab whose CLI has not started yet is in
+the folder it was opened to start in: the one named by `agent_open`. A tab or
+terminal whose directory is unknown, such as a shell on a remote host, is in
+the first folder of its workspace. Both fields are left out together when the
+host cannot tell, or when the directory is known and outside every open folder
+(a shell that went to `~`). They are also left out for a folder whose id
+another, different, folder shares, as two remote windows on the same host can:
+a device must not group or open by such an id. Opening or closing a folder
+sends an `agent_update` for each tab whose folder changed, and a
+`terminal_list` again; a new terminal is listed again once it is placed in a
+workspace, since only then is its folder known.
+
 `capabilities` in `hello_ack` lists what the host serves: `terminal` always,
 then `files`, `ide` and `sessions` in that order, each only when it is served,
-and `push` last, always. A
+then `upload` when it is served, then `open` when it is served (with
+`sessions`), and `push` last, always. A
 request whose capability is missing is answered with `error` code
 `unsupported`.
 
@@ -419,8 +445,8 @@ program is run to produce a diff.
   the repository's other git work.
 - **Streams the host opens.** The `stream_id` in a reply is chosen by the host
   and is at least `0x80000000`, so it never meets an id a browser picked for
-  its own streams; a browser may not pick one that high for `terminal_attach`
-  or `ide_open`, which are answered with `malformed`. Data frames are at most
+  its own streams; a browser may not pick one that high for `terminal_attach`,
+  `ide_open` or `file_upload`, which are answered with `malformed`. Data frames are at most
   one frame long; the reply is sent before its first one.
 - **What can be named.** A path is only looked up among the files the host has
   scanned in that folder, never on its disk. Anything else -- `..`, an absolute
@@ -602,6 +628,141 @@ Errors, in the `error` message with the `request_id`:
 
 A device that sends `sessions_list_reply` or `session_resumed` gets `malformed`:
 they are answers, not requests.
+
+### Upload
+
+```
+→ {"t":"file_upload","request_id":4,"name":"photo.png","size":1024,"stream_id":13}
+→ data frames on stream 13: 1024 bytes, then an empty data frame
+← {"t":"file_uploaded","request_id":4,"path":"/tmp/zode-uploads-501/0123456789abcdef/photo.png"}
+```
+
+A device hands the host a file, such as a photo for an agent to read, and is
+told where it was put.
+
+- **Capability.** The host lists `upload` in `hello_ack` `capabilities` when it
+  takes uploads, which is whenever it can write the system temp folder. A device
+  sends `file_upload` only to a host that lists it.
+- **Stream.** `stream_id` is one the device picks: 1 to `0x7fffffff`, and not
+  one this session already uses for a terminal, the project server or another
+  upload; anything else is `malformed`. The device sends `size` bytes in data
+  frames on it straight after `file_upload`, without waiting for an answer, and
+  ends it with an empty data frame.
+- **Answer.** Once the stream has ended and the file is written through to the
+  disk, the host answers `file_uploaded` with the file's absolute `path` on the host.
+  Every refusal is an `error` with the `request_id`. After refusing, the host
+  drops whatever else arrives on that stream until its end, since it is already
+  on the way; nothing more is said about it.
+- **Where.** Each upload gets a folder of its own under the system's temporary
+  folder, per user: `<temp>/zode-uploads-<uid>/<16 random hex digits>/<name>` on
+  macOS and Linux, `<temp>\zode-uploads\<16 random hex digits>\<name>` on
+  Windows. Only the host's user can read it (`0600`, its folders `0700`). On
+  macOS and Linux the host makes `zode-uploads-<uid>` with `0700` when it is
+  missing, and refuses the upload with `internal` when what is there is a link,
+  not a folder, belongs to another user, or can be opened by the group or
+  others.
+- **Name.** A `name` that is empty or only whitespace is `malformed`. Any other
+  name is cleaned, the same way on every system, so the path is safe to put in
+  a prompt or a shell line:
+  1. Only its last component, split on `/` and `\`, is kept.
+  2. Letters and digits of any script, `.`, `-` and `_` are kept; every other
+     character (spaces, punctuation, shell syntax, control, invisible and
+     direction characters) becomes `-`, and a run of `-` becomes one.
+  3. Leading `.` and `-`, and trailing `.` and `-`, are removed.
+  4. It is cut to at most 100 UTF-8 bytes, never inside a character, keeping
+     the extension when the extension, dot included, is at most 16 bytes; a
+     trailing `.` or `-` left by the cut is removed.
+  5. If the part before the first dot is then a Windows device name (`CON`,
+     `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` to `COM9`, `LPT0` to
+     `LPT9`, `COM¹` to `COM³`, `LPT¹` to `LPT³`, in any case), `_` is put in
+     front.
+
+  A name left with nothing, such as `..` or `dir/`, is called `upload`.
+- **Clean-up.** An upload folder whose folder and newest file are both older
+  than 24 hours is removed by a sweep. The sweep runs when an upload request has
+  passed its own checks and the uploads folder has been verified, at most once a
+  minute, and before the folder is measured against the limits below, so what
+  has aged out never keeps an upload out. It leaves the folders of uploads not
+  yet answered and never follows a link. An upload whose session ends before
+  its stream does is deleted, and so is one that gets no data for 60 seconds:
+  the host answers `internal`, frees its place and drops what still arrives on
+  its stream.
+- **Limits.** At most 20 MiB a file and two uploads being received at once per
+  session. A new upload is refused with `too_large` when the files already in
+  the uploads folder, plus the declared `size` of every upload not yet answered,
+  plus its own `size`, would come to more than 200 MiB, or when the uploads
+  folder already holds 500 upload folders, empty ones included.
+
+| Code           | When                                                                                                                                         |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `malformed`    | A `name` that is empty or only whitespace, a `stream_id` the device may not pick or already uses, or a byte count other than `size`.         |
+| `too_large`    | `size`, or the bytes actually sent, over 20 MiB; or the uploads folder would go over 200 MiB with this upload, or already holds 500 uploads. |
+| `rate_limited` | Two uploads of this session are already being received.                                                                                      |
+| `internal`     | The host could not write the file, its uploads folder is not private, or no data came for 60 seconds.                                        |
+| `unsupported`  | The host does not take uploads.                                                                                                              |
+
+A device that sends `file_uploaded` gets `malformed`.
+
+### Opening a terminal or agent
+
+```
+→ {"t":"terminal_open","request_id":14,"worktree_id":"3"}
+← {"t":"terminal_opened","request_id":14,"terminal_id":"terminal-42"}
+→ {"t":"agent_open","request_id":15,"worktree_id":"3","agent":"codex"}
+← {"t":"agent_opened","request_id":15,"agent_id":"agent-43"}
+```
+
+A device starts a new terminal shell, or a new agent tab, in one of the folders
+open on the host. Which folders there are, and their ids, is `files_list`
+without a `worktree_id`.
+
+- **Capability.** The host lists `open` in `hello_ack` `capabilities` when it
+  opens things for a device, which is whenever it serves `sessions`. A device
+  sends `terminal_open` and `agent_open` only to a host that lists it.
+- **Where.** The host finds the folder `worktree_id` names among those open in
+  its windows and opens in the window and workspace that folder is open in. A
+  terminal opens in that workspace's terminal panel with the folder as its
+  directory; the panel is shown without taking the focus. An agent opens as a
+  new tab, not tied to any past session, that starts in the folder; it is added
+  behind the active tab, so the tab the person at the computer is in stays in
+  front and keeps the focus. A folder that is a single file opens nothing, and
+  neither does one in Restricted Mode, or not yet judged trusted, until it is
+  trusted on the computer; asking changes no trust state there. One
+  id that two different folders share, as two remote windows on the same host
+  can, opens nothing: each window's server numbers its folders from scratch.
+- **Answer.** `terminal_opened` carries the `id` the terminal is listed under
+  in `terminal_list`. `agent_opened` carries the `id` the tab is listed under in
+  `agent_list` and `agent_update` at that moment: `agent-<n>`, since its CLI has
+  not started yet. Once the CLI's terminal starts, the tab is listed under that
+  terminal's `terminal-<n>` instead: the host sends an `agent_list` without
+  `agent-<n>`, then an `agent_update` for `terminal-<n>` with the same
+  `worktree_id` and `agent`. A device that wants to follow the tab treats the
+  first entry with that `worktree_id` and `agent` that was not listed before as
+  the same tab.
+- **Notice.** The host shows "<device> opened a terminal in <folder>" or
+  "<device> opened an agent in <folder>" in the workspace that got it, and in
+  the one in front of that window if it is another, once the terminal or tab is
+  open; nothing is shown for an open that was refused or failed. An open the
+  host has already accepted still completes, and is announced, even if the
+  device hangs up, the answer runs out of time, the device is unpaired or remote
+  control is turned off.
+- **Limits.** One open at a time per device, across all of its sessions, and at
+  most 10 started per device in any 60 seconds, a count that reconnecting does
+  not reset; a refused one does not count. An open counts as running until it
+  has finished on the host and its answer has been queued or timed out: one still
+  running after its answer timed out, or after its device reconnected, keeps the
+  device's next open `rate_limited`, and so does one that has finished but whose
+  answer is not queued yet.
+
+| Code           | When                                                                                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `malformed`    | `worktree_id` empty or longer than 64 bytes.                                                                                                         |
+| `not_found`    | No folder by that id is open, two different folders share the id, the folder is a single file, or the window or workspace it was open in has closed. |
+| `unsupported`  | `agent` is not `claude`, `codex`, `copilot` or `opencode`, the host does not list `open`, or the folder is in Restricted Mode.                       |
+| `rate_limited` | An open for this device is already being worked on, it started 10 in the last 60 seconds, or the session's answers are piling up.                    |
+| `internal`     | The terminal could not be started, or it took longer than 30 seconds.                                                                                |
+
+A device that sends `terminal_opened` or `agent_opened` gets `malformed`.
 
 ### Push
 

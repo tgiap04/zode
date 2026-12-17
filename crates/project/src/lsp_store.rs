@@ -15035,8 +15035,9 @@ impl LspAdapterDelegate for LocalLspAdapterDelegate {
             .current_dir(local_package_directory)
             .output()
             .await?;
-        let global_node_modules =
-            PathBuf::from(String::from_utf8_lossy(&output.stdout).to_string());
+        let Some(global_node_modules) = global_node_modules_from_npm_root(&output.stdout) else {
+            return Ok(None);
+        };
 
         if let Some(version) =
             read_package_installed_version(global_node_modules.clone(), package_name).await?
@@ -15435,6 +15436,14 @@ fn hosted_language_server_binary(
     }
 }
 
+/// The folder `npm root -g` printed. npm ends it with a newline, which on Windows makes the path
+/// invalid (os error 123) instead of merely missing, so the output is trimmed.
+fn global_node_modules_from_npm_root(stdout: &[u8]) -> Option<PathBuf> {
+    let root = String::from_utf8_lossy(stdout);
+    let root = root.trim();
+    (!root.is_empty()).then(|| PathBuf::from(root))
+}
+
 #[cfg(test)]
 mod hosted_language_server_tests {
     use super::*;
@@ -15486,5 +15495,26 @@ mod hosted_language_server_tests {
         let binary = hosted_language_server_binary(&name, &configured);
         assert_eq!(binary.path, PathBuf::from(r"C:\tools\ra.exe"));
         assert_eq!(binary.arguments, vec![std::ffi::OsString::from("--log")]);
+    }
+
+    #[test]
+    fn npm_global_root_drops_the_line_break_npm_ends_it_with() {
+        assert_eq!(
+            global_node_modules_from_npm_root(
+                b"C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\r\n"
+            ),
+            Some(PathBuf::from(
+                "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules"
+            ))
+        );
+        assert_eq!(
+            global_node_modules_from_npm_root(b"/usr/lib/node_modules\n"),
+            Some(PathBuf::from("/usr/lib/node_modules"))
+        );
+    }
+
+    #[test]
+    fn npm_global_root_is_none_when_npm_printed_nothing() {
+        assert_eq!(global_node_modules_from_npm_root(b"  \n"), None);
     }
 }

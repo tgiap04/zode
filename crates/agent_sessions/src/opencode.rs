@@ -76,6 +76,17 @@ impl OpenCodeProvider {
         self.opencode_dir.join(DB_NAME)
     }
 
+    /// A store that is not there means the CLI was never run here: that is no
+    /// reason for a warning on every sweep. A store that is there and still
+    /// cannot be read is.
+    fn report_unreadable(&self, error: &anyhow::Error) {
+        if self.database_path().is_file() {
+            log::warn!("opencode session store unreadable: {error}");
+        } else {
+            log::debug!("opencode session store unreadable: {error}");
+        }
+    }
+
     /// Runs `read` against the session store.
     ///
     /// No snapshot-copy fallback, unlike Codex's: the live store on the
@@ -164,7 +175,7 @@ impl SessionProvider for OpenCodeProvider {
         match rows {
             Ok(rows) => Ok(rows),
             Err(error) => {
-                log::warn!("opencode session store unreadable: {error}");
+                self.report_unreadable(&error);
                 Ok(Vec::new())
             }
         }
@@ -189,7 +200,7 @@ impl SessionProvider for OpenCodeProvider {
         match found {
             Ok(found) => Ok(found.and_then(|(row, preview)| row.into_summary(preview))),
             Err(error) => {
-                log::warn!("opencode session store unreadable: {error}");
+                self.report_unreadable(&error);
                 Ok(None)
             }
         }
@@ -222,7 +233,7 @@ impl SessionProvider for OpenCodeProvider {
                 // `Some(0)` -- the doc comment on that struct forbids using
                 // zero as a stand-in for "cannot answer", which would read as
                 // an empty conversation rather than an unreadable store.
-                log::warn!("opencode session store unreadable: {error}");
+                self.report_unreadable(&error);
                 Ok(SessionCounts::default())
             }
         }

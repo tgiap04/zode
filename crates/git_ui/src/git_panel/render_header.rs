@@ -293,6 +293,9 @@ impl GitPanel {
             .collect::<Vec<_>>();
 
         let has_rows = !rows.is_empty();
+        if !(expanded && has_rows) {
+            self.repositories_drawn_height.clear();
+        }
         let section = PanelSection::new("git-panel-repositories-section", "Repositories", expanded)
             .on_toggle(cx.listener(|this, _, _, cx| {
                 this.toggle_section(PanelSectionKind::Repositories, cx);
@@ -340,6 +343,7 @@ impl GitPanel {
                                 None => this.max_h(MAX_REPOSITORY_ROWS_HEIGHT),
                             })
                             .overflow_y_scroll()
+                            .child(self.repositories_drawn_height.measure())
                             .children(rows)
                             .into_any_element(),
                     )
@@ -348,9 +352,14 @@ impl GitPanel {
 
         // The handle goes under the section rather than through `PanelSection::fixed_height`, which
         // hangs it on the top edge: that edge borders the title row, which has nothing to give.
+        // Shrinkable like the sections themselves, so a short dock squeezes the rows (which scroll)
+        // instead of pushing everything under them past the panel's bottom edge; down to the
+        // header, as they are, since a header squeezed shorter paints over the section below.
         v_flex()
             .w_full()
-            .flex_none()
+            .debug_selector(|| "git-panel-repositories-section".into())
+            .flex_shrink()
+            .min_h(SECTION_HEADER_HEIGHT)
             .child(section)
             .when(expanded && has_rows, |this| {
                 this.child(self.render_repositories_resize_handle(cx))
@@ -374,6 +383,9 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         let position = event.event.position.y;
+        if self.repositories_resize_drag_start.is_none() {
+            self.fit_sections_to_drawn_heights();
+        }
         if let Some(previous) = self.repositories_resize_drag_start {
             // Before the first resize the rows have no stored height, only the one their count
             // gives them, so the drag starts from what is on screen rather than jumping.
@@ -387,6 +399,17 @@ impl GitPanel {
         }
         self.repositories_resize_drag_start = Some(position);
         cx.notify();
+    }
+
+    /// Where a drag starts, every resizable section takes the height it is drawn at. In a dock
+    /// too short for them, each yields part of its stored height; moving one seam then changes
+    /// how much the others yield, and the seam jumps rather than following the pointer.
+    pub(super) fn fit_sections_to_drawn_heights(&mut self) {
+        self.commits_section_height = self.commits_drawn_height.fit(self.commits_section_height);
+        self.graph_section_height = self.graph_drawn_height.fit(self.graph_section_height);
+        self.repositories_section_height = self
+            .repositories_section_height
+            .map(|height| self.repositories_drawn_height.fit(height));
     }
 
     pub(super) fn end_repositories_section_resize(&mut self, cx: &mut Context<Self>) {

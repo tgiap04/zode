@@ -843,7 +843,11 @@ fn main() {
     });
 }
 
-fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut App) {
+fn handle_open_request(mut request: OpenRequest, app_state: Arc<AppState>, cx: &mut App) {
+    let web_urls = std::mem::take(&mut request.web_urls);
+    if !web_urls.is_empty() {
+        zode::open_web_urls(web_urls, request.web_url_window, cx);
+    }
     if let Some(kind) = request.kind {
         match kind {
             OpenRequestKind::CliConnection(connection) => {

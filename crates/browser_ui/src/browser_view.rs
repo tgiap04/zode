@@ -667,6 +667,13 @@ impl BrowserView {
     }
 
     pub fn navigate(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(url, window, cx);
+        window.focus(&self.page_focus, cx);
+    }
+
+    /// Loads `url` without taking focus, for an agent driving the page while
+    /// someone keeps typing elsewhere.
+    pub(crate) fn load(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.url = url;
         self.error = None;
         self.sync_page(cx);
@@ -677,7 +684,6 @@ impl BrowserView {
         } else if self.native_state.is_some_and(|state| state.visible) {
             self.create_page(window, cx);
         }
-        window.focus(&self.page_focus, cx);
         cx.emit(BrowserViewEvent::TabChanged);
         cx.notify();
     }

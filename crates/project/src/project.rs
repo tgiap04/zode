@@ -29,6 +29,7 @@ pub mod trusted_worktrees;
 pub mod worktree_store;
 
 mod environment;
+mod windows_registry_path;
 use buffer_diff::BufferDiff;
 use context_server_store::ContextServerStore;
 pub use environment::ProjectEnvironmentEvent;

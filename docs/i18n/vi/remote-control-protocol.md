@@ -196,36 +196,42 @@ Yêu cầu mang `request_id` do bên gửi chọn, và phản hồi lặp lại 
 Nội dung file, diff và đầu ra terminal không đi trong thông điệp control mà đi
 trong frame data trên `stream_id` mà phản hồi nêu tên.
 
-| `t`                   | Trường                                                                              | Hướng              |
-| --------------------- | ----------------------------------------------------------------------------------- | ------------------ |
-| `hello`               | `relay_protocol`, `app_version`, `rpc_protocol`, `capabilities`                     | trình duyệt → Zode |
-| `hello_ack`           | giống `hello`                                                                       | Zode → trình duyệt |
-| `error`               | `code`, `message`, `request_id` tuỳ chọn                                            | cả hai             |
-| `ping` / `pong`       | không có                                                                            | cả hai             |
-| `agent_list`          | `agents`: `[{id, name, status, title?, session_id?, agent?}]`                       | Zode → trình duyệt |
-| `agent_update`        | `agent`: `{id, name, status, title?, session_id?, agent?}`                          | Zode → trình duyệt |
-| `terminal_list`       | `terminals`: `[{id, title, columns, rows}]`                                         | Zode → trình duyệt |
-| `terminal_attach`     | `terminal_id`, `stream_id`                                                          | trình duyệt → Zode |
-| `terminal_attached`   | `terminal_id`, `stream_id`, `columns`, `rows`                                       | Zode → trình duyệt |
-| `terminal_detach`     | `terminal_id`                                                                       | trình duyệt → Zode |
-| `terminal_resized`    | `terminal_id`, `columns`, `rows`                                                    | cả hai             |
-| `terminal_closed`     | `terminal_id`, `exit_code` tuỳ chọn                                                 | Zode → trình duyệt |
-| `ide_open`            | `request_id`, `path`, `line` tuỳ chọn, `stream_id`, `app_version`, `proto_version`  | controller → Zode  |
-| `ide_opened`          | `request_id`, `stream_id`, `path_style`, `shell`, `default_shell`                   | Zode → controller  |
-| `files_list`          | `request_id`, `worktree_id` tuỳ chọn, `path`                                        | trình duyệt → Zode |
-| `files_list_reply`    | `request_id`, `entries`: `[{name, kind, size?, worktree_id?}]`, `truncated`, `more` | Zode → trình duyệt |
-| `file_read`           | `request_id`, `worktree_id`, `path`                                                 | trình duyệt → Zode |
-| `file_read_reply`     | `request_id`, `size`, `stream_id`                                                   | Zode → trình duyệt |
-| `diff_request`        | `request_id`, `worktree_id`                                                         | trình duyệt → Zode |
-| `diff_reply`          | `request_id`, `stream_id`, `truncated`                                              | Zode → trình duyệt |
-| `sessions_list`       | `request_id`, `before` và `limit` tuỳ chọn                                          | trình duyệt → Zode |
-| `sessions_list_reply` | `request_id`, `sessions`: `[entry]`, `more`, `next` và `unavailable_hosts` tuỳ chọn | Zode → trình duyệt |
-| `session_resume`      | `request_id`, `session_id`, `fork`                                                  | trình duyệt → Zode |
-| `session_resumed`     | `request_id`, `open_agent_id` tuỳ chọn                                              | Zode → trình duyệt |
-| `push_subscribe`      | `p256dh`, `auth`                                                                    | trình duyệt → Zode |
-| `push_unsubscribe`    | không có                                                                            | trình duyệt → Zode |
-| `page_visibility`     | `visible`, `agent_id` tuỳ chọn                                                      | trình duyệt → Zode |
-| `push_status`         | `enabled`, `reason` tuỳ chọn                                                        | Zode → trình duyệt |
+| `t`                   | Trường                                                                                | Hướng              |
+| --------------------- | ------------------------------------------------------------------------------------- | ------------------ |
+| `hello`               | `relay_protocol`, `app_version`, `rpc_protocol`, `capabilities`                       | trình duyệt → Zode |
+| `hello_ack`           | giống `hello`                                                                         | Zode → trình duyệt |
+| `error`               | `code`, `message`, `request_id` tuỳ chọn                                              | cả hai             |
+| `ping` / `pong`       | không có                                                                              | cả hai             |
+| `agent_list`          | `agents`: `[{id, name, status, title?, session_id?, agent?, worktree_id?, project?}]` | Zode → trình duyệt |
+| `agent_update`        | `agent`: `{id, name, status, title?, session_id?, agent?, worktree_id?, project?}`    | Zode → trình duyệt |
+| `terminal_list`       | `terminals`: `[{id, title, columns, rows, worktree_id?, project?}]`                   | Zode → trình duyệt |
+| `terminal_attach`     | `terminal_id`, `stream_id`                                                            | trình duyệt → Zode |
+| `terminal_attached`   | `terminal_id`, `stream_id`, `columns`, `rows`                                         | Zode → trình duyệt |
+| `terminal_detach`     | `terminal_id`                                                                         | trình duyệt → Zode |
+| `terminal_resized`    | `terminal_id`, `columns`, `rows`                                                      | cả hai             |
+| `terminal_closed`     | `terminal_id`, `exit_code` tuỳ chọn                                                   | Zode → trình duyệt |
+| `ide_open`            | `request_id`, `path`, `line` tuỳ chọn, `stream_id`, `app_version`, `proto_version`    | controller → Zode  |
+| `ide_opened`          | `request_id`, `stream_id`, `path_style`, `shell`, `default_shell`                     | Zode → controller  |
+| `files_list`          | `request_id`, `worktree_id` tuỳ chọn, `path`                                          | trình duyệt → Zode |
+| `files_list_reply`    | `request_id`, `entries`: `[{name, kind, size?, worktree_id?}]`, `truncated`, `more`   | Zode → trình duyệt |
+| `file_read`           | `request_id`, `worktree_id`, `path`                                                   | trình duyệt → Zode |
+| `file_read_reply`     | `request_id`, `size`, `stream_id`                                                     | Zode → trình duyệt |
+| `file_upload`         | `request_id`, `name`, `size`, `stream_id`                                             | thiết bị → Zode    |
+| `file_uploaded`       | `request_id`, `path`                                                                  | Zode → thiết bị    |
+| `diff_request`        | `request_id`, `worktree_id`                                                           | trình duyệt → Zode |
+| `diff_reply`          | `request_id`, `stream_id`, `truncated`                                                | Zode → trình duyệt |
+| `sessions_list`       | `request_id`, `before` và `limit` tuỳ chọn                                            | trình duyệt → Zode |
+| `sessions_list_reply` | `request_id`, `sessions`: `[entry]`, `more`, `next` và `unavailable_hosts` tuỳ chọn   | Zode → trình duyệt |
+| `session_resume`      | `request_id`, `session_id`, `fork`                                                    | trình duyệt → Zode |
+| `session_resumed`     | `request_id`, `open_agent_id` tuỳ chọn                                                | Zode → trình duyệt |
+| `terminal_open`       | `request_id`, `worktree_id`                                                           | thiết bị → Zode    |
+| `terminal_opened`     | `request_id`, `terminal_id`                                                           | Zode → thiết bị    |
+| `agent_open`          | `request_id`, `worktree_id`, `agent`                                                  | thiết bị → Zode    |
+| `agent_opened`        | `request_id`, `agent_id`                                                              | Zode → thiết bị    |
+| `push_subscribe`      | `p256dh`, `auth`                                                                      | trình duyệt → Zode |
+| `push_unsubscribe`    | không có                                                                              | trình duyệt → Zode |
+| `page_visibility`     | `visible`, `agent_id` tuỳ chọn                                                        | trình duyệt → Zode |
+| `push_status`         | `enabled`, `reason` tuỳ chọn                                                          | Zode → trình duyệt |
 
 `status` là một trong `working`, `waiting_for_input`, `idle`, `finished`,
 `failed`; giá trị mà bên đọc không biết được đọc là unknown thay vì
@@ -238,9 +244,28 @@ là `claude`, `codex`, `copilot` hoặc `opencode` và bị bỏ với agent tu�
 Tab mở dưới dạng fork không có `session_id`. Bên đọc không biết hai
 trường này thì bỏ qua chúng.
 
+Bản tóm tắt agent và bản tóm tắt terminal còn có thể nói chúng thuộc thư mục
+đang mở nào: `worktree_id` là id mà `files_list` gán cho thư mục đó ở cấp trên
+cùng (với thư mục trên host từ xa thì có token của host ở trước, `{token}:{id}`,
+giống mục phiên), và `project` là tên thư mục, tối đa 200 ký tự. Thư mục đó là
+thư mục đang mở sâu nhất chứa thư mục làm việc của CLI agent hay của shell
+trong terminal, tìm trước trong các thư mục của chính workspace chứa tab hay
+terminal đó; nhờ vậy một thư mục mở ở hai cửa sổ được gọi theo bản ở cửa sổ
+chứa nó. Tab mà CLI chưa chạy thuộc thư mục nó được mở để bắt đầu: thư mục
+`agent_open` nêu. Tab hay terminal không rõ thư mục làm việc, ví dụ shell trên
+host từ xa, thuộc thư mục đầu tiên của workspace chứa nó. Hai trường cùng bị bỏ
+khi host không biết, hoặc khi biết thư mục làm việc nhưng nó nằm ngoài mọi thư
+mục đang mở (shell đã `cd ~`). Hai trường cũng bị bỏ với thư mục có id trùng với
+một thư mục khác, như hai cửa sổ từ xa trên cùng một host có thể gặp: thiết bị
+không được gom nhóm hay mở theo id như vậy. Mở hoặc đóng một thư mục thì host
+gửi `agent_update` cho mỗi tab có thư mục thay đổi, và gửi lại `terminal_list`;
+terminal mới được liệt kê lại khi nó đã vào một workspace, vì đến lúc đó mới
+biết nó thuộc thư mục nào.
+
 `capabilities` trong `hello_ack` liệt kê những gì host phục vụ: luôn có `terminal`,
 rồi `files`, `ide` và `sessions` theo thứ tự đó, mỗi cái chỉ khi nó được phục vụ,
-và cuối cùng luôn có `push`.
+rồi `upload` khi nó được phục vụ, rồi `open` khi nó được phục vụ (đi cùng
+`sessions`), và cuối cùng luôn có `push`.
 Yêu cầu mà capability của nó thiếu sẽ được trả lời bằng `error` code
 `unsupported`.
 
@@ -419,8 +444,8 @@ chương trình nào được chạy để tạo diff.
   các công việc git khác của repository.
 - **Stream do host mở.** `stream_id` trong phản hồi do host chọn
   và từ `0x80000000` trở lên, nên không bao giờ trùng id trình duyệt chọn cho
-  stream của nó; trình duyệt không được chọn id cao như vậy cho `terminal_attach`
-  hay `ide_open`, những yêu cầu đó được trả lời bằng `malformed`. Frame data dài tối đa
+  stream của nó; trình duyệt không được chọn id cao như vậy cho `terminal_attach`,
+  `ide_open` hay `file_upload`, những yêu cầu đó được trả lời bằng `malformed`. Frame data dài tối đa
   một frame; phản hồi được gửi trước frame đầu tiên.
 - **Cái gì có thể được gọi tên.** Đường dẫn chỉ được tra trong các file host đã
   quét trong thư mục đó, không bao giờ trên đĩa của nó. Mọi thứ khác -- `..`, đường dẫn
@@ -602,6 +627,136 @@ Lỗi, trong thông điệp `error` kèm `request_id`:
 
 Thiết bị gửi `sessions_list_reply` hoặc `session_resumed` sẽ nhận `malformed`:
 đó là phản hồi, không phải yêu cầu.
+
+### Tải file lên
+
+```
+→ {"t":"file_upload","request_id":4,"name":"photo.png","size":1024,"stream_id":13}
+→ frame data trên stream 13: 1024 byte, rồi một frame data rỗng
+← {"t":"file_uploaded","request_id":4,"path":"/tmp/zode-uploads-501/0123456789abcdef/photo.png"}
+```
+
+Thiết bị gửi cho host một file, ví dụ ảnh cho agent đọc, và được báo lại file
+nằm ở đâu.
+
+- **Capability.** Host liệt kê `upload` trong `capabilities` của `hello_ack` khi
+  nó nhận file tải lên, tức là khi nó ghi được vào thư mục tạm của hệ thống.
+  Thiết bị chỉ gửi `file_upload` cho host có liệt kê nó.
+- **Stream.** `stream_id` do thiết bị chọn: từ 1 tới `0x7fffffff`, và không
+  trùng stream mà phiên này đang dùng cho terminal, project server hay một lần
+  tải lên khác; ngoài ra là `malformed`. Ngay sau `file_upload`, không chờ trả
+  lời, thiết bị gửi `size` byte bằng frame data trên stream đó và kết thúc bằng
+  một frame data rỗng.
+- **Trả lời.** Khi stream đã kết thúc và file đã được ghi hẳn xuống đĩa, host trả
+  `file_uploaded` kèm `path` tuyệt đối của file trên host. Mọi lời từ chối là
+  `error` kèm `request_id`. Sau khi từ chối, host bỏ đi mọi thứ còn tới trên
+  stream đó cho tới hết, vì chúng đã trên đường tới; không nói gì thêm về nó.
+- **Lưu ở đâu.** Mỗi lần tải lên có một thư mục riêng trong thư mục tạm của hệ
+  thống, riêng cho từng người dùng: `<temp>/zode-uploads-<uid>/<16 chữ số hex ngẫu nhiên>/<name>`
+  trên macOS và Linux, `<temp>\zode-uploads\<16 chữ số hex ngẫu nhiên>\<name>` trên
+  Windows. Chỉ người dùng của host đọc được (`0600`, các thư mục `0700`). Trên
+  macOS và Linux, host tạo `zode-uploads-<uid>` với quyền `0700` nếu chưa có, và
+  từ chối bằng `internal` nếu thứ đang nằm đó là liên kết, không phải thư mục,
+  thuộc người dùng khác, hoặc nhóm hay người khác mở được.
+- **Tên.** `name` trống hoặc chỉ có khoảng trắng là `malformed`. Mọi tên khác
+  được làm sạch theo cùng một cách trên mọi hệ thống, để đường dẫn đưa vào
+  prompt hay dòng lệnh shell đều an toàn:
+  1. Chỉ giữ thành phần cuối, tách theo `/` và `\`.
+  2. Giữ chữ cái và chữ số của mọi hệ chữ, `.`, `-` và `_`; mọi ký tự khác
+     (khoảng trắng, dấu câu, cú pháp shell, ký tự điều khiển, ký tự vô hình
+     và ký tự đổi chiều chữ) thành `-`, và nhiều `-` liền nhau gộp thành một.
+  3. Bỏ `.` và `-` ở đầu, và `.` và `-` ở cuối.
+  4. Cắt còn tối đa 100 byte UTF-8, không bao giờ cắt giữa một ký tự, giữ phần
+     mở rộng nếu phần đó, tính cả dấu chấm, không quá 16 byte; `.` hay `-` mà
+     lần cắt để lại ở cuối cũng bị bỏ.
+  5. Nếu phần trước dấu chấm đầu tiên khi đó là tên thiết bị của Windows
+     (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` tới `COM9`, `LPT0`
+     tới `LPT9`, `COM¹` tới `COM³`, `LPT¹` tới `LPT³`, hoa thường gì cũng vậy)
+     thì thêm `_` ở đầu.
+
+  Tên không còn gì, như `..` hay `dir/`, thì gọi là `upload`.
+- **Dọn dẹp.** Thư mục tải lên mà cả thư mục lẫn file mới nhất trong đó đều cũ
+  hơn 24 giờ thì bị xoá bởi một lượt dọn. Lượt dọn chạy khi một yêu cầu tải lên
+  đã qua các bước kiểm tra của chính nó và thư mục tải lên đã được xác minh, tối
+  đa mỗi phút một lần, và trước khi đo thư mục theo các giới hạn bên dưới, nên
+  thứ đã quá hạn không bao giờ chặn một lần tải lên. Lượt dọn để yên thư mục của
+  những file chưa được trả lời và không bao giờ đi theo liên kết. File của phiên
+  kết thúc trước khi stream kết thúc thì bị xoá, file 60 giây không có dữ liệu
+  cũng vậy: host trả `internal`, giải phóng chỗ của nó và bỏ những gì còn tới
+  trên stream đó.
+- **Giới hạn.** Tối đa 20 MiB mỗi file, và mỗi phiên nhận cùng lúc tối đa hai
+  file. Lần tải lên mới bị từ chối bằng `too_large` khi các file đã có trong thư
+  mục tải lên, cộng `size` đã khai của mọi lần tải lên chưa được trả lời, cộng
+  `size` của chính nó, vượt quá 200 MiB, hoặc khi thư mục tải lên đã có 500 thư
+  mục con, kể cả thư mục rỗng.
+
+| Code           | Khi nào                                                                                                                                 |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `malformed`    | `name` trống hoặc chỉ có khoảng trắng, `stream_id` thiết bị không được chọn hoặc đang dùng, hoặc số byte khác `size`.                   |
+| `too_large`    | `size`, hoặc số byte thực sự gửi, vượt 20 MiB; hoặc thư mục tải lên sẽ vượt 200 MiB nếu nhận thêm file này, hoặc đã có 500 thư mục con. |
+| `rate_limited` | Phiên này đang nhận hai file rồi.                                                                                                       |
+| `internal`     | Host không ghi được file, thư mục tải lên của nó không riêng tư, hoặc 60 giây không có dữ liệu.                                         |
+| `unsupported`  | Host không nhận file tải lên.                                                                                                           |
+
+Thiết bị gửi `file_uploaded` sẽ nhận `malformed`.
+
+### Mở terminal hoặc agent
+
+```
+→ {"t":"terminal_open","request_id":14,"worktree_id":"3"}
+← {"t":"terminal_opened","request_id":14,"terminal_id":"terminal-42"}
+→ {"t":"agent_open","request_id":15,"worktree_id":"3","agent":"codex"}
+← {"t":"agent_opened","request_id":15,"agent_id":"agent-43"}
+```
+
+Thiết bị mở một shell terminal mới, hoặc một tab agent mới, trong một thư mục
+đang mở trên host. Danh sách thư mục và id của chúng lấy bằng `files_list`
+không kèm `worktree_id`.
+
+- **Capability.** Host liệt kê `open` trong `capabilities` của `hello_ack` khi
+  nó mở giúp thiết bị, tức là khi nó phục vụ `sessions`. Thiết bị chỉ gửi
+  `terminal_open` và `agent_open` cho host có liệt kê nó.
+- **Mở ở đâu.** Host tìm thư mục mà `worktree_id` nêu trong các thư mục đang mở
+  trên cửa sổ của nó, rồi mở trong đúng cửa sổ và workspace đang mở thư mục đó.
+  Terminal mở trong panel terminal của workspace đó, thư mục làm việc là thư mục
+  ấy; panel hiện ra nhưng không giành focus. Agent mở thành tab mới, không gắn
+  với phiên cũ nào, bắt đầu trong thư mục ấy, và được thêm vào sau tab đang
+  mở, nên tab người dùng trên máy đang dùng vẫn ở trước và giữ focus. Thư mục
+  chỉ là một file thì không mở gì; thư mục đang ở Restricted Mode, hoặc chưa
+  được xét tin cậy, cũng vậy cho tới khi được tin cậy trên máy; việc hỏi không
+  làm đổi trạng thái tin cậy nào trên máy. Một id mà hai thư mục khác nhau cùng mang,
+  như hai cửa sổ từ xa trên cùng một host có thể gặp, cũng không mở gì: server
+  của mỗi cửa sổ tự đánh số thư mục từ đầu.
+- **Trả lời.** `terminal_opened` mang `id` mà terminal có trong `terminal_list`.
+  `agent_opened` mang `id` mà tab có trong `agent_list` và `agent_update` ngay
+  lúc đó: `agent-<n>`, vì CLI chưa chạy. Khi terminal của CLI chạy, tab chuyển
+  sang id `terminal-<n>` của terminal đó: host gửi `agent_list` không còn
+  `agent-<n>`, rồi `agent_update` cho `terminal-<n>` với cùng `worktree_id` và
+  `agent`. Thiết bị muốn theo dõi tab thì coi mục đầu tiên có cùng `worktree_id`
+  và `agent` mà trước đó chưa có là chính tab đó.
+- **Thông báo.** Host hiện "<thiết bị> opened a terminal in <thư mục>" hoặc
+  "<thiết bị> opened an agent in <thư mục>" ở workspace được mở, và ở workspace
+  đang ở trước của cửa sổ đó nếu là workspace khác, sau khi terminal hay tab đã
+  mở xong; lần mở bị từ chối hay thất bại thì không hiện gì. Lần mở host đã nhận
+  thì vẫn chạy xong và được thông báo, kể cả khi thiết bị ngắt kết nối, câu trả
+  lời quá hạn, thiết bị bị huỷ ghép đôi hay remote control bị tắt.
+- **Giới hạn.** Mỗi thiết bị mở một thứ một lúc, tính trên mọi phiên của nó, và
+  tối đa 10 lần mở trong 60 giây bất kỳ cho mỗi thiết bị; kết nối lại không xoá
+  được số đếm này. Lần bị từ chối không tính. Một lần mở được tính là đang chạy
+  cho tới khi nó xong trên host và câu trả lời đã được xếp vào hàng gửi hoặc đã quá hạn: lần
+  mở còn chạy sau khi câu trả lời quá hạn, hay sau khi thiết bị kết nối lại,
+  khiến lần mở kế tiếp của thiết bị bị `rate_limited`; lần mở đã xong nhưng câu
+  trả lời chưa được xếp vào hàng gửi cũng vậy.
+
+| Code           | Khi nào                                                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `malformed`    | `worktree_id` trống hoặc dài quá 64 byte.                                                                                                        |
+| `not_found`    | Không có thư mục nào đang mở với id đó, hai thư mục khác nhau cùng mang id đó, thư mục chỉ là một file, hoặc cửa sổ hay workspace mở nó đã đóng. |
+| `unsupported`  | `agent` không phải `claude`, `codex`, `copilot` hay `opencode`, host không liệt kê `open`, hoặc thư mục đang ở Restricted Mode.                  |
+| `rate_limited` | Thiết bị này đang có một lần mở chưa xong, đã mở 10 lần trong 60 giây qua, hoặc các trả lời đang chờ của phiên đã vượt hạn mức.                  |
+| `internal`     | Không khởi động được terminal, hoặc quá 30 giây.                                                                                                 |
+
+Thiết bị gửi `terminal_opened` hoặc `agent_opened` sẽ nhận `malformed`.
 
 ### Push
 

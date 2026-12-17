@@ -152,6 +152,15 @@
     // Forward `localhost` links clicked in a remote project over its SSH
     // connection, so they open the remote server instead of this computer.
     "forward_remote_localhost": true,
+    // Open links that tools run by an agent tab open (a dev server's `--open`,
+    // a test report) in a browser tab inside Zode instead of the system
+    // browser. Applies to agents started afterwards.
+    "agent_urls_open_in_ide": true,
+    // Give an agent tab Zode's browser tools over MCP (open, read, click and
+    // type in pages), so the agent drives browser tabs here instead of a
+    // separate browser. It only reaches tabs it opened itself. Local and WSL
+    // projects. Applies to agents started afterwards.
+    "agent_browser_tools": true,
     // Record each page's console, network requests, storage and load timing
     // for the browser tab's devtools panels. Turn off for a site that
     // misbehaves when its `fetch` or `console` is watched.

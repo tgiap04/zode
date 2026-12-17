@@ -174,8 +174,41 @@ impl ProjectEnvironment {
         &mut self,
         cx: &mut App,
     ) -> Shared<Task<Option<HashMap<String, String>>>> {
-        let abs_path = self
-            .worktree_store
+        let abs_path = self.default_environment_path(cx);
+        self.local_directory_environment(&Shell::System, abs_path, cx)
+    }
+
+    /// Drops the cached [`Self::default_environment`], so the next ask loads it
+    /// from a new shell. A shell environment is otherwise loaded once per
+    /// session, and whatever was installed after that stays invisible until a
+    /// restart. An environment inherited from the CLI is kept: it is the one
+    /// the user asked for.
+    pub fn forget_default_environment(&mut self, cx: &App) {
+        let abs_path = self.default_environment_path(cx);
+        self.local_environments.remove(&(Shell::System, abs_path));
+    }
+
+    /// Whether [`Self::default_environment`] is cached. Under test the
+    /// environment is never loaded from a shell, so a test seeds the cache with
+    /// [`Self::cache_default_environment_for_test`] to see who drops it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn default_environment_is_cached_for_test(&self, cx: &App) -> bool {
+        let abs_path = self.default_environment_path(cx);
+        self.local_environments
+            .contains_key(&(Shell::System, abs_path))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cache_default_environment_for_test(&mut self, cx: &App) {
+        let abs_path = self.default_environment_path(cx);
+        self.local_environments.insert(
+            (Shell::System, abs_path),
+            Task::ready(Some(HashMap::default())).shared(),
+        );
+    }
+
+    fn default_environment_path(&self, cx: &App) -> Arc<Path> {
+        self.worktree_store
             .read_with(cx, |worktree_store, cx| {
                 crate::Project::default_visible_worktree_paths(worktree_store, cx)
                     .into_iter()
@@ -184,8 +217,7 @@ impl ProjectEnvironment {
             .ok()
             .flatten()
             .map(|path| Arc::<Path>::from(path))
-            .unwrap_or_else(|| paths::home_dir().as_path().into());
-        self.local_directory_environment(&Shell::System, abs_path, cx)
+            .unwrap_or_else(|| paths::home_dir().as_path().into())
     }
 
     /// Returns the project environment, if possible.
@@ -354,6 +386,18 @@ async fn load_directory_shell_environment(
         // windows env vars are case-insensitive, so normalize the path var
         // so we can just assume `PATH` in other places
         envs.insert("PATH".into(), path);
+    }
+    // The shell inherits the `PATH` this process was started with, so a CLI
+    // installed since is missing from it; the registry has it. Merged here
+    // rather than where a CLI is looked up, so whatever is then run with this
+    // environment finds what the lookup found (an npm shim needs its `node`).
+    // Only into a `PATH` the shell gave: with none, a registry-only one would
+    // replace what spawned processes otherwise inherit.
+    #[cfg(windows)]
+    if let Some(current) = envs.get_mut("PATH")
+        && let Some(fresh) = crate::windows_registry_path::registry_path()
+    {
+        *current = crate::windows_registry_path::with_missing_entries(current, &fresh);
     }
     // If the user selects `Direct` for direnv, it would set an environment
     // variable that later uses to know that it should not run the hook.

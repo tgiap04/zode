@@ -170,6 +170,17 @@ impl AntigravityProvider {
         transaction.commit().map_err(store_in_use)
     }
 
+    /// A store that is not there means the CLI was never run here: that is no
+    /// reason for a warning on every sweep. A store that is there and still
+    /// cannot be read is.
+    fn report_unreadable(&self, error: &anyhow::Error) {
+        if self.database_path().is_file() {
+            log::warn!("Antigravity conversation list unreadable: {error:#}");
+        } else {
+            log::debug!("Antigravity conversation list unreadable: {error:#}");
+        }
+    }
+
     /// Read-only, so the CLI writing beside it is never locked out. A busy
     /// database is an `Err` here, and the next sweep reads it again.
     fn with_connection<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -210,7 +221,7 @@ impl SessionProvider for AntigravityProvider {
         match rows {
             Ok(rows) => Ok(rows.into_iter().filter_map(Row::into_summary).collect()),
             Err(error) => {
-                log::warn!("Antigravity conversation list unreadable: {error:#}");
+                self.report_unreadable(&error);
                 Ok(Vec::new())
             }
         }
@@ -229,7 +240,7 @@ impl SessionProvider for AntigravityProvider {
         match found {
             Ok(found) => Ok(found.and_then(Row::into_summary)),
             Err(error) => {
-                log::warn!("Antigravity conversation list unreadable: {error:#}");
+                self.report_unreadable(&error);
                 Ok(None)
             }
         }
@@ -253,7 +264,7 @@ impl SessionProvider for AntigravityProvider {
                 subagents: count.max(0) as usize,
             }),
             Err(error) => {
-                log::warn!("Antigravity conversation list unreadable: {error:#}");
+                self.report_unreadable(&error);
                 Ok(SessionCounts::default())
             }
         }

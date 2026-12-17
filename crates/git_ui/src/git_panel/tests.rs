@@ -4595,3 +4595,151 @@ mod commit_message_agent {
         assert!(saved.contains("\"claude_code\""), "{saved}");
     }
 }
+
+/// Commits and Graph hold the height they were dragged to. In a dock too short for both, they have
+/// to give way rather than run past the panel's bottom edge: what runs past is cut off, and the
+/// list inside, sized to the height it was given rather than the one on screen, can then never
+/// scroll its last rows into view.
+#[gpui::test]
+async fn test_fixed_height_sections_fit_inside_a_short_panel(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/root"), json!({ ".git": {} })).await;
+    let (_project, _workspace, panel, mut cx) =
+        init_reload_repositories_panel_in_open_dock(&fs, Path::new(path!("/root")), cx).await;
+    let cx = &mut cx;
+
+    panel.update(cx, |panel, cx| {
+        for kind in [PanelSectionKind::Commits, PanelSectionKind::Graph] {
+            if !panel.section_expanded(kind) {
+                panel.toggle_section(kind, cx);
+            }
+        }
+        panel.commits_section_height = COMMITS_SECTION_MAX_HEIGHT;
+        panel.graph_section_height = COMMITS_SECTION_MAX_HEIGHT;
+    });
+    cx.simulate_resize(gpui::size(px(800.), px(500.)));
+    cx.run_until_parked();
+
+    let window_bottom = cx.update(|window, _| window.viewport_size().height);
+    for selector in [
+        "git-panel-graph-section-content",
+        "git-panel-commits-section-content",
+    ] {
+        let content = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the expanded section draws {selector}"));
+        assert!(
+            content.bottom() <= window_bottom,
+            "{selector} ends at {:?}, past the window's bottom at {window_bottom:?}",
+            content.bottom()
+        );
+    }
+}
+
+/// In a dock too short for every section, the Repositories section gives up
+/// its rows, never its header: a header squeezed shorter than itself paints
+/// over the section under it.
+#[gpui::test]
+async fn test_repositories_section_keeps_its_header_in_a_short_panel(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/root"), json!({ ".git": {} })).await;
+    let (_project, _workspace, _panel, mut cx) =
+        init_reload_repositories_panel_in_open_dock(&fs, Path::new(path!("/root")), cx).await;
+    let cx = &mut cx;
+
+    cx.simulate_resize(gpui::size(px(800.), px(40.)));
+    cx.run_until_parked();
+
+    let header_height = cx.update(|window, _| {
+        crate::git_panel::panel_section::SECTION_HEADER_HEIGHT.to_pixels(window.rem_size())
+    });
+    let section = cx
+        .debug_bounds("git-panel-repositories-section")
+        .expect("the Repositories section is drawn");
+    assert!(
+        section.size.height >= header_height,
+        "the section is {:?} tall, shorter than its {header_height:?} header",
+        section.size.height
+    );
+}
+
+/// A section squeezed shorter than the height it was dragged to is drawn at
+/// the squeezed height; a drag has to start from that one, or the seam stays
+/// put while the stored height crawls down to where it is drawn.
+#[gpui::test]
+async fn test_a_squeezed_sections_seam_follows_a_drag(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/root"), json!({ ".git": {} })).await;
+    let (_project, _workspace, panel, mut cx) =
+        init_reload_repositories_panel_in_open_dock(&fs, Path::new(path!("/root")), cx).await;
+    let cx = &mut cx;
+
+    panel.update(cx, |panel, cx| {
+        for kind in [PanelSectionKind::Commits, PanelSectionKind::Graph] {
+            if !panel.section_expanded(kind) {
+                panel.toggle_section(kind, cx);
+            }
+        }
+        panel.commits_section_height = COMMITS_SECTION_MAX_HEIGHT;
+        panel.graph_section_height = COMMITS_SECTION_MAX_HEIGHT;
+    });
+    cx.simulate_resize(gpui::size(px(800.), px(500.)));
+    cx.run_until_parked();
+
+    let handle_before = cx
+        .debug_bounds("commits-section-resize-handle")
+        .expect("the expanded section draws its handle")
+        .center()
+        .y;
+    drag_section_boundary(cx, "commits-section-resize-handle", px(40.));
+    let handle_after = cx
+        .debug_bounds("commits-section-resize-handle")
+        .expect("the expanded section draws its handle")
+        .center()
+        .y;
+
+    // Within a pixel: the flexbox lays the squeezed sections out on half pixels.
+    let travelled = handle_after - handle_before;
+    assert!(
+        (travelled - px(40.)).abs() < px(1.),
+        "the seam moved {travelled:?} under a 40px drag"
+    );
+}
+
+/// A folded section is not drawn, so the height it was last squeezed to is out
+/// of date; a drag on another seam must not write it back as its height.
+#[gpui::test]
+async fn test_a_drag_leaves_a_folded_sections_height_alone(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/root"), json!({ ".git": {} })).await;
+    let (_project, _workspace, panel, mut cx) =
+        init_reload_repositories_panel_in_open_dock(&fs, Path::new(path!("/root")), cx).await;
+    let cx = &mut cx;
+
+    panel.update(cx, |panel, cx| {
+        for kind in [PanelSectionKind::Commits, PanelSectionKind::Graph] {
+            if !panel.section_expanded(kind) {
+                panel.toggle_section(kind, cx);
+            }
+        }
+        panel.commits_section_height = COMMITS_SECTION_MAX_HEIGHT;
+        panel.graph_section_height = COMMITS_SECTION_MAX_HEIGHT;
+    });
+    cx.simulate_resize(gpui::size(px(800.), px(500.)));
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        panel.toggle_section(PanelSectionKind::Commits, cx)
+    });
+    cx.run_until_parked();
+
+    drag_section_boundary(cx, "graph-section-resize-handle", px(40.));
+
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.commits_section_height),
+        COMMITS_SECTION_MAX_HEIGHT
+    );
+}

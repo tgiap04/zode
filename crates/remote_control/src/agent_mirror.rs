@@ -19,14 +19,17 @@ use project::builtin_agent;
 use remote_relay_protocol::{AgentStatus, AgentSummary};
 use util::ResultExt as _;
 
-use crate::session_history::{tab_session_id, wire_agent};
+use crate::{
+    project_place::{Place, Places, observe_folder_changes},
+    session_history::{tab_session_id, wire_agent},
+};
 
 /// The id a terminal is listed and attached under.
 pub fn terminal_id(entity_id: EntityId) -> String {
     format!("terminal-{}", entity_id.as_u64())
 }
 
-fn agent_id_without_terminal(entity_id: EntityId) -> String {
+pub(crate) fn agent_id_without_terminal(entity_id: EntityId) -> String {
     format!("agent-{}", entity_id.as_u64())
 }
 
@@ -42,6 +45,9 @@ pub enum AgentMirrorEvent {
 struct Tracked {
     view: WeakEntity<AgentView>,
     last: Option<AgentSummary>,
+    /// The folder the tab was last found in, and what it was found from, so
+    /// the folders are only looked through again when that changes.
+    place: Option<(PlaceKey, Option<Place>)>,
     /// Present only while mirroring is on.
     following: Vec<Subscription>,
     _release: Subscription,
@@ -50,7 +56,11 @@ struct Tracked {
 pub struct AgentMirror {
     agents: HashMap<EntityId, Tracked>,
     active: bool,
+    /// Counts the folders opened and closed in any window, so a tab's folder
+    /// is looked for again once the folders it could be in have changed.
+    folders_generation: u64,
     _observe_new: Subscription,
+    _observe_projects: Subscription,
 }
 
 impl EventEmitter<AgentMirrorEvent> for AgentMirror {}
@@ -79,7 +89,39 @@ pub(crate) fn status_for(
     }
 }
 
-fn summarize(view: &AgentView, view_id: EntityId, cx: &App) -> AgentSummary {
+/// What decides the folder a tab is in: the directory its CLI runs in, the
+/// one it was opened to start in, and which folders are open.
+#[derive(Clone, PartialEq, Eq)]
+struct PlaceKey {
+    running_in: Option<std::path::PathBuf>,
+    start_in: Option<std::path::PathBuf>,
+    folders_generation: u64,
+}
+
+impl PlaceKey {
+    fn of(view: &AgentView, folders_generation: u64, cx: &App) -> Self {
+        Self {
+            folders_generation,
+            running_in: view.terminal().and_then(|terminal_view| {
+                terminal_view
+                    .read(cx)
+                    .terminal()
+                    .read(cx)
+                    .working_directory()
+            }),
+            start_in: view.start_in().map(Into::into),
+        }
+    }
+
+    fn find(&self, view: &AgentView, places: &Places) -> Option<Place> {
+        places.of_item(
+            Some(view.workspace().entity_id()),
+            self.running_in.iter().chain(self.start_in.iter()),
+        )
+    }
+}
+
+fn summarize(view: &AgentView, view_id: EntityId, place: Option<Place>, cx: &App) -> AgentSummary {
     let terminal_entity = view
         .terminal()
         .map(|terminal_view| terminal_view.read(cx).terminal().entity_id());
@@ -104,6 +146,8 @@ fn summarize(view: &AgentView, view_id: EntityId, cx: &App) -> AgentSummary {
             .map(|id| tab_session_id(&view.workspace(), id, cx)),
         agent: AgentKind::from_builtin_agent_id(agent.as_ref())
             .map(|kind| wire_agent(kind).to_string()),
+        worktree_id: place.as_ref().map(|place| place.worktree_id.clone()),
+        project: place.map(|place| place.project),
     }
 }
 
@@ -120,10 +164,13 @@ impl AgentMirror {
             let view = cx.entity();
             this.update(cx, |this, cx| this.track(view, cx)).log_err();
         });
+        let observe_projects = observe_folder_changes(Self::folders_changed, cx);
         Self {
             agents: HashMap::default(),
             active: false,
+            folders_generation: 0,
             _observe_new: observe_new,
+            _observe_projects: observe_projects,
         }
     }
 
@@ -141,6 +188,7 @@ impl AgentMirror {
             Tracked {
                 view: view.downgrade(),
                 last: None,
+                place: None,
                 following: Vec::new(),
                 _release: release,
             },
@@ -191,6 +239,7 @@ impl AgentMirror {
         for tracked in self.agents.values_mut() {
             tracked.following.clear();
             tracked.last = None;
+            tracked.place = None;
         }
     }
 
@@ -225,17 +274,47 @@ impl AgentMirror {
         self.refresh(id, cx);
     }
 
+    /// Reports every followed tab again once the folders open have changed:
+    /// one may now be in a folder opened deeper, or out of one that closed.
+    fn folders_changed(&mut self, cx: &mut Context<Self>) {
+        self.folders_generation += 1;
+        if !self.active {
+            return;
+        }
+        let places = Places::gather(cx);
+        let ids: Vec<EntityId> = self.agents.keys().copied().collect();
+        for id in ids {
+            self.refresh_in(id, Some(&places), cx);
+        }
+    }
+
     fn refresh(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        self.refresh_in(id, None, cx);
+    }
+
+    /// Reports the tab if it changed, looking through `places`, or gathering
+    /// them, only when what decides its folder has changed.
+    fn refresh_in(&mut self, id: EntityId, places: Option<&Places>, cx: &mut Context<Self>) {
         let Some(tracked) = self.agents.get(&id) else {
             return;
         };
+        if tracked.following.is_empty() {
+            return;
+        }
         let Some(view) = tracked.view.upgrade() else {
             return;
         };
-        let summary = summarize(view.read(cx), id, cx);
+        let key = PlaceKey::of(view.read(cx), self.folders_generation, cx);
+        let place = match (&tracked.place, places) {
+            (Some((known, place)), _) if *known == key => place.clone(),
+            (_, Some(places)) => key.find(view.read(cx), places),
+            (_, None) => key.find(view.read(cx), &Places::gather(cx)),
+        };
+        let summary = summarize(view.read(cx), id, place.clone(), cx);
         let Some(tracked) = self.agents.get_mut(&id) else {
             return;
         };
+        tracked.place = Some((key, place));
         if tracked.last.as_ref() == Some(&summary) {
             return;
         }
@@ -268,7 +347,8 @@ impl AgentMirror {
                 if !view.is_working(cx) {
                     return None;
                 }
-                let summary = summarize(view, *id, cx);
+                // Only the id and the session are read, so no folder is looked up.
+                let summary = summarize(view, *id, None, cx);
                 (summary.session_id.as_deref() == Some(session_id)).then_some((*id, summary.id))
             })
             .min_by_key(|(id, _)| id.as_u64())
@@ -280,19 +360,22 @@ impl AgentMirror {
     pub fn agent_id_of(&self, view: EntityId, cx: &App) -> Option<String> {
         let tracked = self.agents.get(&view)?;
         match tracked.view.upgrade() {
-            Some(entity) => Some(summarize(entity.read(cx), view, cx).id),
+            Some(entity) => Some(summarize(entity.read(cx), view, None, cx).id),
             None => tracked.last.as_ref().map(|summary| summary.id.clone()),
         }
     }
 
     /// Every tab as it reads right now, in a stable order.
     pub fn summaries(&self, cx: &App) -> Vec<AgentSummary> {
+        let places = Places::gather(cx);
         let mut summaries: Vec<(EntityId, AgentSummary)> = self
             .agents
             .iter()
             .filter_map(|(id, tracked)| {
                 let view = tracked.view.upgrade()?;
-                Some((*id, summarize(view.read(cx), *id, cx)))
+                let view = view.read(cx);
+                let place = PlaceKey::of(view, self.folders_generation, cx).find(view, &places);
+                Some((*id, summarize(view, *id, place, cx)))
             })
             .collect();
         summaries.sort_by_key(|(id, _)| id.as_u64());

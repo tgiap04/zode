@@ -8,6 +8,7 @@ mod multi_workspace;
 #[cfg(test)]
 mod multi_workspace_tests;
 pub mod notifications;
+mod agent_browser_tools;
 mod open_link;
 pub mod pane;
 pub mod pane_group;
@@ -91,7 +92,12 @@ use notifications::{
     DetachAndPromptErr, Notifications, dismiss_app_notification,
     simple_message_notification::MessageNotification,
 };
-pub use open_link::{InIdeBrowser, OpenLinkTarget, link_menu_entries, open_link};
+pub use agent_browser_tools::{
+    AGENT_BROWSER_MCP_SERVER_NAME, AgentBrowserTools, AgentBrowserToolsServer,
+};
+pub use open_link::{
+    AGENT_WINDOW_ENV_VAR, InIdeBrowser, OpenLinkTarget, link_menu_entries, open_link,
+};
 pub use pane::*;
 pub use pane_group::{
     ActivePaneDecorator, HANDLE_HITBOX_SIZE, Member, PaneAxis, PaneGroup, PaneRenderContext,
@@ -3957,6 +3963,17 @@ impl Workspace {
         let app_state = self.app_state.clone();
 
         cx.spawn(async move |_, cx| {
+            // A new window is asked for without matching what is open, so a
+            // project open elsewhere has to be looked for here.
+            if open_mode == OpenMode::NewWindow {
+                let canonical =
+                    crate::multi_workspace::canonical_paths(app_state.fs.as_ref(), &paths).await;
+                if let Some(workspace) = cx.update(|cx| {
+                    crate::multi_workspace::activate_local_workspace_elsewhere(&canonical, None, cx)
+                }) {
+                    return Ok(workspace);
+                }
+            }
             let OpenResult { workspace, .. } = cx
                 .update(|cx| {
                     open_paths(

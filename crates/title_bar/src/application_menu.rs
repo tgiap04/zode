@@ -19,7 +19,13 @@ const MENU_LABEL_HEIGHT: f32 = 16.;
 
 /// The app's logo ahead of the menus. Windows and Linux draw their own title
 /// bar, which otherwise carries no sign of which app it is.
-const APP_LOGO_SIZE: f32 = 16.;
+const APP_LOGO_SIZE: f32 = 20.;
+
+/// The logo drawn at `APP_LOGO_SIZE`, prescaled to twice that. Images are
+/// sampled without mipmaps, so the 1024px app icon shrunk this far keeps only
+/// a few of its pixels and comes out jagged; this one is averaged down ahead
+/// of time, and twice the size stays sharp up to a 2x display.
+const APP_LOGO: &str = "images/zode_app_icon_title_bar.png";
 
 actions!(
     app_menu,
@@ -360,7 +366,7 @@ impl Render for ApplicationMenu {
                     .debug_selector(|| "title-bar-app-logo".into())
                     .flex_none()
                     .pl_1()
-                    .child(img("images/zode_app_icon.png").size(px(APP_LOGO_SIZE))),
+                    .child(img(APP_LOGO).size(px(APP_LOGO_SIZE))),
             )
             .when(!all_menus_shown && !self.entries.is_empty(), |this| {
                 this.child(self.render_application_menu(&self.entries[0]))
@@ -424,6 +430,22 @@ mod tests {
             cx.debug_bounds("ICON-Menu").is_some(),
             "a collapsible menu still draws the hamburger"
         );
+    }
+
+    /// Changing `APP_LOGO_SIZE` without making the image again would bring the
+    /// jagged logo back, or blur it.
+    #[test]
+    fn the_logo_image_is_twice_the_size_it_is_drawn_at() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets")
+            .join(APP_LOGO);
+        let bytes = std::fs::read(&path).expect("the title bar logo is in assets/");
+        // A PNG's width and height are the first fields of its IHDR chunk.
+        assert_eq!(&bytes[1..4], b"PNG", "{path:?} is a PNG");
+        let width = u32::from_be_bytes(bytes[16..20].try_into().expect("4 bytes"));
+        let height = u32::from_be_bytes(bytes[20..24].try_into().expect("4 bytes"));
+        let expected = (APP_LOGO_SIZE * 2.) as u32;
+        assert_eq!((width, height), (expected, expected));
     }
 
     #[gpui::test]

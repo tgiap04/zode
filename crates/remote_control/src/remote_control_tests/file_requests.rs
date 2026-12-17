@@ -111,7 +111,7 @@ async fn the_files_capability_is_advertised_when_the_host_can_serve_files(cx: &m
             &controls[0],
             Control::HelloAck { capabilities, .. }
                 if capabilities
-                    == &["terminal".to_string(), "files".to_string(), "push".to_string()]
+                    == &["terminal".to_string(), "files".to_string(), "upload".to_string(), "push".to_string()]
         ),
         "{controls:?}"
     );
@@ -707,4 +707,333 @@ async fn host_stream_ids_wrap_to_the_start_of_the_hosts_range(cx: &mut TestAppCo
         }
     }
     assert_eq!(stream_ids, [u32::MAX, HOST_STREAMS_FROM]);
+}
+
+/// Points the host's uploads at a folder of the test's own.
+fn upload_into(rig: &Rig, cx: &mut TestAppContext) -> tempfile::TempDir {
+    let root = tempfile::TempDir::new().expect("a temp dir");
+    // The host refuses a root other users could open.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("private");
+    }
+    let path = root.path().to_path_buf();
+    rig.host.update(cx, |host, _| host.set_upload_root(path));
+    root
+}
+
+fn file_upload(request_id: u32, name: &str, size: u64, stream_id: u32) -> Control {
+    Control::FileUpload {
+        request_id,
+        name: name.to_string(),
+        size,
+        stream_id,
+    }
+}
+
+/// Every file under `root`, one folder down, as uploads are stored.
+fn uploaded_files(root: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(root)
+        .map(|dirs| {
+            dirs.flatten()
+                .flat_map(|dir| {
+                    std::fs::read_dir(dir.path())
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                })
+                .map(|file| file.path())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[gpui::test]
+async fn an_upload_is_written_exactly_as_sent_and_answered_with_its_path(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let root = upload_into(&rig, cx);
+    connected.controls(&browser);
+
+    let content: Vec<u8> = (0..150_000u32).map(|index| (index % 251) as u8).collect();
+    connected.send(
+        &browser,
+        &file_upload(21, "screen shot.png", content.len() as u64, 5),
+    );
+    for chunk in content.chunks(MAX_INNER_PAYLOAD_LEN) {
+        connected.send_data(&browser, 5, chunk);
+    }
+    cx.run_until_parked();
+    assert!(
+        connected.controls(&browser).is_empty(),
+        "nothing is said before the stream ends"
+    );
+    connected.send_data(&browser, 5, &[]);
+    cx.run_until_parked();
+
+    let controls = connected.controls(&browser);
+    let [
+        Control::FileUploaded {
+            request_id: 21,
+            path,
+        },
+    ] = &controls[..]
+    else {
+        panic!("{controls:?}");
+    };
+    let path = Path::new(path);
+    assert!(path.is_absolute());
+    assert!(path.starts_with(root.path()), "{path:?}");
+    assert_eq!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("screen-shot.png")
+    );
+    assert_eq!(std::fs::read(path).expect("written"), content);
+
+    // The session carries on.
+    connected.send(&browser, &Control::Ping);
+    cx.run_until_parked();
+    assert_eq!(connected.controls(&browser), vec![Control::Pong]);
+}
+
+#[gpui::test]
+async fn an_upload_over_twenty_mebibytes_is_refused_and_what_follows_is_dropped(
+    cx: &mut TestAppContext,
+) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let root = upload_into(&rig, cx);
+    connected.controls(&browser);
+
+    connected.send(
+        &browser,
+        &file_upload(22, "big.bin", 20 * 1024 * 1024 + 1, 5),
+    );
+    connected.send_data(&browser, 5, b"already on the wire");
+    connected.send_data(&browser, 5, &[]);
+    connected.send(&browser, &Control::Ping);
+    cx.run_until_parked();
+
+    let controls = connected.controls(&browser);
+    assert!(
+        matches!(
+            &controls[..],
+            [Control::Error { code, request_id: Some(22), .. }, Control::Pong]
+                if code == error_code::TOO_LARGE
+        ),
+        "{controls:?}"
+    );
+    assert!(uploaded_files(root.path()).is_empty());
+}
+
+#[gpui::test]
+async fn an_upload_shorter_than_it_said_is_malformed_and_leaves_nothing(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let root = upload_into(&rig, cx);
+    connected.controls(&browser);
+
+    connected.send(&browser, &file_upload(23, "notes.txt", 10, 5));
+    connected.send_data(&browser, 5, b"four");
+    connected.send_data(&browser, 5, &[]);
+    cx.run_until_parked();
+
+    let controls = connected.controls(&browser);
+    assert!(
+        matches!(
+            &controls[..],
+            [Control::Error { code, request_id: Some(23), .. }] if code == error_code::MALFORMED
+        ),
+        "{controls:?}"
+    );
+    assert!(uploaded_files(root.path()).is_empty());
+}
+
+#[gpui::test]
+async fn an_upload_longer_than_it_said_is_refused_once_and_the_rest_dropped(
+    cx: &mut TestAppContext,
+) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let root = upload_into(&rig, cx);
+    connected.controls(&browser);
+
+    connected.send(&browser, &file_upload(24, "notes.txt", 2, 5));
+    connected.send_data(&browser, 5, b"three");
+    connected.send_data(&browser, 5, b"more");
+    connected.send_data(&browser, 5, &[]);
+    connected.send(&browser, &Control::Ping);
+    cx.run_until_parked();
+
+    let controls = connected.controls(&browser);
+    assert!(
+        matches!(
+            &controls[..],
+            [Control::Error { code, request_id: Some(24), .. }, Control::Pong]
+                if code == error_code::MALFORMED
+        ),
+        "{controls:?}"
+    );
+    assert!(uploaded_files(root.path()).is_empty());
+}
+
+#[gpui::test]
+async fn an_upload_on_a_stream_already_in_use_is_refused(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let _root = upload_into(&rig, cx);
+    connected.controls(&browser);
+
+    connected.send(&browser, &file_upload(25, "a.txt", 2, 5));
+    connected.send(&browser, &file_upload(26, "b.txt", 2, 5));
+    connected.send_data(&browser, 5, b"ok");
+    connected.send_data(&browser, 5, &[]);
+    cx.run_until_parked();
+
+    let controls = connected.controls(&browser);
+    assert!(
+        matches!(
+            &controls[..],
+            [
+                Control::Error { code, request_id: Some(26), .. },
+                Control::FileUploaded { request_id: 25, .. },
+            ] if code == error_code::MALFORMED
+        ),
+        "{controls:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_session_that_ends_mid_upload_takes_the_partial_file_with_it(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let root = upload_into(&rig, cx);
+    connected.controls(&browser);
+
+    connected.send(&browser, &file_upload(27, "half.bin", 1000, 5));
+    connected.send_data(&browser, 5, &[7; 400]);
+    cx.run_until_parked();
+    assert_eq!(uploaded_files(root.path()).len(), 1, "it is being written");
+
+    browser.client.close(connected.session_id);
+    cx.run_until_parked();
+    assert!(uploaded_files(root.path()).is_empty());
+    assert_eq!(
+        std::fs::read_dir(root.path())
+            .expect("the root stays")
+            .count(),
+        0,
+        "its folder went too"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_new_upload_sweeps_folders_older_than_a_day(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let root = upload_into(&rig, cx);
+    connected.controls(&browser);
+    let old = old_upload_folder(root.path());
+
+    connected.send(&browser, &file_upload(28, "new.txt", 1, 5));
+    connected.send_data(&browser, 5, b"n");
+    connected.send_data(&browser, 5, &[]);
+    cx.run_until_parked();
+
+    assert!(!old.exists(), "the old folder is swept");
+    let files = uploaded_files(root.path());
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(std::fs::read(&files[0]).expect("written"), b"n");
+}
+
+#[gpui::test]
+async fn an_upload_that_goes_quiet_for_a_minute_is_refused_and_removed(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let root = upload_into(&rig, cx);
+    connected.controls(&browser);
+
+    connected.send(&browser, &file_upload(29, "slow.bin", 1000, 5));
+    connected.send_data(&browser, 5, &[1; 100]);
+    cx.run_until_parked();
+    assert_eq!(uploaded_files(root.path()).len(), 1);
+
+    cx.executor().advance_clock(Duration::from_secs(70));
+    cx.run_until_parked();
+    let controls = connected.controls(&browser);
+    assert!(
+        controls.iter().any(|control| matches!(
+            control,
+            Control::Error { code, request_id: Some(29), .. } if code == error_code::INTERNAL
+        )),
+        "{controls:?}"
+    );
+    assert!(uploaded_files(root.path()).is_empty());
+
+    // What still comes is dropped without another word.
+    connected.send_data(&browser, 5, &[1; 100]);
+    connected.send_data(&browser, 5, &[]);
+    connected.send(&browser, &Control::Ping);
+    cx.run_until_parked();
+    assert_eq!(connected.controls(&browser), vec![Control::Pong]);
+}
+
+/// An upload folder whose folder and file are both dated more than a day
+/// back, as a sweep would remove.
+#[cfg(unix)]
+fn old_upload_folder(parent: &Path) -> std::path::PathBuf {
+    let old = parent.join("0123456789abcdef");
+    std::fs::create_dir(&old).expect("made");
+    std::fs::write(old.join("old.txt"), b"old").expect("written");
+    let a_day_back = std::time::SystemTime::now() - Duration::from_secs(25 * 60 * 60);
+    for path in [old.join("old.txt"), old.clone()] {
+        std::fs::File::open(&path)
+            .expect("opens")
+            .set_modified(a_day_back)
+            .expect("dated");
+    }
+    old
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_refused_upload_sweeps_nothing(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let root = upload_into(&rig, cx);
+    connected.controls(&browser);
+    let old = old_upload_folder(root.path());
+
+    connected.send(&browser, &file_upload(30, "  ", 1, 5));
+    connected.send_data(&browser, 5, &[]);
+    cx.run_until_parked();
+    assert!(old.exists(), "a refused request does no work");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_root_that_is_a_link_is_refused_and_not_swept_through(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let parent = tempfile::TempDir::new().expect("a temp dir");
+    let elsewhere = parent.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("made");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700))
+            .expect("private");
+    }
+    let old = old_upload_folder(&elsewhere);
+    let root = parent.path().join("zode-uploads-test");
+    std::os::unix::fs::symlink(&elsewhere, &root).expect("linked");
+    rig.host.update(cx, |host, _| host.set_upload_root(root));
+    connected.controls(&browser);
+
+    connected.send(&browser, &file_upload(31, "a.txt", 1, 5));
+    connected.send_data(&browser, 5, b"a");
+    connected.send_data(&browser, 5, &[]);
+    cx.run_until_parked();
+
+    let controls = connected.controls(&browser);
+    assert!(
+        matches!(
+            &controls[..],
+            [Control::Error { code, request_id: Some(31), .. }] if code == error_code::INTERNAL
+        ),
+        "{controls:?}"
+    );
+    assert!(old.exists(), "nothing behind the link is removed");
 }

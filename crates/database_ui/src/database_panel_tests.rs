@@ -8456,3 +8456,85 @@ async fn with_no_connections_the_panel_draws_a_52_pixel_icon_tile(cx: &mut TestA
         .expect("a panel with no connections draws the empty page");
     assert_eq!(tile.size, gpui::size(gpui::px(52.), gpui::px(52.)));
 }
+
+/// A statement dragged taller than the panel has room for has to give way
+/// rather than run past the panel's bottom edge: what runs past is cut off, and
+/// the editor inside, sized to the height it was given rather than the one on
+/// screen, can then never scroll its last lines into view.
+#[gpui::test]
+async fn a_statement_taller_than_the_panel_still_fits_inside_it(cx: &mut TestAppContext) {
+    use gpui::px;
+
+    let (_workspace, panel, cx) = workspace_with_panel(cx).await;
+    set_connections(cx, &[("local", "/tmp/a.sqlite")]);
+    panel.update(cx, |panel, cx| {
+        panel.sql_height = px(1200.);
+        cx.notify();
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let window_bottom = cx.update(|window, _| window.viewport_size().height);
+    let statement = cx
+        .debug_bounds("database-query-input")
+        .expect("the statement box is drawn");
+    assert!(
+        statement.bottom() <= window_bottom,
+        "the statement ends at {:?}, past the window's bottom at {window_bottom:?}",
+        statement.bottom()
+    );
+    let rows = cx
+        .debug_bounds("database-data-view")
+        .expect("the rows are drawn");
+    assert!(
+        rows.size.height >= crate::panel_layout::MIN_RESULTS_HEIGHT,
+        "the rows keep their floor, got {:?}",
+        rows.size.height
+    );
+}
+
+/// A statement squeezed shorter than the height it was dragged to is drawn at
+/// the squeezed height; a drag has to start from that one, or the handle stays
+/// put while the stored height crawls down to where it is drawn.
+#[gpui::test]
+async fn dragging_a_squeezed_statement_moves_its_edge_with_the_pointer(cx: &mut TestAppContext) {
+    use crate::panel_layout::Split;
+    use gpui::px;
+
+    let (_workspace, panel, cx) = workspace_with_panel(cx).await;
+    set_connections(cx, &[("local", "/tmp/a.sqlite")]);
+    panel.update(cx, |panel, cx| {
+        panel.sql_height = px(1200.);
+        cx.notify();
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let before = cx
+        .debug_bounds("database-query-input")
+        .expect("the statement box is drawn")
+        .size
+        .height;
+
+    panel.update(cx, |panel, cx| {
+        // Toward the statement, whichever side of the handle it is drawn on.
+        let (from, to) = if panel.side_by_side() {
+            (px(300.), px(340.))
+        } else {
+            (px(340.), px(300.))
+        };
+        panel.drag_split(Split::SqlAndResults, from, cx);
+        panel.drag_split(Split::SqlAndResults, to, cx);
+    });
+    cx.run_until_parked();
+
+    let after = cx
+        .debug_bounds("database-query-input")
+        .expect("the statement box is drawn")
+        .size
+        .height;
+    let travelled = before - after;
+    assert!(
+        (travelled - px(40.)).abs() < px(1.),
+        "the statement gave up {travelled:?} to a 40px drag"
+    );
+}

@@ -129,6 +129,8 @@ fn sample_controls() -> Vec<Control> {
         title: Some("Fix the build".into()),
         session_id: Some("0d6c6a52-9a3f-4a51-9f0e-6c1b2a3d4e5f".into()),
         agent: Some("claude".into()),
+        worktree_id: Some("3".into()),
+        project: Some("zode".into()),
     };
     vec![
         Control::Hello {
@@ -160,6 +162,8 @@ fn sample_controls() -> Vec<Control> {
                 title: "zsh".into(),
                 columns: 80,
                 rows: 24,
+                worktree_id: Some("3".into()),
+                project: Some("zode".into()),
             }],
         },
         Control::TerminalAttach {
@@ -225,6 +229,16 @@ fn sample_controls() -> Vec<Control> {
             size: 10,
             stream_id: 9,
         },
+        Control::FileUpload {
+            request_id: 4,
+            name: "photo.png".into(),
+            size: 1024,
+            stream_id: 13,
+        },
+        Control::FileUploaded {
+            request_id: 4,
+            path: "/tmp/zode-uploads/0123456789abcdef/photo.png".into(),
+        },
         Control::DiffRequest {
             request_id: 6,
             worktree_id: Some("7".into()),
@@ -254,6 +268,23 @@ fn sample_controls() -> Vec<Control> {
         Control::SessionResumed {
             request_id: 9,
             open_agent_id: Some("terminal-42".into()),
+        },
+        Control::TerminalOpen {
+            request_id: 14,
+            worktree_id: "3".into(),
+        },
+        Control::TerminalOpened {
+            request_id: 14,
+            terminal_id: "terminal-42".into(),
+        },
+        Control::AgentOpen {
+            request_id: 15,
+            worktree_id: "3".into(),
+            agent: "claude".into(),
+        },
+        Control::AgentOpened {
+            request_id: 15,
+            agent_id: "agent-43".into(),
         },
         Control::PushSubscribe {
             p256dh: PUSH_P256DH.into(),
@@ -319,6 +350,108 @@ fn the_push_messages_encode_to_the_published_vectors() {
     );
 }
 
+/// The strings the phone and the browser assert too; a change to either side
+/// breaks both.
+#[test]
+fn the_upload_messages_encode_to_the_published_vectors() {
+    assert_encodes_to(
+        &Control::FileUpload {
+            request_id: 4,
+            name: "photo.png".into(),
+            size: 1024,
+            stream_id: 13,
+        },
+        r#"{"t":"file_upload","request_id":4,"name":"photo.png","size":1024,"stream_id":13}"#,
+    );
+    assert_encodes_to(
+        &Control::FileUploaded {
+            request_id: 4,
+            path: "/tmp/zode-uploads/0123456789abcdef/photo.png".into(),
+        },
+        r#"{"t":"file_uploaded","request_id":4,"path":"/tmp/zode-uploads/0123456789abcdef/photo.png"}"#,
+    );
+}
+
+/// The strings the phone asserts too; a change to either side breaks both.
+#[test]
+fn the_open_messages_encode_to_the_published_vectors() {
+    assert_encodes_to(
+        &Control::TerminalOpen {
+            request_id: 14,
+            worktree_id: "3".into(),
+        },
+        r#"{"t":"terminal_open","request_id":14,"worktree_id":"3"}"#,
+    );
+    assert_encodes_to(
+        &Control::TerminalOpened {
+            request_id: 14,
+            terminal_id: "terminal-42".into(),
+        },
+        r#"{"t":"terminal_opened","request_id":14,"terminal_id":"terminal-42"}"#,
+    );
+    assert_encodes_to(
+        &Control::AgentOpen {
+            request_id: 15,
+            worktree_id: "0123456789ab:3".into(),
+            agent: "codex".into(),
+        },
+        r#"{"t":"agent_open","request_id":15,"worktree_id":"0123456789ab:3","agent":"codex"}"#,
+    );
+    assert_encodes_to(
+        &Control::AgentOpened {
+            request_id: 15,
+            agent_id: "agent-43".into(),
+        },
+        r#"{"t":"agent_opened","request_id":15,"agent_id":"agent-43"}"#,
+    );
+}
+
+/// The folder a tab or a terminal is in, as the phone reads it.
+#[test]
+fn summaries_say_which_folder_they_are_in_and_say_nothing_when_unknown() {
+    assert_encodes_to(
+        &Control::TerminalList {
+            terminals: vec![TerminalSummary {
+                id: "terminal-42".into(),
+                title: "zsh".into(),
+                columns: 80,
+                rows: 24,
+                worktree_id: Some("3".into()),
+                project: Some("zode".into()),
+            }],
+        },
+        r#"{"t":"terminal_list","terminals":[{"id":"terminal-42","title":"zsh","columns":80,"rows":24,"worktree_id":"3","project":"zode"}]}"#,
+    );
+    assert_encodes_to(
+        &Control::AgentUpdate {
+            agent: AgentSummary {
+                id: "agent-43".into(),
+                name: "Codex".into(),
+                status: AgentStatus::Idle,
+                title: None,
+                session_id: None,
+                agent: Some("codex".into()),
+                worktree_id: Some("3".into()),
+                project: Some("zode".into()),
+            },
+        },
+        r#"{"t":"agent_update","agent":{"id":"agent-43","name":"Codex","status":"idle","agent":"codex","worktree_id":"3","project":"zode"}}"#,
+    );
+    assert_encodes_to(
+        &Control::TerminalList {
+            terminals: vec![TerminalSummary {
+                id: "terminal-42".into(),
+                title: "zsh".into(),
+                columns: 80,
+                rows: 24,
+                worktree_id: None,
+                project: None,
+            }],
+        },
+        r#"{"t":"terminal_list","terminals":[{"id":"terminal-42","title":"zsh","columns":80,"rows":24}]}"#,
+    );
+}
+
 const SESSION_ID: &str = "0d6c6a52-9a3f-4a51-9f0e-6c1b2a3d4e5f";
 
 fn cursor() -> SessionCursor {
@@ -354,7 +487,7 @@ fn every_control_message_round_trips() {
         let tag = value["t"].as_str().expect("tagged").to_string();
         assert!(tags.insert(tag), "two messages share a tag");
     }
-    assert_eq!(tags.len(), 29);
+    assert_eq!(tags.len(), 35);
 }
 
 fn assert_encodes_to(control: &Control, expected: &str) {
@@ -423,6 +556,8 @@ fn the_session_messages_encode_to_the_published_vectors() {
                 title: Some("Fix the terminal snapshot".into()),
                 session_id: Some(SESSION_ID.into()),
                 agent: Some("claude".into()),
+                worktree_id: None,
+                project: None,
             },
         },
         r#"{"t":"agent_update","agent":{"id":"terminal-42","name":"Claude Code","status":"working","title":"Fix the terminal snapshot","session_id":"0d6c6a52-9a3f-4a51-9f0e-6c1b2a3d4e5f","agent":"claude"}}"#,
@@ -526,6 +661,8 @@ fn an_agent_summary_from_before_sessions_existed_still_decodes() {
             title: None,
             session_id: None,
             agent: None,
+            worktree_id: None,
+            project: None,
         },
     })
     .expect("encodes");

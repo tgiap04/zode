@@ -60,7 +60,7 @@ pub(crate) const MAX_PAGE_LIMIT: usize = 200;
 
 /// The most characters of a title or a preview that are sent. Transcripts put
 /// no limit on either.
-const MAX_TEXT_CHARS: usize = 200;
+pub(crate) const MAX_TEXT_CHARS: usize = 200;
 /// The most characters of a session's title that go into the notice on this
 /// screen.
 const MAX_TOAST_TITLE_CHARS: usize = 60;
@@ -225,6 +225,19 @@ pub(crate) fn wire_agent(agent: AgentKind) -> &'static str {
     }
 }
 
+/// The agent a device names by its wire name, among those it may ask to be
+/// opened: `claude`, `codex`, `copilot` and `opencode`.
+pub(crate) fn agent_from_wire(name: &str) -> Option<AgentKind> {
+    [
+        AgentKind::Claude,
+        AgentKind::Codex,
+        AgentKind::Copilot,
+        AgentKind::OpenCode,
+    ]
+    .into_iter()
+    .find(|agent| wire_agent(*agent) == name)
+}
+
 /// The remote host a folder is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RootHost {
@@ -250,7 +263,7 @@ pub(crate) struct RootScope {
 }
 
 impl RootScope {
-    fn host_token(&self) -> Option<&HostToken> {
+    pub(crate) fn host_token(&self) -> Option<&HostToken> {
         self.host.as_ref().map(|host| &host.token)
     }
 
@@ -290,6 +303,18 @@ pub(crate) struct OpenRoot {
 /// depend on which was asked first. Each window holds the folder under a
 /// worktree id of its own, so the folder is known by its host and path.
 pub(crate) fn open_roots(cx: &App) -> Vec<OpenRoot> {
+    collect_open_roots(true, true, cx)
+}
+
+/// Every visible folder of every workspace, each with the workspace it is open
+/// in: a folder open in two windows is there twice. The folders of one
+/// workspace come one after the other. Without `with_settings`, what each
+/// folder's settings hide is not read, which is the costly part.
+pub(crate) fn every_open_root(with_settings: bool, cx: &App) -> Vec<OpenRoot> {
+    collect_open_roots(with_settings, false, cx)
+}
+
+fn collect_open_roots(with_settings: bool, dedup: bool, cx: &App) -> Vec<OpenRoot> {
     let mut roots: Vec<OpenRoot> = Vec::new();
     let mut remote: Vec<((u64, u64), OpenRoot)> = Vec::new();
     for handle in cx.windows() {
@@ -322,7 +347,8 @@ pub(crate) fn open_roots(cx: &App) -> Vec<OpenRoot> {
             for worktree in project.visible_worktrees(cx) {
                 let worktree = worktree.read(cx);
                 let worktree_id = worktree.id();
-                if host.is_none()
+                if dedup
+                    && host.is_none()
                     && roots
                         .iter()
                         .any(|known| known.scope.worktree_id == worktree_id)
@@ -330,10 +356,15 @@ pub(crate) fn open_roots(cx: &App) -> Vec<OpenRoot> {
                     continue;
                 }
                 let hidden = match (&host, worktree.as_local()) {
-                    (_, Some(local)) => Arc::new(local.settings()),
+                    // A folder of a project on this machine that is not on
+                    // this machine's disk has private paths nobody knows, so
+                    // it holds no sessions.
+                    (None, None) => continue,
+                    _ if !with_settings => None,
+                    (_, Some(local)) => Some(Arc::new(local.settings())),
                     // A remote folder's settings are the ones the host sent for
                     // it, read where the worktree itself reads them.
-                    (Some(_), None) => Arc::new(
+                    (Some(_), None) => Some(Arc::new(
                         WorktreeSettings::get(
                             Some(SettingsLocation {
                                 worktree_id,
@@ -342,11 +373,7 @@ pub(crate) fn open_roots(cx: &App) -> Vec<OpenRoot> {
                             cx,
                         )
                         .clone(),
-                    ),
-                    // A folder of a project on this machine that is not on
-                    // this machine's disk has private paths nobody knows, so
-                    // it holds no sessions.
-                    (None, None) => continue,
+                    )),
                 };
                 // Never the absolute path: a root with no name of its own
                 // would otherwise put one in every `folder` it owns.
@@ -359,14 +386,14 @@ pub(crate) fn open_roots(cx: &App) -> Vec<OpenRoot> {
                         worktree_id,
                         path: worktree.abs_path().to_path_buf(),
                         name,
-                        hidden: Some(hidden),
+                        hidden,
                         host: host.clone(),
                         path_style,
                     },
                     workspace: workspace.downgrade(),
                     window,
                 };
-                if host.is_some() {
+                if dedup && host.is_some() {
                     let order = (window.window_id().as_u64(), workspace.entity_id().as_u64());
                     remote.push((order, root));
                 } else {
@@ -647,16 +674,22 @@ pub(crate) fn session_replies(
 
 /// What this screen says when a device starts a session.
 pub(crate) fn resume_toast(device_name: &str, fork: bool, title: &str) -> String {
-    let device_name = match device_name.trim() {
-        "" => "A device".to_string(),
-        name => clip(name, MAX_TOAST_DEVICE_CHARS),
-    };
+    let device_name = toast_device_name(device_name);
     let title = match title.trim() {
         "" => "Untitled".to_string(),
         title => clip(title, MAX_TOAST_TITLE_CHARS),
     };
     let did = if fork { "forked" } else { "resumed" };
     format!("{device_name} {did} “{title}”")
+}
+
+/// A device's name as a notice on this screen spells it. A device names
+/// itself, so the name is cut short like anything else it sends.
+pub(crate) fn toast_device_name(device_name: &str) -> String {
+    match device_name.trim() {
+        "" => "A device".to_string(),
+        name => clip(name, MAX_TOAST_DEVICE_CHARS),
+    }
 }
 
 /// Whether `controls`, the answer to a resume, say something was started, and

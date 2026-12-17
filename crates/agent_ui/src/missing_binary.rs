@@ -165,7 +165,7 @@ pub(crate) fn render(
                     .on_click({
                         let view = view.downgrade();
                         move |_, window, cx| {
-                            view.update(cx, |view, cx| view.restart(window, cx))
+                            view.update(cx, |view, cx| view.check_again(window, cx))
                                 .log_err();
                         }
                     }),

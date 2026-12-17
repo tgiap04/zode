@@ -6,6 +6,9 @@
 
 mod actions;
 mod agent_attention;
+mod agent_browser_env;
+mod agent_browser_launch;
+mod agent_browser_mcp;
 mod agent_roster;
 mod agent_tabs;
 mod agent_view;

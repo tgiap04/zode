@@ -1112,6 +1112,9 @@ impl Render for MarkdownPreviewView {
             .on_action(cx.listener(MarkdownPreviewView::scroll_to_top))
             .on_action(cx.listener(MarkdownPreviewView::scroll_to_bottom))
             .size_full()
+            // The pane stacks its toolbar above this view: without a zero minimum height, a long
+            // document keeps the view at the pane's full height and its bottom is cut off.
+            .min_h_0()
             .bg(cx.theme().colors().editor_background)
             .child(
                 div()
@@ -1630,5 +1633,60 @@ mod tab_replacement_tests {
         open_preview(cx);
         assert_eq!(pane.read_with(cx, |pane, _| pane.pinned_count()), 2);
         assert_eq!(tab_ids(&pane, cx)[1], editor.item_id());
+    }
+
+    /// A toolbar row above the preview, like the pane's when it shows the preview's buttons.
+    struct BelowAToolbar(Entity<MarkdownPreviewView>);
+
+    impl gpui::Render for BelowAToolbar {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _, px};
+            gpui::div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .overflow_hidden()
+                .child(gpui::div().flex_none().h(px(36.)).w_full())
+                .child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    async fn test_the_preview_ends_where_its_pane_ends_under_a_toolbar(cx: &mut TestAppContext) {
+        let (workspace, editor, mut cx) = open_markdown_between_two_tabs(cx).await;
+        let cx = &mut cx;
+        let long_document = "A paragraph that takes a line.\n\n".repeat(200);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.insert(&long_document, window, cx)
+        });
+        let pane = active_pane(&workspace, cx);
+        open_preview(cx);
+        let preview = pane
+            .read_with(cx, |pane, _| {
+                pane.active_item()
+                    .and_then(|item| item.downcast::<MarkdownPreviewView>())
+            })
+            .expect("the preview is the active tab");
+
+        let (_, below) = cx.add_window_view(|_, _| BelowAToolbar(preview.clone()));
+        let window_height = gpui::px(400.);
+        below.simulate_resize(gpui::size(gpui::px(800.), window_height));
+        below.run_until_parked();
+
+        let viewport = preview.read_with(below, |preview, _| preview.scroll_handle.bounds());
+        assert_eq!(
+            viewport.origin.y,
+            gpui::px(36.),
+            "the preview starts below the toolbar"
+        );
+        assert_eq!(
+            viewport.bottom(),
+            window_height,
+            "and stops at the window's edge, so its last lines are not cut off"
+        );
     }
 }
