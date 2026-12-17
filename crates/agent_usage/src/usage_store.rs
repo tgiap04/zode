@@ -123,7 +123,9 @@ pub(crate) fn rate_limit_wait(
     retry_after: Option<Duration>,
     jitter: f64,
 ) -> Duration {
-    if let Some(asked) = retry_after {
+    // A refusal that says "retry after 0" names no wait: honouring it would ask
+    // again on the very next tick and be refused again, every minute.
+    if let Some(asked) = retry_after.filter(|asked| !asked.is_zero()) {
         return asked.min(RATE_LIMIT_WAIT_CAP);
     }
     let doublings = refusals.min(16);
@@ -854,6 +856,15 @@ mod tests {
             claude_ask(&polling, PollReason::Manual, now),
             ClaudeAsk::Ask { refused: None },
             "a person pressing refresh is never held back"
+        );
+    }
+
+    #[test]
+    fn a_retry_after_of_zero_backs_off_as_if_no_wait_were_named() {
+        assert_eq!(
+            rate_limit_wait(1, Some(Duration::ZERO), 0.0),
+            rate_limit_wait(1, None, 0.0),
+            "\"ask again now\" while refusing is no wait at all: the next tick would be refused too"
         );
     }
 
