@@ -923,7 +923,7 @@ impl TerminalView {
 
         match clipboard.entries().first() {
             Some(ClipboardEntry::Image(image)) if !image.bytes.is_empty() => {
-                self.forward_ctrl_v(cx);
+                self.forward_image_paste(cx);
             }
             _ => {
                 if let Some(text) = clipboard.text() {
@@ -934,11 +934,12 @@ impl TerminalView {
         }
     }
 
-    /// Emits a raw Ctrl+V so TUI agents can read the OS clipboard directly
-    /// and attach images using their native workflows.
-    fn forward_ctrl_v(&self, cx: &mut Context<Self>) {
+    /// Sends the agent its own "paste image" key, so a TUI agent reads the OS
+    /// clipboard itself and attaches the image the way it normally does.
+    fn forward_image_paste(&self, cx: &mut Context<Self>) {
+        let runs_on_windows = cfg!(windows) && self.terminal.read(cx).local_shell_kind().is_some();
         self.terminal.update(cx, |term, _| {
-            term.input(vec![0x16]);
+            term.input(image_paste_keystroke(runs_on_windows).to_vec());
         });
     }
 
@@ -2292,6 +2293,13 @@ fn first_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
     }
 }
 
+/// The key a TUI agent reads as "paste the clipboard image". On Windows,
+/// where terminals keep Ctrl+V for pasting text, Claude Code and Codex bind it
+/// to Alt+V (ESC v); everywhere else it is Ctrl+V.
+fn image_paste_keystroke(runs_on_windows: bool) -> &'static [u8] {
+    if runs_on_windows { b"\x1bv" } else { b"\x16" }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2303,6 +2311,16 @@ mod tests {
     use util::rel_path::RelPath;
     use workspace::item::test::{TestItem, TestProjectItem};
     use workspace::{AppState, MultiWorkspace, SelectedEntry};
+
+    #[test]
+    fn an_agent_on_windows_is_asked_for_the_image_with_alt_v() {
+        assert_eq!(image_paste_keystroke(true), b"\x1bv");
+    }
+
+    #[test]
+    fn an_agent_elsewhere_is_asked_for_the_image_with_ctrl_v() {
+        assert_eq!(image_paste_keystroke(false), b"\x16");
+    }
 
     /// The paths in these tests hold nothing a shell treats specially, so they
     /// are typed as they are.
