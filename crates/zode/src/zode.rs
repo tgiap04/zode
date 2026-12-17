@@ -6885,7 +6885,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_open_of_a_folder_open_in_another_window_stays_in_the_dispatching_window(
+    async fn test_open_of_a_folder_open_in_another_window_goes_to_that_window(
         cx: &mut TestAppContext,
     ) {
         let (first, second) = two_local_windows(cx).await;
@@ -6899,16 +6899,17 @@ mod tests {
         cx.dispatch_action(second.into(), workspace::Open::DEFAULT);
         cx.run_until_parked();
 
+        // A second workspace for the same folders would restore and run its
+        // agent sessions twice, so the window that has them is brought forward.
         let windows = open_window_project_roots(cx);
         assert_eq!(windows.len(), 2, "no window may be created: {windows:?}");
-        let second_roots = windows
-            .iter()
-            .find(|(window_id, _)| *window_id == second.window_id())
-            .map(|(_, roots)| roots.clone())
-            .unwrap_or_default();
-        assert!(
-            second_roots.contains(&PathBuf::from(path!("/first"))),
-            "{windows:?}"
+        for (window_id, roots) in &windows {
+            let has_first = roots.contains(&PathBuf::from(path!("/first")));
+            assert_eq!(has_first, *window_id == first.window_id(), "{windows:?}");
+        }
+        assert_eq!(
+            cx.update(|cx| cx.active_window().map(|window| window.window_id())),
+            Some(first.window_id()),
         );
     }
 }

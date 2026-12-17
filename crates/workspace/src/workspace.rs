@@ -1,4 +1,5 @@
 pub mod active_file_name;
+mod agent_browser_tools;
 pub mod dock;
 pub mod history_manager;
 pub mod invalid_item_view;
@@ -8,7 +9,6 @@ mod multi_workspace;
 #[cfg(test)]
 mod multi_workspace_tests;
 pub mod notifications;
-mod agent_browser_tools;
 mod open_link;
 pub mod pane;
 pub mod pane_group;
@@ -55,6 +55,9 @@ pub use remote::{
 };
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
 
+pub use agent_browser_tools::{
+    AGENT_BROWSER_MCP_SERVER_NAME, AgentBrowserTools, AgentBrowserToolsServer,
+};
 use anyhow::{Context as _, Result, anyhow};
 use client::{
     ChannelId, Client, ErrorExt, ParticipantIndex, Status, TypedEnvelope, User, UserStore,
@@ -91,9 +94,6 @@ use node_runtime::NodeRuntime;
 use notifications::{
     DetachAndPromptErr, Notifications, dismiss_app_notification,
     simple_message_notification::MessageNotification,
-};
-pub use agent_browser_tools::{
-    AGENT_BROWSER_MCP_SERVER_NAME, AgentBrowserTools, AgentBrowserToolsServer,
 };
 pub use open_link::{
     AGENT_WINDOW_ENV_VAR, InIdeBrowser, OpenLinkTarget, link_menu_entries, open_link,

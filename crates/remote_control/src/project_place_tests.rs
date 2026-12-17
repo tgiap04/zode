@@ -1,6 +1,8 @@
 //! Which open folder a summary says a tab or a terminal is in.
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
+#[cfg(unix)]
+use std::time::Duration;
 
 use agent_ui::{AgentView, SessionIntent, SessionOrigin};
 use fs::FakeFs;
@@ -10,7 +12,9 @@ use serde_json::json;
 use settings::Settings as _;
 use workspace::{MultiWorkspace, Workspace};
 
-use crate::{agent_mirror::AgentMirror, terminal_mirror::TerminalMirror};
+use crate::agent_mirror::AgentMirror;
+#[cfg(unix)]
+use crate::terminal_mirror::TerminalMirror;
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
