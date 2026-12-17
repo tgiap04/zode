@@ -177,6 +177,9 @@ pub struct AgentView {
     focus_handle: FocusHandle,
     self_handle: WeakEntity<Self>,
     _startup: Option<Task<()>>,
+    /// The MCP server whose browser tools the running agent was pointed at,
+    /// kept alive for as long as that agent may call it.
+    _browser_tools: Option<workspace::AgentBrowserToolsServer>,
     /// Watching the agent's CLI for the moment it ends, so the tab can hand back
     /// a shell.
     ///
@@ -635,6 +638,7 @@ impl AgentView {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
+            _browser_tools: None,
             _exit_watch: None,
             _shell_close: None,
             responding: false,
@@ -790,6 +794,7 @@ impl AgentView {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
+            _browser_tools: None,
             _exit_watch: None,
             _shell_close: None,
             responding: false,
@@ -2018,6 +2023,11 @@ impl AgentView {
             crate::agent_browser_env::bundled_cli().as_deref(),
             window.window_handle().window_id(),
         );
+        let browser_tools_host =
+            crate::agent_browser_launch::BrowserToolsHost::of(project.read(cx), cx);
+        let browser_tools = browser_tools_host.as_ref().and_then(|_| {
+            crate::agent_browser_launch::start_browser_tools(&agent, workspace.clone(), window, cx)
+        });
         // Read here for the same reason as `default_cwd`. A fork starts in the
         // mode of the session it branches off, which is the id it carries.
         let stored_mode = match &intent {
@@ -2181,6 +2191,23 @@ impl AgentView {
             let bypassed = !extra_args.is_empty();
             let mut extra_args = extra_args;
             extra_args.extend(previous_mode_args(previous_mode.as_deref(), bypassed));
+            let mut browser_env = browser_env;
+            let browser_tools = match browser_tools {
+                Some(start) => {
+                    crate::agent_browser_launch::connect_browser_tools(
+                        &agent,
+                        start,
+                        browser_tools_host.as_ref(),
+                        cx.background_executor().clone(),
+                    )
+                    .await
+                }
+                None => None,
+            };
+            if let Some((launch, _)) = &browser_tools {
+                extra_args.extend(launch.args.iter().cloned());
+                browser_env.extend(launch.env.iter().cloned());
+            }
             let launch_record = launch_record(
                 previous_mode.as_deref(),
                 bypassed,
@@ -2212,6 +2239,7 @@ impl AgentView {
                 // and the argv are decided in one place and cannot drift.
                 this.bypassed = bypassed;
                 this.fell_back_since = fell_back_since;
+                this._browser_tools = browser_tools.map(|(_, server)| server);
                 this.transcript = transcript;
                 if let Some(record) = launch_record {
                     this.record_permission_mode(record, cx);
@@ -4996,6 +5024,7 @@ mod tests {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
+            _browser_tools: None,
             _exit_watch: None,
             _shell_close: None,
             responding: false,
@@ -5600,6 +5629,7 @@ mod tests {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
+            _browser_tools: None,
             _exit_watch: None,
             _shell_close: None,
             responding: false,

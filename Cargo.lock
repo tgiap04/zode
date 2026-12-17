@@ -1300,6 +1300,7 @@ name = "browser_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "context_server",
  "db",
  "dirs 6.0.0",
  "editor",
@@ -1311,6 +1312,7 @@ dependencies = [
  "objc",
  "paths",
  "project",
+ "schemars",
  "serde",
  "serde_json",
  "settings",
@@ -9702,6 +9704,7 @@ dependencies = [
  "futures 0.3.32",
  "net",
  "smol",
+ "tempfile",
 ]
 
 [[package]]

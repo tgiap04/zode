@@ -16,6 +16,7 @@ test-support = []
 
 [dependencies]
 anyhow.workspace = true
+context_server.workspace = true
 db.workspace = true
 dirs.workspace = true
 editor.workspace = true
@@ -25,6 +26,7 @@ log.workspace = true
 menu.workspace = true
 paths.workspace = true
 project.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true

@@ -61,6 +61,7 @@ mod tests {
             opens_links_by_default: true,
             forward_remote_localhost: true,
             agent_urls_open_in_ide: true,
+            agent_browser_tools: true,
         }
     }
 

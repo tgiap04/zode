@@ -32,6 +32,7 @@ menu.workspace = true
 notifications.workspace = true
 paths.workspace = true
 project.workspace = true
+remote.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true

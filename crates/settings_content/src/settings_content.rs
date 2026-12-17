@@ -1372,6 +1372,13 @@ pub struct BrowserSettingsContent {
     ///
     /// Default: true
     pub agent_urls_open_in_ide: Option<bool>,
+    /// Whether an agent tab gets Zode's browser tools over MCP, so the agent
+    /// can open, read and click through pages in browser tabs here instead of
+    /// a separate browser. The agent only reaches tabs it opened itself.
+    /// Local and WSL projects. Applies to agents started afterwards.
+    ///
+    /// Default: true
+    pub agent_browser_tools: Option<bool>,
     /// Whether browser tabs record their page's console, network requests,
     /// storage and load timing for the tab's devtools panels. Turn it off for
     /// a site that misbehaves when its `fetch` or `console` is watched. Takes

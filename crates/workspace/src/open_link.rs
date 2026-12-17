@@ -41,6 +41,8 @@ pub struct InIdeBrowser {
     /// Whether an agent tab points `$BROWSER` at the IDE, so links its tools
     /// open land in a browser tab here.
     pub agent_urls_open_in_ide: bool,
+    /// Whether an agent tab gets the browser tools over MCP.
+    pub agent_browser_tools: bool,
 }
 
 impl Default for InIdeBrowser {
@@ -50,6 +52,7 @@ impl Default for InIdeBrowser {
             opens_links_by_default: false,
             forward_remote_localhost: true,
             agent_urls_open_in_ide: true,
+            agent_browser_tools: true,
         }
     }
 }
@@ -292,18 +295,21 @@ mod tests {
         opens_links_by_default: true,
         forward_remote_localhost: true,
         agent_urls_open_in_ide: true,
+        agent_browser_tools: true,
     };
     const READY_SYSTEM: InIdeBrowser = InIdeBrowser {
         available: true,
         opens_links_by_default: false,
         forward_remote_localhost: true,
         agent_urls_open_in_ide: true,
+        agent_browser_tools: true,
     };
     const UNAVAILABLE: InIdeBrowser = InIdeBrowser {
         available: false,
         opens_links_by_default: true,
         forward_remote_localhost: true,
         agent_urls_open_in_ide: true,
+        agent_browser_tools: true,
     };
 
     #[gpui::test]

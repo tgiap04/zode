@@ -9,6 +9,7 @@ pub struct BrowserSettings {
     pub search_url: String,
     pub forward_remote_localhost: bool,
     pub agent_urls_open_in_ide: bool,
+    pub agent_browser_tools: bool,
     pub devtools_capture: bool,
 }
 
@@ -25,6 +26,7 @@ impl Settings for BrowserSettings {
                 .unwrap_or_else(|| crate::browser_url::DEFAULT_SEARCH_URL.to_string()),
             forward_remote_localhost: browser.forward_remote_localhost.unwrap_or(true),
             agent_urls_open_in_ide: browser.agent_urls_open_in_ide.unwrap_or(true),
+            agent_browser_tools: browser.agent_browser_tools.unwrap_or(true),
             devtools_capture: browser.devtools_capture.unwrap_or(true),
         }
     }

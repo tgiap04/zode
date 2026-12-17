@@ -287,6 +287,10 @@ pub(crate) mod fake {
 
     #[derive(Default)]
     pub(crate) struct FakePageLog {
+        /// Scripts with no queued reply never answer, as a page stuck in a
+        /// loop, instead of failing.
+        pub(crate) scripts_hang: bool,
+        pub(crate) unanswered: Vec<oneshot::Sender<String>>,
         pub(crate) created: Vec<String>,
         pub(crate) loaded: Vec<String>,
         pub(crate) visible: Option<bool>,
@@ -486,6 +490,8 @@ pub(crate) mod fake {
             log.scripts.push(script.to_string());
             if let Some(reply) = log.script_replies.pop_front() {
                 sender.send(reply).ok();
+            } else if log.scripts_hang {
+                log.unanswered.push(sender);
             }
             receiver
         }
