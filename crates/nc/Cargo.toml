@@ -17,3 +17,6 @@ anyhow.workspace = true
 futures.workspace = true
 net.workspace = true
 smol.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
