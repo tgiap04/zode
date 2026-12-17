@@ -94,8 +94,8 @@ fn an_upload_writes_exactly_what_was_sent_and_answers_with_its_absolute_path() {
             .is_none()
     );
     assert!(uploads.uses_stream(7));
-    assert!(reply_of(uploads.on_data(now(), 7, b"hel")).is_none());
-    assert!(reply_of(uploads.on_data(now(), 7, b"lo")).is_none());
+    assert!(reply_of(uploads.on_data(now(), 7, b"he")).is_none());
+    assert!(reply_of(uploads.on_data(now(), 7, b"llo")).is_none());
     let path = uploaded_path(reply_of(uploads.on_data(now(), 7, b"")), 1);
 
     assert!(path.is_absolute(), "{path:?}");
