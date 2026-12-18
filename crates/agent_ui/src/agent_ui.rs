@@ -6,6 +6,9 @@
 
 mod actions;
 mod agent_attention;
+mod agent_browser_env;
+mod agent_browser_launch;
+mod agent_browser_mcp;
 mod agent_roster;
 mod agent_tabs;
 mod agent_view;
@@ -21,12 +24,9 @@ pub use actions::*;
 pub use agent_roster::{AgentMark, agent_color, agent_icon, agent_marks, agent_working_color};
 pub use agent_tabs::{all_agent_tabs, go_to_tab, observe_tabs};
 pub use agent_view::{
-    AgentView, AgentViewEvent, RESPONDING_WINDOW, RESPONDING_WRITES, SessionOrigin,
+    AgentView, AgentViewEvent, RESPONDING_WINDOW, RESPONDING_WRITES, SessionIntent, SessionOrigin,
     agent_can_skip_prompts, responding_at,
 };
-// Only another crate's tests build a tab of a chosen intent.
-#[cfg(any(test, feature = "test-support"))]
-pub use agent_view::SessionIntent;
 pub use permission_bypass::{BypassHost, PermissionBypassStore};
 pub use session_history::{
     AgentHistoryPanel, DeleteAll, DeleteTarget, PROJECT_SCOPE, ResumeRefusal,

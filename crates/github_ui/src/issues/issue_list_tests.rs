@@ -577,3 +577,28 @@ async fn drawing_a_long_list_builds_its_rows_once(cx: &mut TestAppContext) {
     cx.run_until_parked();
     list.read_with(cx, |list, _| assert_eq!(list.row_rebuilds(), built + 1));
 }
+
+#[gpui::test]
+async fn an_empty_list_says_so_inside_its_well(cx: &mut TestAppContext) {
+    init(cx);
+    let backend: Arc<dyn GithubBackend> = Arc::new(FakeGithubBackend::new());
+    let (_list, cx) = cx.add_window_view(|_window, cx| {
+        let mut list = IssueList::new(context(backend));
+        list.reload(cx);
+        list
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let well = cx
+        .debug_bounds("github-issue-empty-well")
+        .expect("the empty list draws its well");
+    let empty = cx
+        .debug_bounds("github-empty-state")
+        .expect("the empty state is drawn");
+    assert!(
+        well.contains(&empty.center()) && (empty.center().y - well.center().y).abs() < gpui::px(1.),
+        "the empty state is centred in the well: well {well:?}, empty state {empty:?}"
+    );
+}

@@ -2,22 +2,22 @@
 use crate::Inspector;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow, Capslock,
-    Context, Corners, CursorStyle, Decorations, DevicePixels, DispatchActionListener,
+    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
+    Capslock, Context, Corners, CursorStyle, Decorations, DevicePixels, DispatchActionListener,
     DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity, EntityId, EventEmitter,
     FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, Hsla, InputHandler, IsZero,
     KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
     LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
-    MouseMoveEvent, MouseUpEvent, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
-    PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority, PromptButton,
-    PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams,
-    Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y,
-    ScaledPixels, Scene, Shadow, SharedString, Size, StrikethroughStyle, Style, SubpixelSprite,
-    SubscriberSet, Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap,
-    TaffyLayoutEngine, Task, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
-    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControls, WindowDecorations, WindowOptions, WindowParams, WindowTextSystem,
-    point, prelude::*, px, rems, size, transparent_black,
+    MouseMoveEvent, MouseUpEvent, NativeViewHole, Path, Pixels, PlatformAtlas, PlatformDisplay,
+    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
+    PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams,
+    RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
+    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, StrikethroughStyle,
+    Style, SubpixelSprite, SubscriberSet, Subscription, SystemWindowTab, SystemWindowTabController,
+    TabStopMap, TaffyLayoutEngine, Task, TextRenderingMode, TextStyle, TextStyleRefinement,
+    ThermalState, TransformationMatrix, Underline, UnderlineStyle, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations, WindowOptions,
+    WindowParams, WindowTextSystem, point, prelude::*, px, rems, size, transparent_black,
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::{FxHashMap, FxHashSet};
@@ -731,6 +731,16 @@ pub enum HitboxBehavior {
     /// inconsistent UI where clicks and moves interact with elements that are not considered to
     /// be hovered.
     BlockMouseExceptScroll,
+
+    /// Like [`HitboxBehavior::BlockMouse`], and over a native view the hitbox
+    /// takes the mouse only within its own bounds: the view keeps taking it
+    /// everywhere else, where `BlockMouse` would stop it altogether. For panels
+    /// that float over a web page and are used alongside it. Set by
+    /// [`InteractiveElement::occlude_in_place`].
+    ///
+    /// Only a platform that can split a native view's input does this; elsewhere
+    /// the view stops taking the mouse as it would under `BlockMouse`.
+    BlockMouseInPlace,
 }
 
 /// An identifier for a tooltip.
@@ -905,7 +915,10 @@ impl Frame {
                     hit_test.hover_hitbox_count = hit_test.ids.len();
                     set_hover_hitbox_count = true;
                 }
-                if hitbox.behavior == HitboxBehavior::BlockMouse {
+                if matches!(
+                    hitbox.behavior,
+                    HitboxBehavior::BlockMouse | HitboxBehavior::BlockMouseInPlace
+                ) {
                     break;
                 }
             }
@@ -984,6 +997,10 @@ pub struct Window {
     default_prevented: bool,
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
+    /// The axes of the scroll-wheel event being dispatched that a scroll
+    /// container has already taken, so one further out does not take that
+    /// delta again, turned onto its other axis.
+    scroll_axes_taken: Point<bool>,
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
@@ -1613,6 +1630,7 @@ impl Window {
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
+            scroll_axes_taken: Point::default(),
             modifiers,
             capslock,
             scale_factor,
@@ -3476,6 +3494,68 @@ impl Window {
         });
     }
 
+    /// Where the last frame let native views show through.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn native_view_holes(&self) -> Vec<Bounds<Pixels>> {
+        let scale_factor = self.scale_factor();
+        self.rendered_frame
+            .scene
+            .native_view_holes
+            .iter()
+            .map(|hole| hole.bounds.map(|value| px(value.0 / scale_factor)))
+            .collect()
+    }
+
+    /// Lets the native view placed with [`Self::insert_native_view`] show
+    /// through what has been drawn so far within `bounds`; what is drawn after
+    /// this is drawn over the view. Paint it only where the view is on screen:
+    /// anywhere else the hole shows whatever lies behind the window.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_native_view_hole(&mut self, bounds: Bounds<Pixels>) {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let bounds = bounds
+            .intersect(&self.content_mask().bounds)
+            .scale(scale_factor);
+        self.next_frame.scene.insert_primitive(NativeViewHole {
+            order: 0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            punched_again: false,
+        });
+    }
+
+    /// Punches the native view holes `bounds` overlaps again, so what was just
+    /// drawn there stays beneath the views.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub(crate) fn paint_native_view_holes_over(&mut self, bounds: Bounds<Pixels>) {
+        let bounds = bounds
+            .intersect(&self.content_mask().bounds)
+            .scale(self.scale_factor());
+        // Only the views' own holes: one punched again already lies inside
+        // one of them, and matching it too would punch the same place twice.
+        let overlaps: Vec<_> = self
+            .next_frame
+            .scene
+            .native_view_holes
+            .iter()
+            .filter(|hole| !hole.punched_again)
+            .map(|hole| hole.bounds.intersect(&bounds))
+            .filter(|overlap| !overlap.is_empty())
+            .collect();
+        for overlap in overlaps {
+            self.next_frame.scene.insert_primitive(NativeViewHole {
+                order: 0,
+                bounds: overlap,
+                content_mask: ContentMask { bounds: overlap },
+                punched_again: true,
+            });
+        }
+    }
+
     /// Paint the given `Path` into the scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -3824,30 +3904,87 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
+        let Some((tile, bounds)) = self.svg_sprite(bounds, path, data, false, cx)? else {
+            return Ok(());
+        };
+        let content_mask = self.content_mask().scale(self.scale_factor());
         let element_opacity = self.element_opacity();
-        let scale_factor = self.scale_factor();
 
-        let bounds = bounds.scale(scale_factor);
+        self.next_frame.scene.insert_primitive(MonochromeSprite {
+            order: 0,
+            pad: 0,
+            bounds,
+            content_mask,
+            color: color.opacity(element_opacity),
+            tile,
+            transformation,
+        });
+
+        Ok(())
+    }
+
+    /// Paint an SVG in its own colours into the scene for the next frame at the current stacking context.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_polychrome_svg(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        path: SharedString,
+        cx: &App,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+
+        let Some((tile, bounds)) = self.svg_sprite(bounds, path, None, true, cx)? else {
+            return Ok(());
+        };
+        let content_mask = self.content_mask().scale(self.scale_factor());
+        let opacity = self.element_opacity();
+
+        self.next_frame.scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            grayscale: false,
+            bounds,
+            corner_radii: Default::default(),
+            content_mask,
+            tile,
+            opacity,
+        });
+
+        Ok(())
+    }
+
+    /// Rasterizes an SVG for `bounds` at twice its size in device pixels, and
+    /// returns its atlas tile with the device-pixel bounds to draw it in. Drawn
+    /// at half that size, each screen pixel averages four rendered ones.
+    fn svg_sprite(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        path: SharedString,
+        data: Option<&[u8]>,
+        polychrome: bool,
+        cx: &App,
+    ) -> Result<Option<(AtlasTile, Bounds<ScaledPixels>)>> {
+        let bounds = bounds.scale(self.scale_factor());
         let params = RenderSvgParams {
             path,
             size: bounds.size.map(|pixels| {
                 DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
             }),
+            polychrome,
         };
 
         let Some(tile) =
             self.sprite_atlas
                 .get_or_insert_with(&params.clone().into(), &mut || {
-                    let Some((size, bytes)) = cx.svg_renderer.render_alpha_mask(&params, data)?
-                    else {
+                    let Some((size, bytes)) = cx.svg_renderer.render_sprite(&params, data)? else {
                         return Ok(None);
                     };
                     Ok(Some((size, Cow::Owned(bytes))))
                 })?
         else {
-            return Ok(());
+            return Ok(None);
         };
-        let content_mask = self.content_mask().scale(scale_factor);
         let svg_bounds = Bounds {
             origin: bounds.center()
                 - Point::new(
@@ -3860,19 +3997,12 @@ impl Window {
                 .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
         };
 
-        self.next_frame.scene.insert_primitive(MonochromeSprite {
-            order: 0,
-            pad: 0,
-            bounds: svg_bounds
+        Ok(Some((
+            tile,
+            svg_bounds
                 .map_origin(|origin| origin.round())
                 .map_size(|size| size.ceil()),
-            content_mask,
-            color: color.opacity(element_opacity),
-            tile,
-            transformation,
-        });
-
-        Ok(())
+        )))
     }
 
     /// Paint an image into the scene for the next frame at the current z-index.
@@ -4112,9 +4242,9 @@ impl Window {
     /// including when the view stops being drawn or GPUI draws something over it.
     ///
     /// Something counts as drawn over the view when it blocks the mouse
-    /// ([`crate::InteractiveElement::occlude`]), is a tooltip, or is being dragged;
-    /// an overlay that lets clicks through to what is underneath is drawn
-    /// beneath the view instead.
+    /// ([`crate::InteractiveElement::occlude`]), is a tooltip, or is being dragged.
+    /// The view itself shows where the element paints a hole with
+    /// [`Self::paint_native_view_hole`].
     ///
     /// This method should only be called as part of the prepaint phase of element drawing.
     pub fn insert_native_view(
@@ -4147,12 +4277,16 @@ impl Window {
                 .as_ref()
                 .map(|tooltip_bounds| tooltip_bounds.bounds),
             drag_active: cx.active_drag.is_some(),
+            splits_native_view_input: self.platform_window.can_draw_over_native_views(),
         };
         let changes = self.native_view_host.update(
             &self.rendered_frame.native_views,
             &self.rendered_frame.hitboxes,
             &overlays,
         );
+        if let Some(regions) = self.native_view_host.take_changed_blocked_regions() {
+            self.platform_window.block_native_view_input(&regions);
+        }
         // Deferred so owners may update entities, which are still mid-draw here.
         for (listener, state) in changes {
             self.defer(cx, move |window, cx| listener(state, window, cx));
@@ -4196,6 +4330,21 @@ impl Window {
     pub fn set_view_id(&mut self, view_id: EntityId) {
         self.invalidator.debug_assert_prepaint();
         self.next_frame.dispatch_tree.set_view_id(view_id);
+    }
+
+    /// Records that a scroll-wheel handler used the current event's delta on
+    /// these axes, so scroll containers further out do not turn the same delta
+    /// onto their other axis. A handler that scrolls by itself, rather than
+    /// through an element's overflow, calls this for the axes it moved.
+    pub fn take_scroll_axes(&mut self, x: bool, y: bool) {
+        self.scroll_axes_taken.x |= x;
+        self.scroll_axes_taken.y |= y;
+    }
+
+    /// The axes of the current scroll-wheel event that a handler nearer the
+    /// pointer already used. See [`Self::take_scroll_axes`].
+    pub fn scroll_axes_taken(&self) -> Point<bool> {
+        self.scroll_axes_taken
     }
 
     /// Get the entity ID for the currently rendering view
@@ -4372,7 +4521,7 @@ impl Window {
         if self.is_window_hovered()
             && !self
                 .native_view_host
-                .shows_native_view_at(self.mouse_position)
+                .native_view_takes_input_at(self.mouse_position)
         {
             let style = self
                 .rendered_frame
@@ -4567,6 +4716,10 @@ impl Window {
             self.handle_inspector_mouse_event(event, cx);
             // When inspector is picking, all other mouse handling is skipped.
             return;
+        }
+
+        if event.is::<crate::ScrollWheelEvent>() {
+            self.scroll_axes_taken = Point::default();
         }
 
         let mut mouse_listeners = mem::take(&mut self.rendered_frame.mouse_listeners);

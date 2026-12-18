@@ -1338,6 +1338,7 @@ impl Element for List {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
                 accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
                 let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
+                window.take_scroll_axes(false, pixel_delta.y != Pixels::ZERO);
                 list_state.0.borrow_mut().scroll(
                     &scroll_top,
                     height,
@@ -1711,6 +1712,52 @@ mod test {
         assert_eq!(offset.item_ix, 7);
         assert_eq!(offset.offset_in_item, px(40.));
         assert!(state.is_following_tail());
+    }
+
+    /// A strip that scrolls sideways turns an up-and-down delta into its own
+    /// when nothing under the pointer scrolls up and down. A list does, so the
+    /// strip around it must not take the same delta a second time.
+    #[gpui::test]
+    fn test_a_list_scroll_does_not_also_scroll_a_sideways_strip_around_it(cx: &mut TestAppContext) {
+        use crate::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _};
+
+        let cx = cx.add_empty_window();
+        let state = ListState::new(10, crate::ListAlignment::Top, px(0.)).measure_all();
+        let strip = crate::ScrollHandle::new();
+
+        struct TestView(ListState, crate::ScrollHandle);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("strip")
+                    .size_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.1)
+                    .child(
+                        div().w(px(400.)).h(px(200.)).child(
+                            list(self.0.clone(), |_, _, _| {
+                                div().h(px(50.)).w_full().into_any()
+                            })
+                            .w_full()
+                            .h_full(),
+                        ),
+                    )
+            }
+        }
+
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(200.)), |_, cx| {
+            let (state, strip) = (state.clone(), strip.clone());
+            cx.new(|_| TestView(state, strip)).into_any_element()
+        });
+
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(10.), px(10.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+            ..Default::default()
+        });
+
+        assert_eq!(state.logical_scroll_top().item_ix, 1, "the list scrolls");
+        assert_eq!(strip.offset().x, px(0.), "the strip stays put");
     }
 
     #[gpui::test]

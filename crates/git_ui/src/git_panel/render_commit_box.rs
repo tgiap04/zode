@@ -39,6 +39,8 @@ impl GitPanel {
         let mut panel_editor_style = panel_editor_style(true, window, cx);
         panel_editor_style.background = field.background;
         let expand_tooltip_focus_handle = self.commit_editor.focus_handle(cx);
+        let generate_button = self.render_generate_commit_message_button(cx);
+        let corner_buttons = if generate_button.is_some() { 2 } else { 1 };
 
         Some(
             v_flex()
@@ -69,8 +71,14 @@ impl GitPanel {
                                 }))
                                 .child(
                                     div()
-                                        // Room for the expand button parked in the top right corner.
-                                        .pr_5()
+                                        // Room for the buttons parked in the top right corner.
+                                        .map(|this| {
+                                            if corner_buttons == 2 {
+                                                this.pr_12()
+                                            } else {
+                                                this.pr_5()
+                                            }
+                                        })
                                         .on_action(|&zode_actions::editor::MoveUp, _, cx| {
                                             cx.stop_propagation();
                                         })
@@ -83,36 +91,42 @@ impl GitPanel {
                                         )),
                                 )
                                 .child(
+                                    // Side by side: the field is one line tall until the user
+                                    // types more, so a stacked button would hang out of it.
                                     h_flex()
                                         .absolute()
                                         .top_1()
                                         .right_1()
-                                        .opacity(0.5)
-                                        .hover(|this| this.opacity(1.0))
+                                        .gap_0p5()
+                                        .children(generate_button)
                                         .child(
-                                            panel_icon_button(
-                                                "expand-commit-editor",
-                                                IconName::Maximize,
-                                            )
-                                            .icon_size(IconSize::Small)
-                                            .tooltip(move |_window, cx| {
-                                                Tooltip::for_action_in(
-                                                    "Open Commit Modal",
-                                                    &git::ExpandCommitEditor,
-                                                    &expand_tooltip_focus_handle,
-                                                    cx,
-                                                )
-                                            })
-                                            .on_click(
-                                                cx.listener({
-                                                    move |_, _, window, cx| {
-                                                        window.dispatch_action(
-                                                            git::ExpandCommitEditor.boxed_clone(),
+                                            div()
+                                                .opacity(0.5)
+                                                .hover(|this| this.opacity(1.0))
+                                                .child(
+                                                    panel_icon_button(
+                                                        "expand-commit-editor",
+                                                        IconName::Maximize,
+                                                    )
+                                                    .icon_size(IconSize::Small)
+                                                    .tooltip(move |_window, cx| {
+                                                        Tooltip::for_action_in(
+                                                            "Open Commit Modal",
+                                                            &git::ExpandCommitEditor,
+                                                            &expand_tooltip_focus_handle,
                                                             cx,
                                                         )
-                                                    }
-                                                }),
-                                            ),
+                                                    })
+                                                    .on_click(cx.listener({
+                                                        move |_, _, window, cx| {
+                                                            window.dispatch_action(
+                                                                git::ExpandCommitEditor
+                                                                    .boxed_clone(),
+                                                                cx,
+                                                            )
+                                                        }
+                                                    })),
+                                                ),
                                         ),
                                 ),
                         )

@@ -11,6 +11,7 @@
 .build
 .claude/settings.local.json
 .claude
+.tobi
 .envrc
 .flatpak-builder
 .idea

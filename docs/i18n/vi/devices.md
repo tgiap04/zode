@@ -45,11 +45,11 @@ Dòng dưới đầu bảng đếm số simulator và emulator đang chạy cùn
 
 ## Máy đi theo project
 
-Trên macOS, mỗi simulator hoặc emulator thuộc về project gần nhất đã bật nó, chạy app trên nó, hoặc mở cửa sổ của nó. Khi bạn chuyển sang project khác trong cùng cửa sổ Zode, cửa sổ máy đó được thu nhỏ xuống Dock; quay lại thì nó hiện về đúng chỗ cũ. Máy vẫn chạy suốt, nên app trên máy không phải khởi động lại.
+Trên macOS, mỗi simulator hoặc emulator thuộc về các project đã bật nó, chạy app trên nó, hoặc mở cửa sổ của nó. Khi bạn chuyển sang một project chưa dùng máy đó, cửa sổ máy được thu nhỏ xuống Dock; quay lại thì nó hiện về đúng chỗ cũ. Máy vẫn chạy suốt, nên app trên máy không phải khởi động lại.
 
-- Máy mà hai project cùng dùng thuộc về project dùng sau cùng.
+- Máy mà hai project cùng dùng vẫn hiện ở cả hai; chỉ thu nhỏ khi không project nào trong số đó đang hiện.
 - Đóng một project thì các máy đang ẩn của nó hiện lại.
-- Dòng của máy đang ẩn ghi _Hidden — belongs to_ kèm tên project.
+- Dòng của máy đang ẩn ghi _Hidden — belongs to_ kèm tên project dùng nó gần nhất.
 - Zode cần quyền **Accessibility** để thu nhỏ và đặt lại vị trí từng cửa sổ. Khi chưa có quyền, bảng hiện nút **Open Settings**; cấp quyền cho Zode trong System Settings › Privacy & Security › Accessibility xong thì mở lại bảng. Zode chỉ dùng quyền này để đọc tiêu đề và vị trí cửa sổ Simulator và emulator, rồi thu nhỏ hoặc di chuyển đúng các cửa sổ đó; nó không đọc gì khác trên màn hình.
 - Không có quyền thì emulator vẫn được ẩn, nhưng ẩn cả ứng dụng. Mọi simulator nằm chung một ứng dụng Simulator, nên chúng vẫn ở trên màn hình.
 - Hai simulator trùng cả tên lẫn phiên bản iOS thì không phân biệt được qua cửa sổ; Zode để nguyên chúng và ghi rõ trên dòng của máy.

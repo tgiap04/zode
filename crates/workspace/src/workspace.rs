@@ -1,4 +1,5 @@
 pub mod active_file_name;
+mod agent_browser_tools;
 pub mod dock;
 pub mod history_manager;
 pub mod invalid_item_view;
@@ -54,6 +55,9 @@ pub use remote::{
 };
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
 
+pub use agent_browser_tools::{
+    AGENT_BROWSER_MCP_SERVER_NAME, AgentBrowserTools, AgentBrowserToolsServer,
+};
 use anyhow::{Context as _, Result, anyhow};
 use client::{
     ChannelId, Client, ErrorExt, ParticipantIndex, Status, TypedEnvelope, User, UserStore,
@@ -91,7 +95,9 @@ use notifications::{
     DetachAndPromptErr, Notifications, dismiss_app_notification,
     simple_message_notification::MessageNotification,
 };
-pub use open_link::{InIdeBrowser, OpenLinkTarget, link_menu_entries, open_link};
+pub use open_link::{
+    AGENT_WINDOW_ENV_VAR, InIdeBrowser, OpenLinkTarget, link_menu_entries, open_link,
+};
 pub use pane::*;
 pub use pane_group::{
     ActivePaneDecorator, HANDLE_HITBOX_SIZE, Member, PaneAxis, PaneGroup, PaneRenderContext,
@@ -3957,6 +3963,17 @@ impl Workspace {
         let app_state = self.app_state.clone();
 
         cx.spawn(async move |_, cx| {
+            // A new window is asked for without matching what is open, so a
+            // project open elsewhere has to be looked for here.
+            if open_mode == OpenMode::NewWindow {
+                let canonical =
+                    crate::multi_workspace::canonical_paths(app_state.fs.as_ref(), &paths).await;
+                if let Some(workspace) = cx.update(|cx| {
+                    crate::multi_workspace::activate_local_workspace_elsewhere(&canonical, None, cx)
+                }) {
+                    return Ok(workspace);
+                }
+            }
             let OpenResult { workspace, .. } = cx
                 .update(|cx| {
                     open_paths(
@@ -7986,6 +8003,11 @@ impl Workspace {
     /// The layer that holds the one popover anchored to a window point.
     pub fn popover_layer(&self) -> &Entity<PopoverLayer> {
         &self.popover_layer
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn toast_layer(&self) -> &Entity<ToastLayer> {
+        &self.toast_layer
     }
 
     pub fn toggle_status_toast<V: ToastView>(&mut self, entity: Entity<V>, cx: &mut App) {

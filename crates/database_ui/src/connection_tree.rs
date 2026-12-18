@@ -5,6 +5,7 @@ use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, Stateful, Wind
 use ui::{
     CommonAnimationExt as _, HighlightedLabel, ListItem, ListItemSpacing, Tooltip, prelude::*,
 };
+use zode_team_vault::{TeamVaultSession, TeamVaultStatus};
 
 /// One step per level, the same for every row: a connection, a schema and a
 /// table line up with each other only if they agree on it.
@@ -282,6 +283,7 @@ impl DatabasePanel {
                 .end_slot(
                     IconButton::new("database-project-reload", IconName::RotateCw)
                         .icon_size(IconSize::Small)
+                        .loading(self.reading_project_connections)
                         .tooltip(|_window, cx| {
                             Tooltip::simple("Read this project's .idea data sources again", cx)
                         })
@@ -309,6 +311,9 @@ impl DatabasePanel {
                 .end_slot(
                     IconButton::new("database-team-reload", IconName::RotateCw)
                         .icon_size(IconSize::Small)
+                        .loading(TeamVaultSession::global(cx).is_some_and(|team| {
+                            *team.read(cx).status() == TeamVaultStatus::Working
+                        }))
                         .tooltip(|_window, cx| {
                             Tooltip::simple("Load the connections your team shares", cx)
                         })

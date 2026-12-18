@@ -163,11 +163,97 @@ impl BatchedTextRun {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct LayoutRect {
     point: AlacPoint<i32, i32>,
     num_of_cells: usize,
     color: Hsla,
+    /// The part of the cell this covers, as fractions of its width and height.
+    /// Only a block element covers less than a whole cell.
+    part: CellPart,
+    /// Block elements, whole cells included, snap every edge to the pixel grid
+    /// the same way so neighbours meet exactly. Backgrounds keep the wider
+    /// floor/ceil rounding, which overlaps rather than leaves a seam.
+    snapped: bool,
+}
+
+/// A rectangle within one cell, as fractions of the cell's width and height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CellPart {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl CellPart {
+    const WHOLE: CellPart = CellPart::new(0., 0., 1., 1.);
+
+    const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        CellPart {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+}
+
+const UPPER_LEFT: CellPart = CellPart::new(0., 0., 0.5, 0.5);
+const UPPER_RIGHT: CellPart = CellPart::new(0.5, 0., 1., 0.5);
+const LOWER_LEFT: CellPart = CellPart::new(0., 0.5, 0.5, 1.);
+const LOWER_RIGHT: CellPart = CellPart::new(0.5, 0.5, 1., 1.);
+
+/// How a Block Elements character (U+2580 to U+259F) fills its cell: the
+/// rectangles it covers, and the opacity of its colour over them.
+///
+/// Drawn as rectangles rather than as the font's glyph, as Ghostty, Kitty and
+/// WezTerm do. A font's block glyph is as tall as the font, not as the row, so
+/// with any line height above 1 the rows of a picture built from them -- such
+/// as the mascot Claude Code prints on start -- come apart with gaps between.
+fn block_element_parts(character: char) -> Option<(&'static [CellPart], f32)> {
+    const fn lower(eighths: f32) -> CellPart {
+        CellPart::new(0., 1. - eighths / 8., 1., 1.)
+    }
+    const fn left(eighths: f32) -> CellPart {
+        CellPart::new(0., 0., eighths / 8., 1.)
+    }
+    let parts: &'static [CellPart] = match character {
+        '\u{2580}' => const { &[CellPart::new(0., 0., 1., 0.5)] },
+        '\u{2581}' => const { &[lower(1.)] },
+        '\u{2582}' => const { &[lower(2.)] },
+        '\u{2583}' => const { &[lower(3.)] },
+        '\u{2584}' => const { &[lower(4.)] },
+        '\u{2585}' => const { &[lower(5.)] },
+        '\u{2586}' => const { &[lower(6.)] },
+        '\u{2587}' => const { &[lower(7.)] },
+        '\u{2588}' => const { &[CellPart::WHOLE] },
+        '\u{2589}' => const { &[left(7.)] },
+        '\u{258A}' => const { &[left(6.)] },
+        '\u{258B}' => const { &[left(5.)] },
+        '\u{258C}' => const { &[left(4.)] },
+        '\u{258D}' => const { &[left(3.)] },
+        '\u{258E}' => const { &[left(2.)] },
+        '\u{258F}' => const { &[left(1.)] },
+        '\u{2590}' => const { &[CellPart::new(0.5, 0., 1., 1.)] },
+        '\u{2591}' => return Some((const { &[CellPart::WHOLE] }, 0.25)),
+        '\u{2592}' => return Some((const { &[CellPart::WHOLE] }, 0.5)),
+        '\u{2593}' => return Some((const { &[CellPart::WHOLE] }, 0.75)),
+        '\u{2594}' => const { &[CellPart::new(0., 0., 1., 1. / 8.)] },
+        '\u{2595}' => const { &[CellPart::new(7. / 8., 0., 1., 1.)] },
+        '\u{2596}' => const { &[LOWER_LEFT] },
+        '\u{2597}' => const { &[LOWER_RIGHT] },
+        '\u{2598}' => const { &[UPPER_LEFT] },
+        '\u{2599}' => const { &[UPPER_LEFT, LOWER_LEFT, LOWER_RIGHT] },
+        '\u{259A}' => const { &[UPPER_LEFT, LOWER_RIGHT] },
+        '\u{259B}' => const { &[UPPER_LEFT, UPPER_RIGHT, LOWER_LEFT] },
+        '\u{259C}' => const { &[UPPER_LEFT, UPPER_RIGHT, LOWER_RIGHT] },
+        '\u{259D}' => const { &[UPPER_RIGHT] },
+        '\u{259E}' => const { &[UPPER_RIGHT, LOWER_LEFT] },
+        '\u{259F}' => const { &[UPPER_RIGHT, LOWER_LEFT, LOWER_RIGHT] },
+        _ => return None,
+    };
+    Some((parts, 1.))
 }
 
 impl LayoutRect {
@@ -176,10 +262,41 @@ impl LayoutRect {
             point,
             num_of_cells,
             color,
+            part: CellPart::WHOLE,
+            snapped: false,
         }
     }
 
+    fn cell_part(point: AlacPoint<i32, i32>, part: CellPart, color: Hsla) -> LayoutRect {
+        LayoutRect {
+            point,
+            num_of_cells: 1,
+            color,
+            part,
+            snapped: true,
+        }
+    }
+
+    /// Every edge rounded on its own, from the cell's own origin, so two
+    /// neighbouring parts -- the quadrants of one cell, or a cell and the
+    /// next -- meet on the same pixel with no seam or overlap between them.
+    fn snapped_bounds(&self, origin: Point<Pixels>, dimensions: &TerminalBounds) -> Bounds<Pixels> {
+        // One multiplication per edge, so a cell's right edge and the next
+        // cell's left edge are the same float and round to the same pixel.
+        let column = self.point.column as f32;
+        let line = self.point.line as f32;
+        let left = (origin.x + dimensions.cell_width * (column + self.part.left)).round();
+        let right = (origin.x + dimensions.cell_width * (column + self.part.right)).round();
+        let top = (origin.y + dimensions.line_height * (line + self.part.top)).round();
+        let bottom = (origin.y + dimensions.line_height * (line + self.part.bottom)).round();
+        Bounds::from_corners(point(left, top), point(right, bottom))
+    }
+
     pub fn paint(&self, origin: Point<Pixels>, dimensions: &TerminalBounds, window: &mut Window) {
+        if self.snapped {
+            window.paint_quad(fill(self.snapped_bounds(origin, dimensions), self.color));
+            return;
+        }
         let position = {
             let alac_point = self.point;
             point(
@@ -373,6 +490,9 @@ impl TerminalElement {
 
         let mut batched_runs = Vec::with_capacity(estimated_runs);
         let mut cell_count = 0;
+        // Painted after every background, so they are collected apart and
+        // appended to the rects at the end.
+        let mut block_rects = Vec::new();
 
         // Collect background regions for efficient merging
         let mut background_regions: Vec<BackgroundRegion> = Vec::with_capacity(estimated_regions);
@@ -443,6 +563,17 @@ impl TerminalElement {
                         );
 
                         let cell_point = AlacPoint::new(alac_line, cell.point.column.0 as i32);
+                        if let Some((parts, opacity)) = block_element_parts(cell.c) {
+                            let color = cell_style.color.opacity(opacity);
+                            block_rects.extend(
+                                parts
+                                    .iter()
+                                    .map(|part| LayoutRect::cell_part(cell_point, *part, color)),
+                            );
+                            // Underline, strikethrough and hyperlink styling ride on
+                            // the batched text runs, which a block cell never joins.
+                            continue;
+                        }
                         let zero_width_chars = cell.zerowidth();
 
                         // Try to batch with existing run
@@ -510,6 +641,7 @@ impl TerminalElement {
                 ));
             }
         }
+        rects.append(&mut block_rects);
 
         let layout_time = start_time.elapsed();
 
@@ -1714,6 +1846,34 @@ mod tests {
     use gpui::{AbsoluteLength, Hsla, font};
     use ui::utils::apca_contrast;
 
+    fn block_cell(character: char, column: i32) -> LayoutRect {
+        let (parts, _) = block_element_parts(character).expect("a block element");
+        LayoutRect::cell_part(AlacPoint::new(0, column), parts[0], Hsla::default())
+    }
+
+    #[test]
+    fn neighbouring_block_cells_meet_on_one_pixel_edge_at_a_fractional_cell_width() {
+        let dimensions = TerminalBounds::new(
+            px(17.),
+            px(8.4),
+            Bounds::new(point(px(0.), px(0.)), size(px(800.), px(400.))),
+        );
+        let origin = point(px(3.3), px(1.));
+        let bounds =
+            |character, column| block_cell(character, column).snapped_bounds(origin, &dimensions);
+        // Each pair covers cells that touch: the first ends where the second starts.
+        for column in 0..20 {
+            for (first, second) in [('█', '█'), ('░', '░'), ('▐', '█'), ('█', '▌')]
+            {
+                assert_eq!(
+                    bounds(first, column).right(),
+                    bounds(second, column + 1).left(),
+                    "{first}{second} at column {column}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn test_is_decorative_character() {
         // Box Drawing characters (U+2500 to U+257F)
@@ -2441,5 +2601,96 @@ mod tests {
             close(part, line_height * 0.6),
             "the part row is what is left, got {part:?}"
         );
+    }
+
+    /// Claude Code's start-up mascot, three rows of Block Elements. Drawn from
+    /// the font, each row is only as tall as the font's block glyph, so with a
+    /// line height above 1 the rows come apart with gaps between.
+    #[gpui::test]
+    fn block_elements_fill_their_cells_instead_of_using_the_font(cx: &mut gpui::TestAppContext) {
+        use terminal::IndexedCell;
+        use terminal::alacritty_terminal::index::{Column, Line, Point as AlacPoint};
+        use terminal::alacritty_terminal::term::cell::Cell;
+
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+
+        let mascot = [" ▐▛███▜▌", "▝▜█████▛▘", "  ▘▘ ▝▝ x"];
+        let cells: Vec<IndexedCell> = mascot
+            .iter()
+            .enumerate()
+            .flat_map(|(line, row)| {
+                row.chars()
+                    .enumerate()
+                    .map(move |(column, character)| IndexedCell {
+                        point: AlacPoint::new(Line(line as i32), Column(column)),
+                        cell: Cell {
+                            c: character,
+                            ..Cell::default()
+                        },
+                    })
+            })
+            .collect();
+
+        let (rects, runs) = cx.update(|cx| {
+            let text_style = TextStyle::default();
+            TerminalElement::layout_grid(cells.into_iter(), 0, &text_style, None, 0., cx)
+        });
+
+        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(text, "x", "only the letter goes to the font");
+
+        let parts_at = |line: i32, column: i32| -> Vec<CellPart> {
+            rects
+                .iter()
+                .filter(|rect| rect.point == AlacPoint::new(line, column))
+                .map(|rect| rect.part)
+                .collect()
+        };
+        assert_eq!(
+            parts_at(0, 2),
+            vec![UPPER_LEFT, UPPER_RIGHT, LOWER_LEFT],
+            "▛"
+        );
+        assert_eq!(
+            parts_at(0, 3),
+            vec![CellPart::WHOLE],
+            "█ fills the whole row height"
+        );
+        assert_eq!(parts_at(0, 1), vec![CellPart::new(0.5, 0., 1., 1.)], "▐");
+        assert_eq!(parts_at(1, 0), vec![UPPER_RIGHT], "▝");
+        assert_eq!(parts_at(2, 2), vec![UPPER_LEFT], "▘");
+        assert!(parts_at(0, 0).is_empty(), "a blank cell draws nothing");
+        assert_eq!(
+            rects.len(),
+            // ▐ ▛ ███ ▜ ▌, then ▝ ▜ █████ ▛ ▘, then ▘ ▘ ▝ ▝.
+            (1 + 3 + 3 + 3 + 1) + (1 + 3 + 5 + 3 + 1) + 4,
+            "one rectangle per quadrant or bar, and nothing for the letter"
+        );
+    }
+
+    #[test]
+    fn shades_are_whole_cells_at_partial_opacity() {
+        assert_eq!(
+            block_element_parts('░'),
+            Some((&[CellPart::WHOLE][..], 0.25))
+        );
+        assert_eq!(
+            block_element_parts('▓'),
+            Some((&[CellPart::WHOLE][..], 0.75))
+        );
+        assert_eq!(
+            block_element_parts('▄'),
+            Some((&[CellPart::new(0., 0.5, 1., 1.)][..], 1.))
+        );
+        assert_eq!(
+            block_element_parts('─'),
+            None,
+            "box drawing still uses the font"
+        );
+        assert_eq!(block_element_parts('A'), None);
     }
 }

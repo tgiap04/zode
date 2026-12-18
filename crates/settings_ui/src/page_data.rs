@@ -5655,7 +5655,7 @@ fn panels_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn git_panel_section() -> [SettingsPageItem; 14] {
+    fn git_panel_section() -> [SettingsPageItem; 18] {
         [
             SettingsPageItem::SectionHeader("Git Panel"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -5846,6 +5846,110 @@ fn panels_page(cx: &App) -> SettingsPage {
                             .git_panel
                             .get_or_insert_default()
                             .diff_stats = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Commit Message Agent",
+                description: "Which agent's CLI writes a commit message. \"Ask\" asks the first time. The staged diff is sent to that agent's provider.",
+                field: Box::new(SettingField {
+                    json_path: Some("git_panel.commit_message.agent"),
+                    pick: |settings_content| {
+                        settings_content
+                            .git_panel
+                            .as_ref()?
+                            .commit_message
+                            .as_ref()?
+                            .agent
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .git_panel
+                            .get_or_insert_default()
+                            .commit_message
+                            .get_or_insert_default()
+                            .agent = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Commit Message Model",
+                description: "The model to ask that agent for, in its own naming. Pick one the agent's CLI lists, or type any name. Empty uses the agent's default.",
+                field: Box::new(SettingField {
+                    json_path: Some("git_panel.commit_message.model"),
+                    pick: |settings_content| {
+                        settings_content
+                            .git_panel
+                            .as_ref()?
+                            .commit_message
+                            .as_ref()?
+                            .model
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .git_panel
+                            .get_or_insert_default()
+                            .commit_message
+                            .get_or_insert_default()
+                            .model = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Commit Message Instructions",
+                description: "Instructions that replace the built-in ones. Empty uses the built-in ones.",
+                field: Box::new(SettingField {
+                    json_path: Some("git_panel.commit_message.prompt"),
+                    pick: |settings_content| {
+                        settings_content
+                            .git_panel
+                            .as_ref()?
+                            .commit_message
+                            .as_ref()?
+                            .prompt
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .git_panel
+                            .get_or_insert_default()
+                            .commit_message
+                            .get_or_insert_default()
+                            .prompt = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Recent Commits to the Agent",
+                description: "Show the agent the last few commit subjects, so the message follows the repository's style.",
+                field: Box::new(SettingField {
+                    json_path: Some("git_panel.commit_message.include_recent_commits"),
+                    pick: |settings_content| {
+                        settings_content
+                            .git_panel
+                            .as_ref()?
+                            .commit_message
+                            .as_ref()?
+                            .include_recent_commits
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .git_panel
+                            .get_or_insert_default()
+                            .commit_message
+                            .get_or_insert_default()
+                            .include_recent_commits = value;
                     },
                 }),
                 metadata: None,
@@ -8956,7 +9060,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 6] {
+    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Open Links In",
@@ -9034,6 +9138,48 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                             .browser
                             .get_or_insert_default()
                             .forward_remote_localhost = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Open Agent Links In The IDE",
+                description: "Open links that tools run by an agent tab open, such as a dev server's --open or a test report, in a browser tab inside Zode instead of the system browser. Applies to agents started afterwards.",
+                field: Box::new(SettingField {
+                    json_path: Some("browser.agent_urls_open_in_ide"),
+                    pick: |settings_content| {
+                        settings_content
+                            .browser
+                            .as_ref()
+                            .and_then(|browser| browser.agent_urls_open_in_ide.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .browser
+                            .get_or_insert_default()
+                            .agent_urls_open_in_ide = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Browser Tools For Agents",
+                description: "Give an agent tab Zode's browser tools over MCP, so the agent opens, reads, clicks and types in browser tabs here instead of a separate browser. It only reaches tabs it opened itself. Local and WSL projects. Applies to agents started afterwards.",
+                field: Box::new(SettingField {
+                    json_path: Some("browser.agent_browser_tools"),
+                    pick: |settings_content| {
+                        settings_content
+                            .browser
+                            .as_ref()
+                            .and_then(|browser| browser.agent_browser_tools.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .browser
+                            .get_or_insert_default()
+                            .agent_browser_tools = value;
                     },
                 }),
                 metadata: None,

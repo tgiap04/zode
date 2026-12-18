@@ -16,6 +16,7 @@ use crate::projects::field_editor::{FieldEditing, field_editing};
 use crate::projects::field_editor_render::FieldEditorParts;
 use crate::projects::project_layout::{CardIcon, cell_text, table_fields, value_of};
 use crate::projects::projects_section::ProjectsSection;
+use crate::projects::table_groups::TableLine;
 use crate::untrusted_text::reveal_hidden_characters;
 
 /// How a cell is drawn besides its text.
@@ -53,7 +54,7 @@ impl ProjectsSection {
             .iter()
             .map(|field| SharedString::from(reveal_hidden_characters(&field.name).into_owned()))
             .collect::<Vec<_>>();
-        let Some(order) = self.sorted_order() else {
+        let Some(lines) = self.table_lines() else {
             return div().into_any_element();
         };
         let editing = self.field_edit().map(|edit| {
@@ -65,9 +66,10 @@ impl ProjectsSection {
         });
         let column_widths = column_widths(&fields, window, cx);
         let handle = cx.entity().downgrade();
-        let count = order.len();
+        let count = lines.len();
+        let column_count = fields.len();
         let row_handle = handle.clone();
-        let rows_order = order.clone();
+        let rows_lines = lines.clone();
         div()
             .size_full()
             .child(
@@ -79,8 +81,17 @@ impl ProjectsSection {
                     .map_row(move |(position, row), _window, cx| {
                         // Only the rows on screen get here, so the item is
                         // looked up for those alone.
-                        let Some(index) = order.get(position).copied() else {
-                            return row.into_any_element();
+                        let index = match lines.get(position) {
+                            Some(TableLine::Item(index)) => *index,
+                            Some(TableLine::Group { .. }) => {
+                                return row
+                                    .debug_selector(move || {
+                                        format!("github-project-group-{position}")
+                                    })
+                                    .bg(cx.theme().colors().surface_background)
+                                    .into_any_element();
+                            }
+                            None => return row.into_any_element(),
                         };
                         let Some(item_id) = row_handle
                             .read_with(cx, |section, _| {
@@ -123,9 +134,19 @@ impl ProjectsSection {
                     // Cells are worked out for the rows on screen only, not
                     // for every item on each frame.
                     .uniform_list("github-project-table", count, move |range, _window, cx| {
-                        let rows = visible_rows(&handle, &rows_order, range, cx);
+                        let rows = visible_rows(&handle, &rows_lines, range, cx);
                         rows.iter()
-                            .map(|(position, item_id, cells)| {
+                            .map(|row| {
+                                let (position, item_id, cells) = match row {
+                                    VisibleRow::Group { name, count } => {
+                                        return render_group_heading(name, *count, column_count);
+                                    }
+                                    VisibleRow::Item {
+                                        position,
+                                        item_id,
+                                        cells,
+                                    } => (position, item_id, cells),
+                                };
                                 let (position, item_id) = (*position, item_id.as_str());
                                 cells
                                     .iter()
@@ -200,14 +221,42 @@ fn starting_width(field: &ProjectField) -> f32 {
     }
 }
 
-/// `(position, item id, cells)` for the rows of `range`, read from the
-/// section as it is now.
+enum VisibleRow {
+    Group {
+        name: SharedString,
+        count: usize,
+    },
+    Item {
+        position: usize,
+        item_id: String,
+        cells: Vec<Cell>,
+    },
+}
+
+/// A group's name and count in the first cell, the rest left empty.
+fn render_group_heading(name: &SharedString, count: usize, columns: usize) -> Vec<AnyElement> {
+    let mut cells = vec![
+        h_flex()
+            .gap_2()
+            .child(Label::new(name.clone()).size(LabelSize::Small).truncate())
+            .child(
+                Label::new(count.to_string())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .into_any_element(),
+    ];
+    cells.extend((1..columns).map(|_| div().into_any_element()));
+    cells
+}
+
+/// The rows of `range`, read from the section as it is now.
 fn visible_rows(
     section: &WeakEntity<ProjectsSection>,
-    order: &[usize],
+    lines: &[TableLine],
     range: Range<usize>,
     cx: &App,
-) -> Vec<(usize, String, Vec<Cell>)> {
+) -> Vec<VisibleRow> {
     let Some(section) = section.upgrade() else {
         return Vec::new();
     };
@@ -218,7 +267,16 @@ fn visible_rows(
     let fields = table_fields(section.view(), details);
     range
         .filter_map(|position| {
-            let item = section.items().get(*order.get(position)?)?;
+            let index = match lines.get(position)? {
+                TableLine::Group { name, count } => {
+                    return Some(VisibleRow::Group {
+                        name: reveal_hidden_characters(name).into_owned().into(),
+                        count: *count,
+                    });
+                }
+                TableLine::Item(index) => *index,
+            };
+            let item = section.items().get(index)?;
             let hidden = item.content == github::ProjectItemContent::Redacted;
             let cells = fields
                 .iter()
@@ -235,7 +293,11 @@ fn visible_rows(
                         ),
                 })
                 .collect();
-            Some((position, item.id.clone(), cells))
+            Some(VisibleRow::Item {
+                position,
+                item_id: item.id.clone(),
+                cells,
+            })
         })
         .collect()
 }

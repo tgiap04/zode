@@ -203,8 +203,11 @@ impl GithubView {
             GithubSection::Projects => None,
         };
         h_flex()
+            .debug_selector(|| "github-tab-row".into())
             .flex_none()
-            .gap_3()
+            .flex_wrap()
+            .gap_x_3()
+            .gap_y_2()
             .child(
                 ToggleButtonGroup::single_row("github-sections", buttons)
                     .style(ToggleButtonGroupStyle::Outlined)
@@ -219,7 +222,12 @@ impl GithubView {
                     .children(chips.into_iter().flatten()),
             )
             .child(div().flex_1())
-            .children(self.render_new_button(cx))
+            .children(self.render_new_button(cx).map(|button| {
+                div()
+                    .debug_selector(|| "github-new-button".into())
+                    .flex_none()
+                    .child(button)
+            }))
             .into_any_element()
     }
 }

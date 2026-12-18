@@ -211,6 +211,13 @@ mod tests {
         }
     }
 
+    // The asset source draws the icons under its own copy of the prefix heavier on
+    // Windows and Linux; a move that updates one copy would leave them thin there.
+    #[test]
+    fn the_asset_source_knows_where_the_file_icons_live() {
+        assert_eq!(assets::FILE_ICON_PREFIX, crate::FILE_ICON_PREFIX);
+    }
+
     #[test]
     fn both_appearances_embed_exactly_the_same_icons() {
         let names = |directory: &str| {

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Renders the Windows and Linux app icons from crates/zode/resources/app-icon.svg.
+#
+# The SVG is drawn on the macOS icon grid: the tile fills 824 of 1024 pixels and
+# the margin around it holds a drop shadow. Windows and Linux draw an app icon out
+# to the edge of its canvas, so with the macOS margin Zode looks a size smaller
+# than the icons beside it in the taskbar and the launcher. The icons this writes
+# crop the art to the tile and a thin margin, so the tile fills 94% of the canvas.
+#
+# The macOS icons in crates/zode/resources/macos/ are the SVG at its full canvas.
+#
+# Usage: script/generate-app-icons
+#   Needs resvg (`cargo install resvg`) and ImageMagick's `magick`.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for tool in resvg magick; do
+  command -v "$tool" >/dev/null || { echo "error: $tool is not installed"; exit 1; }
+done
+
+source_svg=crates/zode/resources/app-icon.svg
+full_canvas='viewBox="0 0 1024 1024"'
+# The tile spans 100 to 924; this keeps it centred with 24 units on each side.
+tile_canvas='viewBox="76 76 872 872"'
+grep -q "$full_canvas" "$source_svg" || {
+  echo "error: $source_svg no longer has the canvas this script crops ($full_canvas)"
+  exit 1
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+sed "s/$full_canvas/$tile_canvas/" "$source_svg" > "$work/app-icon.svg"
+
+render() {
+  resvg --width "$1" --height "$1" "$work/app-icon.svg" "$2"
+}
+
+layers=()
+for size in 256 128 64 48 40 32 24 20 16; do
+  render "$size" "$work/$size.png"
+  layers+=("$work/$size.png")
+done
+magick "${layers[@]}" "$work/app-icon.ico"
+render 512 "$work/app-icon.png"
+render 1024 "$work/app-icon@2x.png"
+
+for channel in "" -dev -nightly -preview; do
+  cp "$work/app-icon.ico" "crates/zode/resources/windows/app-icon$channel.ico"
+  cp "$work/app-icon.png" "crates/zode/resources/app-icon$channel.png"
+  cp "$work/app-icon@2x.png" "crates/zode/resources/app-icon$channel@2x.png"
+done
+cp "$work/app-icon.ico" crates/auto_update_helper/app-icon.ico

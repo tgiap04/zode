@@ -155,6 +155,7 @@ impl GitPanel {
             }))
             .fixed_height(
                 self.commits_section_height,
+                &self.commits_drawn_height,
                 self.render_commits_resize_handle(cx),
             )
             .when(expanded, |section| {
@@ -385,9 +386,12 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         let position = event.event.position.y;
-        if let Some(previous) = self.commits_resize_drag_start {
-            self.commits_section_height =
-                height_dragged_from_top_edge(self.commits_section_height, previous, position);
+        match self.commits_resize_drag_start {
+            Some(previous) => {
+                self.commits_section_height =
+                    height_dragged_from_top_edge(self.commits_section_height, previous, position);
+            }
+            None => self.fit_sections_to_drawn_heights(),
         }
         self.commits_resize_drag_start = Some(position);
         cx.notify();

@@ -35,11 +35,37 @@ message AgentServerCommand {
 message LocateAgentCli {
   uint64 project_id = 1;
   string agent_id = 2;
+  // Load the host's shell environment afresh before looking ("Check Again"),
+  // so a CLI installed since the last lookup is found. An older host ignores
+  // it and answers from the environment it has.
+  bool reload_environment = 3;
 }
 
 message LocateAgentCliResponse {
   // Absent when the CLI is not installed on the host.
   optional string path = 1;
+}
+
+// Asks the host the project lives on to run an agent's own CLI once with a
+// prompt, in an empty temporary directory, and send back its answer. The host
+// finds the CLI itself; the request never names a program.
+message RunAgentPrint {
+  uint64 project_id = 1;
+  string agent_id = 2;
+  optional string model = 3;
+  string prompt = 4;
+  // Chosen by the client, so that it can stop this run with CancelAgentPrint.
+  uint64 run_id = 5;
+}
+
+// Stops the RunAgentPrint with this run_id, if it is still running.
+message CancelAgentPrint {
+  uint64 project_id = 1;
+  uint64 run_id = 2;
+}
+
+message RunAgentPrintResponse {
+  string answer = 1;
 }
 
 message ProbeAgentBypassFlag {

@@ -1,3 +1,7 @@
+use crate::agent_print_mode::{
+    ANTIGRAVITY_PRINT_MODE, CLAUDE_CODE_PRINT_MODE, CODEX_PRINT_MODE, COPILOT_PRINT_MODE,
+    OPENCODE_PRINT_MODE, PrintMode,
+};
 use std::{any::Any, path::PathBuf, time::Duration};
 
 use anyhow::{Context as _, Result, bail};
@@ -129,6 +133,9 @@ pub struct BuiltinAgent {
     /// until somebody has decided what its auto-approve posture is. The five
     /// values below are not equivalent to each other -- see the two that say so.
     pub bypass_flag: Option<&'static str>,
+    /// How this CLI answers one prompt and exits. No `Default` either, for the
+    /// same reason: an agent nobody has checked would run with its tools on.
+    pub print_mode: PrintMode,
 }
 
 impl BuiltinAgent {
@@ -176,6 +183,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://claude.ai/install.sh | bash",
         install_windows: "irm https://claude.ai/install.ps1 | iex",
         bypass_flag: Some("--dangerously-skip-permissions"),
+        print_mode: CLAUDE_CODE_PRINT_MODE,
     },
     BuiltinAgent {
         id: CODEX_AGENT_ID,
@@ -189,6 +197,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // the workspace-write sandbox, which is the nearest thing to what the
         // other four do, since none of them has a sandbox to drop.
         bypass_flag: Some("--approve-for-me"),
+        print_mode: CODEX_PRINT_MODE,
     },
     BuiltinAgent {
         id: ANTIGRAVITY_AGENT_ID,
@@ -198,6 +207,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
         install_windows: "irm https://antigravity.google/cli/install.ps1 | iex",
         bypass_flag: Some("--dangerously-skip-permissions"),
+        print_mode: ANTIGRAVITY_PRINT_MODE,
     },
     BuiltinAgent {
         id: COPILOT_AGENT_ID,
@@ -207,6 +217,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://gh.io/copilot-install | bash",
         install_windows: "winget install GitHub.Copilot",
         bypass_flag: Some("--allow-all"),
+        print_mode: COPILOT_PRINT_MODE,
     },
     BuiltinAgent {
         id: OPENCODE_AGENT_ID,
@@ -222,6 +233,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // table: `--auto` auto-approves everything *except* what the user has
         // explicitly denied, so a deny-list still holds under it.
         bypass_flag: Some("--auto"),
+        print_mode: OPENCODE_PRINT_MODE,
     },
 ];
 
@@ -279,6 +291,18 @@ const REMOTE_LOCATE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a client waits for `ProbeAgentBypassFlag`: the server's own probe
 /// budget, plus room for the round trip.
 const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(PROBE_TIMEOUT.as_secs() + 5);
+
+/// How long one print run of an agent CLI may take. A commit message from a
+/// large diff takes a slow model well under a minute; this is the point past
+/// which the CLI is stuck, most often on a login prompt it cannot show.
+pub const PRINT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long a CLI gets to list its models. Some ask their service.
+const MODEL_LISTING_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a client waits for `RunAgentPrint`: the host's own budget, plus
+/// room for finding the CLI and the round trip.
+const REMOTE_PRINT_TIMEOUT: Duration = Duration::from_secs(PRINT_TIMEOUT.as_secs() + 30);
 
 /// What a timed-out agent terminal request adds to "did not answer".
 const REMOTE_AGENT_UNANSWERED: &str = "if it predates agent terminals, reconnect to update it";
@@ -471,6 +495,9 @@ pub struct AgentServerStore {
     /// Probe answers for this run. See `agent_bypass` for why this is keyed by
     /// the binary on disk rather than by a version.
     bypass_flags: crate::agent_bypass::BypassFlagCache,
+    /// Print runs remote clients asked this host for, by client and the
+    /// client's own run id, each with what stops it.
+    print_runs: HashMap<(proto::PeerId, u64), futures::channel::oneshot::Sender<()>>,
     /// Stands in for the shell `PATH` when the shell environment carries none,
     /// which under test is always.
     #[cfg(any(test, feature = "test-support"))]
@@ -509,6 +536,8 @@ impl AgentServerStore {
         session.add_entity_request_handler(Self::handle_get_agent_server_command);
         session.add_entity_request_handler(Self::handle_locate_agent_cli);
         session.add_entity_request_handler(Self::handle_probe_agent_bypass_flag);
+        session.add_entity_request_handler(Self::handle_run_agent_print);
+        session.add_entity_message_handler(Self::handle_cancel_agent_print);
     }
 
     fn agent_servers_settings_changed(&mut self, cx: &mut Context<Self>) {
@@ -623,11 +652,20 @@ impl AgentServerStore {
     }
 
     pub fn local(project_environment: Entity<ProjectEnvironment>, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![cx.observe_global::<SettingsStore>(|this, cx| {
-            this.agent_servers_settings_changed(cx);
-        })];
+        let subscriptions = vec![
+            cx.observe_global::<SettingsStore>(|this, cx| {
+                this.agent_servers_settings_changed(cx);
+            }),
+            // The CLIs run in process groups of their own, which no hang-up
+            // reaches when this process goes: end them on the way out.
+            cx.on_app_quit(|_, _| {
+                crate::agent_print_mode::kill_running_print_runs();
+                async {}
+            }),
+        ];
         let mut this = Self {
             bypass_flags: Default::default(),
+            print_runs: HashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
             search_path_override: None,
             state: AgentServerStoreState::Local {
@@ -650,6 +688,7 @@ impl AgentServerStore {
     ) -> Self {
         Self {
             bypass_flags: Default::default(),
+            print_runs: HashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
             search_path_override: None,
             state: AgentServerStoreState::Remote {
@@ -664,6 +703,7 @@ impl AgentServerStore {
     pub fn collab() -> Self {
         Self {
             bypass_flags: Default::default(),
+            print_runs: HashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
             search_path_override: None,
             state: AgentServerStoreState::Collab,
@@ -886,9 +926,34 @@ impl AgentServerStore {
     /// The environment task is shared and cached by `ProjectEnvironment`, so the
     /// login shell is spawned at most once; this is still called on demand rather
     /// than at startup, since nothing before the first click needs the answer.
+    /// [`Self::recheck_agent_binary`] is the one lookup that loads it afresh.
     pub fn resolve_agent_binary(
         &self,
         agent: &AgentId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<AgentBinary>> {
+        self.locate_agent_binary(agent, false, cx)
+    }
+
+    /// [`Self::resolve_agent_binary`] for "Check Again": the shell environment
+    /// is loaded from a new shell first, so a CLI installed since the last
+    /// lookup, whose folder only a fresh profile puts on `PATH`, is found.
+    ///
+    /// Only asked for, never done on any miss: terminals, git and language
+    /// servers share that environment, and a CLI that stays uninstalled would
+    /// otherwise cost each of them a new login shell.
+    pub fn recheck_agent_binary(
+        &self,
+        agent: &AgentId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<AgentBinary>> {
+        self.locate_agent_binary(agent, true, cx)
+    }
+
+    fn locate_agent_binary(
+        &self,
+        agent: &AgentId,
+        afresh: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<AgentBinary>> {
         let Some(builtin) = builtin_agent(agent.as_ref()) else {
@@ -916,6 +981,7 @@ impl AgentServerStore {
                     .request(proto::LocateAgentCli {
                         project_id: *project_id,
                         agent_id: agent.to_string(),
+                        reload_environment: afresh,
                     });
                 let timer = cx.background_executor().timer(REMOTE_LOCATE_TIMEOUT);
                 return cx.spawn(async move |_, _| {
@@ -931,11 +997,16 @@ impl AgentServerStore {
             }
         };
 
-        let environment = project_environment.downgrade();
+        let project_environment = project_environment.downgrade();
         let search_path_override = self.search_path_override();
         cx.spawn(async move |_, cx| {
-            let environment = environment
-                .update(cx, |environment, cx| environment.default_environment(cx))?
+            let environment = project_environment
+                .update(cx, |environment, cx| {
+                    if afresh {
+                        environment.forget_default_environment(cx);
+                    }
+                    environment.default_environment(cx)
+                })?
                 .await
                 .unwrap_or_default();
 
@@ -970,6 +1041,251 @@ impl AgentServerStore {
                 None => AgentBinary::Missing(builtin.missing(PathStyle::local())),
             })
         })
+    }
+
+    /// Runs `agent`'s CLI once with `prompt` on the host the project lives on,
+    /// and returns its answer.
+    ///
+    /// The CLI runs in an empty temporary directory with its tools switched off
+    /// (see [`PrintMode`]), under the user's shell environment so it finds its
+    /// own login. Dropping the task kills it.
+    pub fn run_agent_print(
+        &self,
+        agent: &AgentId,
+        model: Option<String>,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        let Some(builtin) = builtin_agent(agent.as_ref()) else {
+            return Task::ready(Err(anyhow::anyhow!(
+                "agent `{agent}` has no CLI of its own to run"
+            )));
+        };
+        let project_environment = match &self.state {
+            AgentServerStoreState::Local {
+                project_environment,
+                ..
+            } => project_environment.downgrade(),
+            AgentServerStoreState::Remote {
+                project_id,
+                upstream_client,
+                ..
+            } => {
+                static NEXT_RUN_ID: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                let run_id = NEXT_RUN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let client = upstream_client.read(cx).proto_client();
+                let request = client.request(proto::RunAgentPrint {
+                    project_id: *project_id,
+                    agent_id: agent.to_string(),
+                    model,
+                    prompt,
+                    run_id,
+                });
+                // Dropping a request only stops waiting for its answer; the CLI
+                // on the host would run on, so a Stop has to be sent there.
+                let cancel = CancelRemotePrintOnDrop {
+                    client,
+                    project_id: *project_id,
+                    run_id,
+                    finished: false,
+                };
+                let timer = cx.background_executor().timer(REMOTE_PRINT_TIMEOUT);
+                return cx.spawn(async move |_, _| {
+                    // The whole guard, not just the field set below: a closure
+                    // captures only the fields it names, and the guard left
+                    // behind would be dropped, and send its Stop, at once.
+                    let mut cancel = cancel;
+                    let response = remote_request_within(
+                        request,
+                        timer,
+                        REMOTE_PRINT_TIMEOUT,
+                        "the remote server is too old to run an agent; reconnect to update it",
+                        "the agent CLI there may be waiting for a login",
+                    )
+                    .await;
+                    // A timeout leaves the host's run going: let the guard stop it.
+                    cancel.finished = response.is_ok();
+                    Ok(response?.answer)
+                });
+            }
+            AgentServerStoreState::Collab => {
+                return Task::ready(Err(anyhow::anyhow!(
+                    "running an agent CLI is only supported for local and remote projects"
+                )));
+            }
+        };
+
+        let binary = self.resolve_agent_binary(agent, cx);
+        cx.spawn(async move |_, cx| {
+            let binary = match binary.await? {
+                AgentBinary::Found(path) => path,
+                AgentBinary::Missing(missing) => anyhow::bail!(
+                    "{} is not installed where this project is. Install it with: {}",
+                    builtin.display_name,
+                    missing.install_command
+                ),
+            };
+            let mut environment = project_environment
+                .update(cx, |environment, cx| environment.default_environment(cx))?
+                .await
+                .unwrap_or_default();
+            environment.extend(
+                builtin
+                    .print_mode
+                    .env
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), value.to_string())),
+            );
+            let working_directory = one_off_directory(cx)?;
+            let invocation = builtin.print_mode.invocation(
+                model.as_deref(),
+                &prompt,
+                &working_directory.path().join("answer.txt"),
+            )?;
+            let executor = cx.background_executor().clone();
+            let run = crate::agent_print_mode::run_print(
+                &binary,
+                invocation,
+                environment,
+                working_directory.path(),
+                &executor,
+            );
+            let timer = executor.timer(PRINT_TIMEOUT);
+            let answer =
+                match futures::future::select(std::pin::pin!(run), std::pin::pin!(timer)).await {
+                    futures::future::Either::Left((answer, _)) => answer,
+                    futures::future::Either::Right(_) => Err(anyhow::anyhow!(
+                        "{} did not answer within {}s",
+                        builtin.display_name,
+                        PRINT_TIMEOUT.as_secs()
+                    )),
+                };
+            remove_one_off_directory(working_directory);
+            answer
+        })
+    }
+
+    /// The models `agent`'s CLI on this machine says it takes, from the CLI
+    /// itself, so the list keeps up with the CLI without an editor release.
+    pub fn list_agent_models(
+        &self,
+        agent: &AgentId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<String>>> {
+        let Some(builtin) = builtin_agent(agent.as_ref()) else {
+            return Task::ready(Err(anyhow::anyhow!(
+                "agent `{agent}` has no CLI of its own to ask"
+            )));
+        };
+        let AgentServerStoreState::Local {
+            project_environment,
+            ..
+        } = &self.state
+        else {
+            return Task::ready(Err(anyhow::anyhow!(
+                "models are only listed from a CLI on this machine"
+            )));
+        };
+        let project_environment = project_environment.downgrade();
+        let binary = self.resolve_agent_binary(agent, cx);
+        cx.spawn(async move |_, cx| {
+            let binary = match binary.await? {
+                AgentBinary::Found(path) => path,
+                AgentBinary::Missing(_) => {
+                    anyhow::bail!("{} is not installed", builtin.display_name)
+                }
+            };
+            let environment = project_environment
+                .update(cx, |environment, cx| environment.default_environment(cx))?
+                .await
+                .unwrap_or_default();
+            let working_directory = one_off_directory(cx)?;
+            let executor = cx.background_executor().clone();
+            let listing = crate::agent_print_mode::list_models(
+                &binary,
+                builtin.print_mode.models,
+                environment,
+                working_directory.path(),
+                &executor,
+            );
+            let timer = executor.timer(MODEL_LISTING_TIMEOUT);
+            let models =
+                match futures::future::select(std::pin::pin!(listing), std::pin::pin!(timer)).await
+                {
+                    futures::future::Either::Left((models, _)) => models,
+                    futures::future::Either::Right(_) => Err(anyhow::anyhow!(
+                        "{} did not list its models within {}s",
+                        builtin.display_name,
+                        MODEL_LISTING_TIMEOUT.as_secs()
+                    )),
+                };
+            remove_one_off_directory(working_directory);
+            models
+        })
+    }
+
+    async fn handle_run_agent_print(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::RunAgentPrint>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::RunAgentPrintResponse> {
+        let request = envelope.payload;
+        let agent = AgentId::new(request.agent_id);
+        let run_id = request.run_id;
+        let key = (
+            envelope.original_sender_id.unwrap_or(envelope.sender_id),
+            run_id,
+        );
+        // Every client that sends this request numbers its runs from 1, so 0
+        // means a field that never arrived, and a run nothing could stop.
+        if run_id == 0 {
+            bail!("a print run needs an id to be stopped by");
+        }
+        let (cancel_tx, cancel_rx) = futures::channel::oneshot::channel();
+        let run = this.update(&mut cx, |this, cx| {
+            this.print_runs.insert(key, cancel_tx);
+            this.run_agent_print(&agent, request.model, request.prompt, cx)
+        });
+        // The handler is dropped, run and all, when its connection goes; the
+        // entry must go with it.
+        let _forget_run = ForgetPrintRun {
+            store: this.downgrade(),
+            key,
+            cx: cx.clone(),
+        };
+        // Only a Stop stops the run: a sender dropped because another run took
+        // its id is not one.
+        let stopped = async move {
+            if cancel_rx.await.is_err() {
+                futures::future::pending::<()>().await;
+            }
+        };
+        let answer = match futures::future::select(run, Box::pin(stopped)).await {
+            futures::future::Either::Left((answer, _)) => answer,
+            // Dropping the run kills the CLI.
+            futures::future::Either::Right(_) => Err(anyhow::anyhow!("stopped")),
+        };
+        Ok(proto::RunAgentPrintResponse { answer: answer? })
+    }
+
+    async fn handle_cancel_agent_print(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::CancelAgentPrint>,
+        mut cx: AsyncApp,
+    ) -> Result<()> {
+        this.update(&mut cx, |this, _| {
+            let sender = envelope.original_sender_id.unwrap_or(envelope.sender_id);
+            if let Some(cancel) = this.print_runs.remove(&(sender, envelope.payload.run_id)) {
+                cancel.send(()).ok();
+            }
+        });
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn print_runs_in_progress(&self) -> usize {
+        self.print_runs.len()
     }
 
     /// Points a store's CLI lookup and `--help` probe at `search_path` when its
@@ -1092,8 +1408,11 @@ impl AgentServerStore {
         mut cx: AsyncApp,
     ) -> Result<proto::LocateAgentCliResponse> {
         let agent = AgentId::new(envelope.payload.agent_id);
+        let afresh = envelope.payload.reload_environment;
         let binary = this
-            .update(&mut cx, |this, cx| this.resolve_agent_binary(&agent, cx))
+            .update(&mut cx, |this, cx| {
+                this.locate_agent_binary(&agent, afresh, cx)
+            })
             .await?;
         Ok(proto::LocateAgentCliResponse {
             path: match binary {
@@ -1226,6 +1545,127 @@ impl AgentServerStore {
             }
         });
         Ok(())
+    }
+}
+
+/// Removes a remote client's print run from [`AgentServerStore::print_runs`]
+/// when its handler ends, however it ends.
+struct ForgetPrintRun {
+    store: gpui::WeakEntity<AgentServerStore>,
+    key: (proto::PeerId, u64),
+    cx: AsyncApp,
+}
+
+impl Drop for ForgetPrintRun {
+    fn drop(&mut self) {
+        // Deferred to a task of its own: a drop can come while the store is
+        // being updated, and updating it again here would panic.
+        let store = self.store.clone();
+        let key = self.key;
+        self.cx
+            .spawn(async move |cx| {
+                store
+                    .update(cx, |store, _| {
+                        // Only while the entry is still this run's: one whose
+                        // handler is alive, a newer run under the same id, stays.
+                        if store
+                            .print_runs
+                            .get(&key)
+                            .is_some_and(|cancel| cancel.is_canceled())
+                        {
+                            store.print_runs.remove(&key);
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+    }
+}
+
+/// A fresh, empty directory for one CLI run, under the prefix Agent History
+/// leaves out. The first one made also clears away any a crashed run left.
+fn one_off_directory(cx: &AsyncApp) -> Result<tempfile::TempDir> {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| {
+        cx.background_spawn(async { remove_stale_one_off_directories(&std::env::temp_dir()) })
+            .detach();
+    });
+    tempfile::Builder::new()
+        .prefix(agent_sessions::EDITOR_DIRECTORY_PREFIX)
+        .tempdir()
+        .context("could not create a directory for the agent to run in")
+}
+
+/// Removes `directory`, logging what stops it rather than leaving that to a
+/// silent drop.
+fn remove_one_off_directory(directory: tempfile::TempDir) {
+    let path = directory.path().to_path_buf();
+    directory
+        .close()
+        .with_context(|| format!("could not remove {}", path.display()))
+        .log_err();
+}
+
+/// How old a one-off directory has to be before it counts as left behind:
+/// far longer than any run is allowed.
+const STALE_ONE_OFF_DIRECTORY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Removes the one-off directories in `temp_directory` older than
+/// [`STALE_ONE_OFF_DIRECTORY`]: ones whose run was killed with the app, so
+/// nothing removed them.
+fn remove_stale_one_off_directories(temp_directory: &std::path::Path) {
+    let entries = match std::fs::read_dir(temp_directory) {
+        Ok(entries) => entries,
+        Err(error) => {
+            log::warn!(
+                "could not look for old agent directories in {}: {error}",
+                temp_directory.display()
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let is_one_off = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(agent_sessions::EDITOR_DIRECTORY_PREFIX));
+        if !is_one_off {
+            continue;
+        }
+        let is_stale = entry
+            .metadata()
+            .ok()
+            .filter(|metadata| metadata.is_dir())
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE_ONE_OFF_DIRECTORY);
+        if is_stale {
+            let path = entry.path();
+            std::fs::remove_dir_all(&path)
+                .with_context(|| format!("could not remove {}", path.display()))
+                .log_err();
+        }
+    }
+}
+
+/// Asks the host to stop a print run unless it has answered.
+struct CancelRemotePrintOnDrop {
+    client: AnyProtoClient,
+    project_id: u64,
+    run_id: u64,
+    finished: bool,
+}
+
+impl Drop for CancelRemotePrintOnDrop {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.client
+                .send(proto::CancelAgentPrint {
+                    project_id: self.project_id,
+                    run_id: self.run_id,
+                })
+                .log_err();
+        }
     }
 }
 
@@ -1492,6 +1932,15 @@ mod tests {
     }
 
     fn create_agent_server_store(cx: &mut TestAppContext) -> gpui::Entity<AgentServerStore> {
+        create_agent_server_store_with_environment(cx).0
+    }
+
+    fn create_agent_server_store_with_environment(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<AgentServerStore>,
+        gpui::Entity<crate::ProjectEnvironment>,
+    ) {
         cx.update(|cx| {
             let fs: Arc<dyn Fs> = fs::FakeFs::new(cx.background_executor().clone());
             let worktree_store =
@@ -1499,7 +1948,8 @@ mod tests {
             let project_environment = cx.new(|cx| {
                 crate::ProjectEnvironment::new(None, worktree_store.downgrade(), None, false, cx)
             });
-            cx.new(|cx| AgentServerStore::local(project_environment, cx))
+            let store = cx.new(|cx| AgentServerStore::local(project_environment.clone(), cx));
+            (store, project_environment)
         })
     }
 
@@ -1719,6 +2169,33 @@ mod tests {
             .await
     }
 
+    /// The list comes from the CLI found where the project would run it, not
+    /// from anything kept in this editor.
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn models_are_listed_by_the_installed_cli(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test_settings(cx);
+        let bin = scripts(&[(
+            "codex",
+            "#!/bin/sh\n[ \"$1 $2\" = 'debug models' ] || exit 2\n\
+             echo '{\"models\":[{\"slug\":\"gpt-next\",\"visibility\":\"list\"}]}'\n",
+        )]);
+        let store = create_agent_server_store(cx);
+        store.update(cx, |store, _| {
+            store.set_search_path_for_test(Some(bin.path().to_string_lossy().into_owned()))
+        });
+
+        let models = store
+            .update(cx, |store, cx| {
+                store.list_agent_models(&AgentId::new(CODEX_AGENT_ID), cx)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(models, vec!["gpt-next".to_string()]);
+    }
+
     /// An npm or nvm install is a `#!/usr/bin/env node` script. Probed with
     /// this process's `PATH`, `env` finds no interpreter, and a CLI that
     /// offers the flag would read as one that does not.
@@ -1892,6 +2369,59 @@ mod tests {
     /// This is the test that would fail if a future change re-introduced a
     /// registration path — and with it a network fetch on the cold-start path,
     /// which is the thing the fork removed.
+    /// Terminals, git and language servers share the shell environment a
+    /// lookup loads. A CLI that is simply not installed must not cost each of
+    /// them a new login shell every time some menu asks about it.
+    #[gpui::test]
+    async fn a_missing_cli_keeps_the_shared_shell_environment(cx: &mut TestAppContext) {
+        init_test_settings(cx);
+        let (store, environment) = create_agent_server_store_with_environment(cx);
+        let empty = tempfile::tempdir().expect("a directory holding no CLI");
+        store.update(cx, |store, _| {
+            store.set_search_path_for_test(Some(empty.path().to_string_lossy().into_owned()))
+        });
+        environment.update(cx, |environment, cx| {
+            environment.cache_default_environment_for_test(cx)
+        });
+
+        let binary = store
+            .update(cx, |store, cx| {
+                store.resolve_agent_binary(&AgentId::new(CLAUDE_CODE_AGENT_ID), cx)
+            })
+            .await;
+
+        assert!(matches!(binary, Ok(AgentBinary::Missing(_))));
+        assert!(environment.read_with(cx, |environment, cx| {
+            environment.default_environment_is_cached_for_test(cx)
+        }));
+    }
+
+    /// "Check Again" is the lookup that must see a `PATH` the shell profile
+    /// gained since the environment was loaded.
+    #[gpui::test]
+    async fn a_recheck_drops_the_cached_shell_environment(cx: &mut TestAppContext) {
+        init_test_settings(cx);
+        let (store, environment) = create_agent_server_store_with_environment(cx);
+        let empty = tempfile::tempdir().expect("a directory holding no CLI");
+        store.update(cx, |store, _| {
+            store.set_search_path_for_test(Some(empty.path().to_string_lossy().into_owned()))
+        });
+        environment.update(cx, |environment, cx| {
+            environment.cache_default_environment_for_test(cx)
+        });
+
+        store
+            .update(cx, |store, cx| {
+                store.recheck_agent_binary(&AgentId::new(CLAUDE_CODE_AGENT_ID), cx)
+            })
+            .await
+            .expect("the lookup answers");
+
+        assert!(!environment.read_with(cx, |environment, cx| {
+            environment.default_environment_is_cached_for_test(cx)
+        }));
+    }
+
     #[gpui::test]
     async fn a_store_with_no_settings_registers_no_agents(cx: &mut TestAppContext) {
         init_test_settings(cx);
@@ -2017,5 +2547,66 @@ mod tests {
                 agent.id
             );
         }
+    }
+
+    /// A remote client's run is forgotten when its handler is dropped midway,
+    /// as it is when the connection goes, not only when it finishes.
+    #[gpui::test]
+    async fn a_dropped_print_run_handler_forgets_its_run(cx: &mut TestAppContext) {
+        init_test_settings(cx);
+        let store = create_agent_server_store(cx);
+        let key = (proto::PeerId { owner_id: 1, id: 2 }, 7);
+        let forget = |cx: &mut TestAppContext| {
+            let guard = ForgetPrintRun {
+                store: store.downgrade(),
+                key,
+                cx: cx.to_async(),
+            };
+            // Dropped inside an update of the store, the worst moment for it.
+            store.update(cx, |_, _| drop(guard));
+            cx.run_until_parked();
+            store.read_with(cx, |store, _| store.print_runs_in_progress())
+        };
+
+        let (newer_run, newer_stop) = futures::channel::oneshot::channel::<()>();
+        store.update(cx, |store, _| store.print_runs.insert(key, newer_run));
+        assert_eq!(
+            forget(cx),
+            1,
+            "a live run under the same id is not forgotten"
+        );
+
+        // What dropping the handler drops: the run's end of the channel.
+        drop(newer_stop);
+        assert_eq!(forget(cx), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_old_one_off_directories_are_swept() {
+        let temp = tempfile::tempdir().expect("a temporary directory");
+        let make = |name: &str, age: Duration| {
+            let path = temp.path().join(name);
+            std::fs::create_dir(&path).expect("a directory");
+            std::fs::write(path.join("answer.txt"), "x").expect("a file in it");
+            let modified = std::time::SystemTime::now() - age;
+            std::fs::File::open(&path)
+                .and_then(|directory| directory.set_modified(modified))
+                .expect("the directory's age is set");
+            path
+        };
+        let prefix = agent_sessions::EDITOR_DIRECTORY_PREFIX;
+        let old = make(&format!("{prefix}old"), STALE_ONE_OFF_DIRECTORY * 2);
+        let fresh = make(&format!("{prefix}fresh"), Duration::from_secs(60));
+        let unrelated = make("someone-elses", STALE_ONE_OFF_DIRECTORY * 2);
+
+        remove_stale_one_off_directories(temp.path());
+
+        assert!(!old.exists(), "a day-old run's directory is removed");
+        assert!(fresh.exists(), "a run going on now keeps its directory");
+        assert!(
+            unrelated.exists(),
+            "only this editor's directories are touched"
+        );
     }
 }

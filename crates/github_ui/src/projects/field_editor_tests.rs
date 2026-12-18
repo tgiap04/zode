@@ -441,6 +441,45 @@ async fn clicking_a_table_cell_edits_it_in_place(cx: &mut TestAppContext) {
     );
 }
 
+/// In a side panel the card's panel goes below the board, at the panel's
+/// width, rather than leaving the board a sliver beside it.
+#[gpui::test]
+async fn a_narrow_board_puts_the_card_panel_below(cx: &mut TestAppContext) {
+    let backend = Arc::new(rich_backend());
+    let (_workspace, view, cx) = projects_tab(backend, writable(), cx).await;
+    let section = section(&view, cx);
+    cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(800.)));
+    section.update(cx, |section, cx| section.select_card("PVTI_7".into(), cx));
+    redraw(cx);
+
+    let panel = cx
+        .debug_bounds("github-project-item-panel")
+        .expect("the card's panel is drawn");
+    let board = cx
+        .debug_bounds("github-project-body")
+        .expect("the board is drawn");
+    assert!(
+        board.size.width >= gpui::px(280.),
+        "the board keeps the panel's width: {board:?}"
+    );
+    assert!(
+        panel.top() >= board.bottom() && panel.right() <= gpui::px(360.5),
+        "the card's panel {panel:?} sits below the board {board:?}"
+    );
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    redraw(cx);
+    let panel = cx
+        .debug_bounds("github-project-item-panel")
+        .expect("the card's panel is drawn");
+    let board = cx
+        .debug_bounds("github-project-body")
+        .expect("the board is drawn");
+    assert!(
+        panel.left() >= board.right(),
+        "a wide tab keeps the panel beside the board: {board:?} {panel:?}"
+    );
+}
+
 #[gpui::test]
 async fn the_boards_panel_edits_the_picked_card(cx: &mut TestAppContext) {
     let backend = Arc::new(rich_backend());

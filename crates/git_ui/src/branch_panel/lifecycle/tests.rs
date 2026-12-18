@@ -451,6 +451,8 @@ mod restoring_expansion {
 
     fn repo_data(id: RepositoryId) -> RepoData {
         RepoData {
+            local_branches: Vec::new(),
+            branch_agents: Default::default(),
             id,
             path: Arc::from(PathBuf::from(REPO_PATH).as_path()),
             anchor: Arc::from(PathBuf::from(REPO_PATH).as_path()),
@@ -542,6 +544,8 @@ mod restoring_expansion {
     /// the two).
     fn repo_data_standing_in(id: RepositoryId, checkout: &str) -> RepoData {
         RepoData {
+            local_branches: Vec::new(),
+            branch_agents: Default::default(),
             path: Arc::from(Path::new(checkout)),
             ..repo_data(id)
         }
@@ -1119,6 +1123,8 @@ mod hold_known_agents {
     /// is not also true of every project at once.
     fn repo_data_at(id: RepositoryId, path: &str, worktrees: Vec<GitWorktree>) -> RepoData {
         RepoData {
+            local_branches: Vec::new(),
+            branch_agents: Default::default(),
             id,
             path: Arc::from(Path::new(path)),
             anchor: Arc::from(Path::new(path)),
@@ -1563,6 +1569,8 @@ mod permission_bypass {
 
     fn repo_data(id: RepositoryId) -> RepoData {
         RepoData {
+            local_branches: Vec::new(),
+            branch_agents: Default::default(),
             id,
             path: Arc::from(std::path::Path::new(CHECKOUT)),
             // Deliberately different from `path`: the record must be keyed off
@@ -4002,5 +4010,843 @@ mod foreign_tabs {
             Some(other_window.into()),
             "the window holding the tab must come forward"
         );
+    }
+}
+
+/// Switching the checkout's branch from a branch row, with an agent in it.
+mod branch_switching {
+    use std::path::Path;
+
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::running_subagents::panel_showing_an_agent;
+    use crate::branch_panel::branch_switch::StartOnBranch;
+    use crate::branch_panel::panel::BranchPanel;
+    use crate::branch_panel::tree::TreeRow;
+
+    const DOT_GIT: &str = "/repos/zode/.git";
+
+    fn fake_fs(
+        panel: &gpui::Entity<BranchPanel>,
+        cx: &mut VisualTestContext,
+    ) -> std::sync::Arc<fs::FakeFs> {
+        panel.read_with(cx, |panel, cx| {
+            let workspace = panel.workspace.upgrade().expect("workspace alive");
+            workspace.read(cx).project().read(cx).fs().as_fake()
+        })
+    }
+
+    fn current_branch(fs: &fs::FakeFs) -> Option<String> {
+        fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+            state.current_branch_name.clone()
+        })
+        .expect("the repository exists")
+    }
+
+    /// A panel with an agent tab open in the checkout, on `main`, with
+    /// `feature` listed below the checkout to switch to.
+    async fn panel_on_main(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<BranchPanel>,
+        gpui::Entity<agent_ui::AgentView>,
+        std::sync::Arc<fs::FakeFs>,
+        &mut VisualTestContext,
+    ) {
+        let (panel, view, cx) = panel_showing_an_agent(cx).await;
+        let fs = fake_fs(&panel, cx);
+        fs.insert_branches(Path::new(DOT_GIT), &["main", "feature"]);
+        cx.run_until_parked();
+        panel.update_in(cx, |panel, _, cx| {
+            panel.mark_stale(cx);
+            panel.refresh_if_stale(cx);
+        });
+        let listed = panel.read_with(cx, |panel, _| {
+            panel.rows.iter().any(
+                |row| matches!(row, TreeRow::Branch { branch, .. } if branch.name() == "feature"),
+            )
+        });
+        assert!(listed, "the branch to switch to is listed");
+        (panel, view, fs, cx)
+    }
+
+    fn switch_to_feature(panel: &gpui::Entity<BranchPanel>, cx: &mut VisualTestContext) {
+        panel.update_in(cx, |panel, window, cx| {
+            let id = panel.repos[0].id;
+            panel.switch_branch(id, "feature".into(), window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_running_agent_makes_the_switch_ask_first_and_cancel_keeps_the_branch(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, view, fs, cx) = panel_on_main(cx).await;
+        switch_to_feature(&panel, cx);
+        assert!(cx.has_pending_prompt(), "asked before the files move");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        assert!(
+            view.read_with(cx, |view, cx| view.is_working(cx)),
+            "the agent is untouched"
+        );
+    }
+
+    #[gpui::test]
+    async fn switching_anyway_moves_the_checkout_and_leaves_the_agent_running(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, view, fs, cx) = panel_on_main(cx).await;
+        switch_to_feature(&panel, cx);
+        cx.simulate_prompt_answer("Switch Anyway");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+        assert!(
+            view.read_with(cx, |view, cx| view.is_working(cx)),
+            "the tab and its CLI survive the switch"
+        );
+    }
+
+    fn agent_tabs(panel: &gpui::Entity<BranchPanel>, cx: &mut VisualTestContext) -> usize {
+        let workspace = panel
+            .read_with(cx, |panel, _| panel.workspace.clone())
+            .upgrade()
+            .expect("workspace alive");
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<agent_ui::AgentView>(cx).count()
+        })
+    }
+
+    fn has_branch(fs: &fs::FakeFs, name: &str) -> bool {
+        fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+            state.branches.contains(name)
+        })
+        .expect("the repository exists")
+    }
+
+    /// Gives `feature` an upstream on `origin` that is `ahead`/`behind` it,
+    /// with the remote's tip at `remote_tip`, and lists it again.
+    fn track_origin(
+        panel: &gpui::Entity<BranchPanel>,
+        fs: &fs::FakeFs,
+        ahead: u32,
+        behind: u32,
+        cx: &mut VisualTestContext,
+    ) {
+        fs.with_git_state(Path::new(DOT_GIT), true, |state| {
+            state
+                .remotes
+                .insert("origin".into(), "git@example.com:zode.git".into());
+            state
+                .refs
+                .insert("refs/heads/feature".into(), "local-tip".into());
+            state
+                .refs
+                .insert("refs/remotes/origin/feature".into(), "remote-tip".into());
+            state.branches.insert("origin/feature".into());
+            state.upstreams.insert(
+                "feature".into(),
+                (
+                    "refs/remotes/origin/feature".into(),
+                    git::repository::UpstreamTrackingStatus { ahead, behind },
+                ),
+            );
+        })
+        .expect("the repository exists");
+        cx.run_until_parked();
+        panel.update_in(cx, |panel, _, cx| {
+            panel.mark_stale(cx);
+            panel.refresh_if_stale(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn feature_tip(fs: &fs::FakeFs) -> Option<String> {
+        fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+            state.refs.get("refs/heads/feature").cloned()
+        })
+        .expect("the repository exists")
+    }
+
+    fn run_on_feature(
+        panel: &gpui::Entity<BranchPanel>,
+        op: crate::branch_panel::remote::RemoteOp,
+        cx: &mut VisualTestContext,
+    ) {
+        panel.update_in(cx, |panel, window, cx| {
+            let id = panel.repos[0].id;
+            panel.run_branch_op(id, "feature".into(), op, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Pull on a branch no checkout has out moves it up to its upstream,
+    /// without switching to it -- the agent's checkout stays on `main`.
+    #[gpui::test]
+    async fn pulling_a_branch_behind_its_remote_fast_forwards_it(cx: &mut TestAppContext) {
+        let (panel, _view, fs, cx) = panel_on_main(cx).await;
+        track_origin(&panel, &fs, 0, 2, cx);
+        assert!(panel.read_with(cx, |panel, _| {
+            panel.branch_has_upstream(panel.repos[0].id, "feature")
+        }));
+
+        run_on_feature(&panel, crate::branch_panel::remote::RemoteOp::Pull, cx);
+
+        assert_eq!(feature_tip(&fs).as_deref(), Some("remote-tip"));
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        assert!(
+            !panel.read_with(cx, |panel, _| panel
+                .is_running(crate::branch_panel::remote::RemoteOp::Pull)),
+            "the pull is no longer in flight"
+        );
+    }
+
+    /// A branch with commits of its own is never moved: that would drop them.
+    #[gpui::test]
+    async fn pulling_a_diverged_branch_leaves_it_where_it_is(cx: &mut TestAppContext) {
+        let (panel, _view, fs, cx) = panel_on_main(cx).await;
+        track_origin(&panel, &fs, 1, 2, cx);
+
+        run_on_feature(&panel, crate::branch_panel::remote::RemoteOp::Pull, cx);
+
+        assert_eq!(feature_tip(&fs).as_deref(), Some("local-tip"));
+    }
+
+    /// Fetch only reads the remote: the branch keeps its commit.
+    #[gpui::test]
+    async fn fetching_a_branch_does_not_move_it(cx: &mut TestAppContext) {
+        let (panel, _view, fs, cx) = panel_on_main(cx).await;
+        track_origin(&panel, &fs, 0, 2, cx);
+
+        run_on_feature(&panel, crate::branch_panel::remote::RemoteOp::Fetch, cx);
+
+        assert_eq!(feature_tip(&fs).as_deref(), Some("local-tip"));
+    }
+
+    /// With no upstream there is nothing to fetch or pull from.
+    #[gpui::test]
+    async fn a_branch_without_an_upstream_cannot_pull(cx: &mut TestAppContext) {
+        let (panel, _view, fs, cx) = panel_on_main(cx).await;
+        assert!(!panel.read_with(cx, |panel, _| {
+            panel.branch_has_upstream(panel.repos[0].id, "feature")
+        }));
+
+        run_on_feature(&panel, crate::branch_panel::remote::RemoteOp::Pull, cx);
+
+        assert_eq!(feature_tip(&fs), None);
+        assert!(!panel.read_with(cx, |panel, _| {
+            panel.is_running(crate::branch_panel::remote::RemoteOp::Pull)
+        }));
+    }
+
+    /// "New Claude Code" on a branch switches first, then starts the agent --
+    /// in that order, so it begins its work on the branch asked for.
+    #[gpui::test]
+    async fn a_new_agent_on_a_branch_starts_after_the_switch(cx: &mut TestAppContext) {
+        let (panel, view, fs, cx) = panel_on_main(cx).await;
+        view.update(cx, |view, cx| view.simulate_cli_alive(false, cx));
+        let before = agent_tabs(&panel, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            let id = panel.repos[0].id;
+            panel.start_on_branch(
+                id,
+                "feature".into(),
+                StartOnBranch::Agent(project::CLAUDE_CODE_AGENT_ID.to_string()),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+        assert_eq!(agent_tabs(&panel, cx), before + 1, "one new agent tab");
+    }
+
+    /// The safe way out of the prompt: the checkout and its agents stay put.
+    #[gpui::test]
+    async fn choosing_a_new_worktree_leaves_this_checkout_on_its_branch(cx: &mut TestAppContext) {
+        let (panel, view, fs, cx) = panel_on_main(cx).await;
+        switch_to_feature(&panel, cx);
+        cx.simulate_prompt_answer("Open in New Worktree");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        assert!(view.read_with(cx, |view, cx| view.is_working(cx)));
+    }
+
+    #[gpui::test]
+    async fn deleting_a_branch_asks_and_cancel_keeps_it(cx: &mut TestAppContext) {
+        let (panel, _view, fs, cx) = panel_on_main(cx).await;
+        let delete = |panel: &gpui::Entity<BranchPanel>, cx: &mut VisualTestContext| {
+            panel.update_in(cx, |panel, window, cx| {
+                let id = panel.repos[0].id;
+                panel.confirm_delete_branch(id, "feature".into(), window, cx);
+            });
+            cx.run_until_parked();
+        };
+        delete(&panel, cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(has_branch(&fs, "feature"));
+
+        delete(&panel, cx);
+        cx.simulate_prompt_answer("Delete");
+        cx.run_until_parked();
+        assert!(!has_branch(&fs, "feature"));
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+    }
+
+    /// A pinned branch sorts above the more recent ones, and its pin goes when
+    /// the branch does.
+    #[gpui::test]
+    async fn a_pinned_branch_sorts_first_and_loses_its_pin_when_deleted(cx: &mut TestAppContext) {
+        let (panel, _view, fs, cx) = panel_on_main(cx).await;
+        fs.insert_branches(Path::new(DOT_GIT), &["spike"]);
+        cx.run_until_parked();
+        let order = |panel: &gpui::Entity<BranchPanel>, cx: &mut VisualTestContext| {
+            panel.update_in(cx, |panel, _, cx| {
+                panel.mark_stale(cx);
+                panel.refresh_if_stale(cx);
+                panel.repos[0]
+                    .local_branches
+                    .iter()
+                    .map(|branch| branch.name().to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let unpinned = order(&panel, cx);
+        let last = unpinned.last().cloned().expect("two branches listed");
+        assert_eq!(unpinned.len(), 2);
+
+        panel.update_in(cx, |panel, _, cx| {
+            let key =
+                crate::branch_panel::branch_menu::branch_pin_key(&panel.repos[0].anchor, &last);
+            panel.toggle_pinned(&key, cx);
+        });
+        assert_eq!(
+            order(&panel, cx).first(),
+            Some(&last),
+            "the pinned one leads"
+        );
+        let id = panel.read_with(cx, |panel, _| panel.repos[0].id);
+        assert!(panel.read_with(cx, |panel, cx| panel.branch_is_pinned(id, &last, cx)));
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_delete_branch(id, last.clone(), window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Delete");
+        cx.run_until_parked();
+        assert!(!panel.read_with(cx, |panel, cx| panel.branch_is_pinned(id, &last, cx)));
+    }
+
+    const MAIN_RS: &str = "/repos/zode/src/main.rs";
+    const COMMITTED: &str = "fn main() {}";
+    const EDITED: &str = "fn main() { edited }";
+
+    /// Commits `src/main.rs` as it is, then edits it in the working tree.
+    async fn edit_a_committed_file(fs: &fs::FakeFs, cx: &mut VisualTestContext) {
+        fs.set_head_and_index_for_repo(
+            Path::new(DOT_GIT),
+            &[("src/main.rs", COMMITTED.to_string())],
+        );
+        fs.insert_file(MAIN_RS, EDITED.as_bytes().to_vec()).await;
+        cx.run_until_parked();
+    }
+
+    fn main_rs(fs: &fs::FakeFs) -> String {
+        String::from_utf8(fs.read_file_sync(MAIN_RS).expect("the file exists"))
+            .expect("the file is text")
+    }
+
+    fn stashed_on(fs: &fs::FakeFs) -> Vec<Option<String>> {
+        fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+            state
+                .stash_entries
+                .entries
+                .iter()
+                .map(|entry| entry.branch.clone())
+                .collect()
+        })
+        .expect("the repository exists")
+    }
+
+    /// The checkout on `main` with an edit nobody committed and no agent at
+    /// work in it.
+    async fn edited_checkout_on_main(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<BranchPanel>,
+        std::sync::Arc<fs::FakeFs>,
+        &mut VisualTestContext,
+    ) {
+        let (panel, view, fs, cx) = panel_on_main(cx).await;
+        view.update(cx, |view, cx| view.simulate_cli_alive(false, cx));
+        edit_a_committed_file(&fs, cx).await;
+        (panel, fs, cx)
+    }
+
+    /// The changes the panel's own view of the repository still lists, with
+    /// every file the fake file system holds, to tell a stale status from a
+    /// file the stash did not reach.
+    fn listed_changes(
+        panel: &gpui::Entity<BranchPanel>,
+        fs: &fs::FakeFs,
+        cx: &mut VisualTestContext,
+    ) -> (Vec<String>, Vec<std::path::PathBuf>) {
+        let changes = panel.read_with(cx, |panel, cx| {
+            let id = panel.repos[0].id;
+            let repo = panel.repository(id, cx).expect("the repository is open");
+            repo.read(cx)
+                .cached_status()
+                .map(|entry| format!("{:?} {:?}", entry.repo_path, entry.status))
+                .collect()
+        });
+        (changes, fs.files())
+    }
+
+    fn switch_to(panel: &gpui::Entity<BranchPanel>, branch: &str, cx: &mut VisualTestContext) {
+        panel.update_in(cx, |panel, window, cx| {
+            let id = panel.repos[0].id;
+            panel.switch_branch(id, branch.into(), window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn stash_and_switch_parks_the_changes_and_offers_them_back(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        switch_to(&panel, "feature", cx);
+        assert!(cx.has_pending_prompt(), "uncommitted changes ask first");
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+        assert_eq!(main_rs(&fs), COMMITTED, "the edit left the working tree");
+        assert_eq!(stashed_on(&fs), vec![Some("main".to_string())]);
+        let (changes, files) = listed_changes(&panel, &fs, cx);
+        assert!(
+            changes.is_empty(),
+            "the checkout is clean after the stash; listed {changes:?}, files {files:?}"
+        );
+
+        switch_to(&panel, "main", cx);
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        assert!(
+            cx.has_pending_prompt(),
+            "the stash made on main is offered back"
+        );
+        cx.simulate_prompt_answer("Restore");
+        cx.run_until_parked();
+        assert_eq!(main_rs(&fs), EDITED);
+        assert!(stashed_on(&fs).is_empty());
+    }
+
+    /// The stash rewrites files, but the file events that would refresh the
+    /// repository's status can come late: the switch back must still see the
+    /// checkout as clean and offer the stash, not ask about changes it no
+    /// longer has.
+    #[gpui::test]
+    async fn switching_back_before_file_events_arrive_offers_the_stash(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        switch_to(&panel, "feature", cx);
+        fs.pause_events();
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+
+        switch_to(&panel, "main", cx);
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        cx.simulate_prompt_answer("Restore");
+        cx.run_until_parked();
+        assert_eq!(main_rs(&fs), EDITED);
+        fs.unpause_events_and_flush();
+        cx.run_until_parked();
+    }
+
+    /// Coming back with new edits stashes those first, which pushes the older
+    /// stash down a place: the one offered back is still the one made on
+    /// `main`, not the one just made on `feature`.
+    #[gpui::test]
+    async fn returning_with_new_edits_restores_the_stash_made_on_that_branch(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+
+        const ON_FEATURE: &str = "fn main() { on feature }";
+        fs.insert_file(MAIN_RS, ON_FEATURE.as_bytes().to_vec())
+            .await;
+        cx.run_until_parked();
+        switch_to(&panel, "main", cx);
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        cx.simulate_prompt_answer("Restore");
+        cx.run_until_parked();
+
+        assert_eq!(main_rs(&fs), EDITED, "main's own edit came back");
+        assert_eq!(stashed_on(&fs), vec![Some("feature".to_string())]);
+    }
+
+    fn repository(
+        panel: &gpui::Entity<BranchPanel>,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Entity<project::git_store::Repository> {
+        panel.update(cx, |panel, cx| {
+            let id = panel.repos[0].id;
+            panel.repository(id, cx).expect("the repository is open")
+        })
+    }
+
+    /// A push over paths that match HEAD makes no entry, and must not be read
+    /// as having made one: popping `stash@{0}` then would apply an older,
+    /// unrelated stash.
+    #[gpui::test]
+    async fn a_stash_that_saves_nothing_is_not_mistaken_for_one(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        assert_eq!(stashed_on(&fs), vec![Some("main".to_string())]);
+
+        // `src/main.rs` matches HEAD now, as a stale status would not know.
+        let repo = repository(&panel, cx);
+        let made = panel
+            .update(cx, |_, cx| {
+                cx.spawn(async move |_, cx| {
+                    crate::branch_panel::branch_switch::stash_tracked(
+                        &repo,
+                        vec![
+                            git::repository::RepoPath::new("src/main.rs").expect("a relative path"),
+                        ],
+                        "zode: switched away from main".into(),
+                        cx,
+                    )
+                    .await
+                })
+            })
+            .await
+            .expect("the push succeeds");
+        assert_eq!(made, None);
+        assert_eq!(
+            stashed_on(&fs),
+            vec![Some("main".to_string())],
+            "the older stash is untouched"
+        );
+    }
+
+    /// Bringing changes along pops them on the branch; an older stash for that
+    /// branch is not offered over them.
+    #[gpui::test]
+    async fn bringing_changes_along_offers_no_older_stash(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        // A stash for `feature`: made leaving it with an edit.
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        fs.insert_file(MAIN_RS, b"fn main() { on feature }".to_vec())
+            .await;
+        cx.run_until_parked();
+        switch_to(&panel, "main", cx);
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Not Now");
+        cx.run_until_parked();
+
+        fs.insert_file(MAIN_RS, b"fn main() { again }".to_vec())
+            .await;
+        cx.run_until_parked();
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Bring Changes Along");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+        assert_eq!(main_rs(&fs), "fn main() { again }");
+        assert!(
+            !cx.has_pending_prompt(),
+            "nothing is offered over the changes brought"
+        );
+    }
+
+    /// The question is asked with no agent at work; one that starts before
+    /// it is answered must not have its edits stashed away.
+    #[gpui::test]
+    async fn an_agent_started_while_asking_blocks_the_stash(cx: &mut TestAppContext) {
+        let (panel, view, fs, cx) = panel_on_main(cx).await;
+        view.update(cx, |view, cx| view.simulate_cli_alive(false, cx));
+        edit_a_committed_file(&fs, cx).await;
+        switch_to(&panel, "feature", cx);
+        assert!(cx.has_pending_prompt());
+        view.update(cx, |view, cx| view.simulate_cli_alive(true, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        assert_eq!(main_rs(&fs), EDITED);
+        assert!(stashed_on(&fs).is_empty());
+    }
+
+    #[gpui::test]
+    async fn not_now_leaves_the_stash_for_later(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        switch_to(&panel, "main", cx);
+        cx.simulate_prompt_answer("Not Now");
+        cx.run_until_parked();
+        assert_eq!(main_rs(&fs), COMMITTED);
+        assert_eq!(stashed_on(&fs), vec![Some("main".to_string())]);
+    }
+
+    #[gpui::test]
+    async fn bringing_changes_along_moves_them_to_the_branch(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Bring Changes Along");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+        assert_eq!(main_rs(&fs), EDITED);
+        assert!(
+            stashed_on(&fs).is_empty(),
+            "nothing is left behind in the stash"
+        );
+        assert!(!cx.has_pending_prompt(), "nothing to offer back");
+    }
+
+    #[gpui::test]
+    async fn cancel_on_uncommitted_changes_keeps_everything(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        assert_eq!(main_rs(&fs), EDITED);
+        assert!(stashed_on(&fs).is_empty());
+    }
+
+    /// With an agent at work, switching leaves its edits where they are: git
+    /// carries them, and nothing is stashed out from under it.
+    #[gpui::test]
+    async fn with_an_agent_running_the_changes_are_never_stashed(cx: &mut TestAppContext) {
+        let (panel, view, fs, cx) = panel_on_main(cx).await;
+        edit_a_committed_file(&fs, cx).await;
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Switch Anyway");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+        assert_eq!(main_rs(&fs), EDITED);
+        assert!(stashed_on(&fs).is_empty());
+        assert!(view.read_with(cx, |view, cx| view.is_working(cx)));
+    }
+
+    /// Starting an agent on a branch never switches a busy checkout: the edit
+    /// stays, and no question is asked -- the branch gets a worktree.
+    #[gpui::test]
+    async fn starting_an_agent_on_a_busy_checkout_leaves_it_alone(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        panel.update_in(cx, |panel, window, cx| {
+            let id = panel.repos[0].id;
+            panel.start_on_branch(
+                id,
+                "feature".into(),
+                StartOnBranch::Agent(project::CLAUDE_CODE_AGENT_ID.to_string()),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+        assert_eq!(main_rs(&fs), EDITED);
+        assert!(stashed_on(&fs).is_empty());
+    }
+
+    /// Starts a pull on `feature` without running it, so a test can change
+    /// the repository as another process would during a slow fetch.
+    fn start_pull_on_feature(panel: &gpui::Entity<BranchPanel>, cx: &mut VisualTestContext) {
+        panel.update_in(cx, |panel, window, cx| {
+            let id = panel.repos[0].id;
+            panel.run_branch_op(
+                id,
+                "feature".into(),
+                crate::branch_panel::remote::RemoteOp::Pull,
+                window,
+                cx,
+            );
+        });
+    }
+
+    /// A commit made on the branch while its remote was fetched must survive:
+    /// moving the ref to the upstream would orphan it.
+    #[gpui::test]
+    async fn a_branch_that_moves_during_the_fetch_is_not_overwritten(cx: &mut TestAppContext) {
+        let (panel, _view, fs, cx) = panel_on_main(cx).await;
+        track_origin(&panel, &fs, 0, 2, cx);
+
+        start_pull_on_feature(&panel, cx);
+        fs.with_git_state(Path::new(DOT_GIT), true, |state| {
+            state
+                .refs
+                .insert("refs/heads/feature".into(), "committed-meanwhile".into());
+        })
+        .expect("the repository exists");
+        cx.run_until_parked();
+
+        assert_eq!(feature_tip(&fs).as_deref(), Some("committed-meanwhile"));
+        assert!(!panel.read_with(cx, |panel, _| {
+            panel.is_running(crate::branch_panel::remote::RemoteOp::Pull)
+        }));
+    }
+
+    /// A branch checked out while its remote was fetched is left alone: moving
+    /// it under that checkout would show its files as reverse changes.
+    #[gpui::test]
+    async fn a_branch_checked_out_during_the_fetch_is_not_moved(cx: &mut TestAppContext) {
+        let (panel, _view, fs, cx) = panel_on_main(cx).await;
+        track_origin(&panel, &fs, 0, 2, cx);
+
+        start_pull_on_feature(&panel, cx);
+        fs.with_git_state(Path::new(DOT_GIT), true, |state| {
+            state.current_branch_name = Some("feature".into());
+        })
+        .expect("the repository exists");
+        cx.run_until_parked();
+
+        assert_eq!(feature_tip(&fs).as_deref(), Some("local-tip"));
+    }
+
+    /// A second switch asked for while one is still stashing, checking out or
+    /// popping is ignored rather than run in the middle of it.
+    #[gpui::test]
+    async fn a_second_switch_while_one_runs_is_ignored(cx: &mut TestAppContext) {
+        let (panel, view, fs, cx) = panel_on_main(cx).await;
+        view.update(cx, |view, cx| view.simulate_cli_alive(false, cx));
+        cx.run_until_parked();
+        panel.update_in(cx, |panel, window, cx| {
+            let id = panel.repos[0].id;
+            panel.switch_branch(id, "feature".into(), window, cx);
+            panel.switch_branch(id, "main".into(), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+        assert!(
+            !panel.read_with(cx, |panel, _| panel.switching),
+            "the guard is lifted once the switch ends"
+        );
+
+        switch_to(&panel, "main", cx);
+        assert_eq!(current_branch(&fs).as_deref(), Some("main"));
+    }
+
+    /// A stash the user made on the branch is theirs: coming back to the
+    /// branch must not offer it as one this panel made on leaving.
+    #[gpui::test]
+    async fn a_stash_made_by_hand_on_the_branch_is_not_offered(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        fs.with_git_state(Path::new(DOT_GIT), true, |state| {
+            state.stash_entries = git::stash::GitStash {
+                entries: vec![git::stash::StashEntry {
+                    index: 0,
+                    oid: git::Oid::from_bytes(&[7; 20]).expect("20 bytes"),
+                    message: "1a2b3c4 work in progress".into(),
+                    branch: Some("feature".into()),
+                    timestamp: 0,
+                }]
+                .into(),
+            };
+        })
+        .expect("the repository exists");
+        cx.run_until_parked();
+
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+        assert!(
+            !cx.has_pending_prompt(),
+            "the hand-made stash is not offered"
+        );
+        assert_eq!(
+            stashed_on(&fs),
+            vec![Some("main".to_string()), Some("feature".to_string())],
+            "both stashes are kept"
+        );
+    }
+
+    /// What was staged when the checkout left the branch is staged again when
+    /// its changes come back.
+    #[gpui::test]
+    async fn restoring_puts_staged_changes_back_in_the_index(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        fs.set_index_for_repo(Path::new(DOT_GIT), &[("src/main.rs", EDITED.to_string())]);
+        cx.run_until_parked();
+        let staged = |fs: &fs::FakeFs| {
+            fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+                state
+                    .index_contents
+                    .get(&git::repository::RepoPath::new("src/main.rs").expect("a relative path"))
+                    .cloned()
+            })
+            .expect("the repository exists")
+        };
+
+        switch_to(&panel, "feature", cx);
+        cx.simulate_prompt_answer("Stash & Switch");
+        cx.run_until_parked();
+        assert_eq!(staged(&fs).as_deref(), Some(COMMITTED));
+
+        switch_to(&panel, "main", cx);
+        cx.simulate_prompt_answer("Restore");
+        cx.run_until_parked();
+        assert_eq!(main_rs(&fs), EDITED);
+        assert_eq!(staged(&fs).as_deref(), Some(EDITED), "still staged");
+        assert!(stashed_on(&fs).is_empty());
+    }
+
+    /// A restore that conflicts names the files left with markers, and keeps
+    /// the changes in the stash.
+    #[gpui::test]
+    async fn a_conflicting_restore_names_the_files_and_keeps_the_stash(cx: &mut TestAppContext) {
+        let (panel, fs, cx) = edited_checkout_on_main(cx).await;
+        fs.with_git_state(Path::new(DOT_GIT), true, |state| {
+            state.simulated_stash_apply_conflicts =
+                vec![git::repository::RepoPath::new("src/main.rs").expect("a relative path")];
+        })
+        .expect("the repository exists");
+        let repo = repository(&panel, cx);
+        let error = panel
+            .update(cx, |_, cx| {
+                cx.spawn(async move |_, cx| {
+                    let oid = crate::branch_panel::branch_switch::stash_tracked(
+                        &repo,
+                        vec![
+                            git::repository::RepoPath::new("src/main.rs").expect("a relative path"),
+                        ],
+                        "zode: switched away from main".into(),
+                        cx,
+                    )
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("no stash was made"))?;
+                    crate::branch_panel::branch_switch::restore_stash(&repo, oid, cx).await
+                })
+            })
+            .await
+            .expect_err("the restore conflicts");
+        let message = format!("{error:#}");
+        assert!(message.contains("src/main.rs"), "{message}");
+        assert!(message.contains("kept in the stash"), "{message}");
+        assert_eq!(stashed_on(&fs), vec![Some("main".to_string())]);
+    }
+
+    #[gpui::test]
+    async fn with_no_live_agent_the_switch_does_not_ask(cx: &mut TestAppContext) {
+        let (panel, view, fs, cx) = panel_on_main(cx).await;
+        view.update(cx, |view, cx| view.simulate_cli_alive(false, cx));
+        cx.run_until_parked();
+        switch_to_feature(&panel, cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
     }
 }

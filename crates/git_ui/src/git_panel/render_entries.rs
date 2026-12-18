@@ -214,10 +214,8 @@ impl GitPanel {
     ) -> AnyElement {
         let id: ElementId = ElementId::Name(format!("header_{}", ix).into());
         let checkbox_id: ElementId = ElementId::Name(format!("header_{}_checkbox", ix).into());
-        let toggle_state = self.header_state(header.header);
         let section = header.header;
         let weak = cx.weak_entity();
-        let all_staged = matches!(&toggle_state, ToggleState::Selected);
 
         h_flex()
             .id(id)
@@ -241,10 +239,9 @@ impl GitPanel {
             .child(
                 Button::new(
                     checkbox_id,
-                    if all_staged {
-                        "Unstage all"
-                    } else {
-                        "Stage all"
+                    match section {
+                        Section::Staged => "Unstage all",
+                        Section::Changes => "Stage all",
                     },
                 )
                 .style(ButtonStyle::Subtle)
@@ -290,7 +287,8 @@ impl GitPanel {
         let selected = self.selected_entry == Some(ix);
         let marked = self.marked_entries.contains(&ix);
         let status_style = settings.status_style;
-        let status = entry.status;
+        // What this row's list shows of the file, so a file in both reads differently in each.
+        let status = entry.section.side_of(entry.status);
         let file_icon = if settings.file_icons {
             FileIcons::get_icon(entry.repo_path.as_std_path(), cx)
         } else {
@@ -331,7 +329,7 @@ impl GitPanel {
         let checkbox_id: ElementId =
             ElementId::Name(format!("entry_{}_{}_checkbox", display_name, ix).into());
 
-        let stage_status = GitPanel::stage_status_for_entry(entry, &repo);
+        let stage_status = GitPanel::row_stage_status(entry, &repo);
         let mut is_staged: ToggleState = match stage_status {
             StageStatus::Staged => ToggleState::Selected,
             StageStatus::Unstaged => ToggleState::Unselected,

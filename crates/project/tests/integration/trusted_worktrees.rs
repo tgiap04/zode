@@ -955,3 +955,180 @@ async fn test_invisible_worktree_stores_do_not_affect_trust(cx: &mut TestAppCont
         "only visible worktrees should be restricted"
     );
 }
+
+#[gpui::test]
+async fn test_is_trusted_judges_nothing(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), json!({ "main.rs": "fn main() {}" }))
+        .await;
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let worktree_id = worktree_store.read_with(cx, |store, cx| {
+        store.worktrees().next().unwrap().read(cx).id()
+    });
+    let trusted_worktrees = init_trust_global(worktree_store.clone(), cx);
+    let events = Rc::new(RefCell::new(0));
+    cx.update({
+        let events = events.clone();
+        |cx| cx.subscribe(&trusted_worktrees, move |_, _, _| *events.borrow_mut() += 1)
+    })
+    .detach();
+
+    let trusted = trusted_worktrees.read_with(cx, |store, cx| {
+        store.is_trusted(&worktree_store, worktree_id, cx)
+    });
+    assert!(!trusted, "a worktree nobody judged is not trusted");
+    let has_restricted = trusted_worktrees.read_with(cx, |store, cx| {
+        store.has_restricted_worktrees(&worktree_store, cx)
+    });
+    assert!(!has_restricted, "nor is it marked restricted");
+    assert_eq!(*events.borrow(), 0, "and nothing is emitted");
+
+    trusted_worktrees.update(cx, |store, cx| {
+        store.trust(
+            &worktree_store,
+            HashSet::from_iter([PathTrust::Worktree(worktree_id)]),
+            cx,
+        );
+    });
+    let trusted = trusted_worktrees.read_with(cx, |store, cx| {
+        store.is_trusted(&worktree_store, worktree_id, cx)
+    });
+    assert!(trusted);
+}
+
+/// `is_trusted` answers what `can_trust` would, in every state a worktree can
+/// be in, without judging anything itself: a device asking must never see a
+/// folder as trusted that the person at the screen would be asked about.
+#[gpui::test]
+async fn test_is_trusted_agrees_with_can_trust(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            "project_a": { "main.rs": "fn main() {}" },
+            "project_b": { "lib.rs": "pub fn lib() {}" },
+            "single.rs": "fn single() {}"
+        }),
+    )
+    .await;
+    fs.insert_tree(path!("/invisible"), json!({ "b.rs": "fn b() {}" }))
+        .await;
+    let project = Project::test(
+        fs,
+        [
+            path!("/root/project_a").as_ref(),
+            path!("/root/project_b").as_ref(),
+            path!("/root/single.rs").as_ref(),
+        ],
+        cx,
+    )
+    .await;
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let invisible = worktree_store
+        .update(cx, |store, cx| {
+            store.create_worktree(path!("/invisible"), false, cx)
+        })
+        .await
+        .unwrap();
+    let invisible_id = invisible.read_with(cx, |worktree, _| worktree.id());
+    let visible_ids: Vec<_> = worktree_store.read_with(cx, |store, cx| {
+        store
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).id())
+            .collect()
+    });
+    assert_eq!(visible_ids.len(), 3);
+    let missing_id = settings::WorktreeId::from_proto(u64::MAX);
+    let trusted_worktrees = init_trust_global(worktree_store.clone(), cx);
+    let is_trusted = |id, cx: &mut TestAppContext| {
+        trusted_worktrees.read_with(cx, |store, cx| store.is_trusted(&worktree_store, id, cx))
+    };
+    let can_trust = |id, cx: &mut TestAppContext| {
+        trusted_worktrees.update(cx, |store, cx| store.can_trust(&worktree_store, id, cx))
+    };
+
+    for &id in &visible_ids {
+        assert!(!is_trusted(id, cx), "{id:?} before anyone judged it");
+    }
+    assert!(!is_trusted(missing_id, cx), "a worktree that is not open");
+    assert_eq!(is_trusted(invisible_id, cx), can_trust(invisible_id, cx));
+    assert!(
+        is_trusted(invisible_id, cx),
+        "an invisible worktree is skipped"
+    );
+
+    for &id in &visible_ids {
+        assert!(!can_trust(id, cx));
+        assert!(!is_trusted(id, cx), "{id:?} once it is restricted");
+    }
+
+    trusted_worktrees.update(cx, |store, cx| {
+        store.trust(
+            &worktree_store,
+            HashSet::from_iter([PathTrust::AbsPath(PathBuf::from(path!("/root/project_a")))]),
+            cx,
+        );
+    });
+    for &id in &visible_ids {
+        assert_eq!(
+            is_trusted(id, cx),
+            can_trust(id, cx),
+            "{id:?} with only project_a trusted"
+        );
+    }
+    assert!(is_trusted(visible_ids[0], cx), "trusted by its own path");
+    assert!(!is_trusted(visible_ids[1], cx), "a sibling is not");
+
+    trusted_worktrees.update(cx, |store, cx| {
+        store.trust(
+            &worktree_store,
+            HashSet::from_iter([PathTrust::AbsPath(PathBuf::from(path!("/root")))]),
+            cx,
+        );
+    });
+    for &id in &visible_ids {
+        assert!(is_trusted(id, cx), "{id:?} under a trusted parent");
+        assert!(can_trust(id, cx));
+    }
+    assert!(
+        !is_trusted(missing_id, cx),
+        "still not a worktree that is open"
+    );
+}
+
+#[gpui::test]
+async fn test_is_trusted_follows_trust_all_worktrees(cx: &mut TestAppContext) {
+    use gpui::UpdateGlobal as _;
+
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), json!({ "main.rs": "fn main() {}" }))
+        .await;
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let worktree_id = worktree_store.read_with(cx, |store, cx| {
+        store.worktrees().next().unwrap().read(cx).id()
+    });
+    let trusted_worktrees = init_trust_global(worktree_store.clone(), cx);
+    trusted_worktrees.update(cx, |store, cx| {
+        assert!(!store.can_trust(&worktree_store, worktree_id, cx));
+    });
+
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.session.get_or_insert_default().trust_all_worktrees = Some(true);
+            });
+        });
+    });
+    let trusted = trusted_worktrees.read_with(cx, |store, cx| {
+        store.is_trusted(&worktree_store, worktree_id, cx)
+    });
+    assert!(trusted, "every worktree is trusted while the setting is on");
+}

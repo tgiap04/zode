@@ -1,0 +1,17 @@
+query ViewerProjects($after: String) {
+  viewer {
+    projectsV2(first: 50, after: $after) {
+      nodes {
+        id
+        number
+        title
+        url
+        closed
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+}

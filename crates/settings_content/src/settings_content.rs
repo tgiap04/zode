@@ -673,6 +673,94 @@ pub struct GitPanelSettingsContent {
     ///
     /// Default: false
     pub starts_open: Option<bool>,
+
+    /// How the commit box's "Generate Commit Message" button writes a message.
+    pub commit_message: Option<CommitMessageSettingsContent>,
+}
+
+/// Writing a commit message with one of the agent CLIs the user has installed.
+///
+/// The staged diff is sent to that agent's provider.
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct CommitMessageSettingsContent {
+    /// Which agent's CLI writes the message. "ask" asks the first time the
+    /// button is used, and saves the answer here.
+    ///
+    /// Default: ask
+    pub agent: Option<CommitMessageAgent>,
+    /// The model to ask for, in the agent's own naming ("haiku", "gpt-5-mini",
+    /// "anthropic/claude-haiku-4-5" for opencode). Empty uses the agent's default.
+    ///
+    /// Default: ""
+    pub model: Option<CommitMessageModel>,
+    /// Instructions that replace the built-in ones. Empty uses the built-in ones.
+    ///
+    /// Default: ""
+    pub prompt: Option<String>,
+    /// Whether to show the agent the subjects of the last few commits, so the
+    /// message follows the repository's style.
+    ///
+    /// Default: true
+    pub include_recent_commits: Option<bool>,
+}
+
+/// The model a commit message agent is asked for. Its own type so the
+/// settings UI can offer the models the chosen agent's CLI lists, beside the
+/// text box.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct CommitMessageModel(pub String);
+
+impl From<String> for CommitMessageModel {
+    fn from(model: String) -> Self {
+        Self(model)
+    }
+}
+
+impl From<&str> for CommitMessageModel {
+    fn from(model: &str) -> Self {
+        Self(model.to_string())
+    }
+}
+
+impl From<CommitMessageModel> for String {
+    fn from(model: CommitMessageModel) -> Self {
+        model.0
+    }
+}
+
+impl AsRef<str> for CommitMessageModel {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An agent CLI that can write a commit message.
+#[derive(
+    Copy,
+    Clone,
+    Default,
+    Debug,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    PartialEq,
+    Eq,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitMessageAgent {
+    /// Not chosen yet: ask on first use.
+    #[default]
+    Ask,
+    ClaudeCode,
+    Codex,
+    Copilot,
+    Opencode,
+    Antigravity,
 }
 
 #[with_fallible_options]
@@ -1278,6 +1366,26 @@ pub struct BrowserSettingsContent {
     ///
     /// Default: true
     pub forward_remote_localhost: Option<bool>,
+    /// Whether links that tools run by an agent tab open (a dev server's
+    /// `--open`, a test report) open in a browser tab inside the IDE rather
+    /// than the system browser. Applies to agents started afterwards.
+    ///
+    /// Default: true
+    pub agent_urls_open_in_ide: Option<bool>,
+    /// Whether an agent tab gets Zode's browser tools over MCP, so the agent
+    /// can open, read and click through pages in browser tabs here instead of
+    /// a separate browser. The agent only reaches tabs it opened itself.
+    /// Local and WSL projects. Applies to agents started afterwards.
+    ///
+    /// Default: true
+    pub agent_browser_tools: Option<bool>,
+    /// Whether browser tabs record their page's console, network requests,
+    /// storage and load timing for the tab's devtools panels. Turn it off for
+    /// a site that misbehaves when its `fetch` or `console` is watched. Takes
+    /// effect for pages opened afterwards.
+    ///
+    /// Default: true
+    pub devtools_capture: Option<bool>,
 }
 
 #[with_fallible_options]

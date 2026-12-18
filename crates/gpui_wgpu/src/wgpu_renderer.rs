@@ -1396,6 +1396,9 @@ impl WgpuRenderer {
                             // Not implemented for Linux/wgpu
                             true
                         }
+                        // No platform drawing with wgpu hosts native views,
+                        // so nothing lies beneath the surface to let through.
+                        PrimitiveBatch::NativeViewHoles(_) => true,
                     };
                     if !ok {
                         overflow = true;

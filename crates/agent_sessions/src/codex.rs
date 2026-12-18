@@ -105,6 +105,17 @@ impl CodexProvider {
             .collect()
     }
 
+    /// A store that is not there means the CLI was never run here: that is no
+    /// reason for a warning on every sweep. A store that is there and still
+    /// cannot be read is.
+    fn report_unreadable(&self, error: &anyhow::Error) {
+        if self.database_path().is_some() {
+            log::warn!("Codex thread store unreadable: {error}");
+        } else {
+            log::debug!("Codex thread store unreadable: {error}");
+        }
+    }
+
     /// Runs `read` against the thread store.
     ///
     /// Scoped as a closure rather than handing back a connection so the snapshot
@@ -175,7 +186,7 @@ impl SessionProvider for CodexProvider {
         let rows = match rows {
             Ok(rows) => rows,
             Err(error) => {
-                log::warn!("Codex thread store unreadable: {error}");
+                self.report_unreadable(&error);
                 return Ok(Vec::new());
             }
         };
@@ -200,7 +211,7 @@ impl SessionProvider for CodexProvider {
         match row {
             Ok(row) => Ok(row.map(Row::into_summary)),
             Err(error) => {
-                log::warn!("Codex thread store unreadable: {error}");
+                self.report_unreadable(&error);
                 Ok(None)
             }
         }

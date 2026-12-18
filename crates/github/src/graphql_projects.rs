@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::error::{GithubResult, unexpected};
 use crate::graphql::{nodes, string_at};
-use crate::model::{Label, ProjectItemState, SubIssuesSummary};
+use crate::model::{Label, ProjectItemInfo, ProjectItemState, SubIssuesSummary};
 use crate::projects::{
     ProjectDetails, ProjectField, ProjectFieldKind, ProjectFieldOption, ProjectFieldValue,
     ProjectIteration, ProjectOwner, ProjectOwners, ProjectSort, ProjectValue, ProjectView,
@@ -52,6 +52,12 @@ fn parse_field(node: &Value) -> GithubResult<ProjectField> {
         Some("MILESTONE") => ProjectFieldKind::Milestone,
         Some("LINKED_PULL_REQUESTS") => ProjectFieldKind::LinkedPullRequests,
         Some("SUB_ISSUES_PROGRESS") => ProjectFieldKind::SubIssuesProgress,
+        Some("REVIEWERS") => ProjectFieldKind::Reviewers,
+        Some("PARENT_ISSUE") => ProjectFieldKind::ParentIssue,
+        Some("ISSUE_TYPE") => ProjectFieldKind::IssueType,
+        Some("CREATED") => ProjectFieldKind::Created,
+        Some("UPDATED") => ProjectFieldKind::Updated,
+        Some("CLOSED") => ProjectFieldKind::Closed,
         Some("TEXT") => ProjectFieldKind::Text,
         Some("NUMBER") => ProjectFieldKind::Number,
         Some("DATE") => ProjectFieldKind::Date,
@@ -174,6 +180,49 @@ pub(crate) fn parse_sub_issues(content: &Value) -> Option<SubIssuesSummary> {
         total: summary.get("total")?.as_u64()?,
         completed: summary.get("completed")?.as_u64()?,
     })
+}
+
+/// `content` is the item's visible issue, pull request or draft; `item` the
+/// item, whose reviewer value names who was asked to review.
+pub(crate) fn parse_item_info(item: &Value, content: &Value) -> ProjectItemInfo {
+    let reviewers = connection_nodes(item, "fieldValues")
+        .filter(|node| {
+            node.get("__typename").and_then(Value::as_str)
+                == Some("ProjectV2ItemFieldReviewerValue")
+        })
+        .flat_map(|node| connection_nodes(node, "reviewers"))
+        // A team's name needs `read:org`, which asking for would fail the
+        // whole page without it; a team reads as one.
+        .filter_map(|reviewer| {
+            text_at(reviewer, "login").or_else(|| {
+                (reviewer.get("__typename").and_then(Value::as_str) == Some("Team"))
+                    .then(|| "a team".to_string())
+            })
+        })
+        .collect();
+    let parent = content
+        .get("parent")
+        .filter(|parent| !parent.is_null())
+        .and_then(|parent| {
+            let number = parent.get("number")?.as_u64()?;
+            let repository = parent
+                .get("repository")
+                .and_then(|repository| text_at(repository, "nameWithOwner"))?;
+            Some((
+                format!("{repository}#{number}"),
+                text_at(parent, "title").unwrap_or_default(),
+            ))
+        });
+    ProjectItemInfo {
+        reviewers,
+        parent,
+        issue_type: content
+            .get("issueType")
+            .and_then(|kind| text_at(kind, "name")),
+        created_at: text_at(content, "createdAt"),
+        updated_at: text_at(content, "updatedAt"),
+        closed_at: text_at(content, "closedAt"),
+    }
 }
 
 pub(crate) fn parse_labels(content: &Value) -> Vec<Label> {

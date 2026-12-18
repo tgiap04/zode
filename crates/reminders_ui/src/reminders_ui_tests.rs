@@ -820,6 +820,8 @@ mod rows {
 mod start_over {
     use std::time::Duration;
 
+    use gpui::px;
+
     use gpui::{TestAppContext, VisualTestContext};
     use reminders::{FocusPhase, ReminderKind};
 
@@ -853,6 +855,26 @@ mod start_over {
                 .map(|due| due.saturating_duration_since(now))
         });
         assert_eq!(left, Some(Duration::from_secs(60)), "a full minute again");
+    }
+
+    /// A running row grows a Start Over and a Stop button; the name has to keep
+    /// its line rather than give the buttons its width a letter at a time.
+    #[gpui::test]
+    async fn a_running_reminder_keeps_its_name_on_one_line(cx: &mut TestAppContext) {
+        let _reminders = super::bubble::init(cx, true);
+        super::bubble::advance(cx, 30);
+        let cx = &mut open_panel(cx);
+
+        assert!(cx.debug_bounds("reminder-reset-water").is_some());
+        let name = cx
+            .debug_bounds("reminder-name-water")
+            .expect("the water row's name is drawn");
+        // "Drink water" is about 80px at the panel's size; one line of it,
+        // whole, needs at least that much.
+        assert!(
+            name.size.width >= px(100.) && name.size.height <= px(24.),
+            "the name was squeezed into {name:?}"
+        );
     }
 
     #[gpui::test]

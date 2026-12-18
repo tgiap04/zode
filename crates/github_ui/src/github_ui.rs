@@ -18,6 +18,7 @@ mod issues;
 mod markdown_composer;
 mod markdown_composer_render;
 mod markdown_format;
+mod measured_width;
 mod projects;
 mod pull_requests;
 mod repo_picker;
@@ -186,6 +187,8 @@ mod github_view_tests;
 mod markdown_composer_tests;
 #[cfg(test)]
 mod markdown_format_tests;
+#[cfg(test)]
+mod narrow_layout_tests;
 #[cfg(test)]
 mod repo_picker_tests;
 #[cfg(test)]

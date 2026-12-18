@@ -1,5 +1,5 @@
-//! Keeps each simulator and emulator window with the project that last used
-//! it: switching projects hides the windows of the project left (the device
+//! Keeps each simulator and emulator window with the projects that used it:
+//! switching projects hides the windows of the project left (the device
 //! keeps running) and brings back those of the project entered, where they
 //! were. One per app, since a device belongs to the machine, not a window.
 
@@ -106,8 +106,8 @@ impl DeviceWindowCoordinator {
             .map(|global| global.0.clone())
     }
 
-    /// `workspace` booted, ran or showed `device`, so the device now goes
-    /// where that project goes.
+    /// `workspace` booted, ran or showed `device`, so the device now shows
+    /// whenever that project, or another that used it, is on screen.
     pub fn record(
         &mut self,
         device: &Device,
@@ -316,10 +316,8 @@ impl DeviceWindowCoordinator {
             .iter()
             .filter(|key| {
                 !self.follow_project
-                    || self
-                        .ownership
-                        .owner_of(key)
-                        .is_none_or(|owner| visible.contains(&owner))
+                    || self.ownership.owner_of(key).is_none()
+                    || self.ownership.is_owned_by_any(key, &visible)
             })
             .collect();
         to_show.sort();

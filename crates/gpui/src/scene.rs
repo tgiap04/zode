@@ -36,6 +36,7 @@ pub struct Scene {
     pub subpixel_sprites: Vec<SubpixelSprite>,
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
+    pub native_view_holes: Vec<NativeViewHole>,
 }
 
 #[expect(missing_docs)]
@@ -52,6 +53,7 @@ impl Scene {
         self.subpixel_sprites.clear();
         self.polychrome_sprites.clear();
         self.surfaces.clear();
+        self.native_view_holes.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -80,48 +82,81 @@ impl Scene {
             return;
         }
 
-        let order = self
-            .layer_stack
-            .last()
-            .copied()
-            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
-        match &mut primitive {
-            Primitive::Shadow(shadow) => {
-                shadow.order = order;
-                self.shadows.push(*shadow);
+        let order = match (&primitive, self.layer_stack.last()) {
+            // A layer's primitives all share its order, so a hole inside one
+            // would tie with what was drawn beneath it; it takes its own.
+            (Primitive::NativeViewHole(_), _) | (_, None) => {
+                self.primitive_bounds.insert(clipped_bounds)
             }
-            Primitive::Quad(quad) => {
-                quad.order = order;
-                self.quads.push(*quad);
-            }
-            Primitive::Path(path) => {
-                path.order = order;
-                path.id = PathId(self.paths.len());
-                self.paths.push(path.clone());
-            }
-            Primitive::Underline(underline) => {
-                underline.order = order;
-                self.underlines.push(*underline);
-            }
-            Primitive::MonochromeSprite(sprite) => {
-                sprite.order = order;
-                self.monochrome_sprites.push(*sprite);
-            }
-            Primitive::SubpixelSprite(sprite) => {
-                sprite.order = order;
-                self.subpixel_sprites.push(*sprite);
-            }
-            Primitive::PolychromeSprite(sprite) => {
-                sprite.order = order;
-                self.polychrome_sprites.push(*sprite);
-            }
-            Primitive::Surface(surface) => {
-                surface.order = order;
-                self.surfaces.push(surface.clone());
-            }
-        }
+            (_, Some(layer_order)) => *layer_order,
+        };
+        primitive.set_order(order);
+        self.push_ordered(&primitive);
         self.paint_operations
             .push(PaintOperation::Primitive(primitive));
+    }
+
+    /// Adds a primitive whose order is already decided.
+    fn push_ordered(&mut self, primitive: &Primitive) {
+        match primitive {
+            Primitive::Shadow(shadow) => self.shadows.push(*shadow),
+            Primitive::Quad(quad) => self.quads.push(*quad),
+            Primitive::Path(path) => {
+                let mut path = path.clone();
+                path.id = PathId(self.paths.len());
+                self.paths.push(path);
+            }
+            Primitive::Underline(underline) => self.underlines.push(*underline),
+            Primitive::MonochromeSprite(sprite) => self.monochrome_sprites.push(*sprite),
+            Primitive::SubpixelSprite(sprite) => self.subpixel_sprites.push(*sprite),
+            Primitive::PolychromeSprite(sprite) => self.polychrome_sprites.push(*sprite),
+            Primitive::Surface(surface) => self.surfaces.push(surface.clone()),
+            Primitive::NativeViewHole(hole) => self.native_view_holes.push(*hole),
+        }
+    }
+
+    /// What is drawn over the native view holes, clipped to them, as a scene
+    /// of its own. Where native views sit above the window's layer rather
+    /// than beneath it, this is drawn again in a layer above the views; the
+    /// holes it holds are the ones punched over the views' own holes.
+    /// `None` when nothing is drawn over any hole.
+    pub fn over_native_views(&self) -> Option<Scene> {
+        let mut over = Scene::default();
+        let mut drawn_over = false;
+        // A hole punched again lies inside a view's hole and is drawn after
+        // it, so it is already among what is drawn over that hole.
+        let (punched_again, view_holes): (Vec<&NativeViewHole>, Vec<&NativeViewHole>) = self
+            .native_view_holes
+            .iter()
+            .partition(|hole| hole.punched_again);
+        for hole in view_holes {
+            for operation in &self.paint_operations {
+                let PaintOperation::Primitive(primitive) = operation else {
+                    continue;
+                };
+                // Anything drawn later over the hole has a higher order: the
+                // hole's is above everything it overlapped when it was drawn.
+                if primitive.order() <= hole.order {
+                    continue;
+                }
+                let mask = primitive.content_mask().bounds.intersect(&hole.bounds);
+                let shown = primitive.painted_bounds().intersect(&mask);
+                if shown.is_empty() {
+                    continue;
+                }
+                // What a later hole erases again, such as an element kept
+                // beneath the views, leaves nothing to draw over them.
+                drawn_over |= !matches!(primitive, Primitive::NativeViewHole(_))
+                    && !punched_again.iter().any(|again| {
+                        again.order > primitive.order() && again.bounds.intersect(&shown) == shown
+                    });
+                let mut primitive = primitive.clone();
+                primitive.content_mask_mut().bounds = mask;
+                over.push_ordered(&primitive);
+            }
+        }
+        over.finish();
+        drawn_over.then_some(over)
     }
 
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
@@ -146,6 +181,7 @@ impl Scene {
         self.polychrome_sprites
             .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
         self.surfaces.sort_by_key(|surface| surface.order);
+        self.native_view_holes.sort_by_key(|hole| hole.order);
     }
 
     #[cfg_attr(
@@ -173,6 +209,8 @@ impl Scene {
             polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
             surfaces_start: 0,
             surfaces_iter: self.surfaces.iter().peekable(),
+            native_view_holes_start: 0,
+            native_view_holes_iter: self.native_view_holes.iter().peekable(),
         }
     }
 }
@@ -195,6 +233,7 @@ pub(crate) enum PrimitiveKind {
     SubpixelSprite,
     PolychromeSprite,
     Surface,
+    NativeViewHole,
 }
 
 pub(crate) enum PaintOperation {
@@ -214,6 +253,7 @@ pub enum Primitive {
     SubpixelSprite(SubpixelSprite),
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
+    NativeViewHole(NativeViewHole),
 }
 
 #[expect(missing_docs)]
@@ -228,6 +268,16 @@ impl Primitive {
             Primitive::SubpixelSprite(sprite) => &sprite.bounds,
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
             Primitive::Surface(surface) => &surface.bounds,
+            Primitive::NativeViewHole(hole) => &hole.bounds,
+        }
+    }
+
+    /// Where the primitive puts pixels. A shadow's blur reaches beyond its
+    /// bounds by the margin its shader draws, three times the blur radius.
+    fn painted_bounds(&self) -> Bounds<ScaledPixels> {
+        match self {
+            Primitive::Shadow(shadow) => shadow.bounds.dilate(shadow.blur_radius * 3.),
+            primitive => *primitive.bounds(),
         }
     }
 
@@ -241,6 +291,49 @@ impl Primitive {
             Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
+            Primitive::NativeViewHole(hole) => &hole.content_mask,
+        }
+    }
+
+    fn content_mask_mut(&mut self) -> &mut ContentMask<ScaledPixels> {
+        match self {
+            Primitive::Shadow(shadow) => &mut shadow.content_mask,
+            Primitive::Quad(quad) => &mut quad.content_mask,
+            Primitive::Path(path) => &mut path.content_mask,
+            Primitive::Underline(underline) => &mut underline.content_mask,
+            Primitive::MonochromeSprite(sprite) => &mut sprite.content_mask,
+            Primitive::SubpixelSprite(sprite) => &mut sprite.content_mask,
+            Primitive::PolychromeSprite(sprite) => &mut sprite.content_mask,
+            Primitive::Surface(surface) => &mut surface.content_mask,
+            Primitive::NativeViewHole(hole) => &mut hole.content_mask,
+        }
+    }
+
+    fn order(&self) -> DrawOrder {
+        match self {
+            Primitive::Shadow(shadow) => shadow.order,
+            Primitive::Quad(quad) => quad.order,
+            Primitive::Path(path) => path.order,
+            Primitive::Underline(underline) => underline.order,
+            Primitive::MonochromeSprite(sprite) => sprite.order,
+            Primitive::SubpixelSprite(sprite) => sprite.order,
+            Primitive::PolychromeSprite(sprite) => sprite.order,
+            Primitive::Surface(surface) => surface.order,
+            Primitive::NativeViewHole(hole) => hole.order,
+        }
+    }
+
+    fn set_order(&mut self, order: DrawOrder) {
+        match self {
+            Primitive::Shadow(shadow) => shadow.order = order,
+            Primitive::Quad(quad) => quad.order = order,
+            Primitive::Path(path) => path.order = order,
+            Primitive::Underline(underline) => underline.order = order,
+            Primitive::MonochromeSprite(sprite) => sprite.order = order,
+            Primitive::SubpixelSprite(sprite) => sprite.order = order,
+            Primitive::PolychromeSprite(sprite) => sprite.order = order,
+            Primitive::Surface(surface) => surface.order = order,
+            Primitive::NativeViewHole(hole) => hole.order = order,
         }
     }
 }
@@ -269,6 +362,8 @@ struct BatchIterator<'a> {
     polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
     surfaces_start: usize,
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
+    native_view_holes_start: usize,
+    native_view_holes_iter: Peekable<slice::Iter<'a, NativeViewHole>>,
 }
 
 impl<'a> Iterator for BatchIterator<'a> {
@@ -301,6 +396,10 @@ impl<'a> Iterator for BatchIterator<'a> {
             (
                 self.surfaces_iter.peek().map(|s| s.order),
                 PrimitiveKind::Surface,
+            ),
+            (
+                self.native_view_holes_iter.peek().map(|hole| hole.order),
+                PrimitiveKind::NativeViewHole,
             ),
         ];
         orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
@@ -447,6 +546,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.surfaces_start = surfaces_end;
                 Some(PrimitiveBatch::Surfaces(surfaces_start..surfaces_end))
             }
+            PrimitiveKind::NativeViewHole => {
+                let holes_start = self.native_view_holes_start;
+                let mut holes_end = holes_start + 1;
+                self.native_view_holes_iter.next();
+                while self
+                    .native_view_holes_iter
+                    .next_if(|hole| (hole.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    holes_end += 1;
+                }
+                self.native_view_holes_start = holes_end;
+                Some(PrimitiveBatch::NativeViewHoles(holes_start..holes_end))
+            }
         }
     }
 }
@@ -479,6 +592,9 @@ pub enum PrimitiveBatch {
         range: Range<usize>,
     },
     Surfaces(Range<usize>),
+    /// Cleared to transparent where the window's layer lies above its native
+    /// views, so a view shows through.
+    NativeViewHoles(Range<usize>),
 }
 
 #[derive(Default, Debug, Copy, Clone)]
@@ -726,6 +842,42 @@ impl From<PaintSurface> for Primitive {
     }
 }
 
+/// Where a native view (such as a webview) shows through what the window
+/// draws: what was drawn beneath it is cleared away, and what is drawn after
+/// it is drawn over the view.
+///
+/// Paint it outside of layers: what a layer draws after it keeps the layer's
+/// order, which lies beneath the hole.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[expect(missing_docs)]
+pub struct NativeViewHole {
+    pub order: DrawOrder,
+    pub bounds: Bounds<ScaledPixels>,
+    pub content_mask: ContentMask<ScaledPixels>,
+    /// Punched again inside a view's hole, over an element kept beneath the
+    /// view, rather than where the view itself is.
+    pub punched_again: bool,
+}
+
+impl NativeViewHole {
+    /// The hole as a transparent quad, for renderers that clear it with their
+    /// quad shader.
+    pub fn quad(&self) -> Quad {
+        Quad {
+            order: self.order,
+            bounds: self.bounds,
+            content_mask: self.content_mask,
+            ..Quad::default()
+        }
+    }
+}
+
+impl From<NativeViewHole> for Primitive {
+    fn from(hole: NativeViewHole) -> Self {
+        Primitive::NativeViewHole(hole)
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[expect(missing_docs)]
 pub struct PathId(pub usize);
@@ -892,5 +1044,182 @@ impl PathVertex<Pixels> {
             st_position: self.st_position,
             content_mask: self.content_mask.scale(factor),
         }
+    }
+}
+
+#[cfg(test)]
+mod native_view_hole_tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: Size {
+                width: ScaledPixels(width),
+                height: ScaledPixels(height),
+            },
+        }
+    }
+
+    fn quad(bounds: Bounds<ScaledPixels>) -> Quad {
+        Quad {
+            bounds,
+            content_mask: ContentMask {
+                bounds: rect(0., 0., 1000., 1000.),
+            },
+            ..Quad::default()
+        }
+    }
+
+    fn hole(bounds: Bounds<ScaledPixels>) -> NativeViewHole {
+        NativeViewHole {
+            order: 0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            punched_again: false,
+        }
+    }
+
+    fn hole_punched_again(bounds: Bounds<ScaledPixels>) -> NativeViewHole {
+        NativeViewHole {
+            punched_again: true,
+            ..hole(bounds)
+        }
+    }
+
+    fn batch_kinds(scene: &Scene) -> Vec<&'static str> {
+        scene
+            .batches()
+            .map(|batch| match batch {
+                PrimitiveBatch::Quads(_) => "quads",
+                PrimitiveBatch::NativeViewHoles(_) => "holes",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_hole_is_drawn_after_what_lies_beneath_it_and_before_what_covers_it() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(rect(0., 0., 100., 100.)));
+        scene.insert_primitive(hole(rect(10., 10., 50., 50.)));
+        scene.insert_primitive(quad(rect(20., 20., 10., 10.)));
+        scene.finish();
+        assert_eq!(batch_kinds(&scene), ["quads", "holes", "quads"]);
+    }
+
+    #[test]
+    fn a_hole_inside_a_layer_still_lies_above_what_the_layer_drew_beneath_it() {
+        let mut scene = Scene::default();
+        scene.push_layer(rect(0., 0., 100., 100.));
+        scene.insert_primitive(quad(rect(0., 0., 100., 100.)));
+        scene.insert_primitive(hole(rect(10., 10., 50., 50.)));
+        scene.pop_layer();
+        scene.finish();
+        assert!(scene.native_view_holes[0].order > scene.quads[0].order);
+        assert_eq!(batch_kinds(&scene), ["quads", "holes"]);
+    }
+
+    #[test]
+    fn a_scene_without_holes_has_nothing_over_native_views() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(rect(0., 0., 100., 100.)));
+        scene.finish();
+        assert!(scene.over_native_views().is_none());
+    }
+
+    #[test]
+    fn a_hole_nothing_is_drawn_over_has_nothing_over_it() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(rect(0., 0., 100., 100.)));
+        scene.insert_primitive(hole(rect(10., 10., 50., 50.)));
+        scene.insert_primitive(quad(rect(200., 200., 10., 10.)));
+        scene.finish();
+        assert!(scene.over_native_views().is_none());
+    }
+
+    #[test]
+    fn only_what_is_drawn_over_a_hole_is_drawn_over_the_view_clipped_to_it() {
+        let mut scene = Scene::default();
+        let beneath = rect(0., 0., 100., 100.);
+        let view = rect(10., 10., 50., 50.);
+        let menu = rect(40., 40., 40., 40.);
+        let elsewhere = rect(200., 200., 10., 10.);
+        scene.insert_primitive(quad(beneath));
+        scene.insert_primitive(hole(view));
+        scene.insert_primitive(quad(menu));
+        scene.insert_primitive(quad(elsewhere));
+        scene.finish();
+
+        let over = scene.over_native_views().expect("the scene has a hole");
+        assert_eq!(over.quads.len(), 1, "only the menu covers the view");
+        let drawn = over.quads[0]
+            .bounds
+            .intersect(&over.quads[0].content_mask.bounds);
+        assert_eq!(
+            drawn,
+            menu.intersect(&view),
+            "drawn over the view only, the rest of the menu is drawn by the window"
+        );
+        assert!(over.native_view_holes.is_empty());
+    }
+
+    #[test]
+    fn an_element_kept_beneath_a_view_leaves_nothing_drawn_over_it() {
+        let mut scene = Scene::default();
+        let view = rect(10., 10., 50., 50.);
+        let button = rect(40., 40., 10., 10.);
+        scene.insert_primitive(hole(view));
+        scene.insert_primitive(quad(button));
+        scene.insert_primitive(hole_punched_again(button));
+        scene.finish();
+
+        assert!(
+            scene.over_native_views().is_none(),
+            "an overlay that only erases what it draws need not be drawn"
+        );
+    }
+
+    #[test]
+    fn what_covers_an_element_kept_beneath_a_view_is_drawn_over_it_once() {
+        let mut scene = Scene::default();
+        let view = rect(10., 10., 50., 50.);
+        let button = rect(40., 40., 10., 10.);
+        let menu = rect(30., 30., 20., 20.);
+        scene.insert_primitive(hole(view));
+        scene.insert_primitive(quad(button));
+        scene.insert_primitive(hole_punched_again(button));
+        scene.insert_primitive(quad(menu));
+        scene.finish();
+
+        let over = scene.over_native_views().expect("the menu covers the view");
+        assert_eq!(batch_kinds(&over), ["quads", "holes", "quads"]);
+        assert_eq!(over.quads.len(), 2, "the button and one copy of the menu");
+        assert_eq!(over.native_view_holes[0].bounds, button);
+    }
+
+    #[test]
+    fn a_shadow_bleeding_onto_a_view_is_drawn_over_it() {
+        let mut scene = Scene::default();
+        let view = rect(100., 0., 100., 100.);
+        scene.insert_primitive(hole(view));
+        // Overlaps the shadow and the view, which puts the shadow above the view.
+        scene.insert_primitive(quad(rect(80., 30., 30., 30.)));
+        scene.insert_primitive(Shadow {
+            order: 0,
+            blur_radius: ScaledPixels(10.),
+            bounds: rect(40., 20., 50., 50.),
+            corner_radii: Default::default(),
+            content_mask: ContentMask {
+                bounds: rect(0., 0., 1000., 1000.),
+            },
+            color: Default::default(),
+        });
+        scene.finish();
+
+        let over = scene
+            .over_native_views()
+            .expect("the blur reaches 30px past the shadow's bounds, onto the view");
+        assert_eq!(over.shadows.len(), 1);
     }
 }

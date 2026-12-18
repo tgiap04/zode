@@ -1,7 +1,11 @@
 use crate::browser_settings::BrowserSettings;
 use crate::browser_url::{is_page_url, resolve_address_input};
 use crate::browser_viewport::{ViewportPreset, viewport_bounds};
+use crate::devtools::devtools_panels::{DevtoolsPanels, PanelKind};
+use crate::devtools::devtools_store::DevtoolsStore;
+use crate::page_view::PageCookie;
 use crate::page_view::{DevToolsLevel, PageEvent, PageEvents, PageView, page_view_factory};
+use anyhow::Context as _;
 use editor::Editor;
 use futures::StreamExt as _;
 use gpui::{
@@ -65,12 +69,16 @@ fn close_page_outside_update(page: Rc<dyn PageView>, cx: &App) {
         .detach();
 }
 
+/// More are not listed: the storage panel lists at most this many entries.
+const MAX_COOKIES: usize = 500;
+
 /// What a page is made with, read when it is made rather than when asked for.
 struct PageRequest {
     url: String,
     bounds: Bounds<Pixels>,
     user_agent: Option<&'static str>,
     events: PageEvents,
+    devtools_capture: bool,
 }
 
 /// A browser tab. Its webview exists only while the tab has been shown and not
@@ -88,9 +96,26 @@ pub struct BrowserView {
     pub(crate) rotated: bool,
     pub(crate) find_bar: Option<Entity<Editor>>,
     pub(crate) download: Option<DownloadStatus>,
+    /// What the page's capture script has reported, for the devtools panels.
+    pub(crate) devtools: Entity<DevtoolsStore>,
+    pub(crate) devtools_panels: DevtoolsPanels,
+    /// The page area's own bounds as last laid out, which panels are placed
+    /// in and dragged against. Not the page's: a preview size makes it smaller.
+    pub(crate) page_area: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    /// The open panels' contents, made when a panel opens and dropped when it
+    /// closes, so a closed panel costs nothing.
+    pub(crate) devtools_panel_views: std::collections::HashMap<PanelKind, gpui::AnyView>,
     page: Option<Rc<dyn PageView>>,
     native_view_id: NativeViewId,
     native_state: Option<NativeViewState>,
+    /// Where the page's webview is known to be on screen. The window lets the
+    /// page show through only there: the webview follows its tab's layout a
+    /// frame late, and where it has not arrived the window would show what
+    /// lies behind it.
+    page_on_screen: Option<Bounds<Pixels>>,
+    /// Whether the page was last told to take input, so it is told only of a
+    /// change; `None` for a page not told yet.
+    page_takes_input: Option<bool>,
     events: PageEvents,
     _event_loop: Task<()>,
     create_page_task: Option<Task<()>>,
@@ -176,9 +201,15 @@ impl BrowserView {
             rotated: false,
             find_bar: None,
             download: None,
+            devtools: cx.new(|_| DevtoolsStore::default()),
+            devtools_panels: DevtoolsPanels::default(),
+            page_area: Rc::default(),
+            devtools_panel_views: std::collections::HashMap::default(),
             page: None,
             native_view_id: NativeViewId::new(),
             native_state: None,
+            page_on_screen: None,
+            page_takes_input: None,
             events,
             _event_loop: event_loop,
             create_page_task: None,
@@ -209,12 +240,17 @@ impl BrowserView {
         })
     }
 
+    /// Where the window lets the page show through, while it is shown.
+    pub(crate) fn page_hole(&self) -> Option<Bounds<Pixels>> {
+        self.page_on_screen.filter(|_| self.shows_page())
+    }
+
+    /// The page stays on screen while something covers it, beneath what
+    /// covers it; it only stops taking the mouse.
     pub fn shows_page(&self) -> bool {
         self.native_view_wanted()
             && self.page.is_some()
-            && self
-                .native_state
-                .is_some_and(|state| state.shows_native_view())
+            && self.native_state.is_some_and(|state| state.visible)
     }
 
     /// A blank tab has nothing for the web view to show, and a web view in front
@@ -223,10 +259,83 @@ impl BrowserView {
         self.url != BLANK_URL
     }
 
-    fn sync_page_visibility(&self, cx: &App) {
-        if let (Some(page), Some(state)) = (&self.page, self.native_state) {
-            let visible = state.shows_native_view() && self.native_view_wanted();
-            call_page_outside_update(page, cx, move |page| page.set_visible(visible));
+    /// Shows or hides the page, and lets it take the mouse or not, from a task
+    /// of its own as for every page call. What to send is read as each call is
+    /// made, not when the task is queued: a WebView2 call runs the app's queued
+    /// tasks, so a later sync can run in full inside an earlier one.
+    fn sync_page(&mut self, cx: &mut Context<Self>) {
+        if self.page.is_none() || self.native_state.is_none() {
+            return;
+        }
+        if !self.shows_page() {
+            self.page_on_screen = None;
+        }
+        cx.spawn(async move |this, cx| {
+            let Some((page, visible)) = this
+                .read_with(cx, |this, _| Some((this.page.clone()?, this.shows_page())))
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            page.set_visible(visible);
+            let takes_input = this
+                .update(cx, |this, _| this.input_to_send(&page))
+                .ok()
+                .flatten();
+            if let Some(takes_input) = takes_input {
+                page.set_input_enabled(takes_input);
+            }
+            if visible {
+                this.update(cx, |this, cx| this.page_shown(&page, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn is_current_page(&self, page: &Rc<dyn PageView>) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(|current| Rc::ptr_eq(current, page))
+    }
+
+    /// Whether `page` should take input, when that is not what it was last told.
+    fn input_to_send(&mut self, page: &Rc<dyn PageView>) -> Option<bool> {
+        if !self.is_current_page(page) {
+            return None;
+        }
+        let takes_input = self.native_state?.takes_input();
+        (self.page_takes_input.replace(takes_input) != Some(takes_input)).then_some(takes_input)
+    }
+
+    fn page_shown(&mut self, page: &Rc<dyn PageView>, cx: &mut Context<Self>) {
+        let Some(state) = self.native_state else {
+            return;
+        };
+        if !self.shows_page() || !self.is_current_page(page) {
+            return;
+        }
+        let on_screen = Some(self.page_bounds(state));
+        if self.page_on_screen != on_screen {
+            self.page_on_screen = on_screen;
+            cx.notify();
+        }
+    }
+
+    /// Moves the page to where its tab lays it out; once it is there, the
+    /// window lets it show through there too.
+    fn move_page(&mut self, state: NativeViewState, cx: &mut Context<Self>) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let bounds = self.page_bounds(state);
+        page.set_bounds(bounds);
+        if self
+            .page_on_screen
+            .is_some_and(|on_screen| on_screen != bounds)
+        {
+            self.page_on_screen = Some(bounds);
+            cx.notify();
         }
     }
 
@@ -246,10 +355,8 @@ impl BrowserView {
         } else if self.page.is_some() && self.release_page_task.is_none() {
             self.schedule_page_release(cx);
         }
-        if let Some(page) = &self.page {
-            page.set_bounds(self.page_bounds(state));
-        }
-        self.sync_page_visibility(cx);
+        self.move_page(state, cx);
+        self.sync_page(cx);
         if was_showing != self.shows_page() {
             cx.notify();
         }
@@ -273,7 +380,7 @@ impl BrowserView {
             // wants once its page can actually be made.
             let creating = turn.lock().await;
             let request = this
-                .update(cx, |this, _| this.page_request())
+                .update(cx, |this, cx| this.page_request(cx))
                 .ok()
                 .flatten();
             let Some(request) = request else {
@@ -287,6 +394,7 @@ impl BrowserView {
                 request.user_agent,
                 window,
                 request.events.clone(),
+                request.devtools_capture,
                 cx,
             );
             drop(creating);
@@ -317,7 +425,7 @@ impl BrowserView {
     }
 
     /// What a page made now needs, or `None` when the tab no longer wants one.
-    fn page_request(&self) -> Option<PageRequest> {
+    fn page_request(&self, cx: &App) -> Option<PageRequest> {
         if self.page.is_some() || self.error.is_some() {
             return None;
         }
@@ -327,6 +435,7 @@ impl BrowserView {
             bounds: self.page_bounds(state),
             user_agent: self.viewport.user_agent(),
             events: self.events.clone(),
+            devtools_capture: BrowserSettings::get_global(cx).devtools_capture,
         })
     }
 
@@ -373,7 +482,7 @@ impl BrowserView {
                 }
             }
         }
-        self.sync_page_visibility(cx);
+        self.sync_page(cx);
         cx.notify();
         Some(calls)
     }
@@ -418,6 +527,8 @@ impl BrowserView {
         let Some(page) = self.page.take() else {
             return false;
         };
+        self.page_on_screen = None;
+        self.page_takes_input = None;
         close_page_outside_update(page, cx);
         self.loading = false;
         if self.download_in_flight() {
@@ -447,7 +558,13 @@ impl BrowserView {
                     self.page_url_changed(url, window, cx);
                 }
             }
-            PageEvent::LoadStarted => self.loading = true,
+            PageEvent::LoadStarted => {
+                self.loading = true;
+                self.devtools.update(cx, |store, cx| {
+                    store.navigated();
+                    cx.notify();
+                });
+            }
             PageEvent::LoadFinished => self.loading = false,
             PageEvent::NewWindowRequested(url) => self.open_requested_window(url, window, cx),
             PageEvent::PageClicked => window.focus(&self.page_focus, cx),
@@ -476,6 +593,22 @@ impl BrowserView {
                     succeeded: Some(succeeded),
                 });
             }
+            PageEvent::Devtools(batch) => {
+                let badges =
+                    |store: &DevtoolsStore| (store.error_count(), store.failed_request_count());
+                let changed = self.devtools.update(cx, |store, cx| {
+                    let before = badges(store);
+                    store.apply(batch);
+                    cx.notify();
+                    badges(store) != before
+                });
+                // The tab itself only shows the counts on its buttons; a page
+                // that logs all the time should not redraw it four times a
+                // second for nothing.
+                if !changed {
+                    return;
+                }
+            }
         }
         cx.notify();
     }
@@ -488,7 +621,7 @@ impl BrowserView {
             return;
         }
         self.url = url;
-        self.sync_page_visibility(cx);
+        self.sync_page(cx);
         if !self.address_bar.focus_handle(cx).is_focused(window) {
             self.show_url_in_address_bar(window, cx);
         }
@@ -498,7 +631,12 @@ impl BrowserView {
     /// A page asked for a window of its own. In an editor window the link
     /// becomes a tab; a window with no workspace, such as the floating browser,
     /// follows it in place. Only web addresses are followed either way.
-    fn open_requested_window(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_requested_window(
+        &mut self,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !is_page_url(&url) {
             log::warn!("ignored a page's request to open a non-web address: {url}");
             return;
@@ -529,9 +667,16 @@ impl BrowserView {
     }
 
     pub fn navigate(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(url, window, cx);
+        window.focus(&self.page_focus, cx);
+    }
+
+    /// Loads `url` without taking focus, for an agent driving the page while
+    /// someone keeps typing elsewhere.
+    pub(crate) fn load(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.url = url;
         self.error = None;
-        self.sync_page_visibility(cx);
+        self.sync_page(cx);
         self.show_url_in_address_bar(window, cx);
         if let Some(page) = &self.page {
             let url = self.url.clone();
@@ -539,7 +684,6 @@ impl BrowserView {
         } else if self.native_state.is_some_and(|state| state.visible) {
             self.create_page(window, cx);
         }
-        window.focus(&self.page_focus, cx);
         cx.emit(BrowserViewEvent::TabChanged);
         cx.notify();
     }
@@ -641,6 +785,120 @@ impl BrowserView {
         }));
     }
 
+    /// Evaluates `expression` in the page and answers with the string it
+    /// gives, or `None` for anything else, a throw included. An answer of
+    /// more than `max_answer_bytes`, as JSON, is refused unread.
+    ///
+    /// The page owns every builtin the expression calls, so it decides what
+    /// comes back; WebKit turns the result into JSON with an `unwrap` that
+    /// aborts the app on a `NaN`. Only a string or `null` ever leaves the page.
+    pub(crate) fn run_page_script(
+        &self,
+        expression: &str,
+        max_answer_bytes: usize,
+        cx: &App,
+    ) -> Task<anyhow::Result<Option<String>>> {
+        let Some(page) = self.page.clone() else {
+            return Task::ready(Err(anyhow::anyhow!("The page is not open")));
+        };
+        let script = format!(
+            "(() => {{ let result; try {{ result = ({expression}); }} catch (_) {{ return null; }} \
+             return typeof result === 'string' ? result : null; }})()"
+        );
+        cx.foreground_executor().spawn(async move {
+            // Asked outside any update: WebView2 runs a message loop for it.
+            let answer = page
+                .evaluate_script(&script)
+                .await
+                .map_err(|_| anyhow::anyhow!("The page did not answer"))?;
+            // WebKit answers an empty string where it has no value at all.
+            if answer.is_empty() {
+                return Ok(None);
+            }
+            anyhow::ensure!(
+                answer.len() <= max_answer_bytes,
+                "The page's answer of {} bytes is over the {max_answer_bytes}-byte limit",
+                answer.len()
+            );
+            serde_json::from_str::<Option<String>>(&answer).context("The page's answer is not JSON")
+        })
+    }
+
+    /// The cookies the page would send to its own address.
+    pub(crate) fn page_cookies(&self, cx: &App) -> Task<anyhow::Result<Vec<PageCookie>>> {
+        let (Some(page), url) = (self.page.clone(), self.url.clone()) else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        cx.foreground_executor().spawn(async move {
+            let mut cookies = page.cookies(&url)?;
+            cookies.truncate(MAX_COOKIES);
+            Ok(cookies)
+        })
+    }
+
+    /// The `Cookie` header the page would send to `url`, so the app can load
+    /// what the page loaded as the page would. Only for an address of the
+    /// page's own origin: the requests listed are the page's word, and its
+    /// cookies, HttpOnly ones included, must not go wherever it names.
+    pub(crate) fn cookie_header(
+        &self,
+        url: &str,
+        cx: &App,
+    ) -> Task<anyhow::Result<Option<String>>> {
+        let Some(page) = self
+            .page
+            .clone()
+            .filter(|_| crate::browser_url::same_origin(url, &self.url))
+        else {
+            return Task::ready(Ok(None));
+        };
+        let url = url.to_string();
+        cx.foreground_executor().spawn(async move {
+            let cookies = page.cookies(&url)?;
+            Ok((!cookies.is_empty()).then(|| {
+                cookies
+                    .iter()
+                    .map(|cookie| format!("{}={}", cookie.name, cookie.value))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            }))
+        })
+    }
+
+    pub(crate) fn change_page_cookie(
+        &self,
+        cookie: PageCookie,
+        delete: bool,
+        cx: &App,
+    ) -> Task<anyhow::Result<()>> {
+        let Some(page) = self.page.clone() else {
+            return Task::ready(Err(anyhow::anyhow!("the page is not open")));
+        };
+        cx.foreground_executor().spawn(async move {
+            if delete {
+                page.delete_cookie(&cookie)
+            } else {
+                page.set_cookie(&cookie)
+            }
+        })
+    }
+
+    /// The size of the area the page is laid out in, where devtools panels
+    /// float; a generous guess before the area was first drawn.
+    pub(crate) fn page_area_size(&self) -> gpui::Size<Pixels> {
+        self.page_area
+            .get()
+            .map(|bounds| bounds.size)
+            .unwrap_or(gpui::size(gpui::px(1200.), gpui::px(800.)))
+    }
+
+    pub(crate) fn page_area_origin(&self) -> gpui::Point<Pixels> {
+        self.page_area
+            .get()
+            .map(|bounds| bounds.origin)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn with_page(&self, f: impl FnOnce(&dyn PageView)) {
         if let Some(page) = &self.page {
             f(page.as_ref());
@@ -671,9 +929,9 @@ impl BrowserView {
         viewport_bounds(state.bounds, self.viewport, self.rotated)
     }
 
-    fn relayout_page(&self) {
-        if let (Some(page), Some(state)) = (&self.page, self.native_state) {
-            page.set_bounds(self.page_bounds(state));
+    fn relayout_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = self.native_state {
+            self.move_page(state, cx);
         }
     }
 
@@ -693,7 +951,7 @@ impl BrowserView {
                 self.create_page(window, cx);
             }
         } else {
-            self.relayout_page();
+            self.relayout_page(cx);
         }
         cx.notify();
     }
@@ -701,7 +959,7 @@ impl BrowserView {
     pub(crate) fn rotate_viewport(&mut self, cx: &mut Context<Self>) {
         if self.viewport != ViewportPreset::Responsive {
             self.rotated = !self.rotated;
-            self.relayout_page();
+            self.relayout_page(cx);
             cx.notify();
         }
     }

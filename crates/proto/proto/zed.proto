@@ -536,7 +536,12 @@ message Envelope {
     KillHostProcess kill_host_process = 487;
     ReadHostFile read_host_file = 488;
     ReadHostFileResponse read_host_file_response = 489;
-    ConnectHostPort connect_host_port = 490; // current max
+    ConnectHostPort connect_host_port = 490;
+    RunAgentPrint run_agent_print = 491;
+    RunAgentPrintResponse run_agent_print_response = 492;
+    CancelAgentPrint cancel_agent_print = 493;
+    GitRecentCommitSubjects git_recent_commit_subjects = 494;
+    GitRecentCommitSubjectsResponse git_recent_commit_subjects_response = 495; // current max
   }
 
   reserved 87 to 88;

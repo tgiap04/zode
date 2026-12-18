@@ -52,14 +52,40 @@ pub enum ProjectsSectionEvent {
 /// page at a time up to [`PROJECT_ITEM_CAP`].
 ///
 /// Nothing is read while the token is known to lack `read:project`.
+/// What the picker says about the projects of others it could not fully list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SharedProjectsNote {
+    /// GitHub holds more than one answer's worth.
+    More,
+    /// They could not be read at all.
+    Unreadable,
+}
+
+impl SharedProjectsNote {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::More => "More projects not listed",
+            Self::Unreadable => "Other projects could not be read",
+        }
+    }
+}
+
 pub struct ProjectsSection {
     pub(crate) context: GithubContext,
     /// The token came from the GitHub CLI, so a missing permission is granted
     /// there (`gh auth refresh`) rather than by signing in again.
     pub(crate) grant_with_cli: bool,
+    /// Made by the guidance's "Check again": a token that still lacks the
+    /// scope says so, rather than the same guidance coming back unchanged.
+    pub(crate) rechecked: bool,
     pub(super) scopes: OAuthScopes,
     pub(super) missing_scope: bool,
     pub(super) projects: Vec<ProjectV2>,
+    /// How many of `projects`, from the front, are linked to the
+    /// repository; the rest are the account's own.
+    pub(super) linked_projects: usize,
+    /// Why the account's other projects are not all listed, when they are not.
+    pub(super) shared_note: Option<SharedProjectsNote>,
     pub(super) selected_project: Option<String>,
     pub(super) details: Option<ProjectDetails>,
     pub(super) selected_view: Option<u64>,
@@ -108,6 +134,9 @@ pub struct ProjectsSection {
     /// A project made here that GitHub's list may not hold yet; kept in the
     /// list until it does.
     pub(super) created_project: Option<ProjectV2>,
+    /// How wide the board and the card's panel were last drawn: too narrow
+    /// for both side by side, the panel goes below the board.
+    pub(super) body_width: crate::measured_width::MeasuredWidth,
 }
 
 impl EventEmitter<ProjectsSectionEvent> for ProjectsSection {}
@@ -118,9 +147,12 @@ impl ProjectsSection {
         Self {
             context,
             grant_with_cli: false,
+            rechecked: false,
             scopes,
             missing_scope: false,
             projects: Vec::new(),
+            linked_projects: 0,
+            shared_note: None,
             selected_project: None,
             details: None,
             selected_view: None,
@@ -148,6 +180,7 @@ impl ProjectsSection {
             add_item: None,
             pending_removal: None,
             created_project: None,
+            body_width: Default::default(),
         }
     }
 
@@ -167,12 +200,21 @@ impl ProjectsSection {
         report_if_revoked(error, &self.context.session, cx);
     }
 
+    pub(crate) fn shared_note(&self) -> Option<SharedProjectsNote> {
+        self.shared_note
+    }
+
     pub fn missing_scope(&self) -> bool {
         self.missing_scope
     }
 
     pub fn load_state(&self) -> &ProjectsLoad {
         &self.load
+    }
+
+    /// The projects linked to the repository, then the account's own.
+    pub fn linked_project_count(&self) -> usize {
+        self.linked_projects
     }
 
     pub fn projects(&self) -> &[ProjectV2] {

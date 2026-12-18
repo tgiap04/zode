@@ -282,6 +282,16 @@ message CheckForPushedCommitsResponse {
   repeated string pushed_to = 1;
 }
 
+message GitRecentCommitSubjects {
+  uint64 project_id = 1;
+  uint64 repository_id = 2;
+  uint64 count = 3;
+}
+
+message GitRecentCommitSubjectsResponse {
+  repeated string subjects = 1;
+}
+
 message GitShow {
   uint64 project_id = 1;
   reserved 2;

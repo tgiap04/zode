@@ -55,6 +55,9 @@ pub struct PullRequestList {
     load_counter: u64,
     awaited_load: u64,
     load_task: Option<Task<()>>,
+    /// How wide the rows were last drawn, so a narrow panel drops columns
+    /// rather than the title.
+    pub(crate) row_width: crate::measured_width::MeasuredWidth,
 }
 
 impl EventEmitter<PullRequestListEvent> for PullRequestList {}
@@ -72,6 +75,7 @@ impl PullRequestList {
             load_counter: 0,
             awaited_load: 0,
             load_task: None,
+            row_width: Default::default(),
         }
     }
 

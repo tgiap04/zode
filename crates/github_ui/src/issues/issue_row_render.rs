@@ -19,8 +19,25 @@ use crate::issues::issue_type_picker::render_type_chip;
 use crate::untrusted_text::reveal_hidden_characters;
 
 pub(crate) const ROW_HEIGHT: f32 = 36.;
-const INDENT: f32 = 16.;
+/// Every row's lead is built of fixed slots, so a row's icon and title line
+/// up with its neighbours' whether or not it has a checkbox or a chevron.
+const CHECKBOX_SLOT: f32 = 16.;
+const DISCLOSURE_SLOT: f32 = 20.;
+const DISCLOSURE_GAP: f32 = 4.;
+const STATE_ICON: f32 = 16.;
+/// One level deeper: a sub-issue's icon sits under its parent's title.
+const NEST: f32 = STATE_ICON + metrics::ISSUE_ROW_GAP;
 const SHOWN_LABELS: usize = 3;
+
+/// Below these list widths a row leaves out its author, then its assignees
+/// and comment count, so a side panel still shows the title.
+const META_AUTHOR_MIN_WIDTH: f32 = 640.;
+const META_PEOPLE_MIN_WIDTH: f32 = 480.;
+/// What a title keeps in a narrow row, ahead of its chips.
+const TITLE_MIN_WIDTH: f32 = 120.;
+/// A label as long as a sentence is cut short in its pill rather than
+/// taking the row.
+const LABEL_CHIP_MAX_WIDTH: f32 = 180.;
 
 /// The icon, its colour and what it means. Each state has its own shape, so
 /// colour is never the only difference.
@@ -53,7 +70,10 @@ pub(crate) fn render_label_chip(label: &IssueLabel, cx: &App) -> AnyElement {
     let colors = cx.theme().colors();
     let dot = label_color(&label.color).unwrap_or(colors.text_muted);
     h_flex()
+        .debug_selector(|| "github-label-chip".into())
         .flex_none()
+        .max_w(px(LABEL_CHIP_MAX_WIDTH))
+        .min_w_0()
         .h(px(20.))
         .gap(px(5.))
         .px(px(8.))
@@ -71,6 +91,8 @@ pub(crate) fn render_plain_label_chip(label: &IssueLabel, cx: &App) -> AnyElemen
     let colors = cx.theme().colors();
     h_flex()
         .flex_none()
+        .max_w(px(LABEL_CHIP_MAX_WIDTH))
+        .min_w_0()
         .px(px(8.))
         .py(px(1.))
         .rounded(px(metrics::PILL_RADIUS))
@@ -81,11 +103,17 @@ pub(crate) fn render_plain_label_chip(label: &IssueLabel, cx: &App) -> AnyElemen
         .into_any_element()
 }
 
-fn label_name(label: &IssueLabel, size: LabelSize, cx: &App) -> Label {
-    Label::new(reveal_hidden_characters(&label.name).into_owned())
-        .size(size)
-        .color(Color::Custom(brand_text_secondary(cx)))
-        .single_line()
+fn label_name(label: &IssueLabel, size: LabelSize, cx: &App) -> AnyElement {
+    div()
+        .min_w_0()
+        .child(
+            Label::new(reveal_hidden_characters(&label.name).into_owned())
+                .size(size)
+                .color(Color::Custom(brand_text_secondary(cx)))
+                .single_line()
+                .truncate(),
+        )
+        .into_any_element()
 }
 
 /// The issue's assignees as overlapping faces with their logins.
@@ -113,7 +141,7 @@ pub(crate) fn render_status_entry(depth: usize, text: &str) -> AnyElement {
     h_flex()
         .h(px(ROW_HEIGHT))
         .flex_none()
-        .pl(px(INDENT * (depth as f32 + 3.)))
+        .pl(px(metrics::ISSUE_ROW_PADDING_X + lead_width(depth + 1)))
         .child(
             Label::new(text.to_string())
                 .size(LabelSize::Small)
@@ -123,27 +151,74 @@ pub(crate) fn render_status_entry(depth: usize, text: &str) -> AnyElement {
         .into_any_element()
 }
 
+/// How far a row at `depth` sits its state icon from the row's padding.
+fn lead_width(depth: usize) -> f32 {
+    CHECKBOX_SLOT + metrics::ISSUE_ROW_GAP + NEST * depth as f32 + DISCLOSURE_SLOT + DISCLOSURE_GAP
+}
+
 impl IssueList {
-    /// The chevron that opens a parent row, or the same width of nothing so
-    /// titles line up.
-    fn render_disclosure(&self, index: usize, row: &TreeRow, cx: &mut Context<Self>) -> AnyElement {
-        let opens = row.issue.sub_issues_summary.total > 0 && row.depth + 1 < MAX_SUB_ISSUE_DEPTH;
+    /// The lead of a row: the checkbox (top-level rows only), the indent, the
+    /// chevron when it opens, and the state icon, each in a slot of its own
+    /// width.
+    fn render_row_lead(&self, index: usize, row: &TreeRow, cx: &mut Context<Self>) -> AnyElement {
+        let top_level = row.depth == 0;
+        h_flex()
+            .flex_none()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(CHECKBOX_SLOT))
+                    .when(top_level, |slot| {
+                        slot.child(self.render_row_checkbox(row.issue.number, cx))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(metrics::ISSUE_ROW_GAP + NEST * row.depth as f32)),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w(px(DISCLOSURE_SLOT))
+                    .mr(px(DISCLOSURE_GAP))
+                    .justify_center()
+                    .children(self.render_disclosure(index, row, cx)),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w(px(STATE_ICON))
+                    .debug_selector(|| format!("github-issue-state-{index}"))
+                    .child(render_state_icon(("github-issue-state", index), &row.issue)),
+            )
+            .into_any_element()
+    }
+
+    /// The chevron that opens a parent row.
+    fn render_disclosure(
+        &self,
+        index: usize,
+        row: &TreeRow,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let opens = (row.nests_listed || row.issue.sub_issues_summary.total > 0)
+            && row.depth + 1 < MAX_SUB_ISSUE_DEPTH;
         if !opens {
-            return div().flex_none().w(px(INDENT)).into_any_element();
+            return None;
         }
         let this = cx.entity().downgrade();
         let key = row.key.clone();
-        Disclosure::new(
-            ("github-issue-disclosure", index),
-            self.sub_issues_of(&row.key).is_some(),
-        )
-        .on_toggle_expanded(
-            Arc::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.toggle_sub_issues(key.clone(), cx))
-                    .ok();
-            }) as Arc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>,
-        )
-        .into_any_element()
+        Disclosure::new(("github-issue-disclosure", index), self.is_open(row))
+            .on_toggle_expanded(Arc::new(
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.toggle_sub_issues(key.clone(), cx))
+                        .ok();
+                },
+            )
+                as Arc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>)
+            .into_any_element()
+            .into()
     }
 
     fn render_row_meta(
@@ -154,16 +229,22 @@ impl IssueList {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let comments = issue.comment_count;
+        // A side panel has room for the title and the date; the rest goes, the
+        // author first, rather than squeezing the title to nothing.
+        let show_author = !self.row_width.narrower_than(META_AUTHOR_MIN_WIDTH);
+        let show_people = !self.row_width.narrower_than(META_PEOPLE_MIN_WIDTH);
         h_flex()
             .flex_none()
             .gap_3()
             .justify_end()
-            .children(render_assignee_faces(
-                ("github-issue-assignees", index),
-                issue,
-                cx,
-            ))
-            .when(comments > 0, |meta| {
+            .when(show_people, |meta| {
+                meta.children(render_assignee_faces(
+                    ("github-issue-assignees", index),
+                    issue,
+                    cx,
+                ))
+            })
+            .when(show_people && comments > 0, |meta| {
                 meta.child(
                     h_flex()
                         .id(("github-issue-comments", index))
@@ -185,21 +266,29 @@ impl IssueList {
                         ),
                 )
             })
-            .when_some(issue.author.as_deref(), |meta, login| {
-                meta.child(render_author_tag(
-                    ("github-issue-author", index),
-                    login,
-                    issue.author_avatar_url.as_deref(),
-                    cx,
-                ))
-            })
+            .when_some(
+                issue.author.as_deref().filter(|_| show_author),
+                |meta, login| {
+                    meta.child(render_author_tag(
+                        ("github-issue-author", index),
+                        login,
+                        issue.author_avatar_url.as_deref(),
+                        cx,
+                    ))
+                },
+            )
             .child(
-                div().w(px(84.)).flex().justify_end().child(
-                    Label::new(updated_label(&issue.updated_at, now))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .single_line(),
-                ),
+                div()
+                    .debug_selector(move || format!("github-issue-date-{index}"))
+                    .w(px(84.))
+                    .flex()
+                    .justify_end()
+                    .child(
+                        Label::new(updated_label(&issue.updated_at, now))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .single_line(),
+                    ),
             )
             .into_any_element()
     }
@@ -220,6 +309,7 @@ impl IssueList {
         let key = row.key.clone();
         let colors = cx.theme().colors();
         let hidden_labels = issue.labels.len().saturating_sub(SHOWN_LABELS);
+        let narrow = self.row_width.narrower_than(META_AUTHOR_MIN_WIDTH);
         h_flex()
             .id(("github-issue-row", index))
             .debug_selector(|| format!("github-issue-row-{index}"))
@@ -245,13 +335,8 @@ impl IssueList {
                         this.deploy_row_menu(number, event.position, window, cx)
                     }),
                 )
-                .child(self.render_row_checkbox(number, cx))
             })
-            .when(!top_level, |element| {
-                element.child(div().flex_none().w(px(INDENT * (row.depth as f32 + 1.))))
-            })
-            .child(self.render_disclosure(index, row, cx))
-            .child(render_state_icon(("github-issue-state", index), issue))
+            .child(self.render_row_lead(index, row, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -259,12 +344,19 @@ impl IssueList {
                     .gap_2()
                     .overflow_hidden()
                     .child(
-                        div().min_w_0().flex_shrink().child(
-                            Label::new(reveal_hidden_characters(&issue.title).into_owned())
-                                .weight(gpui::FontWeight::MEDIUM)
-                                .single_line()
-                                .truncate(),
-                        ),
+                        div()
+                            .debug_selector(|| format!("github-issue-title-{index}"))
+                            .min_w_0()
+                            // In a narrow panel the chips beside it would
+                            // otherwise take all of the room.
+                            .when(narrow, |title| title.min_w(px(TITLE_MIN_WIDTH)))
+                            .flex_shrink()
+                            .child(
+                                Label::new(reveal_hidden_characters(&issue.title).into_owned())
+                                    .weight(gpui::FontWeight::MEDIUM)
+                                    .single_line()
+                                    .truncate(),
+                            ),
                     )
                     .child(
                         div().flex_none().child(
@@ -293,20 +385,29 @@ impl IssueList {
                             )
                         },
                     )
-                    .children(
-                        issue
-                            .labels
-                            .iter()
-                            .take(SHOWN_LABELS)
-                            .map(|label| render_label_chip(label, cx)),
-                    )
-                    .when(hidden_labels > 0, |line| {
-                        line.child(
-                            Label::new(format!("+{hidden_labels}"))
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    }),
+                    .child(
+                        // Chips give way before the title does: they are cut
+                        // at the row's edge rather than squeezing it.
+                        h_flex()
+                            .flex_shrink()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .gap_2()
+                            .children(
+                                issue
+                                    .labels
+                                    .iter()
+                                    .take(SHOWN_LABELS)
+                                    .map(|label| render_label_chip(label, cx)),
+                            )
+                            .when(hidden_labels > 0, |line| {
+                                line.child(
+                                    Label::new(format!("+{hidden_labels}"))
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                )
+                            }),
+                    ),
             )
             .child(self.render_row_meta(index, issue, now, cx))
             .into_any_element()

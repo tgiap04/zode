@@ -826,6 +826,17 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// each surface instead cannot be even: surfaces are stacked, and every
     /// layer adds to the ones under it. Platforms that cannot do this ignore it.
     fn set_content_opacity(&self, _opacity: f32) {}
+    /// Where native views (such as webviews) must not take the mouse, because
+    /// something the window draws covers them there. Platforms whose native
+    /// views sit above the window's own layer send those clicks to the window.
+    fn block_native_view_input(&self, _regions: &[Bounds<Pixels>]) {}
+    /// Whether what the window draws over a native view shows above it, and
+    /// the view's input can be taken from just the regions something covers.
+    /// Where it cannot, a covered view keeps showing above everything and
+    /// GPUI takes the whole view's input instead.
+    fn can_draw_over_native_views(&self) -> bool {
+        false
+    }
     /// The opacity last set by [`Self::set_content_opacity`].
     fn content_opacity(&self) -> f32 {
         1.0
@@ -1198,6 +1209,7 @@ impl AtlasKey {
                     AtlasTextureKind::Monochrome
                 }
             }
+            AtlasKey::Svg(params) if params.polychrome => AtlasTextureKind::Polychrome,
             AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
             AtlasKey::Image(_) => AtlasTextureKind::Polychrome,
         }
@@ -2475,6 +2487,19 @@ mod image_tests {
         for pixel in bytes.chunks_exact(4) {
             assert_eq!(pixel, &[0xF8, 0xBD, 0x38, 0xFF]);
         }
+    }
+
+    #[test]
+    fn a_polychrome_svg_is_stored_with_the_images_not_the_masks() {
+        let svg = |polychrome| {
+            AtlasKey::Svg(RenderSvgParams {
+                path: "icon.svg".into(),
+                size: Size::new(DevicePixels(16), DevicePixels(16)),
+                polychrome,
+            })
+        };
+        assert_eq!(svg(true).texture_kind(), AtlasTextureKind::Polychrome);
+        assert_eq!(svg(false).texture_kind(), AtlasTextureKind::Monochrome);
     }
 }
 

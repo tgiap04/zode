@@ -92,6 +92,7 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    native_view_holes: PipelineState<Quad>,
 }
 
 struct DirectXGlobalElements {
@@ -237,6 +238,13 @@ impl DirectXRenderer {
         }
     }
 
+    /// Native views sit above the swap chain's own pixels. Only a composition
+    /// swap chain has alpha, so only there can a hole let a view show; the
+    /// fallback swap chain ignores alpha and would paint every hole black.
+    pub(crate) fn can_draw_over_native_views(&self) -> bool {
+        self.direct_composition.is_some()
+    }
+
     pub(crate) fn content_opacity(&self) -> f32 {
         self.content_opacity
     }
@@ -355,6 +363,13 @@ impl DirectXRenderer {
                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
                 }
                 PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
+                PrimitiveBatch::NativeViewHoles(range) => {
+                    if self.can_draw_over_native_views() {
+                        self.draw_native_view_holes(range.start, range.len())
+                    } else {
+                        Ok(())
+                    }
+                }
             }
             .context(format!(
                 "scene too large:\
@@ -467,7 +482,44 @@ impl DirectXRenderer {
             )?;
         }
 
+        if !scene.native_view_holes.is_empty() {
+            let holes: Vec<Quad> = scene
+                .native_view_holes
+                .iter()
+                .map(NativeViewHole::quad)
+                .collect();
+            self.pipelines.native_view_holes.update_buffer(
+                &devices.device,
+                &devices.device_context,
+                &holes,
+            )?;
+        }
+
         Ok(())
+    }
+
+    /// Clears the holes to transparent. The composition tree sits above the
+    /// window's child windows, so a webview shows only where it is cleared.
+    fn draw_native_view_holes(&mut self, start: usize, len: usize) -> Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        let devices = self.devices.as_ref().context("devices missing")?;
+        self.pipelines.native_view_holes.draw_range(
+            &devices.device,
+            &devices.device_context,
+            slice::from_ref(
+                &self
+                    .resources
+                    .as_ref()
+                    .context("resources missing")?
+                    .viewport,
+            ),
+            slice::from_ref(&self.globals.global_params_buffer),
+            4,
+            start as u32,
+            len as u32,
+        )
     }
 
     fn draw_shadows(&mut self, start: usize, len: usize) -> Result<()> {
@@ -898,6 +950,14 @@ impl DirectXRenderPipelines {
             create_blend_state(device)?,
         )?;
 
+        let native_view_holes = PipelineState::new(
+            device,
+            "native_view_holes_pipeline",
+            ShaderModule::Quad,
+            4,
+            create_blend_state_for_native_view_holes(device)?,
+        )?;
+
         Ok(Self {
             shadow_pipeline,
             quad_pipeline,
@@ -907,6 +967,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            native_view_holes,
         })
     }
 }
@@ -1437,6 +1498,24 @@ fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
     desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
     desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+    desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+    unsafe {
+        let mut state = None;
+        device.CreateBlendState(&desc, Some(&mut state))?;
+        Ok(state.unwrap())
+    }
+}
+
+/// Clears colour and alpha to zero, whatever the shader gives.
+fn create_blend_state_for_native_view_holes(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    let mut desc = D3D11_BLEND_DESC::default();
+    desc.RenderTarget[0].BlendEnable = true.into();
+    desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+    desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+    desc.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
     desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
     unsafe {
         let mut state = None;

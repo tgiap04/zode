@@ -451,15 +451,15 @@ impl TrustedWorktreesStore {
         self.db_trusted_paths.clear();
     }
 
-    /// Checks whether a certain worktree is trusted (or on a larger trust level).
-    /// If not, emits [`TrustedWorktreesEvent::Restricted`] event if for the first time and not trusted, or no corresponding worktree store was found.
-    ///
-    /// No events or data adjustment happens when `trust_all_worktrees` auto trust is enabled.
-    pub fn can_trust(
-        &mut self,
+    /// Whether a worktree is trusted, without judging it: a worktree that
+    /// [`Self::can_trust`] has not looked at yet, and is not trusted by a path
+    /// already trusted, counts as not trusted, and nothing is marked
+    /// restricted, emitted or sent.
+    pub fn is_trusted(
+        &self,
         worktree_store: &Entity<WorktreeStore>,
         worktree_id: WorktreeId,
-        cx: &mut Context<Self>,
+        cx: &App,
     ) -> bool {
         if ProjectSettings::get_global(cx).session.trust_all_worktrees {
             return true;
@@ -515,6 +515,35 @@ impl TrustedWorktreesStore {
             if auto_trusted {
                 return true;
             }
+        }
+
+        false
+    }
+
+    /// Checks whether a certain worktree is trusted (or on a larger trust level).
+    /// If not, emits [`TrustedWorktreesEvent::Restricted`] event if for the first time and not trusted, or no corresponding worktree store was found.
+    ///
+    /// No events or data adjustment happens when `trust_all_worktrees` auto trust is enabled.
+    pub fn can_trust(
+        &mut self,
+        worktree_store: &Entity<WorktreeStore>,
+        worktree_id: WorktreeId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_trusted(worktree_store, worktree_id, cx) {
+            return true;
+        }
+        let weak_worktree_store = worktree_store.downgrade();
+        let Some(worktree) = worktree_store.read(cx).worktree_for_id(worktree_id, cx) else {
+            return false;
+        };
+        let worktree_path = worktree.read(cx).abs_path();
+        if self
+            .restricted
+            .get(&weak_worktree_store)
+            .is_some_and(|restricted_worktrees| restricted_worktrees.contains(&worktree_id))
+        {
+            return false;
         }
 
         self.restricted

@@ -207,6 +207,7 @@ impl GitPanel {
             .actions(self.render_graph_toolbar(cx))
             .fixed_height(
                 self.graph_section_height,
+                &self.graph_drawn_height,
                 self.render_graph_resize_handle(cx),
             )
             .when(expanded, |section| {
@@ -245,8 +246,9 @@ impl GitPanel {
             IconButton::new("graph-refresh", IconName::RotateCw)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
+                .loading(self.graph_is_loading(cx))
                 .tooltip(Tooltip::text("Reload the graph"))
-                .on_click(cx.listener(|this, _, _, cx| this.invalidate_graph(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.reload_graph(cx)))
                 .into_any_element(),
             // Took `Open Git Graph` over from the Changes overflow menu, where phase 02 parked it.
             IconButton::new("graph-open-tab", IconName::Maximize)
@@ -261,6 +263,34 @@ impl GitPanel {
     #[cfg(test)]
     pub(super) fn graph_status_message(&self, cx: &App) -> Option<SharedString> {
         self.graph_status(cx).map(|status| status.message())
+    }
+
+    /// The reload button: reads the log again from git, then rebuilds.
+    pub(super) fn reload_graph(&mut self, cx: &mut Context<Self>) {
+        if let Some(repository) = self.active_repository.clone()
+            && let Some(log_source) = self.graph_log_source(cx)
+        {
+            repository.update(cx, |repository, cx| {
+                repository.reload_graph_data(log_source, LogOrder::default(), cx);
+            });
+        }
+        self.invalidate_graph(cx);
+    }
+
+    /// Whether the log is still being read, rows already shown or not.
+    pub(super) fn graph_is_loading(&self, cx: &App) -> bool {
+        let Some(state) = self.graph_section.as_ref() else {
+            return false;
+        };
+        let Some(log_source) = state.log_source.clone() else {
+            return false;
+        };
+        self.active_repository.as_ref().is_some_and(|repository| {
+            repository
+                .read(cx)
+                .get_graph_data(log_source, LogOrder::default())
+                .is_none_or(|data| data.is_loading())
+        })
     }
 
     /// Why the section has nothing (more) to show. Reads through `get_graph_data`, so it never
@@ -611,9 +641,12 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         let position = event.event.position.y;
-        if let Some(previous) = self.graph_resize_drag_start {
-            self.graph_section_height =
-                height_dragged_from_top_edge(self.graph_section_height, previous, position);
+        match self.graph_resize_drag_start {
+            Some(previous) => {
+                self.graph_section_height =
+                    height_dragged_from_top_edge(self.graph_section_height, previous, position);
+            }
+            None => self.fit_sections_to_drawn_heights(),
         }
         self.graph_resize_drag_start = Some(position);
         cx.notify();

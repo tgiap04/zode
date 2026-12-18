@@ -99,25 +99,36 @@ impl GithubView {
             .and_then(|repository| self.visibility.get(repository))
             .copied();
         h_flex()
+            .min_w_0()
+            .max_w_full()
             .flex_wrap()
             .gap_1()
             .children(self.repositories.iter().enumerate().map(|(index, choice)| {
                 let repository = choice.repository.clone();
                 let is_active = self.active_repository.as_ref() == Some(&repository);
-                Button::new(
-                    ("github-repository", index),
-                    format!("{} ({})", repository, remote_label(choice.remote)),
-                )
-                .label_size(LabelSize::Small)
-                .style(if is_active {
-                    ButtonStyle::Outlined
-                } else {
-                    ButtonStyle::Subtle
-                })
-                .start_icon(Icon::new(IconName::GitBranch).size(IconSize::XSmall))
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    this.select_repository(repository.clone(), cx)
-                }))
+                div()
+                    .debug_selector(move || format!("github-repository-{index}"))
+                    .min_w_0()
+                    .max_w_full()
+                    .child(
+                        Button::new(
+                            ("github-repository", index),
+                            format!("{} ({})", repository, remote_label(choice.remote)),
+                        )
+                        .truncate(true)
+                        .label_size(LabelSize::Small)
+                        .style(if is_active {
+                            ButtonStyle::Outlined
+                        } else {
+                            ButtonStyle::Subtle
+                        })
+                        .start_icon(Icon::new(IconName::GitBranch).size(IconSize::XSmall))
+                        .on_click(cx.listener(
+                            move |this, _, _window, cx| {
+                                this.select_repository(repository.clone(), cx)
+                            },
+                        )),
+                    )
             }))
             .when_some(visibility, |row, visibility| {
                 row.child(Chip::new(visibility_label(visibility)))

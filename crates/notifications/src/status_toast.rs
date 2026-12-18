@@ -77,6 +77,10 @@ impl StatusToast {
         self
     }
 
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+
     pub fn dismiss_button(mut self, show: bool) -> Self {
         self.show_dismiss = show;
         self

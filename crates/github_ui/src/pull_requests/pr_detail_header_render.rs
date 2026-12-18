@@ -69,6 +69,12 @@ impl PullRequestDetailView {
     fn render_tab_strip(&self, details: &PullRequestDetails, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
         h_flex()
+            .id("github-pr-tabs")
+            .debug_selector(|| "github-pr-tabs".into())
+            .w_full()
+            // Four tabs with their counts are wider than a side panel: they
+            // scroll sideways there rather than run past its edge.
+            .overflow_x_scroll()
             .gap(px(2.))
             .mt_1()
             .children(TABS.into_iter().map(|(tab, label)| {
@@ -76,6 +82,7 @@ impl PullRequestDetailView {
                 let count = self.tab_count(tab, details);
                 h_flex()
                     .id(("github-pr-tab", tab as usize))
+                    .flex_none()
                     .h(px(metrics::PR_TAB_HEIGHT))
                     .px(px(12.))
                     .gap_2()
@@ -151,6 +158,9 @@ impl PullRequestDetailView {
             )
             .child(
                 h_flex()
+                    .debug_selector(|| "github-pr-branches".into())
+                    .min_w_0()
+                    .max_w_full()
                     .gap_1()
                     .child(render_branch_pill(&pull_request.head_ref_name, cx))
                     .child(Label::new("→").size(LabelSize::Small).color(Color::Muted))
@@ -176,6 +186,10 @@ impl PullRequestDetailView {
         let checkout_blocker = self.checkout_blocker(cx);
         let open = cx.listener(|this, _: &gpui::ClickEvent, _window, cx| this.open_on_github(cx));
         h_flex()
+            .debug_selector(|| "github-pr-header-buttons".into())
+            .min_w_0()
+            .max_w_full()
+            .flex_wrap()
             .gap_1p5()
             .child(header_button(
                 "github-pr-open",
@@ -191,13 +205,16 @@ impl PullRequestDetailView {
                     cx.listener(|this, _, window, cx| this.start_checkout(window, cx)),
                 )),
                 Some(blocker) => row.child(
-                    Label::new(blocker.explanation())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                    div().min_w_0().flex_shrink().child(
+                        Label::new(blocker.explanation())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
                 ),
             })
             .child(
                 IconButton::new("github-pr-reload", IconName::RotateCw)
+                    .loading(self.is_reloading())
                     .tooltip(ui::Tooltip::text("Reload"))
                     .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
             )
@@ -234,6 +251,7 @@ impl PullRequestDetailView {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .gap_2()
                     .justify_between()
                     .child(div().min_w_0().children(target))

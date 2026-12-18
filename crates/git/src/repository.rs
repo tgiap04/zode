@@ -1106,6 +1106,10 @@ pub trait GitRepository: Send + Sync {
 
     fn show(&self, commit: String) -> BoxFuture<'_, Result<CommitDetails>>;
 
+    /// The subject lines of the last `count` commits on HEAD, newest first.
+    /// Empty for a repository with no commits yet.
+    fn recent_commit_subjects(&self, count: usize) -> BoxFuture<'_, Result<Vec<String>>>;
+
     fn load_commit(&self, commit: String, cx: AsyncApp) -> BoxFuture<'_, Result<CommitDiff>>;
     fn blame(
         &self,
@@ -1159,9 +1163,21 @@ pub trait GitRepository: Send + Sync {
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>>;
 
+    /// Stashes `paths` (all changes when empty), under `message` when given.
     fn stash_paths(
         &self,
         paths: Vec<RepoPath>,
+        message: Option<String>,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>>;
+
+    /// `git stash apply --index stash@{index}`: the entry comes back with what
+    /// was staged staged again, and stays in the stash for the caller to drop.
+    /// Falls back to a plain apply only when git refuses the index part
+    /// before touching anything.
+    fn stash_apply_restoring_index(
+        &self,
+        index: usize,
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>>;
 
@@ -1308,6 +1324,15 @@ pub trait GitRepository: Send + Sync {
 
     fn update_ref(&self, ref_name: String, commit: String) -> BoxFuture<'_, Result<()>>;
 
+    /// Moves `ref_name` to `commit` only if it still points at
+    /// `expected_old`, as `git update-ref <ref> <new> <old>` does.
+    fn update_ref_from(
+        &self,
+        ref_name: String,
+        commit: String,
+        expected_old: String,
+    ) -> BoxFuture<'_, Result<()>>;
+
     fn delete_ref(&self, ref_name: String) -> BoxFuture<'_, Result<()>>;
 
     fn repair_worktrees(&self) -> BoxFuture<'_, Result<()>>;
@@ -1345,15 +1370,28 @@ pub struct RealGitRepository {
 
 #[derive(Debug)]
 pub enum RefEdit {
-    Update { ref_name: String, commit: String },
-    Delete { ref_name: String },
+    Update {
+        ref_name: String,
+        commit: String,
+        expected_old: Option<String>,
+    },
+    Delete {
+        ref_name: String,
+    },
 }
 
 impl RefEdit {
     fn into_args(self) -> Vec<OsString> {
         match self {
-            Self::Update { ref_name, commit } => {
-                vec!["update-ref".into(), ref_name.into(), commit.into()]
+            Self::Update {
+                ref_name,
+                commit,
+                expected_old,
+            } => {
+                let mut args: Vec<OsString> =
+                    vec!["update-ref".into(), ref_name.into(), commit.into()];
+                args.extend(expected_old.map(OsString::from));
+                args
             }
             Self::Delete { ref_name } => {
                 vec!["update-ref".into(), "-d".into(), ref_name.into()]
@@ -1507,6 +1545,40 @@ impl GitRepository for RealGitRepository {
     fn main_repository_path(&self) -> PathBuf {
         let repo = self.repository.lock();
         repo.commondir().into()
+    }
+
+    fn recent_commit_subjects(&self, count: usize) -> BoxFuture<'_, Result<Vec<String>>> {
+        let git_binary = self.git_binary();
+        self.executor
+            .spawn(async move {
+                let git = git_binary?;
+                let output = git
+                    .build_command(&["log", &format!("-n{count}"), "--format=%s", "HEAD"])
+                    .output()
+                    .await?;
+                if !output.status.success() {
+                    // `git log` fails on a repository with no commits, which
+                    // has no subjects to give rather than an error to report.
+                    let has_head = git
+                        .build_command(&["rev-parse", "--verify", "--quiet", "HEAD"])
+                        .output()
+                        .await?
+                        .status
+                        .success();
+                    if has_head {
+                        bail!(
+                            "git log failed: {}",
+                            String::from_utf8_lossy(&output.stderr).trim()
+                        );
+                    }
+                    return Ok(Vec::new());
+                }
+                Ok(String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::to_string)
+                    .collect())
+            })
+            .boxed()
     }
 
     fn show(&self, commit: String) -> BoxFuture<'_, Result<CommitDetails>> {
@@ -2400,6 +2472,10 @@ impl GitRepository for RealGitRepository {
 
         self.executor
             .spawn(async move {
+                anyhow::ensure!(
+                    !name.starts_with('-'),
+                    "`{name}` reads as an option, not a branch"
+                );
                 git_binary?
                     .run(&["branch", if is_remote { "-dr" } else { "-d" }, &name])
                     .await?;
@@ -2652,18 +2728,39 @@ impl GitRepository for RealGitRepository {
     fn stash_paths(
         &self,
         paths: Vec<RepoPath>,
+        message: Option<String>,
         env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
         let git_binary = self.git_binary();
         self.executor
             .spawn(async move {
                 let git = git_binary?;
-                let output = git
-                    .build_command(&["stash", "push", "--quiet", "--include-untracked", "--"])
-                    .envs(env.iter())
-                    .args(paths.iter().map(|p| p.as_unix_str()))
-                    .output()
-                    .await?;
+                let mut command =
+                    git.build_command(&["stash", "push", "--quiet", "--include-untracked"]);
+                command.envs(env.iter());
+                if let Some(message) = &message {
+                    command.arg("-m").arg(message);
+                }
+                let output = if paths.is_empty() {
+                    command.output().await?
+                } else {
+                    // Read from stdin rather than argv: a checkout with
+                    // thousands of changed files would exceed ARG_MAX.
+                    let mut child = command
+                        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()?;
+                    let mut stdin = child.stdin.take().context("no stdin for git stash")?;
+                    for path in &paths {
+                        stdin.write_all(path.as_unix_str().as_bytes()).await?;
+                        stdin.write_all(b"\0").await?;
+                    }
+                    stdin.flush().await?;
+                    drop(stdin);
+                    child.output().await?
+                };
 
                 anyhow::ensure!(
                     output.status.success(),
@@ -2694,6 +2791,48 @@ impl GitRepository for RealGitRepository {
                     output.status.success(),
                     "Failed to stash pop:\n{}",
                     String::from_utf8_lossy(&output.stderr)
+                );
+                Ok(())
+            })
+            .boxed()
+    }
+
+    fn stash_apply_restoring_index(
+        &self,
+        index: usize,
+        env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        let git_binary = self.git_binary();
+        self.executor
+            .spawn(async move {
+                let git = git_binary?;
+                let entry = format!("stash@{{{index}}}");
+                let output = git
+                    .build_command(&["stash", "apply", "--index", &entry])
+                    .envs(env.iter())
+                    .output()
+                    .await?;
+                if output.status.success() {
+                    return Ok(());
+                }
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                // git says this only when the staged part cannot be put back,
+                // and says it before the working tree is touched, so a plain
+                // apply starts from the same state.
+                let output = if stderr.contains("without --index") {
+                    git.build_command(&["stash", "apply", &entry])
+                        .envs(env.iter())
+                        .output()
+                        .await?
+                } else {
+                    output
+                };
+                anyhow::ensure!(
+                    output.status.success(),
+                    "Failed to apply stash:\n{}{}",
+                    String::from_utf8_lossy(&output.stderr),
+                    // The CONFLICT lines naming each path go to stdout.
+                    String::from_utf8_lossy(&output.stdout)
                 );
                 Ok(())
             })
@@ -2796,7 +2935,24 @@ impl GitRepository for RealGitRepository {
     }
 
     fn update_ref(&self, ref_name: String, commit: String) -> BoxFuture<'_, Result<()>> {
-        self.edit_ref(RefEdit::Update { ref_name, commit })
+        self.edit_ref(RefEdit::Update {
+            ref_name,
+            commit,
+            expected_old: None,
+        })
+    }
+
+    fn update_ref_from(
+        &self,
+        ref_name: String,
+        commit: String,
+        expected_old: String,
+    ) -> BoxFuture<'_, Result<()>> {
+        self.edit_ref(RefEdit::Update {
+            ref_name,
+            commit,
+            expected_old: Some(expected_old),
+        })
     }
 
     fn delete_ref(&self, ref_name: String) -> BoxFuture<'_, Result<()>> {
@@ -4431,6 +4587,116 @@ mod tests {
         assert_eq!(names, vec!["dated", "undated"]);
     }
 
+    /// `update-ref` with an old value moves the ref only from that value: a
+    /// commit made on the branch since it was read is never overwritten.
+    #[gpui::test]
+    async fn test_update_ref_from_refuses_a_ref_that_moved(cx: &mut TestAppContext) {
+        let (repo_dir, repo, first) = repository_with_one_commit(cx).await;
+        let git = git2::Repository::open(repo_dir.path()).unwrap();
+        let first = git2::Oid::from_str(&first.to_string()).unwrap();
+        let signature = git2::Signature::now("Author", "author@example.com").unwrap();
+        let tree = git.find_commit(first).unwrap().tree().unwrap();
+        let parent = git.find_commit(first).unwrap();
+        let second = git
+            .commit(None, &signature, &signature, "Second", &tree, &[&parent])
+            .unwrap();
+        let third = git
+            .commit(None, &signature, &signature, "Third", &tree, &[&parent])
+            .unwrap();
+        git.reference("refs/heads/topic", second, true, "moved meanwhile")
+            .unwrap();
+
+        repo.update_ref_from(
+            "refs/heads/topic".into(),
+            third.to_string(),
+            first.to_string(),
+        )
+        .await
+        .expect_err("the ref is no longer at the old value");
+        assert_eq!(git.refname_to_id("refs/heads/topic").ok(), Some(second));
+
+        repo.update_ref_from(
+            "refs/heads/topic".into(),
+            third.to_string(),
+            second.to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(git.refname_to_id("refs/heads/topic").ok(), Some(third));
+    }
+
+    /// Paths go to `git stash push` on stdin, under the message given, and
+    /// only those paths are stashed.
+    #[gpui::test]
+    async fn test_stash_paths_reads_paths_from_stdin_under_a_message(cx: &mut TestAppContext) {
+        let (repo_dir, repo, _) = repository_with_one_commit(cx).await;
+        smol::fs::write(repo_dir.path().join("file"), "changed")
+            .await
+            .unwrap();
+        smol::fs::write(repo_dir.path().join("other file"), "untracked")
+            .await
+            .unwrap();
+        repo.stash_paths(
+            vec![repo_path("file")],
+            Some("zode: switched away from main".into()),
+            Arc::new(HashMap::default()),
+        )
+        .await
+        .unwrap();
+
+        let stash = repo.stash_entries().await.unwrap();
+        assert_eq!(stash.entries.len(), 1);
+        assert_eq!(stash.entries[0].message, "zode: switched away from main");
+        assert_eq!(
+            smol::fs::read_to_string(repo_dir.path().join("file"))
+                .await
+                .unwrap(),
+            "content"
+        );
+        assert_eq!(
+            smol::fs::read_to_string(repo_dir.path().join("other file"))
+                .await
+                .unwrap(),
+            "untracked",
+            "a path not named stays"
+        );
+    }
+
+    /// What was staged comes back staged, and the entry stays for the caller
+    /// to drop.
+    #[gpui::test]
+    async fn test_stash_apply_restoring_index_keeps_staged_changes_staged(cx: &mut TestAppContext) {
+        let (repo_dir, repo, _) = repository_with_one_commit(cx).await;
+        smol::fs::write(repo_dir.path().join("file"), "staged")
+            .await
+            .unwrap();
+        repo.stage_paths(vec![repo_path("file")], Arc::new(HashMap::default()))
+            .await
+            .unwrap();
+        repo.stash_paths(vec![repo_path("file")], None, Arc::new(HashMap::default()))
+            .await
+            .unwrap();
+
+        repo.stash_apply_restoring_index(0, Arc::new(HashMap::default()))
+            .await
+            .unwrap();
+
+        let git = git2::Repository::open(repo_dir.path()).unwrap();
+        let status = git.status_file(Path::new("file")).unwrap();
+        assert!(status.contains(git2::Status::INDEX_MODIFIED), "{status:?}");
+        assert_eq!(repo.stash_entries().await.unwrap().entries.len(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_delete_branch_refuses_an_option_shaped_name(cx: &mut TestAppContext) {
+        let (_repo_dir, repo, _) = repository_with_one_commit(cx).await;
+        let error = repo
+            .delete_branch(false, "--all".into())
+            .await
+            .expect_err("an option is not a branch");
+        assert!(error.to_string().contains("reads as an option"), "{error}");
+    }
+
     fn disable_git_global_config() {
         unsafe {
             std::env::set_var("GIT_CONFIG_GLOBAL", "");
@@ -4933,6 +5199,55 @@ mod tests {
                 .await
                 .is_err(),
             "a name that reads as an option is refused"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_recent_commit_subjects_are_newest_first_and_capped(cx: &mut TestAppContext) {
+        let (repo_dir, repo, _) = repository_with_one_commit(cx).await;
+        let git = git2::Repository::open(repo_dir.path()).unwrap();
+        let signature = git2::Signature::now("Author", "author@example.com").unwrap();
+        for subject in ["Second commit\n\nWith a body", "Third commit"] {
+            let head = git.head().unwrap().peel_to_commit().unwrap();
+            git.commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                subject,
+                &head.tree().unwrap(),
+                &[&head],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(
+            repo.recent_commit_subjects(10).await.unwrap(),
+            ["Third commit", "Second commit", "Initial commit"],
+            "subjects only, newest first"
+        );
+        assert_eq!(
+            repo.recent_commit_subjects(2).await.unwrap(),
+            ["Third commit", "Second commit"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_repository_without_commits_has_no_recent_subjects(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let repo_dir = tempfile::tempdir().unwrap();
+        git2::Repository::init(repo_dir.path()).unwrap();
+        let repo = RealGitRepository::new(
+            &repo_dir.path().join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            repo.recent_commit_subjects(10).await.unwrap(),
+            Vec::<String>::new()
         );
     }
 

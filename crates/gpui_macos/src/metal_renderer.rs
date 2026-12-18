@@ -7,9 +7,9 @@ use cocoa::{
     quartzcore::AutoresizingMask,
 };
 use gpui::{
-    AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, MonochromeSprite, PaintSurface,
-    Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size,
-    Surface, Underline, point, size,
+    AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, MonochromeSprite,
+    NativeViewHole, PaintSurface, Path, Point, PolychromeSprite, PrimitiveBatch, Quad,
+    ScaledPixels, Scene, Shadow, Size, Surface, Underline, point, size,
 };
 #[cfg(any(test, feature = "test-support"))]
 use image::RgbaImage;
@@ -111,6 +111,14 @@ impl InstanceBufferPool {
 pub(crate) struct MetalRenderer {
     device: metal::Device,
     layer: Option<metal::MetalLayer>,
+    /// Sits above the window's native views (webviews are subviews above
+    /// `layer`), holding only what the window draws over them.
+    overlay_layer: Option<metal::MetalLayer>,
+    /// Whether the overlay layer's last frame drew anything.
+    overlay_shown: bool,
+    /// Set while drawing into the overlay layer: transparent, without
+    /// vibrancy, since nothing of the window lies beneath it there.
+    drawing_overlay: bool,
     is_apple_gpu: bool,
     is_unified_memory: bool,
     presents_with_transaction: bool,
@@ -125,6 +133,7 @@ pub(crate) struct MetalRenderer {
     monochrome_sprites_pipeline_state: metal::RenderPipelineState,
     polychrome_sprites_pipeline_state: metal::RenderPipelineState,
     surfaces_pipeline_state: metal::RenderPipelineState,
+    native_view_holes_pipeline_state: metal::RenderPipelineState,
     unit_vertices: metal::Buffer,
     #[allow(clippy::arc_with_non_send_sync)]
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
@@ -176,11 +185,24 @@ enum AlphaBlend {
     ClearCoverage,
     /// Text, icons, underlines: they add their coverage.
     AddCoverage,
+    /// Native view holes: colour and alpha both go to nothing.
+    Erase,
 }
 
 impl AlphaBlend {
+    fn rgb_factors(self) -> (metal::MTLBlendFactor, metal::MTLBlendFactor) {
+        match self {
+            Self::Erase => (metal::MTLBlendFactor::Zero, metal::MTLBlendFactor::Zero),
+            Self::Sum | Self::ClearCoverage | Self::AddCoverage => (
+                metal::MTLBlendFactor::SourceAlpha,
+                metal::MTLBlendFactor::OneMinusSourceAlpha,
+            ),
+        }
+    }
+
     fn factors(self) -> (metal::MTLBlendFactor, metal::MTLBlendFactor) {
         match self {
+            Self::Erase => (metal::MTLBlendFactor::Zero, metal::MTLBlendFactor::Zero),
             Self::Sum => (metal::MTLBlendFactor::One, metal::MTLBlendFactor::One),
             Self::ClearCoverage => (
                 metal::MTLBlendFactor::Zero,
@@ -207,12 +229,22 @@ impl MetalRenderer {
     pub fn new(instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>, transparent: bool) -> Self {
         let device = Self::create_device();
 
-        let layer = metal::MetalLayer::new();
-        layer.set_device(&device);
-        layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
         // Support direct-to-display rendering if the window is not transparent
         // https://developer.apple.com/documentation/metal/managing-your-game-window-for-metal-in-macos
-        layer.set_opaque(!transparent);
+        let layer = Self::new_layer(&device, !transparent);
+        let overlay_layer = Self::new_layer(&device, false);
+
+        let mut renderer =
+            Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool);
+        renderer.overlay_layer = Some(overlay_layer);
+        renderer
+    }
+
+    fn new_layer(device: &metal::DeviceRef, opaque: bool) -> metal::MetalLayer {
+        let layer = metal::MetalLayer::new();
+        layer.set_device(device);
+        layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+        layer.set_opaque(opaque);
         layer.set_maximum_drawable_count(3);
         // Allow texture reading for visual tests (captures screenshots without ScreenCaptureKit)
         #[cfg(any(test, feature = "test-support"))]
@@ -226,8 +258,7 @@ impl MetalRenderer {
                     | AutoresizingMask::HEIGHT_SIZABLE
             ];
         }
-
-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool)
+        layer
     }
 
     /// Creates a new headless MetalRenderer for offscreen rendering without a window.
@@ -345,6 +376,15 @@ impl MetalRenderer {
             "quad_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
+        let native_view_holes_pipeline_state = build_pipeline_state_with(
+            &device,
+            &library,
+            "native_view_holes",
+            "quad_vertex",
+            "quad_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            AlphaBlend::Erase,
+        );
         let underlines_pipeline_state = build_pipeline_state(
             &device,
             &library,
@@ -388,6 +428,9 @@ impl MetalRenderer {
         Self {
             device,
             layer,
+            overlay_layer: None,
+            overlay_shown: false,
+            drawing_overlay: false,
             presents_with_transaction: false,
             is_apple_gpu,
             is_unified_memory,
@@ -401,6 +444,7 @@ impl MetalRenderer {
             monochrome_sprites_pipeline_state,
             polychrome_sprites_pipeline_state,
             surfaces_pipeline_state,
+            native_view_holes_pipeline_state,
             unit_vertices,
             instance_buffer_pool,
             sprite_atlas,
@@ -414,10 +458,6 @@ impl MetalRenderer {
         }
     }
 
-    pub fn layer(&self) -> Option<&metal::MetalLayerRef> {
-        self.layer.as_ref().map(|l| l.as_ref())
-    }
-
     pub fn layer_ptr(&self) -> *mut CAMetalLayer {
         self.layer
             .as_ref()
@@ -429,19 +469,32 @@ impl MetalRenderer {
         &self.sprite_atlas
     }
 
+    pub fn overlay_layer_ptr(&self) -> *mut CAMetalLayer {
+        self.overlay_layer
+            .as_ref()
+            .map(|l| l.as_ptr())
+            .unwrap_or(ptr::null_mut())
+    }
+
+    /// Whether the overlay layer holds anything the window drew over its
+    /// native views.
+    pub fn overlay_shown(&self) -> bool {
+        self.overlay_shown
+    }
+
     pub fn set_presents_with_transaction(&mut self, presents_with_transaction: bool) {
         self.presents_with_transaction = presents_with_transaction;
-        if let Some(layer) = &self.layer {
+        for layer in self.layer.iter().chain(&self.overlay_layer) {
             layer.set_presents_with_transaction(presents_with_transaction);
         }
     }
 
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
-        if let Some(layer) = &self.layer {
-            let ns_size = NSSize {
-                width: size.width.0 as f64,
-                height: size.height.0 as f64,
-            };
+        let ns_size = NSSize {
+            width: size.width.0 as f64,
+            height: size.height.0 as f64,
+        };
+        for layer in self.layer.iter().chain(&self.overlay_layer) {
             unsafe {
                 let _: () = msg_send![
                     layer.as_ref(),
@@ -511,6 +564,30 @@ impl MetalRenderer {
                 return;
             }
         };
+        self.present_scene(scene, &layer);
+        self.draw_overlay(scene);
+    }
+
+    /// Draws what the window paints over its native views into the overlay
+    /// layer above them, and clears it once nothing does.
+    fn draw_overlay(&mut self, scene: &Scene) {
+        let Some(layer) = self.overlay_layer.clone() else {
+            return;
+        };
+        let over = scene.over_native_views();
+        if over.is_none() && !self.overlay_shown {
+            return;
+        }
+        let drawn_over = over.is_some();
+        self.drawing_overlay = true;
+        let presented = self.present_scene(&over.unwrap_or_default(), &layer);
+        self.drawing_overlay = false;
+        // Until a clear frame is on screen, the last one drawn still shows.
+        self.overlay_shown = drawn_over || !presented;
+    }
+
+    /// Whether the scene made it to the screen.
+    fn present_scene(&mut self, scene: &Scene, layer: &metal::MetalLayer) -> bool {
         let viewport_size = layer.drawable_size();
         let viewport_size: Size<DevicePixels> = size(
             (viewport_size.width.ceil() as i32).into(),
@@ -523,7 +600,7 @@ impl MetalRenderer {
                 "failed to retrieve next drawable, drawable size: {:?}",
                 viewport_size
             );
-            return;
+            return false;
         };
 
         loop {
@@ -555,7 +632,7 @@ impl MetalRenderer {
                         command_buffer.present_drawable(drawable);
                         command_buffer.commit();
                     }
-                    return;
+                    return true;
                 }
                 Err(err) => {
                     log::error!(
@@ -576,6 +653,7 @@ impl MetalRenderer {
                 }
             }
         }
+        false
     }
 
     /// Renders the scene to a texture and returns the pixel data as an RGBA image.
@@ -814,7 +892,7 @@ impl MetalRenderer {
         let command_buffer = command_queue.new_command_buffer();
         // While vibrancy is on, alpha tracks foreground coverage, which starts
         // at none.
-        let alpha = if self.opaque && !self.vibrancy_on() {
+        let alpha = if self.opaque && !self.vibrancy_on() && !self.drawing_overlay {
             1.
         } else {
             0.
@@ -912,6 +990,26 @@ impl MetalRenderer {
                     viewport_size,
                     command_encoder,
                 ),
+                PrimitiveBatch::NativeViewHoles(range) => {
+                    // The window's own layer lies beneath its native views,
+                    // so only the overlay above them has holes to clear.
+                    if self.drawing_overlay {
+                        let quads: Vec<Quad> = scene.native_view_holes[range]
+                            .iter()
+                            .map(NativeViewHole::quad)
+                            .collect();
+                        self.draw_quads_with(
+                            &self.native_view_holes_pipeline_state,
+                            &quads,
+                            instance_buffer,
+                            &mut instance_offset,
+                            viewport_size,
+                            command_encoder,
+                        )
+                    } else {
+                        true
+                    }
+                }
                 PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
             };
             if !ok {
@@ -1106,16 +1204,36 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
         command_encoder: &metal::RenderCommandEncoderRef,
     ) -> bool {
+        let pipeline = if self.vibrancy_on() {
+            &self.vibrancy_pipelines.quads
+        } else {
+            &self.quads_pipeline_state
+        };
+        self.draw_quads_with(
+            pipeline,
+            quads,
+            instance_buffer,
+            instance_offset,
+            viewport_size,
+            command_encoder,
+        )
+    }
+
+    fn draw_quads_with(
+        &self,
+        pipeline: &metal::RenderPipelineStateRef,
+        quads: &[Quad],
+        instance_buffer: &mut InstanceBuffer,
+        instance_offset: &mut usize,
+        viewport_size: Size<DevicePixels>,
+        command_encoder: &metal::RenderCommandEncoderRef,
+    ) -> bool {
         if quads.is_empty() {
             return true;
         }
         align_offset(instance_offset);
 
-        command_encoder.set_render_pipeline_state(if self.vibrancy_on() {
-            &self.vibrancy_pipelines.quads
-        } else {
-            &self.quads_pipeline_state
-        });
+        command_encoder.set_render_pipeline_state(pipeline);
         command_encoder.set_vertex_buffer(
             QuadInputIndex::Vertices as u64,
             Some(&self.unit_vertices),
@@ -1653,8 +1771,9 @@ fn build_pipeline_state_with(
     color_attachment.set_blending_enabled(true);
     color_attachment.set_rgb_blend_operation(metal::MTLBlendOperation::Add);
     color_attachment.set_alpha_blend_operation(metal::MTLBlendOperation::Add);
-    color_attachment.set_source_rgb_blend_factor(metal::MTLBlendFactor::SourceAlpha);
-    color_attachment.set_destination_rgb_blend_factor(metal::MTLBlendFactor::OneMinusSourceAlpha);
+    let (source_rgb, destination_rgb) = alpha_blend.rgb_factors();
+    color_attachment.set_source_rgb_blend_factor(source_rgb);
+    color_attachment.set_destination_rgb_blend_factor(destination_rgb);
     let (source_alpha, destination_alpha) = alpha_blend.factors();
     color_attachment.set_source_alpha_blend_factor(source_alpha);
     color_attachment.set_destination_alpha_blend_factor(destination_alpha);
@@ -2004,7 +2123,7 @@ impl MetalRenderer {
     }
 
     fn vibrancy_on(&self) -> bool {
-        self.vibrancy_opacity < 1.0
+        self.vibrancy_opacity < 1.0 && !self.drawing_overlay
     }
 
     /// Turns the coverage alpha into the final pixel: backgrounds at the
@@ -2216,5 +2335,127 @@ mod vibrancy_tests {
         scene.insert_primitive(quad(gpui::blue()));
         let image = render(&mut renderer, &mut scene);
         assert!(near(alpha(&image, 32, 32), 255));
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use gpui::Hsla;
+
+    const SIZE: i32 = 64;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: size(ScaledPixels(width), ScaledPixels(height)),
+        }
+    }
+
+    fn quad(bounds: Bounds<ScaledPixels>, color: Hsla) -> Quad {
+        Quad {
+            bounds,
+            content_mask: ContentMask {
+                bounds: rect(0., 0., SIZE as f32, SIZE as f32),
+            },
+            background: color.into(),
+            ..Quad::default()
+        }
+    }
+
+    fn hole(bounds: Bounds<ScaledPixels>) -> NativeViewHole {
+        NativeViewHole {
+            order: 0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            punched_again: false,
+        }
+    }
+
+    fn renderer() -> MetalRenderer {
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        // The overlay must stay solid whatever the window's own layer does.
+        renderer.set_vibrancy_opacity(0.5);
+        renderer
+    }
+
+    fn render_window(renderer: &mut MetalRenderer, scene: &Scene) -> image::RgbaImage {
+        renderer
+            .render_scene_to_image(scene, size(DevicePixels(SIZE), DevicePixels(SIZE)))
+            .expect("renders")
+    }
+
+    fn render_overlay(renderer: &mut MetalRenderer, scene: &Scene) -> image::RgbaImage {
+        let over = scene.over_native_views().unwrap_or_default();
+        renderer.drawing_overlay = true;
+        let image = render_window(renderer, &over);
+        renderer.drawing_overlay = false;
+        image
+    }
+
+    fn alpha(image: &image::RgbaImage, x: u32, y: u32) -> u8 {
+        image.get_pixel(x, y).0[3]
+    }
+
+    #[test]
+    fn the_overlay_holds_only_what_covers_the_view_drawn_solid() {
+        let mut renderer = renderer();
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(rect(0., 0., 64., 64.), gpui::blue()));
+        scene.insert_primitive(hole(rect(16., 16., 32., 32.)));
+        scene.insert_primitive(quad(rect(24., 24., 32., 32.), gpui::green()));
+        scene.finish();
+
+        let overlay = render_overlay(&mut renderer, &scene);
+        assert_eq!(alpha(&overlay, 30, 30), 255, "the menu over the page");
+        let green = overlay.get_pixel(30, 30).0;
+        let expected: gpui::Rgba = gpui::green().into();
+        assert_eq!(
+            green[..3],
+            [0, (expected.g * 255.).round() as u8, 0],
+            "drawn in its own colour, not faded: {green:?}"
+        );
+        assert_eq!(alpha(&overlay, 18, 18), 0, "the page, uncovered");
+        assert_eq!(alpha(&overlay, 52, 52), 0, "the menu off the page");
+        assert_eq!(alpha(&overlay, 4, 4), 0, "the window around the page");
+    }
+
+    #[test]
+    fn a_hole_punched_again_clears_the_overlay_there() {
+        let mut renderer = renderer();
+        let mut scene = Scene::default();
+        scene.insert_primitive(hole(rect(0., 0., 64., 64.)));
+        scene.insert_primitive(quad(rect(0., 0., 64., 64.), gpui::red()));
+        scene.insert_primitive(NativeViewHole {
+            punched_again: true,
+            ..hole(rect(0., 0., 32., 64.))
+        });
+        scene.finish();
+
+        let overlay = render_overlay(&mut renderer, &scene);
+        assert_eq!(
+            alpha(&overlay, 10, 10),
+            0,
+            "the yielding control stays beneath"
+        );
+        assert_eq!(alpha(&overlay, 50, 10), 255);
+    }
+
+    #[test]
+    fn the_window_layer_beneath_its_native_views_keeps_what_the_hole_covers() {
+        let mut renderer = renderer();
+        renderer.set_vibrancy_opacity(1.0);
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(rect(0., 0., 64., 64.), gpui::blue()));
+        scene.insert_primitive(hole(rect(16., 16., 32., 32.)));
+        scene.finish();
+
+        let window = render_window(&mut renderer, &scene);
+        assert_eq!(alpha(&window, 30, 30), 255);
+        assert!(
+            window.get_pixel(30, 30).0[2] > 200,
+            "still blue beneath the page"
+        );
     }
 }

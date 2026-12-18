@@ -1,7 +1,7 @@
 use crate::agent_attention::AgentAttention;
 use crate::agent_tabs;
 use crate::{RenameAgent, RestartAgentWithoutPrompts};
-use crate::{agent_icon, agent_working_color};
+use crate::{agent_color, agent_icon, agent_working_color};
 use agent_sessions::{AgentCommand, AgentKind, Fork, PermissionModeScan};
 use editor::Editor;
 use gpui::{
@@ -33,6 +33,7 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use util::ResultExt as _;
 
+mod tab_glyph;
 mod terminal_tab;
 
 /// Whether that many writes inside [`RESPONDING_WINDOW`] means an answer is
@@ -176,6 +177,9 @@ pub struct AgentView {
     focus_handle: FocusHandle,
     self_handle: WeakEntity<Self>,
     _startup: Option<Task<()>>,
+    /// The MCP server whose browser tools the running agent was pointed at,
+    /// kept alive for as long as that agent may call it.
+    _browser_tools: Option<workspace::AgentBrowserToolsServer>,
     /// Watching the agent's CLI for the moment it ends, so the tab can hand back
     /// a shell.
     ///
@@ -335,6 +339,12 @@ impl AgentView {
             SessionIntent::Untracked | SessionIntent::Fork(_) => None,
             SessionIntent::Tracked(id) => Some(id),
         }
+    }
+
+    /// The folder this tab was opened to start in, when it was given one
+    /// rather than the project's first.
+    pub fn start_in(&self) -> Option<&std::path::Path> {
+        self.origin.start_in.as_deref()
     }
 
     /// This tab's agent, for the vendor mark and colour a list wants to draw.
@@ -634,6 +644,7 @@ impl AgentView {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
+            _browser_tools: None,
             _exit_watch: None,
             _shell_close: None,
             responding: false,
@@ -653,7 +664,7 @@ impl AgentView {
         };
         agent_tabs::register(cx);
         view.watch_attention(window, cx);
-        view.start(window, cx);
+        view.start(false, window, cx);
         view
     }
 
@@ -692,6 +703,23 @@ impl AgentView {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        Self::open_tracked_view(workspace, agent, origin, prompts, true, window, cx).detach();
+    }
+
+    /// [`Self::open_tracked_with_prompts`], handing back the tab once it is
+    /// open. Only if `in_front` is the tab shown and focused; otherwise it is
+    /// added behind the active tab of the active pane. `None` when no tab was
+    /// opened: the session was already being opened, or the workspace went
+    /// away first.
+    pub fn open_tracked_view(
+        workspace: &mut Workspace,
+        agent: &str,
+        origin: SessionOrigin,
+        prompts: PermissionPrompts,
+        in_front: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Task<Option<Entity<Self>>> {
         let agent_id = AgentId::new(agent.to_string());
         // Claimed here, before the tab is deferred, and not by the deferred
         // closure: a second request for the same session can land before that
@@ -704,7 +732,7 @@ impl AgentView {
         if let Some(id) = &claim
             && !agent_tabs::begin_opening(&agent_id, id, cx)
         {
-            return;
+            return Task::ready(None);
         }
         let project = workspace.project().clone();
         let weak_workspace = workspace.weak_handle();
@@ -717,7 +745,7 @@ impl AgentView {
         // it is leased aborts the process.
         cx.spawn_in(window, async move |workspace, cx| {
             let claimed_by = agent_id.clone();
-            workspace
+            let view = workspace
                 .update_in(cx, |workspace, window, cx| {
                     let view = cx.new(|cx| {
                         Self::new(
@@ -731,7 +759,39 @@ impl AgentView {
                             cx,
                         )
                     });
-                    workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+                    // Kept behind the active tab only when there is one, and
+                    // adding cannot close it to stay within `max_tabs`;
+                    // otherwise it is made active the usual way.
+                    let pane = workspace.active_pane().read(cx);
+                    let fills_pane =
+                        <workspace::WorkspaceSettings as settings::Settings>::get_global(cx)
+                            .max_tabs
+                            .is_some_and(|max_tabs| pane.items_len() >= max_tabs.get());
+                    let behind = !in_front && pane.items_len() > 0 && !fills_pane;
+                    if !behind {
+                        workspace.add_item_to_active_pane(
+                            Box::new(view.clone()),
+                            None,
+                            in_front,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        // Behind the tab the person is in: neither shown nor
+                        // focused, so nothing they type goes astray.
+                        workspace.active_pane().update(cx, |pane, cx| {
+                            pane.add_item_inner(
+                                Box::new(view.clone()),
+                                false,
+                                false,
+                                false,
+                                None,
+                                window,
+                                cx,
+                            )
+                        });
+                    }
+                    view
                 })
                 .log_err();
             // Whether or not a tab came of it: the claim is for the gap before
@@ -739,8 +799,8 @@ impl AgentView {
             if let Some(id) = claim {
                 app.update(|cx| agent_tabs::finish_opening(&claimed_by, &id, cx));
             }
+            view
         })
-        .detach();
     }
 
     /// A view that never starts its agent.
@@ -789,6 +849,7 @@ impl AgentView {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
+            _browser_tools: None,
             _exit_watch: None,
             _shell_close: None,
             responding: false,
@@ -1071,11 +1132,23 @@ impl AgentView {
         self.reports_turns() && (self.attention.unread() || self.turns.awaiting_approval())
     }
 
+    /// The glyph that leads this tab. See [`tab_glyph::AgentTabGlyph`].
+    fn tab_glyph(&self) -> tab_glyph::AgentTabGlyph {
+        let reports_turns = self.reports_turns();
+        tab_glyph::AgentTabGlyph::for_state(
+            self.responding,
+            reports_turns && self.turns.awaiting_approval(),
+            reports_turns && self.attention.unread(),
+        )
+    }
+
     fn refresh_attention(&mut self, cx: &mut Context<Self>) {
         let needs = self.needs_attention();
         if needs != self.attention_shown {
             self.attention_shown = needs;
             cx.emit(AgentViewEvent::Attention);
+            // The tab's leading glyph reads the same state.
+            cx.notify();
         }
     }
 
@@ -1132,6 +1205,15 @@ impl AgentView {
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_cli_alive(&mut self, alive: bool, cx: &mut Context<Self>) {
         self.cli_alive_for_tests = alive;
+        cx.notify();
+    }
+
+    /// Stands in for the agent's CLI starting in `terminal`, which needs the
+    /// CLI to be installed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_terminal(&mut self, terminal: Entity<TerminalView>, cx: &mut Context<Self>) {
+        self.state = State::Terminal(terminal);
+        cx.emit(AgentViewEvent::UpdateTab);
         cx.notify();
     }
 
@@ -1764,7 +1846,16 @@ impl AgentView {
         // as weak handles, but an audit does not survive the next change, which
         // is what the check is for.
         self.end_previous_mode(cx);
-        self.start(window, cx);
+        self.start(false, window, cx);
+        cx.notify();
+    }
+
+    /// [`Self::restart`] from the "not installed" screen: the CLI is looked
+    /// for with the shell environment loaded afresh, since installing it may
+    /// have put its folder on a `PATH` the cached environment predates.
+    pub(crate) fn check_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_previous_mode(cx);
+        self.start(true, window, cx);
         cx.notify();
     }
 
@@ -1787,7 +1878,7 @@ impl AgentView {
         // title the tab inherited, which is a different field.
         self.custom_name = None;
         self.state = State::Starting;
-        self.start(window, cx);
+        self.start(false, window, cx);
         cx.emit(AgentViewEvent::UpdateTab);
         cx.notify();
     }
@@ -1969,7 +2060,7 @@ impl AgentView {
         })
     }
 
-    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start(&mut self, recheck_binary: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_launch_mode();
         let agent = self.agent.clone();
         let intent = self.origin.intent.clone();
@@ -1981,15 +2072,28 @@ impl AgentView {
         // Read here, on the main thread, because the decision about where a
         // never-run session should start is made on a background thread where the
         // project cannot be read.
-        let default_cwd = project
-            .read(cx)
-            .visible_worktrees(cx)
-            .next()
-            .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
+        let default_cwd = self.origin.start_in.clone().or_else(|| {
+            project
+                .read(cx)
+                .visible_worktrees(cx)
+                .next()
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        });
         // A remote checkout's bypass is recorded against its host; a guest's
         // has none, and so is never on.
         let bypass_host = BypassHost::for_project(project.read(cx), cx);
         let session_host = self.session_host.clone();
+        let browser_env = crate::agent_browser_env::agent_browser_env(
+            cx.try_global::<workspace::InIdeBrowser>(),
+            project.read(cx).is_local(),
+            crate::agent_browser_env::bundled_cli().as_deref(),
+            window.window_handle().window_id(),
+        );
+        let browser_tools_host =
+            crate::agent_browser_launch::BrowserToolsHost::of(project.read(cx), cx);
+        let browser_tools = browser_tools_host.as_ref().and_then(|_| {
+            crate::agent_browser_launch::start_browser_tools(&agent, workspace.clone(), window, cx)
+        });
         // Read here for the same reason as `default_cwd`. A fork starts in the
         // mode of the session it branches off, which is the id it carries.
         let stored_mode = match &intent {
@@ -2007,7 +2111,13 @@ impl AgentView {
         self._startup = Some(cx.spawn_in(window, async move |this, cx| {
             // `store` and `project` are strong handles owned by this task, so the
             // updates cannot fail — only `this` is weak, and it is checked.
-            let resolve = store.update(cx, |store, cx| store.resolve_agent_binary(&agent, cx));
+            let resolve = store.update(cx, |store, cx| {
+                if recheck_binary {
+                    store.recheck_agent_binary(&agent, cx)
+                } else {
+                    store.resolve_agent_binary(&agent, cx)
+                }
+            });
 
             let binary = match resolve.await {
                 Ok(AgentBinary::Found(path)) => path,
@@ -2147,6 +2257,23 @@ impl AgentView {
             let bypassed = !extra_args.is_empty();
             let mut extra_args = extra_args;
             extra_args.extend(previous_mode_args(previous_mode.as_deref(), bypassed));
+            let mut browser_env = browser_env;
+            let browser_tools = match browser_tools {
+                Some(start) => {
+                    crate::agent_browser_launch::connect_browser_tools(
+                        &agent,
+                        start,
+                        browser_tools_host.as_ref(),
+                        cx.background_executor().clone(),
+                    )
+                    .await
+                }
+                None => None,
+            };
+            if let Some((launch, _)) = &browser_tools {
+                extra_args.extend(launch.args.iter().cloned());
+                browser_env.extend(launch.env.iter().cloned());
+            }
             let launch_record = launch_record(
                 previous_mode.as_deref(),
                 bypassed,
@@ -2160,7 +2287,14 @@ impl AgentView {
             let terminal = project
                 .update(cx, |project, cx| {
                     project.create_terminal_task(
-                        agent_task(&agent, binary, session.as_ref(), extra_args, cwd),
+                        agent_task(
+                            &agent,
+                            binary,
+                            session.as_ref(),
+                            extra_args,
+                            cwd,
+                            browser_env,
+                        ),
                         cx,
                     )
                 })
@@ -2171,6 +2305,7 @@ impl AgentView {
                 // and the argv are decided in one place and cannot drift.
                 this.bypassed = bypassed;
                 this.fell_back_since = fell_back_since;
+                this._browser_tools = browser_tools.map(|(_, server)| server);
                 this.transcript = transcript;
                 if let Some(record) = launch_record {
                     this.record_permission_mode(record, cx);
@@ -2323,6 +2458,9 @@ pub struct SessionOrigin {
     /// is not necessarily the one that was vetted. The tab runs this one and
     /// reads this one's transcript.
     anchor: Option<SessionSummary>,
+    /// Where a session that has no directory of its own starts, in place of the
+    /// project's first folder. A resumed session still runs where it ran.
+    start_in: Option<std::path::PathBuf>,
 }
 
 impl SessionOrigin {
@@ -2347,7 +2485,15 @@ impl SessionOrigin {
             intent,
             title,
             anchor: None,
+            start_in: None,
         }
+    }
+
+    /// Starts a session that has no directory of its own in `directory`, one
+    /// of the project's folders, rather than in the first of them.
+    pub fn starting_in(mut self, directory: std::path::PathBuf) -> Self {
+        self.start_in = Some(directory);
+        self
     }
 
     /// Pins the origin to the very session `session` is, for a tab that
@@ -3005,6 +3151,7 @@ fn agent_task(
     session: Option<&AgentCommand>,
     extra_args: Vec<String>,
     cwd: Option<std::path::PathBuf>,
+    env: collections::HashMap<String, String>,
 ) -> SpawnInTerminal {
     let label = builtin_agent(agent.as_ref())
         .map(|builtin| builtin.display_name.to_string())
@@ -3024,6 +3171,7 @@ fn agent_task(
             args
         },
         cwd,
+        env,
         reveal: RevealStrategy::Never,
         hide: HideStrategy::Never,
         show_summary: false,
@@ -3041,6 +3189,9 @@ impl Focusable for AgentView {
         }
     }
 }
+
+/// One size for the agent's glyph and the typing mark that takes its place.
+const AGENT_TAB_MARK_SIZE: IconSize = IconSize::Small;
 
 impl workspace::item::Item for AgentView {
     type Event = AgentViewEvent;
@@ -3121,18 +3272,20 @@ impl workspace::item::Item for AgentView {
             // The same typing mark, in the same colour, the worktree panel gives
             // the same fact. A second vocabulary for one meaning is how a mark
             // stops carrying information.
-            .children(self.responding.then(|| {
-                AgentTypingMark::new(
-                    // Keyed by the tab: every agent tab shares this call site,
-                    // and one id for all of them is one animation state for all
-                    // of them.
-                    ("agent-tab-typing", self.self_handle.entity_id()),
-                    agent_icon(self.agent.as_ref()),
-                    agent_working_color(self.agent.as_ref()),
-                )
-                .size(IconSize::Small)
-                .background(tab_background)
-            }))
+            .children(
+                (self.tab_glyph() == tab_glyph::AgentTabGlyph::Working).then(|| {
+                    AgentTypingMark::new(
+                        // Keyed by the tab: every agent tab shares this call site,
+                        // and one id for all of them is one animation state for all
+                        // of them.
+                        ("agent-tab-typing", self.self_handle.entity_id()),
+                        agent_icon(self.agent.as_ref()),
+                        agent_working_color(self.agent.as_ref()),
+                    )
+                    .size(AGENT_TAB_MARK_SIZE)
+                    .background(tab_background)
+                }),
+            )
             .children(self.runs_without_prompts().then(|| {
                 // The same glyph and colour the checkout card uses for the same
                 // fact. A second vocabulary for one meaning is how a mark stops
@@ -3218,7 +3371,28 @@ impl workspace::item::Item for AgentView {
     /// swap has to happen there and not here because an [`Icon`] cannot be
     /// animated: only an element can, and this returns an icon.
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        (!self.responding).then(|| Icon::new(agent_icon(self.agent.as_ref())))
+        let glyph = self.tab_glyph();
+        match glyph.status_icon() {
+            Some((icon, _)) => Some(Icon::new(icon)),
+            None => (glyph != tab_glyph::AgentTabGlyph::Working)
+                .then(|| Icon::new(agent_icon(self.agent.as_ref()))),
+        }
+    }
+
+    /// The vendor's own colour, as the rail draws the same mark, unless the tab
+    /// shows a status glyph, which takes the status colour.
+    fn tab_icon_color(&self, _cx: &App) -> Option<Color> {
+        Some(match self.tab_glyph().status_icon() {
+            Some((_, color)) => color,
+            None => Color::Custom(agent_color(self.agent.as_ref())),
+        })
+    }
+
+    /// The size the typing mark is drawn at in this same slot, so the tab
+    /// keeps its size when the agent starts answering. Claude's twelve rays
+    /// also need it: at the shared twelve pixels they read as a fuzzy dot.
+    fn tab_icon_size(&self, _cx: &App) -> Option<IconSize> {
+        Some(AGENT_TAB_MARK_SIZE)
     }
 
     fn is_busy(&self, _cx: &App) -> bool {
@@ -3372,7 +3546,19 @@ impl Render for AgentView {
             )
             .into_any_element(),
             State::MissingBinary(missing) => {
-                crate::missing_binary::render(&cx.entity(), &self.display_name, missing, cx)
+                // "Check Again" looks for the CLI in the background; the screen
+                // stays until that answers.
+                let checking = self
+                    ._startup
+                    .as_ref()
+                    .is_some_and(|startup| !startup.is_ready());
+                crate::missing_binary::render(
+                    &cx.entity(),
+                    &self.display_name,
+                    missing,
+                    checking,
+                    cx,
+                )
             }
             State::SessionGone => pane_state(
                 Icon::new(IconName::HistoryRerun)
@@ -3787,6 +3973,30 @@ mod tests {
         });
     }
 
+    /// Greyed out at tab size, Claude's spark reads as a blurred asterisk; in
+    /// its own orange it is the mark the rail draws.
+    #[gpui::test]
+    async fn the_tab_draws_the_agent_mark_in_the_vendors_colour(cx: &mut TestAppContext) {
+        use workspace::item::Item as _;
+
+        let (view, cx) = bypass_view(cx).await;
+
+        cx.update(|_, cx| {
+            assert_eq!(
+                view.read(cx).tab_icon_color(cx),
+                Some(Color::Custom(agent_color(project::CLAUDE_CODE_AGENT_ID))),
+            );
+            assert!(
+                view.read(cx).tab_icon_size(cx) == Some(AGENT_TAB_MARK_SIZE),
+                "the glyph and the typing mark share one slot, so one size"
+            );
+            assert!(
+                AGENT_TAB_MARK_SIZE != IconSize::XSmall,
+                "at the twelve pixels other tab icons get, Claude's rays blur together"
+            );
+        });
+    }
+
     /// One slot, not two: the glyph that says which agent steps aside for the
     /// mark that says it is working, rather than sitting next to it.
     ///
@@ -4025,6 +4235,47 @@ mod tests {
             assert!(!view.turns.tool_pending());
             assert_eq!(view.ticks_since_screen_read, 0);
         });
+    }
+
+    /// "Check Again" has to look with a shell environment loaded afresh, or a
+    /// CLI whose folder a fresh profile puts on `PATH` stays "not installed"
+    /// until a restart. A plain restart keeps the environment other consumers
+    /// share.
+    #[gpui::test]
+    async fn check_again_reloads_the_shell_environment_and_a_restart_does_not(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let view = workspace.update_in(cx, |workspace, _window, cx| {
+            let handle = workspace.weak_handle();
+            cx.new(|cx| {
+                AgentView::test_new(
+                    AgentId::new(project::CLAUDE_CODE_AGENT_ID.to_string()),
+                    AgentViewMode::Terminal,
+                    project.clone(),
+                    handle,
+                    SessionOrigin::default(),
+                    cx,
+                )
+            })
+        });
+        let environment = project.read_with(cx, |project, _| project.environment().clone());
+        let cached = |cx: &mut gpui::VisualTestContext| {
+            environment.read_with(cx, |environment, cx| {
+                environment.default_environment_is_cached_for_test(cx)
+            })
+        };
+        environment.update(cx, |environment, cx| {
+            environment.cache_default_environment_for_test(cx)
+        });
+
+        view.update_in(cx, |view, window, cx| view.restart(window, cx));
+        cx.run_until_parked();
+        assert!(cached(cx), "a restart keeps the shared environment");
+
+        view.update_in(cx, |view, window, cx| view.check_again(window, cx));
+        cx.run_until_parked();
+        assert!(!cached(cx), "Check Again loads it afresh");
     }
 
     /// A restart re-runs the launch, so a fork tab branches off its source
@@ -4382,6 +4633,7 @@ mod tests {
             Some(&session),
             Vec::new(),
             Some(PathBuf::from("/repos/a/wt")),
+            collections::HashMap::default(),
         );
         assert_eq!(task.args, vec!["--resume".to_string(), "abc".to_string()]);
     }
@@ -4394,6 +4646,7 @@ mod tests {
             None,
             vec!["--dangerously-skip-permissions".to_string()],
             Some(PathBuf::from("/repos/a/wt")),
+            collections::HashMap::default(),
         );
         assert_eq!(
             task.args,
@@ -4413,6 +4666,7 @@ mod tests {
             Some(&session),
             vec!["--dangerously-skip-permissions".to_string()],
             Some(session.cwd.clone()),
+            collections::HashMap::default(),
         );
         assert_eq!(
             task.args,
@@ -4847,6 +5101,7 @@ mod tests {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
+            _browser_tools: None,
             _exit_watch: None,
             _shell_close: None,
             responding: false,
@@ -4917,6 +5172,7 @@ mod tests {
             None,
             Vec::new(),
             super::launch_cwd(None, Some(here.clone())),
+            collections::HashMap::default(),
         );
         // An `AgentCommand` as the agent's own store hands one over. Its
         // `program` is the bare name the store records and is deliberately
@@ -4932,6 +5188,7 @@ mod tests {
             Some(&resume),
             Vec::new(),
             super::launch_cwd(Some(&resume), Some(here)),
+            collections::HashMap::default(),
         );
 
         // Unchanged for everyone who is not resuming: no arguments, and the cwd is
@@ -5449,6 +5706,7 @@ mod tests {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
+            _browser_tools: None,
             _exit_watch: None,
             _shell_close: None,
             responding: false,

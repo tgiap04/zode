@@ -152,6 +152,19 @@
     // Forward `localhost` links clicked in a remote project over its SSH
     // connection, so they open the remote server instead of this computer.
     "forward_remote_localhost": true,
+    // Open links that tools run by an agent tab open (a dev server's `--open`,
+    // a test report) in a browser tab inside Zode instead of the system
+    // browser. Applies to agents started afterwards.
+    "agent_urls_open_in_ide": true,
+    // Give an agent tab Zode's browser tools over MCP (open, read, click and
+    // type in pages), so the agent drives browser tabs here instead of a
+    // separate browser. It only reaches tabs it opened itself. Local and WSL
+    // projects. Applies to agents started afterwards.
+    "agent_browser_tools": true,
+    // Record each page's console, network requests, storage and load timing
+    // for the browser tab's devtools panels. Turn off for a site that
+    // misbehaves when its `fetch` or `console` is watched.
+    "devtools_capture": true,
   },
   // Determines the modifier to be used to add multiple cursors with the mouse. The open hover link mouse gestures will adapt such that it do not conflict with the multicursor modifier.
   //
@@ -1143,6 +1156,23 @@
     //
     // Default: true
     "diff_stats": true,
+    // The commit box's "Generate Commit Message" button: it runs one of your
+    // agent CLIs once and puts its answer in the commit box. The staged diff is
+    // sent to that agent's provider.
+    "commit_message": {
+      // Which agent writes the message: "ask" (ask the first time, then save
+      // the answer here), "claude_code", "codex", "copilot", "opencode" or
+      // "antigravity".
+      "agent": "ask",
+      // The model to ask for, in the agent's own naming, such as "haiku" for
+      // Claude Code. Empty uses the agent's default.
+      "model": "",
+      // Instructions that replace the built-in ones. Empty uses the built-in ones.
+      "prompt": "",
+      // Whether to show the agent the subjects of the last few commits, so the
+      // message follows the repository's style.
+      "include_recent_commits": true,
+    },
   },
   // The branch panel: repositories, branches, worktrees, stashes and tags of
   // the current project, as a collapsible tree.

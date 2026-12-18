@@ -184,7 +184,9 @@ async fn a_device_hides_with_its_project_and_comes_back_where_it_was(cx: &mut Te
 }
 
 #[gpui::test]
-async fn a_shared_device_follows_the_project_that_used_it_last(cx: &mut TestAppContext) {
+async fn a_device_used_by_both_projects_stays_on_screen_when_switching_between_them(
+    cx: &mut TestAppContext,
+) {
     let phone = simulator("iPhone 17");
     let (rig, cx) = rig(cx, WindowAccess::Full, &[&phone]).await;
     record(&rig, &phone, &rig.project_a, cx);
@@ -200,12 +202,46 @@ async fn a_shared_device_follows_the_project_that_used_it_last(cx: &mut TestAppC
         vec![WindowCall::Show(target(&phone), Some(FRAME))]
     );
 
+    for project in [&rig.project_a, &rig.project_b, &rig.project_a] {
+        activate(&rig, &project.clone(), cx);
+        cx.run_until_parked();
+        assert_eq!(rig.windows.take_calls(), Vec::new());
+        assert!(!rig.windows.is_hidden(&target(&phone)));
+        rig.coordinator.read_with(cx, |coordinator, _| {
+            assert!(!coordinator.is_hidden(&phone.key));
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_device_only_the_other_project_used_still_hides(cx: &mut TestAppContext) {
+    let phone = simulator("iPhone 17");
+    let tablet = simulator("iPad Air");
+    let (rig, cx) = rig(cx, WindowAccess::Full, &[&phone, &tablet]).await;
+    record(&rig, &tablet, &rig.project_b, cx);
+    record(&rig, &phone, &rig.project_b, cx);
+    activate(&rig, &rig.project_a.clone(), cx);
+    cx.run_until_parked();
+    rig.windows.take_calls();
+    record(&rig, &phone, &rig.project_a, cx);
+    assert_eq!(
+        rig.windows.take_calls(),
+        vec![WindowCall::Show(target(&phone), Some(FRAME))]
+    );
+
+    activate(&rig, &rig.project_b.clone(), cx);
+    cx.run_until_parked();
+    assert_eq!(
+        rig.windows.take_calls(),
+        vec![WindowCall::Show(target(&tablet), Some(FRAME))]
+    );
     activate(&rig, &rig.project_a.clone(), cx);
     cx.run_until_parked();
     assert_eq!(
         rig.windows.take_calls(),
-        vec![WindowCall::Hide(target(&phone))]
+        vec![WindowCall::Hide(target(&tablet))]
     );
+    assert!(!rig.windows.is_hidden(&target(&phone)));
 }
 
 #[gpui::test]

@@ -2,6 +2,7 @@
 //! WebView2 on Windows). Nothing starts until a tab is shown: a restored or
 //! long-hidden tab holds only its URL.
 
+mod agent_tools;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod browser_downloads;
 mod browser_item;
@@ -11,6 +12,7 @@ mod browser_view;
 mod browser_view_render;
 mod browser_viewport;
 mod browser_window;
+mod devtools;
 mod devtools_window;
 mod page_view;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -53,6 +55,7 @@ pub fn init_with_fake_pages(cx: &mut App) {
 /// Everything but the webview factory, so tests can install a fake one.
 pub(crate) fn init_without_platform_factory(cx: &mut App) {
     workspace::register_serializable_item::<BrowserView>(cx);
+    agent_tools::init(cx);
     sync_link_routing(cx);
     cx.observe_global::<SettingsStore>(sync_link_routing)
         .detach();
@@ -123,6 +126,8 @@ fn sync_link_routing(cx: &mut App) {
         available,
         opens_links_by_default,
         forward_remote_localhost: BrowserSettings::get_global(cx).forward_remote_localhost,
+        agent_urls_open_in_ide: BrowserSettings::get_global(cx).agent_urls_open_in_ide,
+        agent_browser_tools: BrowserSettings::get_global(cx).agent_browser_tools,
     };
     if cx.try_global::<InIdeBrowser>() != Some(&browser) {
         cx.set_global(browser);

@@ -1300,6 +1300,7 @@ name = "browser_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "context_server",
  "db",
  "dirs 6.0.0",
  "editor",
@@ -1311,6 +1312,8 @@ dependencies = [
  "objc",
  "paths",
  "project",
+ "schemars",
+ "serde",
  "serde_json",
  "settings",
  "theme",
@@ -6071,6 +6074,7 @@ dependencies = [
  "multi_buffer",
  "notifications",
  "panel",
+ "paths",
  "picker",
  "pretty_assertions",
  "project",
@@ -6086,6 +6090,8 @@ dependencies = [
  "smol",
  "strum",
  "telemetry",
+ "tempfile",
+ "terminal_view",
  "theme",
  "theme_settings",
  "time",
@@ -6134,6 +6140,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "askpass",
+ "chrono",
  "credentials_provider",
  "editor",
  "fs",
@@ -9697,6 +9704,7 @@ dependencies = [
  "futures 0.3.32",
  "net",
  "smol",
+ "tempfile",
 ]
 
 [[package]]
@@ -12111,6 +12119,7 @@ dependencies = [
  "indexmap",
  "itertools 0.14.0",
  "language",
+ "libc",
  "log",
  "lsp",
  "markdown",
@@ -12153,6 +12162,7 @@ dependencies = [
  "watch",
  "wax",
  "which 6.0.3",
+ "windows 0.61.3",
  "worktree",
  "zeroize",
  "zlog",
@@ -13204,6 +13214,7 @@ dependencies = [
  "gpui",
  "http_client",
  "keep_awake",
+ "libc",
  "log",
  "menu",
  "parking_lot",
@@ -13223,6 +13234,7 @@ dependencies = [
  "task",
  "tempfile",
  "terminal",
+ "terminal_view",
  "theme",
  "theme_settings",
  "ui",
@@ -20844,7 +20856,7 @@ dependencies = [
 
 [[package]]
 name = "zode"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "activity_indicator",
  "agent_notify",

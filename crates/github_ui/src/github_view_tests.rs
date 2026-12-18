@@ -1020,6 +1020,10 @@ async fn a_github_that_never_answers_is_reported_and_reload_stays(cx: &mut TestA
         cx.debug_bounds("github-reload").is_some(),
         "Reload is offered while the check is still waiting"
     );
+    assert!(
+        cx.debug_bounds("github-checking").is_some(),
+        "and the check shows its spinner"
+    );
 
     advance(19, cx);
     assert!(

@@ -50,6 +50,8 @@ fn agent(label: &str) -> AgentEntry {
 
 fn repo(id: u64, name: &str, worktrees: Vec<GitWorktree>) -> RepoData {
     RepoData {
+        local_branches: Vec::new(),
+        branch_agents: Default::default(),
         id: repo_id(id),
         path: Arc::from(PathBuf::from(format!("/repos/{name}")).as_path()),
         anchor: Arc::from(PathBuf::from(format!("/repos/{name}")).as_path()),
@@ -75,6 +77,9 @@ fn labels(rows: &[TreeRow]) -> Vec<String> {
                 format!("checkout:{}", super::worktree_label(worktree))
             }
             TreeRow::Empty { label } => format!("empty:{label}"),
+            TreeRow::LooseAgents { agents, .. } => format!("loose:{}", agents.len()),
+            TreeRow::Branches { count, .. } => format!("branches:{count}"),
+            TreeRow::Branch { branch, .. } => format!("branch:{}", branch.name()),
         })
         .collect()
 }
@@ -92,8 +97,11 @@ fn agents_of(row: &TreeRow) -> (Arc<[AgentEntry]>, bool) {
     match row {
         TreeRow::Worktree {
             agents, expanded, ..
+        }
+        | TreeRow::Branch {
+            agents, expanded, ..
         } => (agents.clone(), *expanded),
-        _ => panic!("not a checkout row"),
+        _ => panic!("not a row with agents"),
     }
 }
 
@@ -695,5 +703,73 @@ mod stable_across_checkouts {
                 "standing in {here} must not move a single card"
             );
         }
+    }
+}
+
+mod local_branches {
+    use super::*;
+
+    fn with_branches(names: &[&str]) -> RepoData {
+        let mut repo = repo(1, "zode", vec![worktree("/repos/zode", Some("main"), true)]);
+        repo.local_branches = names.iter().map(|name| branch(name, false)).collect();
+        repo.branch_agents
+            .insert("feature".into(), Arc::from([agent("on-feature")]));
+        repo
+    }
+
+    #[test]
+    fn local_branches_follow_the_checkouts_under_a_heading() {
+        let rows = build_rows(
+            &[with_branches(&["feature", "spike"])],
+            &opened(vec![RowKey::Repo(repo_id(1)), RowKey::Branches(repo_id(1))]),
+            "",
+        );
+        assert_eq!(
+            labels(&rows),
+            [
+                "repo:zode",
+                "checkout:main",
+                "branches:2",
+                "branch:feature",
+                "branch:spike"
+            ]
+        );
+        let feature = rows
+            .iter()
+            .find(|row| matches!(row, TreeRow::Branch { branch, .. } if branch.name() == "feature"))
+            .expect("the feature row");
+        let (agents, expanded) = agents_of(feature);
+        assert_eq!(agents.len(), 1, "its agent rides on its row");
+        assert!(!expanded, "closed until opened");
+    }
+
+    #[test]
+    fn a_closed_heading_hides_the_branches() {
+        let rows = build_rows(
+            &[with_branches(&["feature"])],
+            &opened(vec![RowKey::Repo(repo_id(1))]),
+            "",
+        );
+        assert_eq!(labels(&rows), ["repo:zode", "checkout:main", "branches:1"]);
+    }
+
+    #[test]
+    fn no_other_branch_draws_no_heading() {
+        let rows = build_rows(
+            &[with_branches(&[])],
+            &opened(vec![RowKey::Repo(repo_id(1))]),
+            "",
+        );
+        assert_eq!(labels(&rows), ["repo:zode", "checkout:main"]);
+    }
+
+    #[test]
+    fn a_filter_finds_a_branch_by_name() {
+        let rows = build_rows(
+            &[with_branches(&["feature", "spike"])],
+            &opened(vec![]),
+            "spi",
+        );
+        assert_eq!(labels(&rows), ["repo:zode", "branches:1", "branch:spike"]);
     }
 }

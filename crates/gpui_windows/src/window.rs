@@ -66,6 +66,8 @@ pub struct WindowsWindowState {
     pub direct_manipulation: DirectManipulationHandler,
 
     pub renderer: RefCell<DirectXRenderer>,
+    /// Where child windows (webviews) give the mouse back to this window.
+    pub(crate) native_view_input: crate::native_view_input::NativeViewInput,
 
     pub click_state: ClickState,
     pub current_cursor: Cell<Option<HCURSOR>>,
@@ -160,6 +162,7 @@ impl WindowsWindowState {
             hovered: Cell::new(hovered),
             destroyed: Cell::new(false),
             renderer: RefCell::new(renderer),
+            native_view_input: Default::default(),
             click_state,
             current_cursor: Cell::new(current_cursor),
             nc_button_pressed: Cell::new(nc_button_pressed),
@@ -810,6 +813,16 @@ impl PlatformWindow for WindowsWindow {
         true
     }
 
+    fn can_draw_over_native_views(&self) -> bool {
+        self.state.renderer.borrow().can_draw_over_native_views()
+    }
+
+    fn block_native_view_input(&self, regions: &[Bounds<Pixels>]) {
+        self.state
+            .native_view_input
+            .block(self.0.hwnd, regions, self.state.scale_factor.get());
+    }
+
     fn set_title(&mut self, title: &str) {
         unsafe { SetWindowTextW(self.0.hwnd, &HSTRING::from(title)) }
             .inspect_err(|e| log::error!("Set title failed: {e}"))
@@ -944,6 +957,9 @@ impl PlatformWindow for WindowsWindow {
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
             .log_err();
+        self.state
+            .native_view_input
+            .follow_children(self.0.hwnd, self.state.scale_factor.get());
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

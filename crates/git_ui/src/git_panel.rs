@@ -73,6 +73,7 @@ use workspace::{
     notifications::{DetachAndPromptErr, NotifyResultExt},
 };
 
+mod commit_message_agent;
 mod commits_section;
 mod graph_section;
 mod panel_section;
@@ -82,7 +83,7 @@ mod render_header;
 mod status_letter;
 
 use graph_section::GraphSectionState;
-use panel_section::{PanelSection, section_resize_handle};
+use panel_section::{DrawnHeight, PanelSection, SECTION_HEADER_HEIGHT, section_resize_handle};
 
 actions!(
     git_panel,
@@ -353,11 +354,37 @@ impl SectionCollapseState {
     }
 }
 
+/// The two lists the panel shows, as VS Code does: what the index holds against `HEAD`, and
+/// what the working tree holds against the index. A file changed on both sides is listed in
+/// both, and a conflict is listed with the working tree's changes.
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
-enum Section {
-    Conflict,
-    Tracked,
-    New,
+pub(crate) enum Section {
+    Staged,
+    Changes,
+}
+
+impl Section {
+    /// The lists a file with `staging` is listed in.
+    fn for_staging(staging: StageStatus) -> impl Iterator<Item = Section> {
+        [
+            staging.has_staged().then_some(Section::Staged),
+            staging.has_unstaged().then_some(Section::Changes),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// The half of `status` this list shows: the index's change for a staged row, the working
+    /// tree's for the other. An untracked or conflicted file has no halves.
+    fn side_of(self, status: FileStatus) -> FileStatus {
+        let FileStatus::Tracked(tracked) = status else {
+            return status;
+        };
+        match self {
+            Section::Staged => FileStatus::index(tracked.index_status),
+            Section::Changes => FileStatus::worktree(tracked.worktree_status),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -366,22 +393,10 @@ struct GitHeaderEntry {
 }
 
 impl GitHeaderEntry {
-    pub fn contains(&self, status_entry: &GitStatusEntry, repo: &Repository) -> bool {
-        let this = &self.header;
-        let status = status_entry.status;
-        match this {
-            Section::Conflict => {
-                repo.had_conflict_on_last_merge_head_change(&status_entry.repo_path)
-            }
-            Section::Tracked => !status.is_created(),
-            Section::New => status.is_created(),
-        }
-    }
     pub fn title(&self) -> &'static str {
         match self.header {
-            Section::Conflict => "Conflicts",
-            Section::Tracked => "Tracked",
-            Section::New => "Untracked",
+            Section::Staged => "Staged Changes",
+            Section::Changes => "Changes",
         }
     }
 }
@@ -622,6 +637,8 @@ pub struct GitStatusEntry {
     pub(crate) status: FileStatus,
     pub(crate) staging: StageStatus,
     pub(crate) diff_stat: Option<DiffStat>,
+    /// The list this row is in. A file staged in part has a row in each.
+    pub(crate) section: Section,
 }
 
 impl GitStatusEntry {
@@ -719,6 +736,10 @@ pub struct GitPanel {
     changes_count: usize,
     new_staged_count: usize,
     pending_commit: Option<Task<()>>,
+    /// An agent writing a commit message; dropping it stops the agent.
+    generating_commit_message: Option<Task<()>>,
+    /// Looking up which agent CLIs are installed, to offer them the first time.
+    choosing_commit_message_agent: Option<Task<()>>,
     amend_pending: bool,
     original_commit_message: Option<String>,
     signoff_enabled: bool,
@@ -751,20 +772,26 @@ pub struct GitPanel {
     /// the user drags the section's bottom edge, after which the height no longer follows the
     /// number of repositories.
     repositories_section_height: Option<Pixels>,
+    repositories_drawn_height: DrawnHeight,
     repositories_resize_drag_start: Option<Pixels>,
     commits_section: Option<CommitsSectionState>,
     commits_section_height: Pixels,
+    commits_drawn_height: DrawnHeight,
     /// Pointer position at the last resize step, so the drag can move by delta.
     commits_resize_drag_start: Option<Pixels>,
     graph_section: Option<GraphSectionState>,
     graph_section_height: Pixels,
+    graph_drawn_height: DrawnHeight,
     graph_resize_drag_start: Option<Pixels>,
 }
 
+/// Where a shift-click range starts: a place in the Changes list rather than a file. A staged
+/// file leaves that list and the row after it takes its place, so the next range still starts
+/// where the last click was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct BulkStaging {
     repo_id: RepositoryId,
-    anchor: RepoPath,
+    offset: usize,
 }
 
 const MAX_PANEL_EDITOR_LINES: usize = 6;
@@ -1034,6 +1061,8 @@ impl GitPanel {
                 new_staged_count: 0,
                 changes_count: 0,
                 pending_commit: None,
+                generating_commit_message: None,
+                choosing_commit_message_agent: None,
                 amend_pending: false,
                 original_commit_message: None,
                 signoff_enabled: false,
@@ -1062,12 +1091,15 @@ impl GitPanel {
                 reloading_repositories: false,
                 _reload_repositories_task: None,
                 repositories_section_height: None,
+                repositories_drawn_height: DrawnHeight::default(),
                 repositories_resize_drag_start: None,
                 commits_section: None,
                 commits_section_height: COMMITS_SECTION_DEFAULT_HEIGHT,
+                commits_drawn_height: DrawnHeight::default(),
                 commits_resize_drag_start: None,
                 graph_section: None,
                 graph_section_height: COMMITS_SECTION_DEFAULT_HEIGHT,
+                graph_drawn_height: DrawnHeight::default(),
                 graph_resize_drag_start: None,
             };
 
@@ -1091,43 +1123,34 @@ impl GitPanel {
             return;
         };
 
-        let (repo_path, section) = {
+        let (repo_path, staging) = {
             let repo = git_repo.read(cx);
             let Some(repo_path) = repo.project_path_to_repo_path(&path, cx) else {
                 return;
             };
-
-            let section = repo
+            let staging = repo
                 .status_for_path(&repo_path)
-                .map(|status| status.status)
-                .map(|status| {
-                    if repo.had_conflict_on_last_merge_head_change(&repo_path) {
-                        Section::Conflict
-                    } else if status.is_created() {
-                        Section::New
-                    } else {
-                        Section::Tracked
-                    }
-                });
-
-            (repo_path, section)
+                .map(|status| status.status.staging());
+            (repo_path, staging)
         };
 
         let mut needs_rebuild = false;
-        if let (Some(section), Some(tree_state)) = (section, self.view_mode.tree_state_mut()) {
-            let mut current_dir = repo_path.parent();
-            while let Some(dir) = current_dir {
-                let key = TreeKey {
-                    section,
-                    path: RepoPath::from_rel_path(dir),
-                };
+        if let (Some(staging), Some(tree_state)) = (staging, self.view_mode.tree_state_mut()) {
+            for section in Section::for_staging(staging) {
+                let mut current_dir = repo_path.parent();
+                while let Some(dir) = current_dir {
+                    let key = TreeKey {
+                        section,
+                        path: RepoPath::from_rel_path(dir),
+                    };
 
-                if tree_state.expanded_dirs.get(&key) == Some(&false) {
-                    tree_state.expanded_dirs.insert(key, true);
-                    needs_rebuild = true;
+                    if tree_state.expanded_dirs.get(&key) == Some(&false) {
+                        tree_state.expanded_dirs.insert(key, true);
+                        needs_rebuild = true;
+                    }
+
+                    current_dir = dir.parent();
                 }
-
-                current_dir = dir.parent();
             }
         }
 
@@ -2260,6 +2283,18 @@ impl GitPanel {
             .unwrap_or(entry.staging)
     }
 
+    /// What a row's checkbox shows, which is its own list's side of the file: a staged row is
+    /// checked until an unstage is on its way, a row in Changes only once a stage is. A file
+    /// staged in part is therefore checked in one list and clear in the other, never half.
+    fn row_stage_status(entry: &GitStatusEntry, repo: &Repository) -> StageStatus {
+        match (entry.section, Self::stage_status_for_entry(entry, repo)) {
+            (Section::Staged, StageStatus::Unstaged) => StageStatus::Unstaged,
+            (Section::Staged, _) => StageStatus::Staged,
+            (Section::Changes, StageStatus::Staged) => StageStatus::Staged,
+            (Section::Changes, _) => StageStatus::Unstaged,
+        }
+    }
+
     fn stage_status_for_directory(
         &self,
         entry: &GitTreeDirEntry,
@@ -2283,7 +2318,7 @@ impl GitPanel {
                 fully_staged_count += 1;
                 any_staged_or_partially_staged = true;
             } else {
-                match GitPanel::stage_status_for_entry(descendant, repo) {
+                match GitPanel::row_stage_status(descendant, repo) {
                     StageStatus::Staged => {
                         fully_staged_count += 1;
                         any_staged_or_partially_staged = true;
@@ -2324,71 +2359,42 @@ impl GitPanel {
         let Some(active_repository) = self.active_repository.clone() else {
             return;
         };
-        let mut set_anchor: Option<RepoPath> = None;
-        let mut clear_anchor = None;
 
-        let (stage, repo_paths) = {
+        let (stage, entries) = {
             let repo = active_repository.read(cx);
             match entry {
-                GitListEntry::Status(status_entry) => {
-                    let repo_paths = vec![status_entry.clone()];
-                    let stage = match GitPanel::stage_status_for_entry(status_entry, &repo) {
-                        StageStatus::Staged => {
-                            if let Some(op) = self.bulk_staging.clone()
-                                && op.anchor == status_entry.repo_path
-                            {
-                                clear_anchor = Some(op.anchor);
-                            }
-                            false
-                        }
-                        StageStatus::Unstaged | StageStatus::PartiallyStaged => {
-                            set_anchor = Some(status_entry.repo_path.clone());
-                            true
-                        }
+                GitListEntry::Status(_) | GitListEntry::TreeStatus(_) => {
+                    let Some(status_entry) = entry.status_entry() else {
+                        return;
                     };
-                    (stage, repo_paths)
+                    let stage =
+                        GitPanel::row_stage_status(status_entry, &repo) == StageStatus::Unstaged;
+                    (stage, vec![status_entry.clone()])
                 }
-                GitListEntry::TreeStatus(status_entry) => {
-                    let repo_paths = vec![status_entry.entry.clone()];
-                    let stage = match GitPanel::stage_status_for_entry(&status_entry.entry, &repo) {
-                        StageStatus::Staged => {
-                            if let Some(op) = self.bulk_staging.clone()
-                                && op.anchor == status_entry.entry.repo_path
-                            {
-                                clear_anchor = Some(op.anchor);
-                            }
-                            false
-                        }
-                        StageStatus::Unstaged | StageStatus::PartiallyStaged => {
-                            set_anchor = Some(status_entry.entry.repo_path.clone());
-                            true
-                        }
+                GitListEntry::Header(header) => {
+                    // A header stages its whole list or unstages its whole list; which one is
+                    // the list's, not the state of its rows.
+                    let goal = match header.header {
+                        Section::Changes => StageStatus::Staged,
+                        Section::Staged => StageStatus::Unstaged,
                     };
-                    (stage, repo_paths)
-                }
-                GitListEntry::Header(section) => {
-                    let goal_staged_state = !self.header_state(section.header).selected();
                     let entries = self
                         .entries
                         .iter()
                         .filter_map(|entry| entry.status_entry())
                         .filter(|status_entry| {
-                            section.contains(status_entry, &repo)
-                                && GitPanel::stage_status_for_entry(status_entry, &repo).as_bool()
-                                    != Some(goal_staged_state)
+                            status_entry.section == header.header
+                                && GitPanel::row_stage_status(status_entry, &repo) != goal
                         })
                         .cloned()
                         .collect::<Vec<_>>();
-
-                    (goal_staged_state, entries)
+                    (goal == StageStatus::Staged, entries)
                 }
                 GitListEntry::Directory(entry) => {
                     let goal_staged_state = match self.stage_status_for_directory(entry, repo) {
                         StageStatus::Staged => StageStatus::Unstaged,
                         StageStatus::Unstaged | StageStatus::PartiallyStaged => StageStatus::Staged,
                     };
-                    let goal_stage = goal_staged_state == StageStatus::Staged;
-
                     let entries = self
                         .view_mode
                         .tree_state()
@@ -2397,26 +2403,25 @@ impl GitPanel {
                         .unwrap_or_default()
                         .into_iter()
                         .filter(|status_entry| {
-                            GitPanel::stage_status_for_entry(status_entry, &repo)
-                                != goal_staged_state
+                            GitPanel::row_stage_status(status_entry, &repo) != goal_staged_state
                         })
                         .collect::<Vec<_>>();
-                    (goal_stage, entries)
+                    (goal_staged_state == StageStatus::Staged, entries)
                 }
             }
         };
-        if let Some(anchor) = clear_anchor {
-            if let Some(op) = self.bulk_staging.clone()
-                && op.anchor == anchor
-            {
-                self.bulk_staging = None;
-            }
-        }
-        if let Some(anchor) = set_anchor {
-            self.set_bulk_staging_anchor(anchor, cx);
+
+        // A range starts where the last row was staged from. Unstaging puts a row back into
+        // Changes, which moves every place in it, so the range is forgotten instead.
+        self.bulk_staging = None;
+        if stage
+            && let Some(status_entry) = entry.status_entry()
+            && let Some(index) = self.entry_by_path(&status_entry.repo_path)
+        {
+            self.set_bulk_staging_anchor(index, cx);
         }
 
-        self.change_file_stage(stage, repo_paths, cx);
+        self.change_file_stage(stage, entries, cx);
     }
 
     fn change_file_stage(
@@ -3641,9 +3646,6 @@ impl GitPanel {
     fn update_visible_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path_style = self.project.read(cx).path_style(cx);
         let bulk_staging = self.bulk_staging.take();
-        let last_staged_path_prev_index = bulk_staging
-            .as_ref()
-            .and_then(|op| self.entry_by_path(&op.anchor));
 
         self.active_repository = self.project.read(cx).active_repository(cx);
         self.entries.clear();
@@ -3662,11 +3664,11 @@ impl GitPanel {
 
         let sort_by_path = GitPanelSettings::get_global(cx).sort_by_path;
         let is_tree_view = matches!(self.view_mode, GitPanelViewMode::Tree(_));
-        let group_by_status = is_tree_view || !sort_by_path;
 
+        let mut staged_entries = Vec::new();
         let mut changed_entries = Vec::new();
-        let mut new_entries = Vec::new();
-        let mut conflict_entries = Vec::new();
+        let mut has_conflicts = false;
+        let mut tracked_entries = Vec::new();
         let mut single_staged_entry = None;
         let mut staged_count = 0;
         let mut seen_directories = HashSet::default();
@@ -3686,7 +3688,6 @@ impl GitPanel {
         for entry in repo.cached_status() {
             self.changes_count += 1;
             let is_conflict = repo.had_conflict_on_last_merge_head_change(&entry.repo_path);
-            let is_new = entry.status.is_created();
             let staging = entry.status.staging();
 
             if let Some(pending) = repo.pending_ops_for_path(&entry.repo_path)
@@ -3703,23 +3704,51 @@ impl GitPanel {
                 status: entry.status,
                 staging,
                 diff_stat: entry.diff_stat,
+                section: Section::Changes,
             };
 
             if staging.has_staged() {
                 staged_count += 1;
-                single_staged_entry = Some(entry.clone());
+                single_staged_entry = Some(GitStatusEntry {
+                    section: Section::Staged,
+                    ..entry.clone()
+                });
             }
 
-            if group_by_status && is_conflict {
-                conflict_entries.push(entry);
-            } else if group_by_status && is_new {
-                new_entries.push(entry);
-            } else {
-                changed_entries.push(entry);
+            has_conflicts |= is_conflict;
+            if !is_conflict && !entry.status.is_created() {
+                tracked_entries.push(entry.clone());
+            }
+
+            for section in Section::for_staging(staging) {
+                let row = GitStatusEntry {
+                    section,
+                    ..entry.clone()
+                };
+                match section {
+                    Section::Staged => staged_entries.push(row),
+                    Section::Changes => changed_entries.push(row),
+                }
             }
         }
 
-        if conflict_entries.is_empty() {
+        // The status arrives in path order, which a tree keeps by building itself from paths.
+        // A flat list sorted by status puts conflicts first and new files last within each list.
+        if !is_tree_view && !sort_by_path {
+            for entries in [&mut staged_entries, &mut changed_entries] {
+                entries.sort_by_key(|entry| {
+                    if repo.had_conflict_on_last_merge_head_change(&entry.repo_path) {
+                        0
+                    } else if entry.status.is_created() {
+                        2
+                    } else {
+                        1
+                    }
+                });
+            }
+        }
+
+        if !has_conflicts {
             if staged_count == 1
                 && let Some(entry) = single_staged_entry.as_ref()
             {
@@ -3740,12 +3769,13 @@ impl GitPanel {
                             status: status.status,
                             staging: StageStatus::Staged,
                             diff_stat: status.diff_stat,
+                            section: Section::Staged,
                         });
             }
         }
 
-        if conflict_entries.is_empty() && changed_entries.len() == 1 {
-            self.single_tracked_entry = changed_entries.first().cloned();
+        if !has_conflicts && tracked_entries.len() == 1 {
+            self.single_tracked_entry = tracked_entries.pop();
         }
 
         let mut push_entry =
@@ -3762,6 +3792,8 @@ impl GitPanel {
                     }
                 }
 
+                // A file in both lists is found at its row in Changes, the later one: that is the
+                // row with something left to stage.
                 if let Some(repo_path) = entry.status_entry().map(|status| status.repo_path.clone())
                 {
                     this.entries_indices.insert(repo_path, this.entries.len());
@@ -3777,9 +3809,8 @@ impl GitPanel {
         macro_rules! take_section_entries {
             () => {
                 [
-                    (Section::Conflict, std::mem::take(&mut conflict_entries)),
-                    (Section::Tracked, std::mem::take(&mut changed_entries)),
-                    (Section::New, std::mem::take(&mut new_entries)),
+                    (Section::Staged, std::mem::take(&mut staged_entries)),
+                    (Section::Changes, std::mem::take(&mut changed_entries)),
                 ]
             };
         }
@@ -3828,14 +3859,12 @@ impl GitPanel {
                         continue;
                     }
 
-                    if section != Section::Tracked || !sort_by_path {
-                        push_entry(
-                            self,
-                            GitListEntry::Header(GitHeaderEntry { header: section }),
-                            true,
-                            None,
-                        );
-                    }
+                    push_entry(
+                        self,
+                        GitListEntry::Header(GitHeaderEntry { header: section }),
+                        true,
+                        None,
+                    );
 
                     for entry in entries {
                         push_entry(self, GitListEntry::Status(entry), true, None);
@@ -3848,20 +3877,7 @@ impl GitPanel {
 
         self.update_counts(repo);
 
-        let bulk_staging_anchor_new_index = bulk_staging
-            .as_ref()
-            .filter(|op| op.repo_id == repo.id)
-            .and_then(|op| self.entry_by_path(&op.anchor));
-        if bulk_staging_anchor_new_index == last_staged_path_prev_index
-            && let Some(index) = bulk_staging_anchor_new_index
-            && let Some(entry) = self.entries.get(index)
-            && let Some(entry) = entry.status_entry()
-            && GitPanel::stage_status_for_entry(entry, &repo)
-                .as_bool()
-                .unwrap_or(false)
-        {
-            self.bulk_staging = bulk_staging;
-        }
+        self.bulk_staging = bulk_staging.filter(|op| op.repo_id == repo.id);
 
         self.select_first_entry_if_none(window, cx);
 
@@ -3885,21 +3901,6 @@ impl GitPanel {
         cx.notify();
     }
 
-    fn header_state(&self, header_type: Section) -> ToggleState {
-        let (staged_count, count) = match header_type {
-            Section::New => (self.new_staged_count, self.new_count),
-            Section::Tracked => (self.tracked_staged_count, self.tracked_count),
-            Section::Conflict => (self.conflicted_staged_count, self.conflicted_count),
-        };
-        if staged_count == 0 {
-            ToggleState::Unselected
-        } else if count == staged_count {
-            ToggleState::Selected
-        } else {
-            ToggleState::Indeterminate
-        }
-    }
-
     fn update_counts(&mut self, repo: &Repository) {
         self.show_placeholders = false;
         self.conflicted_count = 0;
@@ -3910,7 +3911,16 @@ impl GitPanel {
         self.tracked_staged_count = 0;
         self.entry_count = 0;
 
-        for status_entry in self.entries.iter().filter_map(|entry| entry.status_entry()) {
+        // Counted by file: a file in both lists is counted at the row its path resolves to.
+        for (index, status_entry) in self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| Some((index, entry.status_entry()?)))
+        {
+            if self.entries_indices.get(&status_entry.repo_path) != Some(&index) {
+                continue;
+            }
             self.entry_count += 1;
             let is_staging_or_staged = GitPanel::stage_status_for_entry(status_entry, repo)
                 .as_bool()
@@ -4200,10 +4210,9 @@ impl GitPanel {
         let Some(entry) = self.entries.get(ix).and_then(|e| e.status_entry()) else {
             return;
         };
-        let stage_title = if entry.status.staging().is_fully_staged() {
-            "Unstage File"
-        } else {
-            "Stage File"
+        let stage_title = match entry.section {
+            Section::Staged => "Unstage File",
+            Section::Changes => "Stage File",
         };
         let restore_title = if entry.status.is_created() {
             "Trash File"
@@ -4386,38 +4395,65 @@ impl GitPanel {
         })
     }
 
-    fn stage_bulk(&mut self, mut index: usize, cx: &mut Context<'_, Self>) {
+    /// Stages every row in Changes from the anchor to `index`, the row a shift-click landed on.
+    fn stage_bulk(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         let Some(op) = self.bulk_staging.as_ref() else {
             return;
         };
-        let Some(mut anchor_index) = self.entry_by_path(&op.anchor) else {
+        let Some(start) = self.changes_list_start() else {
             return;
         };
-        if let Some(entry) = self.entries.get(index)
-            && let Some(entry) = entry.status_entry()
-        {
-            self.set_bulk_staging_anchor(entry.repo_path.clone(), cx);
+        let Some(last) = self.entries.len().checked_sub(1) else {
+            return;
+        };
+        if index < start {
+            return;
         }
-        if index < anchor_index {
-            std::mem::swap(&mut index, &mut anchor_index);
-        }
+        let anchor = (start + op.offset).min(last);
+        let (from, to) = if index < anchor {
+            (index, anchor)
+        } else {
+            (anchor, index)
+        };
         let entries = self
             .entries
-            .get(anchor_index..=index)
+            .get(from..=to)
             .unwrap_or_default()
             .iter()
-            .filter_map(|entry| entry.status_entry().cloned())
+            .filter_map(|entry| entry.status_entry())
+            .filter(|entry| entry.section == Section::Changes)
+            .cloned()
             .collect::<Vec<_>>();
+        self.set_bulk_staging_anchor(from, cx);
         self.change_file_stage(true, entries, cx);
     }
 
-    fn set_bulk_staging_anchor(&mut self, path: RepoPath, cx: &mut Context<'_, GitPanel>) {
+    /// The index of the first row under the Changes header, which is the last list.
+    fn changes_list_start(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| {
+                matches!(
+                    entry,
+                    GitListEntry::Header(GitHeaderEntry {
+                        header: Section::Changes
+                    })
+                )
+            })
+            .map(|header| header + 1)
+    }
+
+    /// Anchors the next range at row `index`, if it is in Changes.
+    fn set_bulk_staging_anchor(&mut self, index: usize, cx: &mut Context<'_, GitPanel>) {
         let Some(repo) = self.active_repository.as_ref() else {
+            return;
+        };
+        let Some(start) = self.changes_list_start().filter(|start| index >= *start) else {
             return;
         };
         self.bulk_staging = Some(BulkStaging {
             repo_id: repo.read(cx).id,
-            anchor: path,
+            offset: index - start,
         });
     }
 
@@ -4462,6 +4498,7 @@ impl Render for GitPanel {
                     .on_action(cx.listener(Self::stage_range))
                     .on_action(cx.listener(GitPanel::on_commit))
                     .on_action(cx.listener(GitPanel::on_amend))
+                    .on_action(cx.listener(GitPanel::generate_commit_message))
                     .on_action(cx.listener(GitPanel::toggle_signoff_enabled))
                     .on_action(cx.listener(Self::stage_all))
                     .on_action(cx.listener(Self::unstage_all))

@@ -233,6 +233,64 @@ impl BranchPanel {
             .into_any_element()
     }
 
+    /// The agents that ran in this workspace outside every checkout. Drawn as a
+    /// card like a checkout's so it reads as one more place agents ran, but
+    /// with nothing to switch to: it is no checkout, so a click does nothing
+    /// beyond what its own rows do.
+    pub(super) fn loose_agents_card(
+        &self,
+        ix: usize,
+        agents: &Arc<[AgentEntry]>,
+        expanded: bool,
+        row: &TreeRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let CardColors { background, border } = CardColors::resolve(false, cx);
+        div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .child(
+                v_flex()
+                    .id(("loose-agents", ix))
+                    .debug_selector(|| "loose-agents-card".into())
+                    .w_full()
+                    .px(px(metrics::PADDING_X))
+                    .py(px(metrics::PADDING_Y))
+                    .gap(px(metrics::GAP))
+                    .rounded(px(metrics::RADIUS))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(border)
+                    .bg(background)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                Label::new("Outside any branch or worktree")
+                                    .truncate()
+                                    .weight(gpui::FontWeight::MEDIUM)
+                                    .color(Color::Custom(ui::brand_text_secondary(cx))),
+                            ),
+                    )
+                    .children(self.render_agents(
+                        ix,
+                        agents,
+                        expanded,
+                        row.toggle_key(),
+                        background,
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    }
+
     /// Whether this window is looking at this checkout.
     ///
     /// Through the same `checkout_containing` the agent list uses, and for the

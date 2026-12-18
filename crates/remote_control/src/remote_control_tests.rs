@@ -364,10 +364,20 @@ async fn build_rig(
 
 #[cfg(unix)]
 pub(crate) async fn shell_terminal(script: &str, cx: &mut TestAppContext) -> Entity<Terminal> {
+    shell_terminal_in(None, script, cx).await
+}
+
+/// [`shell_terminal`], with the shell started in `directory`.
+#[cfg(unix)]
+pub(crate) async fn shell_terminal_in(
+    directory: Option<std::path::PathBuf>,
+    script: &str,
+    cx: &mut TestAppContext,
+) -> Entity<Terminal> {
     let builder = cx
         .update(|cx| {
             TerminalBuilder::new(
-                None,
+                directory,
                 None,
                 Shell::WithArguments {
                     program: "/bin/sh".to_string(),
@@ -656,7 +666,7 @@ async fn a_paired_browser_sees_the_lists_and_can_drive_a_terminal(cx: &mut TestA
         matches!(
             &controls[0],
             Control::HelloAck { relay_protocol: 1, rpc_protocol: 1, app_version, capabilities }
-                if app_version == "9.9.9" && capabilities == &vec!["terminal".to_string(), "push".to_string()]
+                if app_version == "9.9.9" && capabilities == &vec!["terminal".to_string(), "upload".to_string(), "push".to_string()]
         ),
         "{controls:?}"
     );
@@ -3824,6 +3834,8 @@ async fn what_the_host_pushes_to_a_device_slow_to_read_is_replaced_and_never_end
             title: None,
             session_id: None,
             agent: None,
+            worktree_id: None,
+            project: None,
         },
     };
     for round in 0..200 {
@@ -4133,7 +4145,7 @@ mod project_server {
             matches!(
                 &controls[0],
                 Control::HelloAck { capabilities, .. }
-                    if capabilities == &vec!["terminal".to_string(), "ide".to_string(), "push".to_string()]
+                    if capabilities == &vec!["terminal".to_string(), "ide".to_string(), "upload".to_string(), "push".to_string()]
             ),
             "{controls:?}"
         );
@@ -4952,6 +4964,11 @@ mod project_server {
     }
 }
 
+mod agent_folder_changes;
 mod file_requests;
+mod open_request_folder_checks;
+mod open_request_guards;
+mod open_request_slots;
+mod open_requests;
 mod push_requests;
 mod session_requests;

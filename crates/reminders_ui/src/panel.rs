@@ -608,21 +608,21 @@ impl RemindersPanel {
                         },
                     )),
             );
-        h_flex()
-            .gap_2p5()
-            .p(px(8.))
-            .child(ring)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Label::new(reminder_name(kind)).weight(FontWeight::MEDIUM))
-                    .child(
-                        Label::new(detail)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    ),
-            )
+        let switch = Switch::new(
+            SharedString::from(format!("{id}-switch")),
+            ToggleState::from(enabled),
+        )
+        .on_click(move |state, _, cx| {
+            let on = *state == ToggleState::Selected;
+            write(cx, move |content| {
+                reminder_content(content, kind).enabled = Some(on)
+            });
+        });
+        // Never shrunk: a running row grows two buttons, which on one line with
+        // the name squeezed it to a letter per line.
+        let controls = h_flex()
+            .flex_none()
+            .gap_0p5()
             .children(reset)
             .when(enabled, |row| row.child(start_stop))
             .when_some(interval, |row, interval| {
@@ -633,19 +633,44 @@ impl RemindersPanel {
                     move |up, cx| step_interval(kind, minutes_of(interval), up, cx),
                     cx,
                 ))
-            })
-            .child(
-                Switch::new(
-                    SharedString::from(format!("{id}-switch")),
-                    ToggleState::from(enabled),
+            });
+        // The name shares its line with the switch alone, and the countdown
+        // with the buttons, so each line has room for what it holds.
+        h_flex().gap_2p5().p(px(8.)).child(ring).child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .debug_selector(move || format!("reminder-name-{id}"))
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    Label::new(reminder_name(kind))
+                                        .weight(FontWeight::MEDIUM)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(switch),
                 )
-                .on_click(move |state, _, cx| {
-                    let on = *state == ToggleState::Selected;
-                    write(cx, move |content| {
-                        reminder_content(content, kind).enabled = Some(on)
-                    });
-                }),
-            )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Label::new(detail)
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                        )
+                        .child(controls),
+                ),
+        )
     }
 
     fn reminders_card(&self, reminders: &Entity<Reminders>, cx: &App) -> impl IntoElement {

@@ -451,19 +451,31 @@ impl Render for IssueList {
             })
             .children(selection_bar)
             .children(search_caption)
-            .children(placeholder.map(|placeholder| div().flex_none().child(placeholder)))
-            .child(
-                crate::github_view_render::well(cx).child(
-                    uniform_list(
-                        "github-issue-rows",
-                        line_count,
-                        cx.processor(|this, range: Range<usize>, _window, cx| {
-                            this.render_entries(range, cx)
-                        }),
-                    )
-                    .size_full(),
+            .map(|column| match placeholder {
+                // With nothing listed, what the list would say fills its well.
+                Some(placeholder) if line_count == 0 => column.child(
+                    crate::github_view_render::well(cx)
+                        .debug_selector(|| "github-issue-empty-well".into())
+                        .child(placeholder),
                 ),
-            )
+                placeholder => column
+                    .children(placeholder.map(|placeholder| div().flex_none().child(placeholder)))
+                    .child(
+                        crate::github_view_render::well(cx)
+                            .relative()
+                            .child(self.row_width.probe())
+                            .child(
+                                uniform_list(
+                                    "github-issue-rows",
+                                    line_count,
+                                    cx.processor(|this, range: Range<usize>, _window, cx| {
+                                        this.render_entries(range, cx)
+                                    }),
+                                )
+                                .size_full(),
+                            ),
+                    ),
+            })
             .children(context_menu)
     }
 }

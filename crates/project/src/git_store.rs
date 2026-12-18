@@ -430,6 +430,9 @@ pub struct GraphDataResponse<'a> {
     pub error: Option<SharedString>,
 }
 
+/// The most commit subjects one request returns.
+pub const MAX_RECENT_COMMIT_SUBJECTS: usize = 100;
+
 pub struct Repository {
     this: WeakEntity<Self>,
     snapshot: RepositorySnapshot,
@@ -667,6 +670,7 @@ impl GitStore {
         client.add_entity_request_handler(Self::handle_run_hook);
         client.add_entity_request_handler(Self::handle_reset);
         client.add_entity_request_handler(Self::handle_show);
+        client.add_entity_request_handler(Self::handle_recent_commit_subjects);
         client.add_entity_request_handler(Self::handle_create_checkpoint);
         client.add_entity_request_handler(Self::handle_create_archive_checkpoint);
         client.add_entity_request_handler(Self::handle_restore_checkpoint);
@@ -2954,6 +2958,25 @@ impl GitStore {
         Ok(proto::Ack {})
     }
 
+    async fn handle_recent_commit_subjects(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::GitRecentCommitSubjects>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::GitRecentCommitSubjectsResponse> {
+        let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
+        let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
+        // Capped here as well as by the client: the count is the client's to say.
+        let count = usize::try_from(envelope.payload.count)
+            .unwrap_or(usize::MAX)
+            .min(MAX_RECENT_COMMIT_SUBJECTS);
+        let subjects = repository_handle
+            .update(&mut cx, |repository_handle, _| {
+                repository_handle.recent_commit_subjects(count)
+            })
+            .await??;
+        Ok(proto::GitRecentCommitSubjectsResponse { subjects })
+    }
+
     async fn handle_show(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::GitShow>,
@@ -5002,6 +5025,33 @@ impl Repository {
         })
     }
 
+    /// The subject lines of the last `count` commits on HEAD, newest first, in
+    /// one git call wherever the repository is.
+    pub fn recent_commit_subjects(
+        &mut self,
+        count: usize,
+    ) -> oneshot::Receiver<Result<Vec<String>>> {
+        let id = self.id;
+        let count = count.min(MAX_RECENT_COMMIT_SUBJECTS);
+        self.send_job(None, move |git_repo, _cx| async move {
+            match git_repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.recent_commit_subjects(count).await
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    let response = client
+                        .request(proto::GitRecentCommitSubjects {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            count: count as u64,
+                        })
+                        .await?;
+                    Ok(response.subjects)
+                }
+            }
+        })
+    }
+
     pub fn show(&mut self, commit: String) -> oneshot::Receiver<Result<CommitDetails>> {
         let id = self.id;
         self.send_job(None, move |git_repo, _cx| async move {
@@ -5216,6 +5266,26 @@ impl Repository {
             .initial_graph_data
             .get(&key)
             .is_some_and(|data| !data.is_loading && data.error.is_some())
+        {
+            self.initial_graph_data.remove(&key);
+        }
+        self.graph_data(key.0, key.1, 0..0, cx);
+    }
+
+    /// Reads a finished log again, as the user asked to: unlike
+    /// `retry_graph_data`, one that loaded fine is read again too. A log still
+    /// loading, or waited on, is left to finish.
+    pub fn reload_graph_data(
+        &mut self,
+        log_source: LogSource,
+        log_order: LogOrder,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (log_source, log_order);
+        if self
+            .initial_graph_data
+            .get(&key)
+            .is_some_and(|data| !data.is_loading && Arc::strong_count(&data.waiters) == 1)
         {
             self.initial_graph_data.remove(&key);
         }
@@ -5813,6 +5883,27 @@ impl Repository {
         entries: Vec<RepoPath>,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
+        self.stash_paths(entries, None, cx)
+    }
+
+    /// Stashes `entries` under `message`, so the entry can be told apart
+    /// from stashes made by hand. Local repositories only: the remote request
+    /// carries no message.
+    pub fn stash_entries_with_message(
+        &mut self,
+        entries: Vec<RepoPath>,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<()>> {
+        self.stash_paths(entries, Some(message), cx)
+    }
+
+    fn stash_paths(
+        &mut self,
+        entries: Vec<RepoPath>,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<()>> {
         let id = self.id;
 
         cx.spawn(async move |this, cx| {
@@ -5823,7 +5914,10 @@ impl Repository {
                             backend,
                             environment,
                             ..
-                        }) => backend.stash_paths(entries, environment).await,
+                        }) => backend.stash_paths(entries, message, environment).await,
+                        RepositoryState::Remote(_) if message.is_some() => Err(anyhow!(
+                            "stashing under a message is not available in a remote repository"
+                        )),
                         RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
                             client
                                 .request(proto::Stash {
@@ -5876,6 +5970,31 @@ impl Repository {
             })?
             .await??;
             Ok(())
+        })
+    }
+
+    /// Applies `stash@{index}` with its staged changes staged again, leaving
+    /// the entry for the caller to drop once it is sure it applied. Local
+    /// repositories only: the remote request has no `--index`.
+    pub fn stash_apply_restoring_index(
+        &mut self,
+        index: usize,
+    ) -> oneshot::Receiver<anyhow::Result<()>> {
+        self.send_job(None, move |git_repo, _cx| async move {
+            match git_repo {
+                RepositoryState::Local(LocalRepositoryState {
+                    backend,
+                    environment,
+                    ..
+                }) => {
+                    backend
+                        .stash_apply_restoring_index(index, environment)
+                        .await
+                }
+                RepositoryState::Remote(_) => Err(anyhow!(
+                    "applying a stash with its index is not available in a remote repository"
+                )),
+            }
         })
     }
 
@@ -6735,6 +6854,29 @@ impl Repository {
         self.edit_ref(ref_name, Some(commit))
     }
 
+    /// Moves `ref_name` to `commit` only if it still points at
+    /// `expected_old`. Local repositories only: the remote request carries no
+    /// old value, so a caller there must re-check on its own.
+    pub fn update_ref_from(
+        &mut self,
+        ref_name: String,
+        commit: String,
+        expected_old: String,
+    ) -> oneshot::Receiver<Result<()>> {
+        self.send_job(None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend
+                        .update_ref_from(ref_name, commit, expected_old)
+                        .await
+                }
+                RepositoryState::Remote(_) => Err(anyhow!(
+                    "a guarded ref update is not available in a remote repository"
+                )),
+            }
+        })
+    }
+
     pub fn delete_ref(&mut self, ref_name: String) -> oneshot::Receiver<Result<()>> {
         self.edit_ref(ref_name, None)
     }
@@ -7093,6 +7235,26 @@ impl Repository {
 
                     Ok(())
                 }
+            }
+        })
+    }
+
+    /// The stash list as git has it now, read behind every job already
+    /// queued, rather than the last snapshot's copy.
+    ///
+    /// For a caller about to pop by what it saw: a stash made or dropped since
+    /// the snapshot shifts every index, and `stash@{n}` would then name another
+    /// entry. A remote repository has no request for this, and its snapshot
+    /// lags behind a stash just made, so it fails rather than answer stale.
+    pub fn load_stash_entries(&mut self) -> oneshot::Receiver<Result<GitStash>> {
+        self.send_job(None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.stash_entries().await
+                }
+                RepositoryState::Remote(_) => Err(anyhow!(
+                    "reading the stash as git has it now is not available in a remote repository"
+                )),
             }
         })
     }

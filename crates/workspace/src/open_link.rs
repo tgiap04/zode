@@ -8,6 +8,11 @@ use ui::{ContextMenu, IconName};
 use util::ResultExt as _;
 use zode_actions::browser::OpenUrlInBrowser;
 
+/// Names the window an agent tab lives in, in the environment of the agent it
+/// starts. The CLI forwards it with the links `$BROWSER` hands over, so they
+/// open next to the agent rather than in whichever window is in front.
+pub const AGENT_WINDOW_ENV_VAR: &str = "ZODE_AGENT_WINDOW";
+
 /// Where a clicked link should open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenLinkTarget {
@@ -33,6 +38,11 @@ pub struct InIdeBrowser {
     /// Whether a `localhost` link printed by a remote project is forwarded to
     /// this machine before it opens.
     pub forward_remote_localhost: bool,
+    /// Whether an agent tab points `$BROWSER` at the IDE, so links its tools
+    /// open land in a browser tab here.
+    pub agent_urls_open_in_ide: bool,
+    /// Whether an agent tab gets the browser tools over MCP.
+    pub agent_browser_tools: bool,
 }
 
 impl Default for InIdeBrowser {
@@ -41,6 +51,8 @@ impl Default for InIdeBrowser {
             available: false,
             opens_links_by_default: false,
             forward_remote_localhost: true,
+            agent_urls_open_in_ide: true,
+            agent_browser_tools: true,
         }
     }
 }
@@ -282,16 +294,22 @@ mod tests {
         available: true,
         opens_links_by_default: true,
         forward_remote_localhost: true,
+        agent_urls_open_in_ide: true,
+        agent_browser_tools: true,
     };
     const READY_SYSTEM: InIdeBrowser = InIdeBrowser {
         available: true,
         opens_links_by_default: false,
         forward_remote_localhost: true,
+        agent_urls_open_in_ide: true,
+        agent_browser_tools: true,
     };
     const UNAVAILABLE: InIdeBrowser = InIdeBrowser {
         available: false,
         opens_links_by_default: true,
         forward_remote_localhost: true,
+        agent_urls_open_in_ide: true,
+        agent_browser_tools: true,
     };
 
     #[gpui::test]

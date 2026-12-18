@@ -1172,13 +1172,23 @@ pub fn apply_theme_window_background(cx: &mut App) {
     }
 }
 
-/// The release channel's app icon as a 512 pixel PNG.
+/// The release channel's app icon as a 512 pixel PNG, drawn on this platform's
+/// icon grid: macOS keeps a margin around the tile, other platforms do not.
 pub fn app_icon_png(release_channel: ReleaseChannel) -> &'static [u8] {
+    macro_rules! icon {
+        ($file:literal) => {{
+            #[cfg(target_os = "macos")]
+            let png = include_bytes!(concat!("../resources/macos/", $file));
+            #[cfg(not(target_os = "macos"))]
+            let png = include_bytes!(concat!("../resources/", $file));
+            png
+        }};
+    }
     match release_channel {
-        ReleaseChannel::Dev => include_bytes!("../resources/app-icon-dev.png"),
-        ReleaseChannel::Nightly => include_bytes!("../resources/app-icon-nightly.png"),
-        ReleaseChannel::Preview => include_bytes!("../resources/app-icon-preview.png"),
-        ReleaseChannel::Stable => include_bytes!("../resources/app-icon.png"),
+        ReleaseChannel::Dev => icon!("app-icon-dev.png"),
+        ReleaseChannel::Nightly => icon!("app-icon-nightly.png"),
+        ReleaseChannel::Preview => icon!("app-icon-preview.png"),
+        ReleaseChannel::Stable => icon!("app-icon.png"),
     }
 }
 
@@ -2308,6 +2318,38 @@ mod tests {
         assert!(!is_app_bundle_build(None));
         assert!(!is_app_bundle_build(Some("")));
         assert!(!is_app_bundle_build(Some("false")));
+    }
+
+    // macOS draws an app icon with a margin around the tile, for its shadow.
+    // Windows and Linux draw one out to the edge of its canvas, where the macOS
+    // margin makes Zode look a size smaller than the icons beside it.
+    #[test]
+    fn each_platforms_app_icon_has_its_own_margin() {
+        let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let margin = |path: &std::path::Path| {
+            let icon = image::open(path)
+                .unwrap_or_else(|error| panic!("{path:?}: {error}"))
+                .to_rgba8();
+            let middle = icon.width() / 2;
+            let top = (0..icon.height())
+                .find(|&y| icon.get_pixel(middle, y)[3] > 128)
+                .unwrap_or(icon.height());
+            top as f32 / icon.height() as f32
+        };
+        for channel in ["", "-dev", "-nightly", "-preview"] {
+            for file in [
+                format!("app-icon{channel}.png"),
+                format!("app-icon{channel}@2x.png"),
+            ] {
+                let macos = margin(&resources.join("macos").join(&file));
+                assert!(macos > 0.08, "macos/{file}: {macos}");
+                let edge = margin(&resources.join(&file));
+                assert!(edge < 0.04, "{file}: {edge}");
+            }
+            let file = format!("windows/app-icon{channel}.ico");
+            let windows = margin(&resources.join(&file));
+            assert!(windows < 0.04, "{file}: {windows}");
+        }
     }
 
     #[test]
@@ -6843,7 +6885,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_open_of_a_folder_open_in_another_window_stays_in_the_dispatching_window(
+    async fn test_open_of_a_folder_open_in_another_window_goes_to_that_window(
         cx: &mut TestAppContext,
     ) {
         let (first, second) = two_local_windows(cx).await;
@@ -6857,16 +6899,17 @@ mod tests {
         cx.dispatch_action(second.into(), workspace::Open::DEFAULT);
         cx.run_until_parked();
 
+        // A second workspace for the same folders would restore and run its
+        // agent sessions twice, so the window that has them is brought forward.
         let windows = open_window_project_roots(cx);
         assert_eq!(windows.len(), 2, "no window may be created: {windows:?}");
-        let second_roots = windows
-            .iter()
-            .find(|(window_id, _)| *window_id == second.window_id())
-            .map(|(_, roots)| roots.clone())
-            .unwrap_or_default();
-        assert!(
-            second_roots.contains(&PathBuf::from(path!("/first"))),
-            "{windows:?}"
+        for (window_id, roots) in &windows {
+            let has_first = roots.contains(&PathBuf::from(path!("/first")));
+            assert_eq!(has_first, *window_id == first.window_id(), "{windows:?}");
+        }
+        assert_eq!(
+            cx.update(|cx| cx.active_window().map(|window| window.window_id())),
+            Some(first.window_id()),
         );
     }
 }

@@ -35,9 +35,10 @@ pub fn shows_board(view: Option<&ProjectView>) -> bool {
     view.is_some_and(|view| view.layout == ProjectViewLayout::Board)
 }
 
-/// The field a board's columns come from: the view's first group-by field
-/// that is a single select or an iteration, else the project's single-select
-/// `Status`, which is what GitHub's boards fall back to.
+/// The field a board's columns come from: the view's "Column by" field, else
+/// its first group-by field, when a single select or an iteration; else the
+/// project's single-select `Status`, which is what GitHub's boards fall back
+/// to.
 pub fn column_field<'a>(
     view: Option<&ProjectView>,
     details: &'a ProjectDetails,
@@ -49,7 +50,11 @@ pub fn column_field<'a>(
         )
     };
     view.into_iter()
-        .flat_map(|view| view.group_by_fields.iter())
+        .flat_map(|view| {
+            view.vertical_group_by_fields
+                .iter()
+                .chain(view.group_by_fields.iter())
+        })
         .filter_map(|field_id| details.field(field_id))
         .find(groups)
         .or_else(|| {
@@ -366,6 +371,17 @@ pub fn cell_text(field: &ProjectField, item: &ProjectV2Item) -> String {
             | ProjectItemContent::PullRequest { repository, .. } => repository.clone(),
             _ => String::new(),
         },
+        ProjectFieldKind::Reviewers => item.info.reviewers.join(", "),
+        ProjectFieldKind::ParentIssue => item
+            .info
+            .parent
+            .as_ref()
+            .map(|(reference, title)| format!("{title} ({reference})"))
+            .unwrap_or_default(),
+        ProjectFieldKind::IssueType => item.info.issue_type.clone().unwrap_or_default(),
+        ProjectFieldKind::Created => day_of(item.info.created_at.as_deref()),
+        ProjectFieldKind::Updated => day_of(item.info.updated_at.as_deref()),
+        ProjectFieldKind::Closed => day_of(item.info.closed_at.as_deref()),
         _ => match value_of(item, &field.id) {
             Some(ProjectValue::Text(text) | ProjectValue::Date(text)) => text.clone(),
             Some(ProjectValue::Number(number)) => number.to_string(),
@@ -387,4 +403,11 @@ pub fn cell_text(field: &ProjectField, item: &ProjectV2Item) -> String {
             None => String::new(),
         },
     }
+}
+
+/// The `YYYY-MM-DD` of an ISO 8601 time, the way date fields read.
+fn day_of(time: Option<&str>) -> String {
+    time.and_then(|time| time.get(..10))
+        .unwrap_or_default()
+        .to_string()
 }
