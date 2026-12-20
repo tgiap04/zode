@@ -13,7 +13,7 @@ use futures::future;
 
 use futures::{FutureExt, StreamExt};
 use git_ui::{file_diff_view::FileDiffView, multi_diff_view::MultiDiffView};
-use gpui::{App, AsyncApp, Global, WindowHandle, WindowId};
+use gpui::{App, AppContext as _, AsyncApp, Global, WindowHandle, WindowId};
 use onboarding::FIRST_OPEN;
 use onboarding::show_onboarding_view;
 use recent_projects::{RemoteSettings, navigate_to_positions, open_remote_project};
@@ -487,13 +487,14 @@ pub(crate) fn open_web_urls(urls: Vec<String>, preferred: Option<WindowId>, cx: 
         }
         return;
     };
-    target
-        .update(cx, |_, window, cx| {
-            for url in &urls {
-                workspace::open_link(url, workspace::OpenLinkTarget::Ide, window, cx);
-            }
-        })
-        .log_err();
+    // `WindowHandle::update` would lease the root `MultiWorkspace`, and
+    // `open_link` reads it back through `Workspace::for_window`.
+    cx.update_window(target.into(), |_, window, cx| {
+        for url in &urls {
+            workspace::open_link(url, workspace::OpenLinkTarget::Ide, window, cx);
+        }
+    })
+    .log_err();
 }
 
 pub async fn handle_cli_connection(
@@ -770,7 +771,7 @@ async fn open_workspaces(
         } else {
             None
         };
-        let open_options = workspace::OpenOptions {
+        let mut open_options = workspace::OpenOptions {
             workspace_matching: match open_behavior {
                 cli::OpenBehavior::AlwaysNew | cli::OpenBehavior::Reuse => {
                     workspace::WorkspaceMatching::None
@@ -794,6 +795,16 @@ async fn open_workspaces(
             open_in_dev_container: dev_container,
             ..Default::default()
         };
+
+        // An agent tab's `zode <file>` lands in the window the agent runs
+        // in, not the one in front: the window it named, while it is still
+        // open. `window_for_web_urls`' active-window fallback does not apply
+        // here -- "whichever window is frontmost" can be a different project
+        // entirely, and the whole point of the named window is to beat it.
+        // An explicit flag (`-n`, `-e`, `--reuse`, `--add`) wins over it.
+        if open_behavior == cli::OpenBehavior::Default {
+            open_options.agent_window_id = agent_window_from_env(env.as_ref());
+        }
 
         match location {
             SerializedWorkspaceLocation::Local => {
@@ -1010,7 +1021,7 @@ mod tests {
     use collections::HashMap;
     use editor::Editor;
     use futures::poll;
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
     use language::LineEnding;
     use remote::SshConnectionOptions;
     use rope::Rope;
@@ -1201,6 +1212,26 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_web_urls_open_in_an_open_window_without_panicking(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({"a": {}}))
+            .await;
+        open_workspace_file(
+            path!("/root/a"),
+            workspace::OpenOptions::default(),
+            app_state.clone(),
+            cx,
+        )
+        .await;
+        assert!(cx.update(|cx| window_for_web_urls(None, cx)).is_some());
+        cx.update(|cx| open_web_urls(vec!["http://localhost:3000/".into()], None, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
     fn test_web_urls_with_no_window_open_in_the_system_browser(cx: &mut TestAppContext) {
         let _app_state = init_test(cx);
         assert!(cx.update(|cx| window_for_web_urls(None, cx)).is_none());
@@ -1225,6 +1256,270 @@ mod tests {
         assert_eq!(agent_window_from_env(Some(&garbled)), None);
         assert_eq!(agent_window_from_env(Some(&HashMap::default())), None);
         assert_eq!(agent_window_from_env(None), None);
+    }
+
+    #[gpui::test]
+    async fn an_agent_named_window_gets_the_cli_file(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({"first.txt": "a", "second.txt": "b"}))
+            .await;
+        let separate = workspace::OpenOptions {
+            workspace_matching: workspace::WorkspaceMatching::None,
+            ..Default::default()
+        };
+        open_workspace_file(
+            path!("/root/first.txt"),
+            separate.clone(),
+            app_state.clone(),
+            cx,
+        )
+        .await;
+        open_workspace_file(path!("/root/second.txt"), separate, app_state.clone(), cx).await;
+        assert_eq!(cx.windows().len(), 2);
+        let named_window = cx
+            .update(|cx| cx.windows()[1])
+            .downcast::<MultiWorkspace>()
+            .unwrap();
+        cx.update(|cx| {
+            cx.windows()[0]
+                .downcast::<MultiWorkspace>()
+                .unwrap()
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap()
+        });
+        cx.run_until_parked();
+
+        // The CLI env an agent tab leaves behind: the file goes to the window
+        // the agent named, not the one the user is in.
+        let env = HashMap::from_iter([(
+            workspace::AGENT_WINDOW_ENV_VAR.to_string(),
+            named_window.window_id().as_u64().to_string(),
+        )]);
+        cx.spawn({
+            let app_state = app_state.clone();
+            let env = env.clone();
+            |mut cx| async move {
+                open_workspaces(
+                    vec!["/root/first.txt".to_string()],
+                    Vec::new(),
+                    false,
+                    cli::OpenBehavior::Default,
+                    &DiscardResponseSink,
+                    false,
+                    false,
+                    app_state,
+                    Some(env),
+                    &mut cx,
+                )
+                .await
+            }
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.windows().len(),
+            2,
+            "the file lands in the named window, not a new one"
+        );
+        let opened_in = {
+            let mut found = None;
+            cx.update(|cx| {
+                for window in cx.windows() {
+                    let Some(multi_workspace) = window.downcast::<MultiWorkspace>() else {
+                        continue;
+                    };
+                    let Ok(multi_workspace) = multi_workspace.read(cx) else {
+                        continue;
+                    };
+                    for workspace in multi_workspace.workspaces() {
+                        let workspace = workspace.read(cx);
+                        let has_first = workspace
+                            .items(cx)
+                            .any(|item| item.tab_content_text(0, cx).contains("first.txt"));
+                        if has_first {
+                            found = Some(window.window_id());
+                        }
+                    }
+                }
+            });
+            found
+        };
+        assert_eq!(opened_in, Some(named_window.window_id()));
+    }
+
+    /// Like `code <file>`: from a terminal outside the app, a file no open
+    /// project holds lands in the window used last, not a new one.
+    #[gpui::test]
+    async fn a_file_from_any_terminal_opens_in_the_window_used_last(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({
+                    "first.txt": "a",
+                    "second.txt": "b",
+                    "elsewhere": {"one.json": "{}", "two.json": "{}"}
+                }),
+            )
+            .await;
+        let separate = workspace::OpenOptions {
+            workspace_matching: workspace::WorkspaceMatching::None,
+            ..Default::default()
+        };
+        open_workspace_file(
+            path!("/root/first.txt"),
+            separate.clone(),
+            app_state.clone(),
+            cx,
+        )
+        .await;
+        open_workspace_file(path!("/root/second.txt"), separate, app_state.clone(), cx).await;
+        let windows = cx.update(|cx| cx.windows());
+        assert_eq!(windows.len(), 2);
+
+        // A file already open in some window goes back there, as in VS Code,
+        // so each round opens one nobody has open yet.
+        for (used_last, file) in [(0, "one.json"), (1, "two.json")] {
+            let used_last = windows[used_last].downcast::<MultiWorkspace>().unwrap();
+            cx.update(|cx| {
+                used_last
+                    .update(cx, |_, window, _| window.activate_window())
+                    .unwrap()
+            });
+            cx.run_until_parked();
+
+            cx.spawn({
+                let app_state = app_state.clone();
+                |mut cx| async move {
+                    open_workspaces(
+                        vec![format!("{}/{file}", path!("/root/elsewhere"))],
+                        Vec::new(),
+                        false,
+                        cli::OpenBehavior::Default,
+                        &DiscardResponseSink,
+                        false,
+                        false,
+                        app_state,
+                        None,
+                        &mut cx,
+                    )
+                    .await
+                }
+            })
+            .await
+            .unwrap();
+            cx.run_until_parked();
+
+            assert_eq!(cx.windows().len(), 2, "no new window for a file");
+            let active_item = cx.update(|cx| {
+                used_last
+                    .read(cx)
+                    .unwrap()
+                    .workspace()
+                    .read(cx)
+                    .active_item(cx)
+                    .map(|item| item.tab_content_text(0, cx).to_string())
+            });
+            assert!(
+                active_item
+                    .as_deref()
+                    .is_some_and(|title| title.ends_with(file)),
+                "the file opens in the window used last, got {active_item:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn a_directory_named_from_an_agent_window_is_not_pulled_into_it(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({"first.txt": "a", "second.txt": "b", "other": {"c.txt": "c"}}),
+            )
+            .await;
+        let separate = workspace::OpenOptions {
+            workspace_matching: workspace::WorkspaceMatching::None,
+            ..Default::default()
+        };
+        open_workspace_file(
+            path!("/root/first.txt"),
+            separate.clone(),
+            app_state.clone(),
+            cx,
+        )
+        .await;
+        open_workspace_file(path!("/root/second.txt"), separate, app_state.clone(), cx).await;
+        let agent_window = cx
+            .update(|cx| cx.windows()[1])
+            .downcast::<MultiWorkspace>()
+            .unwrap();
+        cx.update(|cx| {
+            cx.windows()[0]
+                .downcast::<MultiWorkspace>()
+                .unwrap()
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap()
+        });
+        cx.run_until_parked();
+
+        let env = HashMap::from_iter([(
+            workspace::AGENT_WINDOW_ENV_VAR.to_string(),
+            agent_window.window_id().as_u64().to_string(),
+        )]);
+        cx.spawn({
+            let app_state = app_state.clone();
+            |mut cx| async move {
+                open_workspaces(
+                    vec![path!("/root/other").to_string()],
+                    Vec::new(),
+                    false,
+                    cli::OpenBehavior::Default,
+                    &DiscardResponseSink,
+                    false,
+                    false,
+                    app_state,
+                    Some(env),
+                    &mut cx,
+                )
+                .await
+            }
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+
+        let opened_other_in = cx.update(|cx| {
+            cx.windows().into_iter().find_map(|window| {
+                let multi_workspace = window.downcast::<MultiWorkspace>()?;
+                let has_other = multi_workspace
+                    .read(cx)
+                    .ok()?
+                    .workspaces()
+                    .any(|workspace| {
+                        workspace
+                            .read(cx)
+                            .project()
+                            .read(cx)
+                            .worktrees(cx)
+                            .any(|worktree| worktree.read(cx).abs_path().ends_with("other"))
+                    });
+                has_other.then(|| window.window_id())
+            })
+        });
+        assert!(
+            opened_other_in.is_some_and(|window| window != agent_window.window_id()),
+            "a project directory opens as it would from any terminal, got {opened_other_in:?}"
+        );
     }
 
     #[gpui::test]

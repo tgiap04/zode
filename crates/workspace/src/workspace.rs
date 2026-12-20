@@ -10340,6 +10340,9 @@ pub struct OpenOptions {
     pub add_dirs_to_sidebar: bool,
     pub wait: bool,
     pub requesting_window: Option<WindowHandle<MultiWorkspace>>,
+    /// The window an agent tab's CLI was launched from, by id. A CLI-opened
+    /// file lands in this window when it holds no matching workspace already.
+    pub agent_window_id: Option<gpui::WindowId>,
     pub open_mode: OpenMode,
     pub env: Option<HashMap<String, String>>,
     pub open_in_dev_container: bool,
@@ -10354,6 +10357,7 @@ impl Default for OpenOptions {
             add_dirs_to_sidebar: true,
             wait: false,
             requesting_window: None,
+            agent_window_id: None,
             open_mode: OpenMode::default(),
             env: None,
             open_in_dev_container: false,
@@ -10518,6 +10522,15 @@ pub fn open_workspace_by_id(
     })
 }
 
+/// Paths that do not exist yet count as files: they open as new buffers.
+async fn paths_are_all_files(abs_paths: &[PathBuf], fs: &Arc<dyn Fs>) -> bool {
+    futures::future::join_all(abs_paths.iter().map(|path| fs.metadata(path)))
+        .await
+        .into_iter()
+        .filter_map(|result| result.ok().flatten())
+        .all(|metadata| !metadata.is_dir)
+}
+
 #[allow(clippy::type_complexity)]
 pub fn open_paths(
     abs_paths: &[PathBuf],
@@ -10540,16 +10553,46 @@ pub fn open_paths(
         )
         .await;
 
+        // A file an agent tab named: its window wins over another workspace's
+        // match, so the file lands where the agent runs. When no workspace
+        // matched, the agent window is the target itself -- not whichever
+        // window happens to be in front. A directory opens as it would from
+        // any terminal: added to the agent's workspace invisibly, it would
+        // open nothing.
+        let mut all_paths_are_files = None;
+        if let Some(agent_window_id) = open_options.agent_window_id
+            && *all_paths_are_files.insert(paths_are_all_files(&abs_paths, &app_state.fs).await)
+        {
+            let agent_target = cx.update(|cx| {
+                workspace_windows_for_location(&SerializedWorkspaceLocation::Local, cx)
+                    .into_iter()
+                    .find(|window| window.window_id() == agent_window_id)
+                    .and_then(|window| {
+                        window.read(cx).ok().map(|multi_workspace| {
+                            (window, multi_workspace.workspace().clone())
+                        })
+                    })
+            });
+            if let Some(agent_target) = agent_target {
+                let belongs_to_agent_window =
+                    existing.as_ref().is_some_and(|(window, _)| {
+                        window.window_id() == agent_target.0.window_id()
+                    });
+                if !belongs_to_agent_window {
+                    existing = Some(agent_target);
+                    open_visible = OpenVisible::None;
+                }
+            }
+        }
+
         // Fallback: if no workspace contains the paths and all paths are files,
         // prefer an existing local workspace window (active window first).
         if open_options.should_reuse_existing_window() && existing.is_none() {
-            let all_paths = abs_paths.iter().map(|path| app_state.fs.metadata(path));
-            let all_metadatas = futures::future::join_all(all_paths)
-                .await
-                .into_iter()
-                .filter_map(|result| result.ok().flatten());
-
-            if all_metadatas.into_iter().all(|file| !file.is_dir) {
+            let all_files = match all_paths_are_files {
+                Some(all_files) => all_files,
+                None => paths_are_all_files(&abs_paths, &app_state.fs).await,
+            };
+            if all_files {
                 cx.update(|cx| {
                     if let Some(window) = target_local_workspace_window(cx) {
                         if let Ok(multi_workspace) = window.read(cx) {
