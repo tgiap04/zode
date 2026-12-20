@@ -6,7 +6,10 @@ use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 /// opencode keeps every session, message and part in one sqlite database at a
@@ -43,6 +46,90 @@ const PREVIEW_QUERY: &str = "select m.data, p.data from message m \
 const MESSAGE_COUNT_QUERY: &str = "select count(*) from message where session_id = ?1";
 const SUBAGENT_COUNT_QUERY: &str = "select count(*) from session where parent_id = ?1";
 
+struct SessionQueries {
+    list: &'static str,
+    find: &'static str,
+    preview: &'static str,
+    message_count: &'static str,
+    subagent_count: &'static str,
+}
+
+impl SessionQueries {
+    const LEGACY: Self = Self {
+        list: LIST_QUERY,
+        find: FIND_QUERY,
+        preview: PREVIEW_QUERY,
+        message_count: MESSAGE_COUNT_QUERY,
+        subagent_count: SUBAGENT_COUNT_QUERY,
+    };
+
+    const MIGRATING_LEGACY: Self = Self {
+        list: "select id, title, directory, model, time_updated from session
+               where time_archived is null and parent_id is null
+                 and not exists (select 1 from session_v2 where session_v2.id = session.id)
+               order by time_updated desc",
+        ..Self::LEGACY
+    };
+
+    const V2: Self = Self {
+        list: "select id, coalesce(title, ''), directory, model, time_updated
+                       from session_v2 where time_archived is null and parent_id is null
+                       order by time_updated desc",
+        find: "select id, coalesce(title, ''), directory, model, time_updated
+                       from session_v2 where id = ?1 limit 1",
+        preview: "select json_object('role', type), json_object('text', text)
+                  from (
+                    select m.type, m.seq, case when not json_valid(m.data) then null
+                      when m.type = 'user' then m.data ->> '$.text'
+                      else coalesce(
+                        (select case when json_valid(p.data) then p.data ->> '$.text' end
+                         from session_part p
+                         where p.message_id = m.id and p.type = 'text'
+                           and json_valid(p.data) order by p.ordinal limit 1),
+                        (select case when content.type = 'object'
+                           then content.value ->> '$.text' end
+                         from json_each(m.data, '$.content') content
+                         where case when content.type = 'object'
+                           then content.value ->> '$.type' end = 'text'
+                         order by content.key limit 1)
+                      ) end as text
+                    from session_message m
+                    where m.session_id = ?1 and m.type in ('user', 'assistant')
+                  ) where length(trim(text)) > 0 order by seq desc limit 1",
+        message_count: "select count(*) from session_message
+                                where session_id = ?1 and type in ('user', 'assistant')",
+        subagent_count: "select count(*) from session_v2 where parent_id = ?1",
+    };
+}
+
+fn legacy_import_pending(connection: &Connection) -> rusqlite::Result<bool> {
+    let has_migration_tables = connection.query_row(
+        "select count(*) = 3 from sqlite_schema where type = 'table'
+         and name in ('session', 'session_v2', 'kv')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_migration_tables {
+        return Ok(false);
+    }
+    connection.query_row(
+        "select not exists (select 1 from kv where key = 'migration.v1-v2'
+                             and case when json_valid(value)
+                                 then value ->> '$.phase' end = 'completed')",
+        [],
+        |row| row.get(0),
+    )
+}
+
+fn has_v2_store(connection: &Connection) -> rusqlite::Result<bool> {
+    // V2 migrates the existing rows but leaves the old tables behind.
+    connection.query_row(
+        "select exists(select 1 from sqlite_schema where type = 'table' and name = 'session_v2')",
+        [],
+        |row| row.get(0),
+    )
+}
+
 /// Read-only access to `~/.local/share/opencode/opencode.db`.
 ///
 /// This database belongs to a program that may be running and writing to it
@@ -52,11 +139,49 @@ const SUBAGENT_COUNT_QUERY: &str = "select count(*) from session where parent_id
 /// directly, and that is the whole reason [`Deletion::Command`] exists.
 pub struct OpenCodeProvider {
     opencode_dir: PathBuf,
+    /// The store's shape as of the last read, so `resume_command` -- built for
+    /// every history row on render -- never opens the store itself.
+    store_shape: AtomicU8,
 }
+
+const SHAPE_UNKNOWN: u8 = 0;
+const SHAPE_LEGACY: u8 = 1;
+const SHAPE_V2: u8 = 2;
 
 impl OpenCodeProvider {
     pub fn new(opencode_dir: PathBuf) -> Self {
-        Self { opencode_dir }
+        Self {
+            opencode_dir,
+            store_shape: AtomicU8::new(SHAPE_UNKNOWN),
+        }
+    }
+
+    fn queries_for(&self, connection: &Connection) -> rusqlite::Result<SessionQueries> {
+        let is_v2 = has_v2_store(connection)?;
+        self.store_shape.store(
+            if is_v2 { SHAPE_V2 } else { SHAPE_LEGACY },
+            Ordering::Relaxed,
+        );
+        Ok(if is_v2 {
+            SessionQueries::V2
+        } else {
+            SessionQueries::LEGACY
+        })
+    }
+
+    fn is_v2_store(&self) -> bool {
+        match self.store_shape.load(Ordering::Relaxed) {
+            SHAPE_V2 => true,
+            SHAPE_LEGACY => false,
+            _ => match self.with_connection(|connection| Ok(self.queries_for(connection)?)) {
+                Ok(_) => self.store_shape.load(Ordering::Relaxed) == SHAPE_V2,
+                Err(error) => {
+                    self.report_unreadable(&error);
+                    self.store_shape.store(SHAPE_LEGACY, Ordering::Relaxed);
+                    false
+                }
+            },
+        }
     }
 
     /// `~/.local/share/opencode`. `XDG_DATA_HOME` is deliberately not
@@ -145,7 +270,10 @@ impl SessionProvider for OpenCodeProvider {
         // Prepare the real query: it names every column the list needs, so a
         // schema that lost one -- opencode's own `__drizzle_migrations` says
         // the shape moves -- is caught here rather than row by row later.
-        match connection.prepare(LIST_QUERY) {
+        match self
+            .queries_for(&connection)
+            .and_then(|queries| connection.prepare(queries.list))
+        {
             Ok(_) => Availability::Ready,
             Err(error) => Availability::Unavailable(format!(
                 "{} is not an opencode session store: {error}",
@@ -156,18 +284,16 @@ impl SessionProvider for OpenCodeProvider {
 
     fn list(&self) -> Result<Vec<SessionSummary>> {
         let rows = self.with_connection(|connection| {
-            let mut list_statement = connection.prepare(LIST_QUERY)?;
-            let mut preview_statement = connection.prepare(PREVIEW_QUERY)?;
-            let rows = list_statement
-                .query_map([], Row::from_sqlite)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut summaries = Vec::with_capacity(rows.len());
-            for row in rows {
-                let preview = fetch_preview(&mut preview_statement, &row.id)?;
-                if let Some(summary) = row.into_summary(preview) {
-                    summaries.push(summary);
-                }
+            let transaction = connection.unchecked_transaction()?;
+            let mut summaries = list_sessions(&transaction, self.queries_for(&transaction)?)?;
+            if legacy_import_pending(&transaction)? {
+                summaries.extend(list_sessions(
+                    &transaction,
+                    SessionQueries::MIGRATING_LEGACY,
+                )?);
+                summaries.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
             }
+            transaction.commit()?;
             Ok(summaries)
         });
         // An unreadable or absent store is a state, not a failure: whoever has
@@ -187,18 +313,18 @@ impl SessionProvider for OpenCodeProvider {
     /// `find` deserves the same preview a sweep would have shown it.
     fn find(&self, id: &str) -> Result<Option<SessionSummary>> {
         let id = id.to_string();
-        let found = self.with_connection(move |connection| {
-            let mut statement = connection.prepare(FIND_QUERY)?;
-            let mut rows = statement.query_map([&id], Row::from_sqlite)?;
-            let Some(row) = rows.next().transpose()? else {
-                return Ok(None);
-            };
-            let mut preview_statement = connection.prepare(PREVIEW_QUERY)?;
-            let preview = fetch_preview(&mut preview_statement, &row.id)?;
-            Ok(Some((row, preview)))
+        let found = self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let queries = self.queries_for(&transaction)?;
+            let mut found = find_session(&transaction, queries, &id)?;
+            if found.is_none() && legacy_import_pending(&transaction)? {
+                found = find_session(&transaction, SessionQueries::LEGACY, &id)?;
+            }
+            transaction.commit()?;
+            Ok(found)
         });
         match found {
-            Ok(found) => Ok(found.and_then(|(row, preview)| row.into_summary(preview))),
+            Ok(found) => Ok(found),
             Err(error) => {
                 self.report_unreadable(&error);
                 Ok(None)
@@ -216,11 +342,25 @@ impl SessionProvider for OpenCodeProvider {
 
     fn counts(&self, session: &SessionSummary) -> Result<SessionCounts> {
         let id = session.id.to_string();
-        let counts = self.with_connection(move |connection| {
+        let counts = self.with_connection(|connection| {
+            // One snapshot: the v1-to-v2 import may finish between statements.
+            let transaction = connection.unchecked_transaction()?;
+            let mut queries = self.queries_for(&transaction)?;
+            if legacy_import_pending(&transaction)? {
+                let in_v2 = transaction.query_row(
+                    "select exists(select 1 from session_v2 where id = ?1)",
+                    [&id],
+                    |row| row.get::<_, bool>(0),
+                )?;
+                if !in_v2 {
+                    queries = SessionQueries::LEGACY;
+                }
+            }
             let messages: i64 =
-                connection.query_row(MESSAGE_COUNT_QUERY, [&id], |row| row.get(0))?;
+                transaction.query_row(queries.message_count, [&id], |row| row.get(0))?;
             let subagents: i64 =
-                connection.query_row(SUBAGENT_COUNT_QUERY, [&id], |row| row.get(0))?;
+                transaction.query_row(queries.subagent_count, [&id], |row| row.get(0))?;
+            transaction.commit()?;
             Ok((messages, subagents))
         });
         match counts {
@@ -242,6 +382,13 @@ impl SessionProvider for OpenCodeProvider {
     fn resume_command(&self, session: &SessionSummary, fork: Fork) -> Option<AgentCommand> {
         let mut args = vec!["-s".to_string(), session.id.to_string()];
         if fork == Fork::New {
+            // The v2 full-screen CLI no longer accepts --fork. The store's
+            // shape stands in for the CLI's version here: v2 creates
+            // `session_v2` on its first run, and launches probe the version
+            // only once a tab starts, too late for a history row.
+            if self.is_v2_store() {
+                return None;
+            }
             args.push("--fork".to_string());
         }
         Some(AgentCommand {
@@ -393,59 +540,73 @@ fn non_empty(value: String) -> Option<String> {
     }
 }
 
-/// Runs [`PREVIEW_QUERY`] for one session id and parses whatever it finds.
+fn list_sessions(
+    connection: &Connection,
+    queries: SessionQueries,
+) -> rusqlite::Result<Vec<SessionSummary>> {
+    let mut list = connection.prepare(queries.list)?;
+    let mut preview = connection.prepare(queries.preview)?;
+    let mut summaries = Vec::new();
+    for row in list.query_map([], Row::from_sqlite)? {
+        let row = row?;
+        let preview = fetch_preview(&mut preview, &row.id)?;
+        summaries.extend(row.into_summary(preview));
+    }
+    Ok(summaries)
+}
+
+fn find_session(
+    connection: &Connection,
+    queries: SessionQueries,
+    id: &str,
+) -> rusqlite::Result<Option<SessionSummary>> {
+    let mut statement = connection.prepare(queries.find)?;
+    let mut rows = statement.query_map([id], Row::from_sqlite)?;
+    let Some(row) = rows.next().transpose()? else {
+        return Ok(None);
+    };
+    let preview = fetch_preview(&mut connection.prepare(queries.preview)?, id)?;
+    Ok(row.into_summary(preview))
+}
+
 fn fetch_preview(
     statement: &mut rusqlite::Statement,
     id: &str,
 ) -> rusqlite::Result<Option<(Option<Speaker>, String)>> {
     let mut rows = statement.query_map([id], |row| {
-        let message_data: String = row.get(0)?;
-        let part_data: String = row.get(1)?;
-        Ok((message_data, part_data))
+        let role_source: String = row.get(0)?;
+        let text_data: String = row.get(1)?;
+        Ok((role_source, text_data))
     })?;
-    let Some(found) = rows.next().transpose()? else {
+    let Some((role_source, text_data)) = rows.next().transpose()? else {
         return Ok(None);
     };
-    Ok(parse_preview(&found.0, &found.1))
+    Ok(parse_preview(&role_source, &text_data))
 }
 
-/// Turns one message's `data` and one of its parts' `data` into a speaker and
-/// a preview line.
+/// Both queries keep the role and text tied to the same message. Reading
+/// them separately could label an older user's words as the agent's when the
+/// newest assistant message has no text.
 ///
-/// The two always come from the same message -- `PREVIEW_QUERY` joins them on
-/// `part.message_id = message.id` in one row -- which is what makes it safe
-/// to read the role from one JSON blob and the text from the other. Reading
-/// "the newest text part" and separately "the newest message's role" would
-/// eventually disagree: a store whose newest message is the assistant's but
-/// whose newest *text part* belongs to an older user message would then show
-/// the user's words labelled as the agent's.
-///
-/// Each field degrades on its own, matching this crate's rule that an
-/// unrecognised shape costs a field, never the row: a message whose `data`
-/// does not parse, or whose `role` is neither `"user"` nor `"assistant"`,
-/// still yields the preview text with no speaker, rather than nothing at
-/// all. Only a missing or blank part `text` drops the preview entirely --
-/// there is nothing left to show.
-fn parse_preview(message_data: &str, part_data: &str) -> Option<(Option<Speaker>, String)> {
-    let part: serde_json::Value = serde_json::from_str(part_data).ok()?;
-    let text = part.get("text").and_then(serde_json::Value::as_str)?;
+/// An unrecognised role yields a preview with no speaker; without usable
+/// text there is no preview to show.
+fn parse_preview(role_source: &str, text_data: &str) -> Option<(Option<Speaker>, String)> {
+    let data: serde_json::Value = serde_json::from_str(text_data).ok()?;
+    let text = data.get("text").and_then(serde_json::Value::as_str)?;
     let text = text.trim();
     if text.is_empty() {
         return None;
     }
-    let speaker = serde_json::from_str::<serde_json::Value>(message_data)
-        .ok()
-        .and_then(|message| {
-            message
-                .get("role")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        })
-        .and_then(|role| match role.as_str() {
-            "user" => Some(Speaker::User),
-            "assistant" => Some(Speaker::Agent),
-            _ => None,
-        });
+    let message = serde_json::from_str::<serde_json::Value>(role_source).ok();
+    let role = message
+        .as_ref()
+        .and_then(|message| message.get("role"))
+        .and_then(serde_json::Value::as_str);
+    let speaker = match role {
+        Some("user") => Some(Speaker::User),
+        Some("assistant") => Some(Speaker::Agent),
+        _ => None,
+    };
     Some((speaker, text.to_string()))
 }
 
@@ -510,6 +671,87 @@ mod tests {
                 rusqlite::params![id, parent_id, directory, title, time_updated, time_archived],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn reads_current_sessions_from_a_migrated_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = session_store(dir.path());
+        insert_session(
+            &connection,
+            "ses_old",
+            "/repo",
+            "Stale v1 row",
+            1,
+            None,
+            None,
+        );
+        connection
+            .execute_batch(
+                r#"create table session_v2 (id text primary key, title text, directory text,
+                 model text, time_updated integer, time_archived integer, parent_id text);
+             create table session_message (id text primary key, session_id text,
+                 type text, seq integer, data text);
+             create table session_part (message_id text, ordinal integer, type text, data text);
+             insert into session_v2 values
+                 ('ses_new', null, '/repo', null, 2, null, null),
+                 ('ses_child', 'Child', '/repo', null, 3, null, 'ses_new'),
+                 ('ses_hidden', 'Archived', '/repo', null, 4, 4, null);
+             insert into session_message values
+                 ('message1', 'ses_new', 'user', 1, '{"text":"Question"}'),
+                 ('message2', 'ses_new', 'assistant', 2, '{}'),
+                 ('message3', 'ses_new', 'idle', 3, '{}');
+              insert into session_part values ('message2', 0, 'text', '{"text":"Answer"}');
+              create table kv (key text primary key, value text);
+              insert into kv values ('migration.v1-v2', '{"phase":"completed"}');"#,
+            )
+            .unwrap();
+        let provider = OpenCodeProvider::new(dir.path().to_path_buf());
+        assert!(matches!(provider.availability(), Availability::Ready));
+        let listed = provider.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        let session = &listed[0];
+        assert_eq!(session.id.as_ref(), "ses_new");
+        assert_eq!(session.title, "ses_new");
+        assert_eq!(session.preview, "Answer");
+        assert_eq!(session.preview_speaker, Some(Speaker::Agent));
+        assert!(provider.resume_command(session, Fork::New).is_none());
+        assert_eq!(provider.find("ses_new").unwrap().as_ref(), Some(session));
+        assert!(provider.find("ses_hidden").unwrap().is_some());
+        assert!(provider.find("ses_old").unwrap().is_none());
+        let counts = provider.counts(session).unwrap();
+        assert_eq!(counts.messages, Some(2));
+        assert_eq!(counts.subagents, 1);
+
+        connection.execute("delete from session_part", []).unwrap();
+        connection
+            .execute(
+                "update session_message set data = ?1 where id = 'message2'",
+                [r#"{"content":[{"type":"reasoning","text":"Hidden"},{"type":"text","text":"Migrated answer"}]}"#],
+            )
+            .unwrap();
+        let session = provider.find("ses_new").unwrap().unwrap();
+        assert_eq!(session.preview, "Migrated answer");
+        assert_eq!(session.preview_speaker, Some(Speaker::Agent));
+
+        connection
+            .execute(
+                "update session_message set data = '{}' where id = 'message2'",
+                [],
+            )
+            .unwrap();
+        let session = provider.find("ses_new").unwrap().unwrap();
+        assert_eq!(session.preview, "Question");
+        assert_eq!(session.preview_speaker, Some(Speaker::User));
+
+        connection.execute("delete from kv", []).unwrap();
+        let sessions = provider.list().unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[1].id.as_ref(), "ses_old");
+        assert_eq!(
+            provider.find("ses_old").unwrap().as_ref(),
+            Some(&sessions[1])
+        );
     }
 
     fn insert_message(
@@ -823,6 +1065,80 @@ mod tests {
         let provider = OpenCodeProvider::new(dir.path().to_path_buf());
         assert!(provider.find("ses_filed").unwrap().is_some());
         assert!(provider.find("ses_child").unwrap().is_some());
+    }
+
+    fn v2_store(dir: &Path) -> Connection {
+        let connection = session_store(dir);
+        connection
+            .execute_batch(
+                r#"create table session_v2 (id text primary key, title text, directory text,
+                 model text, time_updated integer, time_archived integer, parent_id text);
+             create table session_message (id text primary key, session_id text,
+                 type text, seq integer, data text);
+             create table session_part (message_id text, ordinal integer, type text, data text);
+             create table kv (key text primary key, value text);
+             insert into session_v2 values ('ses_new', 'New', '/repo', null, 2, null, null);
+             insert into session_message values
+                 ('message1', 'ses_new', 'user', 1, '{"text":"Question"}'),
+                 ('message2', 'ses_new', 'assistant', 2, '{}');"#,
+            )
+            .unwrap();
+        connection
+    }
+
+    #[test]
+    fn a_malformed_json_row_does_not_hide_the_whole_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = v2_store(dir.path());
+        connection
+            .execute_batch(
+                "insert into session_part values ('message2', 0, 'text', 'not json');
+                 insert into kv values ('migration.v1-v2', 'not json');",
+            )
+            .unwrap();
+        let provider = OpenCodeProvider::new(dir.path().to_path_buf());
+        let listed = provider.list().unwrap();
+        assert_eq!(listed.len(), 1, "one bad row must not empty the list");
+        assert_eq!(listed[0].preview, "Question");
+        assert!(provider.find("ses_new").unwrap().is_some());
+
+        connection
+            .execute(
+                "update session_message set data = ?1 where id = 'message2'",
+                [r#"{"content":["plain words",{"type":"text","text":"Answer"}]}"#],
+            )
+            .unwrap();
+        assert_eq!(provider.list().unwrap()[0].preview, "Answer");
+        connection
+            .execute(
+                "update session_message set data = ?1 where id = 'message2'",
+                [r#"{"content":"plain words"}"#],
+            )
+            .unwrap();
+        assert_eq!(provider.list().unwrap()[0].preview, "Question");
+
+        connection
+            .execute(
+                "update session_message set data = 'not json' where id = 'message1'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(provider.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn whether_a_store_forks_is_known_without_reading_it_again() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(v2_store(dir.path()));
+        let provider = OpenCodeProvider::new(dir.path().to_path_buf());
+        let session = provider.list().unwrap().remove(0);
+        assert!(provider.resume_command(&session, Fork::New).is_none());
+
+        std::fs::remove_file(dir.path().join(DB_NAME)).unwrap();
+        assert!(
+            provider.resume_command(&session, Fork::New).is_none(),
+            "rendering a history row must not open the store"
+        );
     }
 
     fn bare_session(id: &str, cwd: &str) -> SessionSummary {

@@ -411,9 +411,9 @@ pub(crate) fn followed_session_ids(except: EntityId, cx: &App) -> Vec<Arc<str>> 
         .collect()
 }
 
-/// Claims `session_id` as being opened by `agent`. `false` when it already is --
-/// by an earlier request that has not built its tab yet, or by a tab that has
-/// been built and is still starting its CLI -- and the caller opens nothing.
+/// Claims `session_id` unless its tab is still starting, or a tab whose OpenCode
+/// runs a private server is already running it: private servers cannot
+/// coordinate across tabs.
 pub(crate) fn begin_opening(agent: &AgentId, session_id: &SharedString, cx: &mut App) -> bool {
     if is_opening(agent, session_id, cx) {
         return false;
@@ -431,7 +431,8 @@ pub(crate) fn finish_opening(agent: &AgentId, session_id: &SharedString, cx: &mu
         .remove(&(agent.clone(), session_id.clone()));
 }
 
-/// Whether a tab for `session_id` is being opened.
+/// Whether a tab for `session_id` is being opened or a private OpenCode server
+/// already owns the session.
 ///
 /// A tab counts until its CLI has started, not only until it is built:
 /// resolving the binary and looking the session up take long enough for a
@@ -445,8 +446,8 @@ fn is_opening(agent: &AgentId, session_id: &SharedString, cx: &App) -> bool {
         || live(cx).iter().any(|view| {
             let view = view.read(cx);
             view.is_agent(agent)
-                && view.is_starting()
                 && view.session_id() == Some(session_id.as_ref())
+                && (view.is_starting() || (view.runs_private_server() && view.is_working(cx)))
         })
 }
 
@@ -512,6 +513,35 @@ mod tests {
         assert!(running.contains(&(claude.clone(), SharedString::from("one"))));
         assert!(!running.contains(&(claude, SharedString::from("two"))));
         assert_eq!(running.len(), 1, "a tab with no session runs none");
+    }
+
+    #[gpui::test]
+    async fn an_open_code_session_cannot_be_opened_twice_while_running(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        let agent = AgentId::new(project::OPENCODE_AGENT_ID);
+        let view = tab(project::OPENCODE_AGENT_ID, Some("one"), &project, cx);
+        view.update(cx, |view, cx| {
+            view.simulate_startup_failure();
+            view.simulate_private_server();
+            view.simulate_cli_alive(true, cx);
+        });
+        assert!(!cx.update(|cx| begin_opening(&agent, &"one".into(), cx)));
+        view.update(cx, |view, cx| view.simulate_cli_alive(false, cx));
+        assert!(cx.update(|cx| begin_opening(&agent, &"one".into(), cx)));
+    }
+
+    /// Before v2 every tab talks to one shared server, which coordinates a
+    /// session opened twice on its own.
+    #[gpui::test]
+    async fn a_shared_server_open_code_session_opens_again_while_running(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        let agent = AgentId::new(project::OPENCODE_AGENT_ID);
+        let view = tab(project::OPENCODE_AGENT_ID, Some("one"), &project, cx);
+        view.update(cx, |view, cx| {
+            view.simulate_startup_failure();
+            view.simulate_cli_alive(true, cx);
+        });
+        assert!(cx.update(|cx| begin_opening(&agent, &"one".into(), cx)));
     }
 
     #[gpui::test]

@@ -119,6 +119,9 @@ const APPROVAL_READ_TICKS: u32 =
     (APPROVAL_READ_INTERVAL.as_millis() / ACTIVITY_TICK.as_millis()) as u32;
 
 pub struct AgentView {
+    /// Set at launch from the probed OpenCode version: `--standalone` gives the
+    /// CLI a server of its own.
+    runs_private_server: bool,
     /// Which session this tab belongs to, and what that session was called when
     /// the tab opened onto it. See [`SessionOrigin`].
     origin: SessionOrigin,
@@ -638,6 +641,7 @@ impl AgentView {
             _rename_subscription: None,
             mode,
             state: State::Starting,
+            runs_private_server: false,
             session_host: project.read(cx).agent_session_host(cx),
             project,
             workspace,
@@ -732,6 +736,14 @@ impl AgentView {
         if let Some(id) = &claim
             && !agent_tabs::begin_opening(&agent_id, id, cx)
         {
+            if in_front && agent == project::OPENCODE_AGENT_ID {
+                let id = id.clone();
+                window.defer(cx, move |window, cx| {
+                    if let Some(view) = agent_tabs::open_tab(&agent_id, &id, cx) {
+                        agent_tabs::go_to_tab(&view, window, cx);
+                    }
+                });
+            }
             return Task::ready(None);
         }
         let project = workspace.project().clone();
@@ -843,6 +855,7 @@ impl AgentView {
             _rename_subscription: None,
             mode,
             state: State::Starting,
+            runs_private_server: false,
             session_host: project.read(cx).agent_session_host(cx),
             project,
             workspace,
@@ -899,6 +912,22 @@ impl AgentView {
     /// Whether the tab has not got as far as running its CLI, or giving up on it.
     pub(crate) fn is_starting(&self) -> bool {
         matches!(self.state, State::Starting)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_startup_failure(&mut self) {
+        self.state = State::Failed("Test startup failure".into());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_private_server(&mut self) {
+        self.runs_private_server = true;
+    }
+
+    /// Whether this tab's OpenCode CLI runs its own server, which no other tab
+    /// can coordinate with.
+    pub(crate) fn runs_private_server(&self) -> bool {
+        self.runs_private_server
     }
 
     /// Whether this agent's CLI is still running.
@@ -2257,6 +2286,20 @@ impl AgentView {
             let bypassed = !extra_args.is_empty();
             let mut extra_args = extra_args;
             extra_args.extend(previous_mode_args(previous_mode.as_deref(), bypassed));
+            // The shared OpenCode server ignores the tab's launch environment
+            // when it already exists, and keeps running turns after the CLI exits.
+            let opencode_standalone = if agent.as_ref() == project::OPENCODE_AGENT_ID {
+                let version =
+                    store.update(cx, |store, cx| store.opencode_version(&agent, &binary, cx));
+                crate::agent_browser_launch::opencode_standalone_from_probe(version.await)
+            } else {
+                false
+            };
+            if opencode_standalone {
+                extra_args.push("--standalone".to_string());
+                this.update(cx, |this, _| this.runs_private_server = true)
+                    .log_err();
+            }
             let mut browser_env = browser_env;
             let browser_tools = match browser_tools {
                 Some(start) => {
@@ -2265,6 +2308,7 @@ impl AgentView {
                         start,
                         browser_tools_host.as_ref(),
                         cx.background_executor().clone(),
+                        opencode_standalone,
                     )
                     .await
                 }
@@ -5095,6 +5139,7 @@ mod tests {
             _rename_subscription: None,
             mode: AgentViewMode::Terminal,
             state: State::Starting,
+            runs_private_server: false,
             project: project.clone(),
             session_host: Some(AgentSessionHost::Local(Vec::new())),
             workspace: workspace.downgrade(),
@@ -5685,6 +5730,7 @@ mod tests {
         });
 
         let agent_view = cx.new_window_entity(|_window, cx| AgentView {
+            runs_private_server: false,
             origin: SessionOrigin::default(),
             agent: AgentId::new(project::CLAUDE_CODE_AGENT_ID.to_string()),
             display_name: "Claude Code".into(),

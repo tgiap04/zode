@@ -2,7 +2,11 @@ use crate::agent_print_mode::{
     ANTIGRAVITY_PRINT_MODE, CLAUDE_CODE_PRINT_MODE, CODEX_PRINT_MODE, COPILOT_PRINT_MODE,
     OPENCODE_PRINT_MODE, PrintMode,
 };
-use std::{any::Any, path::PathBuf, time::Duration};
+use std::{
+    any::Any,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context as _, Result, bail};
 use collections::HashMap;
@@ -292,6 +296,11 @@ const REMOTE_LOCATE_TIMEOUT: Duration = Duration::from_secs(30);
 /// budget, plus room for the round trip.
 const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(PROBE_TIMEOUT.as_secs() + 5);
 
+/// How long a client waits for `LocateAgentCli` with the OpenCode version: the
+/// server finds the CLI first, then probes it.
+const REMOTE_OPENCODE_VERSION_TIMEOUT: Duration =
+    Duration::from_secs(REMOTE_LOCATE_TIMEOUT.as_secs() + PROBE_TIMEOUT.as_secs());
+
 /// How long one print run of an agent CLI may take. A commit message from a
 /// large diff takes a slow model well under a minute; this is the point past
 /// which the CLI is stuck, most often on a login prompt it cannot show.
@@ -495,6 +504,8 @@ pub struct AgentServerStore {
     /// Probe answers for this run. See `agent_bypass` for why this is keyed by
     /// the binary on disk rather than by a version.
     bypass_flags: crate::agent_bypass::BypassFlagCache,
+    /// `opencode --version` answers for this run, keyed like `bypass_flags`.
+    opencode_versions: HashMap<CacheKey, String>,
     /// Print runs remote clients asked this host for, by client and the
     /// client's own run id, each with what stops it.
     print_runs: HashMap<(proto::PeerId, u64), futures::channel::oneshot::Sender<()>>,
@@ -665,6 +676,7 @@ impl AgentServerStore {
         ];
         let mut this = Self {
             bypass_flags: Default::default(),
+            opencode_versions: Default::default(),
             print_runs: HashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
             search_path_override: None,
@@ -688,6 +700,7 @@ impl AgentServerStore {
     ) -> Self {
         Self {
             bypass_flags: Default::default(),
+            opencode_versions: Default::default(),
             print_runs: HashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
             search_path_override: None,
@@ -703,6 +716,7 @@ impl AgentServerStore {
     pub fn collab() -> Self {
         Self {
             bypass_flags: Default::default(),
+            opencode_versions: Default::default(),
             print_runs: HashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
             search_path_override: None,
@@ -982,6 +996,7 @@ impl AgentServerStore {
                         project_id: *project_id,
                         agent_id: agent.to_string(),
                         reload_environment: afresh,
+                        probe_opencode_version: false,
                     });
                 let timer = cx.background_executor().timer(REMOTE_LOCATE_TIMEOUT);
                 return cx.spawn(async move |_, _| {
@@ -1040,6 +1055,94 @@ impl AgentServerStore {
                 Some(path) => AgentBinary::Found(path),
                 None => AgentBinary::Missing(builtin.missing(PathStyle::local())),
             })
+        })
+    }
+
+    pub fn opencode_version(
+        &self,
+        agent: &AgentId,
+        binary: &Path,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        if agent.as_ref() != OPENCODE_AGENT_ID {
+            return Task::ready(Err(anyhow::anyhow!("expected the OpenCode CLI")));
+        }
+        let environment = match &self.state {
+            AgentServerStoreState::Local {
+                project_environment,
+                ..
+            } => project_environment
+                .update(cx, |environment, cx| environment.default_environment(cx)),
+            AgentServerStoreState::Remote {
+                project_id,
+                upstream_client,
+                ..
+            } => {
+                let request =
+                    upstream_client
+                        .read(cx)
+                        .proto_client()
+                        .request(proto::LocateAgentCli {
+                            project_id: *project_id,
+                            agent_id: agent.to_string(),
+                            reload_environment: false,
+                            probe_opencode_version: true,
+                        });
+                let binary = binary.to_string_lossy().into_owned();
+                let timer = cx
+                    .background_executor()
+                    .timer(REMOTE_OPENCODE_VERSION_TIMEOUT);
+                return cx.spawn(async move |_, _| {
+                    let response =
+                        remote_agent_request(request, timer, REMOTE_OPENCODE_VERSION_TIMEOUT)
+                            .await?;
+                    anyhow::ensure!(
+                        response.path.as_deref() == Some(&binary),
+                        "OpenCode CLI path changed"
+                    );
+                    response
+                        .opencode_version
+                        .context("the remote host did not report an OpenCode version")
+                });
+            }
+            AgentServerStoreState::Collab => {
+                return Task::ready(Err(anyhow::anyhow!("no OpenCode CLI on this host")));
+            }
+        };
+        let key = CacheKey::for_binary(binary);
+        if let Some(version) = key.as_ref().and_then(|key| self.opencode_versions.get(key)) {
+            return Task::ready(Ok(version.clone()));
+        }
+        let binary = binary.to_path_buf();
+        let timer = cx.background_executor().timer(PROBE_TIMEOUT);
+        cx.spawn(async move |this, cx| {
+            let probe = async {
+                let mut command = util::command::new_command(&binary);
+                command.arg("--version").kill_on_drop(true);
+                if let Some(path) = environment
+                    .await
+                    .and_then(|mut environment| environment.remove("PATH"))
+                {
+                    command.env("PATH", path);
+                }
+                let output = command.output().await?;
+                anyhow::ensure!(
+                    output.status.success(),
+                    "OpenCode --version exited with {}",
+                    output.status
+                );
+                Ok(String::from_utf8(output.stdout)?)
+            };
+            let version = match futures::future::select(Box::pin(probe), Box::pin(timer)).await {
+                futures::future::Either::Left((version, _)) => version?,
+                futures::future::Either::Right(_) => anyhow::bail!("OpenCode --version timed out"),
+            };
+            if let Some(key) = key {
+                this.update(cx, |this, _| {
+                    this.opencode_versions.insert(key, version.clone())
+                })?;
+            }
+            Ok(version)
         })
     }
 
@@ -1414,11 +1517,19 @@ impl AgentServerStore {
                 this.locate_agent_binary(&agent, afresh, cx)
             })
             .await?;
+        let opencode_version = match &binary {
+            AgentBinary::Found(path) if envelope.payload.probe_opencode_version => this
+                .update(&mut cx, |this, cx| this.opencode_version(&agent, path, cx))
+                .await
+                .log_err(),
+            _ => None,
+        };
         Ok(proto::LocateAgentCliResponse {
             path: match binary {
                 AgentBinary::Found(path) => Some(path.to_string_lossy().into_owned()),
                 AgentBinary::Missing(_) => None,
             },
+            opencode_version,
         })
     }
 
@@ -2167,6 +2278,35 @@ mod tests {
                 store.verify_bypass_flag(&AgentId::new(CLAUDE_CODE_AGENT_ID), binary, cx)
             })
             .await
+    }
+
+    /// Every OpenCode tab asks for the version before it launches; the binary
+    /// on disk answers once until it changes.
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn the_opencode_version_is_probed_once_per_binary(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test_settings(cx);
+        let bin = scripts(&[(
+            "opencode",
+            "#!/bin/sh\necho run >> \"$(dirname \"$0\")/runs\"\necho 2.6.4\n",
+        )]);
+        let store = create_agent_server_store(cx);
+        let binary = bin.path().join("opencode");
+        let agent = AgentId::new(OPENCODE_AGENT_ID);
+        for _ in 0..2 {
+            let version = store
+                .update(cx, |store, cx| store.opencode_version(&agent, &binary, cx))
+                .await
+                .unwrap();
+            assert_eq!(version.trim(), "2.6.4");
+        }
+        let runs = std::fs::read_to_string(bin.path().join("runs")).unwrap();
+        assert_eq!(
+            runs.lines().count(),
+            1,
+            "the second launch reuses the answer"
+        );
     }
 
     /// The list comes from the CLI found where the project would run it, not

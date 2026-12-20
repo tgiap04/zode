@@ -39,11 +39,16 @@ message LocateAgentCli {
   // so a CLI installed since the last lookup is found. An older host ignores
   // it and answers from the environment it has.
   bool reload_environment = 3;
+  // Asks the host to run `opencode --version` on the CLI it found. An older
+  // host ignores it and answers without a version.
+  bool probe_opencode_version = 4;
 }
 
 message LocateAgentCliResponse {
   // Absent when the CLI is not installed on the host.
   optional string path = 1;
+  // `opencode --version` output; absent when not asked for or the probe failed.
+  optional string opencode_version = 2;
 }
 
 // Asks the host the project lives on to run an agent's own CLI once with a

@@ -183,7 +183,7 @@ pub(crate) fn resume_controls(alive: bool, can_fork: bool) -> ResumeControls {
         fork_tooltip: match (alive, can_fork) {
             (true, true) => "Continue in New Session…",
             (false, _) => "Continue in New Session — the directory is gone",
-            (true, false) => "Continue in New Session — Codex has no fork",
+            (true, false) => "Continue in New Session — this agent does not support forking",
         },
     }
 }

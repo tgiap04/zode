@@ -42,6 +42,7 @@ pub(crate) fn mcp_launch(
     socket: &Path,
     config_dir: &Path,
     agent_config_dir: Option<&str>,
+    opencode_standalone: bool,
 ) -> Option<McpLaunch> {
     let command = zode.to_string();
     let args = vec!["--nc".to_string(), socket.to_string_lossy().into_owned()];
@@ -98,9 +99,15 @@ pub(crate) fn mcp_launch(
         OPENCODE_AGENT_ID => {
             let (path, agent_path) = config_file("opencode.json");
             let command: Vec<String> = std::iter::once(command).chain(args).collect();
-            let config = json!({ "mcp": { SERVER: {
-                "type": "local", "command": command, "enabled": true,
-            }}});
+            let config = if opencode_standalone {
+                json!({ "mcp": { "servers": { SERVER: {
+                    "type": "local", "command": command, "protocol": "legacy",
+                }}}})
+            } else {
+                json!({ "mcp": { SERVER: {
+                    "type": "local", "command": command, "enabled": true,
+                }}})
+            };
             Some(McpLaunch {
                 // A path rather than the JSON itself: an environment value
                 // full of quotes and backslashes is mangled on its way
@@ -146,6 +153,7 @@ mod tests {
             Path::new(r"C:\Temp\zed-mcp1\mcp.sock"),
             Path::new(r"C:\Temp\zed-mcp1"),
             None,
+            false,
         )
     }
 
@@ -157,6 +165,7 @@ mod tests {
             Path::new(r"C:\Temp\zed-mcp1\mcp.sock"),
             Path::new(r"C:\Temp\zed-mcp1"),
             Some("/mnt/c/Temp/zed-mcp1/"),
+            false,
         )
     }
 
@@ -253,6 +262,29 @@ mod tests {
         );
         let in_wsl = launch_in_wsl(OPENCODE_AGENT_ID).unwrap();
         assert_eq!(in_wsl.env[0].1, "/mnt/c/Temp/zed-mcp1/opencode.json");
+    }
+
+    #[test]
+    fn opencode_v2_reads_its_nested_mcp_config() {
+        let launch = mcp_launch(
+            &AgentId(OPENCODE_AGENT_ID.into()),
+            "/mnt/c/Program Files/Zode/Zode.exe",
+            Path::new(r"C:\Temp\zed-mcp1\mcp.sock"),
+            Path::new(r"C:\Temp\zed-mcp1"),
+            Some("/mnt/c/Temp/zed-mcp1/"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(launch.env[0].1, "/mnt/c/Temp/zed-mcp1/opencode.json");
+        let config: serde_json::Value = serde_json::from_str(&launch.files[0].1).unwrap();
+        assert_eq!(
+            config,
+            json!({ "mcp": { "servers": { SERVER: {
+                "type": "local",
+                "command": ["/mnt/c/Program Files/Zode/Zode.exe", "--nc", r"C:\Temp\zed-mcp1\mcp.sock"],
+                "protocol": "legacy",
+            }}}})
+        );
     }
 
     #[test]
