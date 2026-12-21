@@ -375,6 +375,9 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
     }
     agent_notify::init(cx);
 
+    #[cfg(target_os = "macos")]
+    install_cli::offer_cli_install(cx);
+
     // Gated the way the status-bar indicator is: where the OS will not hold
     // the display, the always-on action would be a palette entry that can
     // never do anything.

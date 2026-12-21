@@ -1,11 +1,13 @@
 use super::register_zode_scheme;
 use anyhow::{Context as _, Result};
-use gpui::{AppContext as _, AsyncApp, Context, PromptLevel, Window, actions};
+use db::kvp::Dismissable;
+use gpui::{App, AppContext as _, AsyncApp, Context, DismissEvent, PromptLevel, Window, actions};
 use release_channel::ReleaseChannel;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use util::ResultExt;
-use workspace::notifications::{DetachAndPromptErr, NotificationId};
+use workspace::notifications::simple_message_notification::MessageNotification;
+use workspace::notifications::{DetachAndPromptErr, NotificationId, show_app_notification};
 use workspace::{Toast, Workspace};
 
 actions!(
@@ -16,20 +18,57 @@ actions!(
     ]
 );
 
+const CLI_LINK_PATH: &str = "/usr/local/bin/zode";
+
+#[derive(Debug, PartialEq)]
+enum CliLinkState {
+    Current,
+    /// Nothing usable is there: no file, or a link whose target is gone
+    /// (an app that was moved or deleted).
+    Missing,
+    /// Something that still works lives there, such as another copy of the
+    /// app; replacing it is the user's call, not a launch's.
+    Elsewhere,
+}
+
+async fn cli_link_state(link_path: &Path, cli_path: &Path) -> CliLinkState {
+    match smol::fs::read_link(link_path).await {
+        Ok(target) if target == cli_path => CliLinkState::Current,
+        Ok(target) => {
+            let target = link_path
+                .parent()
+                .map_or(target.clone(), |dir| dir.join(&target));
+            if smol::fs::metadata(&target).await.is_ok() {
+                CliLinkState::Elsewhere
+            } else {
+                CliLinkState::Missing
+            }
+        }
+        Err(_) if smol::fs::symlink_metadata(link_path).await.is_ok() => CliLinkState::Elsewhere,
+        Err(_) => CliLinkState::Missing,
+    }
+}
+
+async fn link_without_admin(cli_path: &Path, link_path: &Path) -> Result<()> {
+    if smol::fs::symlink_metadata(link_path).await.is_ok() {
+        smol::fs::remove_file(link_path).await?;
+    }
+    smol::fs::unix::symlink(cli_path, link_path).await?;
+    Ok(())
+}
+
 async fn install_script(cx: &AsyncApp) -> Result<PathBuf> {
     let cli_path = cx.update(|cx| cx.path_for_auxiliary_executable("cli"))?;
-    let link_path = Path::new("/usr/local/bin/zode");
-    let bin_dir_path = link_path.parent().unwrap();
+    let link_path = Path::new(CLI_LINK_PATH);
+    let bin_dir_path = link_path.parent().context("CLI link path has no parent")?;
 
-    // Don't re-create symlink if it points to the same CLI binary.
-    if smol::fs::read_link(link_path).await.ok().as_ref() == Some(&cli_path) {
+    if cli_link_state(link_path, &cli_path).await == CliLinkState::Current {
         return Ok(link_path.into());
     }
 
     // If the symlink is not there or is outdated, first try replacing it
     // without escalating.
-    smol::fs::remove_file(link_path).await.log_err();
-    if smol::fs::unix::symlink(&cli_path, link_path)
+    if link_without_admin(&cli_path, link_path)
         .await
         .log_err()
         .is_some()
@@ -98,4 +137,137 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
         Ok(())
     })
     .detach_and_prompt_err("Error installing zode CLI", window, cx, |_, _, _| None);
+}
+
+struct CliInstallOffer;
+
+impl Dismissable for CliInstallOffer {
+    const KEY: &'static str = "dismissed-cli-install-offer";
+}
+
+/// Puts `zode` on the PATH the way an installer would, at launch, because a
+/// dragged-in macOS app has no install step to do it. Without admin rights it
+/// only links when the folder is writable; otherwise it asks, never prompting
+/// for a password unprompted.
+pub fn offer_cli_install(cx: &mut App) {
+    if !cfg!(target_os = "macos") || CliInstallOffer::dismissed(cx) {
+        return;
+    }
+    // Fails outside an app bundle, which is every `cargo run` build: those
+    // must not point the user's `zode` at a build directory.
+    let Ok(cli_path) = cx.path_for_auxiliary_executable("cli") else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let link_path = Path::new(CLI_LINK_PATH);
+        match cli_link_state(link_path, &cli_path).await {
+            CliLinkState::Current => return,
+            CliLinkState::Elsewhere => {
+                log::info!("{CLI_LINK_PATH} belongs to another install; leaving it alone");
+                return;
+            }
+            CliLinkState::Missing => {}
+        }
+        if link_without_admin(&cli_path, link_path).await.is_ok() {
+            log::info!("installed the zode command at {CLI_LINK_PATH}");
+            return;
+        }
+        cx.update(show_cli_install_offer);
+    })
+    .detach();
+}
+
+fn show_cli_install_offer(cx: &mut App) {
+    show_app_notification(NotificationId::unique::<CliInstallOffer>(), cx, |cx| {
+        cx.new(|cx| {
+            MessageNotification::new(
+                "Install the `zode` command to open files and folders from any terminal.",
+                cx,
+            )
+            .primary_message("Install")
+            .primary_on_click(|window, cx| {
+                window.dispatch_action(Box::new(InstallCliBinary), cx);
+                cx.emit(DismissEvent);
+            })
+            .secondary_message("Don't Ask Again")
+            .secondary_on_click(|_, cx| {
+                CliInstallOffer::set_dismissed(true, cx);
+                cx.emit(DismissEvent);
+            })
+        })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_dir() -> tempfile::TempDir {
+        tempfile::tempdir().expect("temp dir")
+    }
+
+    #[test]
+    fn the_link_state_tells_ours_from_missing_from_someone_elses() {
+        smol::block_on(async {
+            let dir = scratch_dir();
+            let ours = dir.path().join("ours-cli");
+            let other = dir.path().join("other-cli");
+            std::fs::write(&ours, "").unwrap();
+            std::fs::write(&other, "").unwrap();
+            let link = dir.path().join("zode");
+
+            assert_eq!(cli_link_state(&link, &ours).await, CliLinkState::Missing);
+
+            std::os::unix::fs::symlink(&ours, &link).unwrap();
+            assert_eq!(cli_link_state(&link, &ours).await, CliLinkState::Current);
+
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&other, &link).unwrap();
+            assert_eq!(cli_link_state(&link, &ours).await, CliLinkState::Elsewhere);
+
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("deleted-app-cli"), &link).unwrap();
+            assert_eq!(
+                cli_link_state(&link, &ours).await,
+                CliLinkState::Missing,
+                "a link into a deleted app is ours to replace"
+            );
+
+            std::fs::remove_file(&link).unwrap();
+            std::fs::write(&link, "#!/bin/sh").unwrap();
+            assert_eq!(
+                cli_link_state(&link, &ours).await,
+                CliLinkState::Elsewhere,
+                "a real file someone put there is not ours to replace"
+            );
+        });
+    }
+
+    #[test]
+    fn linking_replaces_a_dead_link_and_fails_where_it_may_not_write() {
+        smol::block_on(async {
+            let dir = scratch_dir();
+            let ours = dir.path().join("ours-cli");
+            std::fs::write(&ours, "").unwrap();
+            let link = dir.path().join("zode");
+            std::os::unix::fs::symlink(dir.path().join("deleted-app-cli"), &link).unwrap();
+
+            link_without_admin(&ours, &link).await.unwrap();
+            assert_eq!(cli_link_state(&link, &ours).await, CliLinkState::Current);
+
+            let locked = dir.path().join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o555);
+            std::fs::set_permissions(&locked, permissions).unwrap();
+            let result = link_without_admin(&ours, &locked.join("zode")).await;
+            let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+            std::fs::set_permissions(&locked, permissions).unwrap();
+            assert!(
+                result.is_err(),
+                "a folder that needs admin must not be written"
+            );
+        });
+    }
 }
