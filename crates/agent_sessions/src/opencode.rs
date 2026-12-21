@@ -1,6 +1,7 @@
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
-    SessionSummary, Speaker, summary::millis_to_time,
+    SessionSummary, Speaker, SubagentSummary,
+    summary::{is_missing_column, millis_to_time, subagent_active_since_millis},
 };
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OpenFlags};
@@ -42,6 +43,14 @@ const PREVIEW_QUERY: &str = "select m.data, p.data from message m \
      join part p on p.message_id = m.id \
      where m.session_id = ?1 and p.data like '{\"type\":\"text\"%' \
      order by m.time_created desc, m.id desc, p.id asc limit 1";
+
+/// A v2 store's children that went busy after they last went idle and have
+/// written since [`SUBAGENT_QUIET_LIMIT`](crate::summary::SUBAGENT_QUIET_LIMIT) ago: a CLI that crashed mid-task
+/// leaves its child busy for good.
+const V2_SUBAGENTS_QUERY: &str = "select id, agent, title, time_created from session_v2 \
+     where parent_id = ?1 and time_archived is null and time_busy is not null \
+     and (time_idle is null or time_busy > time_idle) and time_updated >= ?2 \
+     order by time_created desc, id";
 
 const MESSAGE_COUNT_QUERY: &str = "select count(*) from message where session_id = ?1";
 const SUBAGENT_COUNT_QUERY: &str = "select count(*) from session where parent_id = ?1";
@@ -338,6 +347,49 @@ impl SessionProvider for OpenCodeProvider {
         // records for its own `resume`: an id the CLI never agreed to is an
         // id that will not be there to resume.
         None
+    }
+
+    /// The child sessions still at work, newest first.
+    ///
+    /// Only a v2 store can say: it stamps a session busy and idle as it works,
+    /// and one busy since it was last idle is still going. A v1 store records
+    /// the children but never that, so it lists none -- a finished subagent
+    /// drawn as running for good would be worse than no row.
+    fn subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
+        if !self.database_path().exists() || !self.is_v2_store() {
+            return Ok(Vec::new());
+        }
+        self.with_connection(|connection| {
+            // An early v2 store has no busy stamps yet: no answer, not an error.
+            let mut statement = match connection.prepare(V2_SUBAGENTS_QUERY) {
+                Ok(statement) => statement,
+                Err(error) if is_missing_column(&error) => return Ok(Vec::new()),
+                Err(error) => return Err(error.into()),
+            };
+            let since = subagent_active_since_millis();
+            let rows =
+                statement.query_map(rusqlite::params![session.id.as_ref(), since], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                    ))
+                })?;
+            let mut subagents = Vec::new();
+            for row in rows {
+                let (id, agent, title, created) = row?;
+                subagents.push(SubagentSummary {
+                    tool_use_id: Arc::from(id.as_str()),
+                    id: Arc::from(id),
+                    kind: Arc::from(agent.unwrap_or_else(|| "subagent".to_string())),
+                    description: Arc::from(title.unwrap_or_default()),
+                    background: true,
+                    spawned_at: created.map_or(std::time::UNIX_EPOCH, millis_to_time),
+                });
+            }
+            Ok(subagents)
+        })
     }
 
     fn counts(&self, session: &SessionSummary) -> Result<SessionCounts> {
@@ -1084,6 +1136,80 @@ mod tests {
             )
             .unwrap();
         connection
+    }
+
+    /// opencode v2 marks a child session busy and idle as it works; a child
+    /// busy since it was last idle is a subagent still at work.
+    #[test]
+    fn busy_child_sessions_of_a_v2_store_are_its_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = v2_store(dir.path());
+        connection
+            .execute_batch(
+                "alter table session_v2 add column agent text;
+                 alter table session_v2 add column time_created integer;
+                 alter table session_v2 add column time_busy integer;
+                 alter table session_v2 add column time_idle integer;
+                 insert into session_v2 (id, title, directory, time_updated, parent_id, agent,
+                     time_created, time_busy, time_idle) values
+                   ('ses_old', 'Read the docs', '/repo', 0, 'ses_new', 'general', 1000, 50, null),
+                   ('ses_late', 'Fix the parser', '/repo', 0, 'ses_new', 'tobi/debugger', 3000, 90, 10),
+                   ('ses_done', 'Done already', '/repo', 0, 'ses_new', 'general', 2000, 10, 90),
+                   ('ses_crashed', 'Never came back', '/repo', 1, 'ses_new', 'general', 5000, 90, null),
+                   ('ses_other', 'Elsewhere', '/repo', 0, 'ses_x', 'general', 4000, 90, null);",
+            )
+            .unwrap();
+        // Recent for every row but the one a crashed CLI left busy days ago.
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        connection
+            .execute(
+                "update session_v2 set time_updated = case id when 'ses_crashed' \
+                 then ?1 - 691200000 else ?1 end",
+                [now],
+            )
+            .unwrap();
+        let provider = OpenCodeProvider::new(dir.path().to_path_buf());
+        let parent = provider.find("ses_new").unwrap().expect("the parent lists");
+        let subagents = provider.subagents(&parent).unwrap();
+        let ids: Vec<&str> = subagents.iter().map(|agent| agent.id.as_ref()).collect();
+        assert_eq!(
+            ids,
+            ["ses_late", "ses_old"],
+            "busy children only, newest first"
+        );
+        assert_eq!(subagents[0].kind.as_ref(), "tobi/debugger");
+        assert_eq!(subagents[0].description.as_ref(), "Fix the parser");
+        assert!(subagents[0].background);
+        assert_eq!(
+            subagents[0].spawned_at,
+            UNIX_EPOCH + Duration::from_millis(3000)
+        );
+    }
+
+    /// A v1 store records children but never whether one is still working, so
+    /// it lists none rather than spinning a finished one for good.
+    #[test]
+    fn a_v1_store_lists_no_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(session_store(dir.path()));
+        let provider = OpenCodeProvider::new(dir.path().to_path_buf());
+        let parent = SessionSummary {
+            id: Arc::from("ses_new"),
+            agent: AgentKind::OpenCode,
+            title: String::new(),
+            preview: String::new(),
+            preview_speaker: None,
+            cwd: PathBuf::from("/repo"),
+            branch: None,
+            model: None,
+            updated_at: UNIX_EPOCH,
+            log_path: None,
+            log_bytes: 0,
+        };
+        assert!(provider.subagents(&parent).unwrap().is_empty());
     }
 
     #[test]

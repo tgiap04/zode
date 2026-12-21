@@ -2448,6 +2448,45 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_review_comment_box_opens_in_split_view(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = init_test(cx, SoftWrap::None, DiffViewStyle::Split).await;
+
+        let base_text = "one\ntwo\nthree\nfour\n";
+        let current_text = "one\nTWO\nthree\nfour\nfive\n";
+        let (buffer, diff) = buffer_with_diff(base_text, current_text, cx);
+        let buffer_snapshot = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        diff.update(cx, |diff, cx| {
+            diff.recalculate_diff_sync(&buffer_snapshot, cx);
+        });
+        cx.run_until_parked();
+        let ranges = diff
+            .read_with(cx, |diff, cx| diff.snapshot(cx))
+            .hunks(&buffer_snapshot)
+            .map(|hunk| hunk.range)
+            .collect::<Vec<_>>();
+        editor.update(cx, |editor, cx| {
+            let path = PathKey::for_buffer(&buffer, cx);
+            editor.update_excerpts_for_path(path, buffer.clone(), ranges, 2, diff.clone(), cx);
+        });
+        cx.run_until_parked();
+
+        let rhs_editor = editor.read_with(cx, |editor, _| editor.rhs_editor.clone());
+        rhs_editor.update_in(cx, |editor, window, cx| {
+            editor.show_diff_review_overlay(
+                crate::display_map::DisplayRow(1)..crate::display_map::DisplayRow(1),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+
+        rhs_editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.diff_review_overlays.len(), 1);
+        });
+    }
+
+    #[gpui::test]
     async fn test_expand_excerpt_with_hunk_before_excerpt_start(cx: &mut gpui::TestAppContext) {
         use rope::Point;
 

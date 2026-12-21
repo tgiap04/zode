@@ -30,6 +30,7 @@ use zode_actions;
 
 use crate::{commit_view::CommitView, git_panel::GitPanel, text_diff_view::TextDiffView};
 
+mod agent_dashboard;
 pub mod askpass_modal;
 pub mod branch_panel;
 pub mod branch_picker;
@@ -48,6 +49,8 @@ pub mod picker_prompt;
 pub mod project_diff;
 pub(crate) mod remote_output;
 pub mod repository_selector;
+mod review_to_agent;
+pub use review_to_agent::{has_running_agent, send_prompt_to_agent};
 pub mod stash_picker;
 pub mod text_diff_view;
 pub mod worktree_names;
@@ -68,6 +71,7 @@ pub fn init(cx: &mut App) {
         CommitModal::register(workspace);
         git_panel::register(workspace);
         branch_panel::register(workspace);
+        agent_dashboard::register(workspace);
         repository_selector::register(workspace);
         git_picker::register(workspace);
 
@@ -139,6 +143,15 @@ pub fn init(cx: &mut App) {
                     if let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) {
                         panel.update(cx, |panel, cx| {
                             panel.create_pull_request(window, cx);
+                        });
+                    }
+                },
+            );
+            workspace.register_action(
+                |workspace, _: &zode_actions::git::CreatePullRequestWithDescription, window, cx| {
+                    if let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) {
+                        panel.update(cx, |panel, cx| {
+                            panel.create_pull_request_with_description(window, cx);
                         });
                     }
                 },
@@ -948,6 +961,12 @@ mod remote_button {
             .action("Force Push", git::ForcePush.boxed_clone())
             .entry_icon(IconName::Warning)
             .destructive_entry()
+            .separator()
+            .action(
+                "Create Pull Request with Description",
+                zode_actions::git::CreatePullRequestWithDescription.boxed_clone(),
+            )
+            .entry_icon(IconName::Sparkle)
     }
 
     /// How far the branch is from its remote, as the design's tag: an accent arrow and a
@@ -1016,7 +1035,8 @@ mod remote_button {
                         "Pull (Rebase)",
                         "Push",
                         "Push To…",
-                        "Force Push"
+                        "Force Push",
+                        "Create Pull Request with Description"
                     ]
                 );
                 assert_eq!(menu.entry_destructive("Force Push"), Some(true));
@@ -1034,7 +1054,9 @@ mod remote_button {
                 });
                 cx.on_action({
                     let dispatched = dispatched.clone();
-                    move |_: &git::ForcePush, _| dispatched.borrow_mut().push("force push")
+                    move |_: &zode_actions::git::CreatePullRequestWithDescription, _| {
+                        dispatched.borrow_mut().push("pull request")
+                    }
                 });
             });
             let cx = cx.add_empty_window();
@@ -1055,7 +1077,7 @@ mod remote_button {
                 menu.select_last(window, cx);
                 menu.confirm(&menu::Confirm, window, cx);
             });
-            assert_eq!(*dispatched.borrow(), ["fetch", "force push"]);
+            assert_eq!(*dispatched.borrow(), ["fetch", "pull request"]);
         }
 
         #[test]

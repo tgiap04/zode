@@ -78,6 +78,7 @@ impl BranchPanel {
                 is_active: false,
                 stale: true,
                 flipped_rows: HashSet::default(),
+                collapsed_subagents: HashSet::default(),
                 rebuild_count: 0,
                 repos: Vec::new(),
                 last_known_agents: HashMap::default(),
@@ -88,6 +89,8 @@ impl BranchPanel {
                 _reload_task: None,
                 context_menu: None,
                 _activity_tick: None,
+                listening_ports: Default::default(),
+                _ports_scan: None,
                 _subscriptions: Vec::new(),
             };
 
@@ -316,6 +319,7 @@ impl BranchPanel {
         };
         let mut rows = rows;
         let loose = self.loose_agents(cx);
+        self.prune_collapsed_subagents(&loose);
         if !loose.is_empty() {
             rows.push(TreeRow::LooseAgents {
                 agents: loose,
@@ -325,6 +329,7 @@ impl BranchPanel {
         self.rows = rows;
         self.sync_list_state();
         self.track_agent_tab_names(cx);
+        self.track_listening_ports(cx);
     }
 
     /// Whether the disk index cannot yet be trusted to speak for a checkout it

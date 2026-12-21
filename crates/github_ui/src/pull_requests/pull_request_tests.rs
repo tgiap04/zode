@@ -800,6 +800,36 @@ fn details_with_check_at(url: &str) -> PullRequestDetails {
     with_check
 }
 
+/// With no agent running in the project, fixing the failing checks says so
+/// at once, before it downloads a single log that nothing could take.
+#[gpui::test]
+async fn fixing_checks_asks_for_an_agent_before_reading_any_log(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let mut with_failure =
+        details_with_check_at("https://github.com/octo/repo/actions/runs/1/job/9");
+    with_failure.checks[0].state = github::CheckState::Failed;
+    let fake = Arc::new(
+        FakeGithubBackend::new()
+            .with_pull_request_details(&repository(), with_failure)
+            .with_job_log(&repository(), 9, "##[error]boom\n"),
+    );
+    let view = open(&workspace, fake, 7, cx);
+    cx.run_until_parked();
+    let notifications_before =
+        workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+
+    view.update_in(cx, |view, window, cx| {
+        view.fix_checks_with_agent(window, cx);
+        assert!(view.fixing_checks.is_none(), "no log is read");
+    });
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.notification_ids().len()),
+        notifications_before + 1,
+        "no agent runs, so the user is told to start one"
+    );
+}
+
 /// A check's address comes from CI, not from GitHub: elsewhere than
 /// github.com it is shown before it is opened, and plain http is not opened.
 #[gpui::test]

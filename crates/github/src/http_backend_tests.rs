@@ -39,6 +39,8 @@ enum Canned {
     /// The headers arrive, then the connection breaks while the body is read.
     /// The kind is one that, in the connect phase, would prove nothing was sent.
     BrokenBody(std::io::ErrorKind),
+    /// The request fails with an error that quotes the address, as reqwest's do.
+    FailQuotingTheAddress,
 }
 
 /// A reader that fails, to stand in for a body cut off mid-stream.
@@ -160,6 +162,10 @@ fn set_up(source: TokenSource, answers: Vec<Canned>, cx: &mut TestAppContext) ->
                     }
                     Some(Canned::Hang) => futures::future::pending().await,
                     Some(Canned::Fail) => Err(anyhow::anyhow!("connection reset by peer")),
+                    Some(Canned::FailQuotingTheAddress) => Err(anyhow::anyhow!(
+                        "error sending request for url ({}): connection reset",
+                        parts.uri
+                    )),
                     Some(Canned::FailToConnect(kind)) => Err(anyhow::Error::new(
                         std::io::Error::new(kind, "connect failed"),
                     )
@@ -657,6 +663,365 @@ async fn a_redirect_is_not_followed(cx: &mut TestAppContext) {
         "{error:?}"
     );
     assert_eq!(harness.sent().len(), 1);
+}
+
+#[gpui::test]
+async fn a_job_log_follows_the_redirect_once_without_the_token(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(
+                302,
+                &[("location", "https://logs.example/signed?sig=abc")],
+                "",
+            ),
+            answer(
+                200,
+                &[],
+                "2024-01-02T03:04:05.0000000Z build\n2024-01-02T03:04:06.0000000Z ##[error]boom\n",
+            ),
+        ],
+        cx,
+    );
+    let tail = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect("read the log");
+    assert_eq!(tail, "build\n##[error]boom\n");
+    let sent = harness.sent();
+    assert_eq!(
+        sent[0].uri,
+        "https://api.github.com/repos/octo/repo/actions/jobs/42/logs"
+    );
+    assert!(sent[0].header("authorization").is_some());
+    assert_eq!(sent[1].uri, "https://logs.example/signed?sig=abc");
+    assert_eq!(
+        sent[1].header("authorization"),
+        None,
+        "the token never leaves the API"
+    );
+    assert_eq!(sent[1].redirect_policy, Some(RedirectPolicy::NoFollow));
+}
+
+/// A log of a megabyte on a host that serves ranges is read from its end:
+/// one byte to learn its length, then the last [`TAIL_BYTES`] and the byte
+/// before them, which tells whether the kept text starts mid-line. At the
+/// speed some runners' logs download, the whole file took minutes.
+#[gpui::test]
+async fn a_long_job_log_is_read_from_its_end_by_range(cx: &mut TestAppContext) {
+    use crate::check_log_tail::TAIL_BYTES;
+    let length = 1_000_000;
+    let from = length - TAIL_BYTES - 1;
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(302, &[("location", "https://logs.example/signed")], ""),
+            answer(
+                206,
+                &[("content-range", &format!("bytes 0-0/{length}"))],
+                "2",
+            ),
+            answer(
+                206,
+                &[(
+                    "content-range",
+                    &format!("bytes {from}-{}/{length}", length - 1),
+                )],
+                "Xthe end of a cut line\n##[error]boom\n",
+            ),
+        ],
+        cx,
+    );
+    let tail = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect("read the log");
+    assert_eq!(
+        tail, "##[error]boom\n",
+        "the line cut at the start is left out"
+    );
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1].header("range"), Some("bytes=0-0"));
+    assert_eq!(
+        sent[2].header("range"),
+        Some(format!("bytes={from}-").as_str())
+    );
+    assert_eq!(sent[2].header("authorization"), None);
+}
+
+/// A range that starts right after a newline keeps its first line whole.
+#[gpui::test]
+async fn a_range_that_starts_on_a_line_keeps_that_line(cx: &mut TestAppContext) {
+    use crate::check_log_tail::TAIL_BYTES;
+    let length = TAIL_BYTES * 3;
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(302, &[("location", "https://logs.example/signed")], ""),
+            answer(
+                206,
+                &[("content-range", &format!("bytes 0-0/{length}"))],
+                "2",
+            ),
+            answer(206, &[], "\nwhole line\n##[error]boom\n"),
+        ],
+        cx,
+    );
+    let tail = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect("read the log");
+    assert_eq!(tail, "whole line\n##[error]boom\n");
+}
+
+/// A short log, and a host that ignores ranges, cost no second download.
+#[gpui::test]
+async fn a_log_that_fits_or_ignores_ranges_is_read_in_one_go(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(302, &[("location", "https://logs.example/signed")], ""),
+            answer(206, &[("content-range", "bytes 0-0/40")], "2"),
+            answer(206, &[], "2024-01-02T03:04:05.0000000Z ##[error]boom\n"),
+        ],
+        cx,
+    );
+    let tail = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect("read the log");
+    assert_eq!(tail, "##[error]boom\n");
+    assert_eq!(
+        harness.sent()[2].header("range"),
+        Some("bytes=0-"),
+        "a log shorter than the tail is read whole"
+    );
+
+    harness.push(answer(
+        302,
+        &[("location", "https://logs.example/signed")],
+        "",
+    ));
+    harness.push(answer(200, &[], "##[error]no ranges here\n"));
+    let tail = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect("read the log");
+    assert_eq!(tail, "##[error]no ranges here\n");
+    assert_eq!(
+        harness.sent().len(),
+        5,
+        "the probe's own answer was the log"
+    );
+}
+
+/// An empty log answers a range with 416.
+#[gpui::test]
+async fn an_empty_log_is_empty(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(302, &[("location", "https://logs.example/signed")], ""),
+            answer(416, &[("content-range", "bytes */0")], ""),
+        ],
+        cx,
+    );
+    let tail = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect("read the log");
+    assert_eq!(tail, "");
+}
+
+/// A host that honours the probe's range may still send the whole log for
+/// the tail's: that body is read from its start.
+#[gpui::test]
+async fn a_tail_answered_with_the_whole_log_is_read_whole(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(302, &[("location", "https://logs.example/signed")], ""),
+            answer(206, &[("content-range", "bytes 0-0/1000000")], "f"),
+            answer(200, &[], "first line\n##[error]boom\n"),
+        ],
+        cx,
+    );
+    let tail = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect("read the log");
+    assert_eq!(tail, "first line\n##[error]boom\n", "nothing is cut off");
+    assert_ne!(harness.sent()[2].header("range"), Some("bytes=0-"));
+}
+
+/// `bytes 0-0/*` gives no length to count the tail back from, so the log is
+/// read from its start.
+#[gpui::test]
+async fn a_range_of_unknown_length_reads_the_whole_log(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(302, &[("location", "https://logs.example/signed")], ""),
+            answer(206, &[("content-range", "bytes 0-0/*")], "f"),
+            answer(206, &[], "first line\n##[error]boom\n"),
+        ],
+        cx,
+    );
+    let tail = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect("read the log");
+    assert_eq!(tail, "first line\n##[error]boom\n");
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2].header("range"), Some("bytes=0-"));
+}
+
+/// A tail range refused after the probe gave a length is an error, not an
+/// empty log: something is wrong with the file or its host.
+#[gpui::test]
+async fn a_refused_tail_range_is_an_error(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(302, &[("location", "https://logs.example/signed")], ""),
+            answer(206, &[("content-range", "bytes 0-0/1000000")], "f"),
+            answer(416, &[("content-range", "bytes */10")], ""),
+        ],
+        cx,
+    );
+    let error = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(error, GithubError::UnexpectedResponse { ref message } if message.contains("416")),
+        "{error:?}"
+    );
+}
+
+/// The signed address carries a credential in its query, so a failed
+/// download must not repeat it.
+#[gpui::test]
+async fn a_failed_download_does_not_repeat_the_signature(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(
+                302,
+                &[(
+                    "location",
+                    "https://logs.example/signed?sv=2024&sig=SECRETSIG",
+                )],
+                "",
+            ),
+            Canned::FailQuotingTheAddress,
+        ],
+        cx,
+    );
+    let error = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect_err("failed");
+    let text = format!("{error} {error:?}");
+    assert!(!text.contains("SECRETSIG"), "{text}");
+    assert!(!text.contains("sv=2024"), "{text}");
+    assert!(text.contains("logs.example"), "{text}");
+}
+
+#[gpui::test]
+async fn a_job_log_redirect_that_is_not_https_is_refused(cx: &mut TestAppContext) {
+    let harness = set_up(TokenSource::GhCli, vec![], cx);
+    for location in [
+        "http://logs.example/plain",
+        "https://127.0.0.1/log",
+        "https://localhost/log",
+        "https://localhost./log",
+        "https://LOGS.localhost/log",
+        "https://a.b.localhost./log",
+        "https://user:pass@logs.example/log",
+        "/relative/log",
+    ] {
+        harness.push(answer(302, &[("location", location)], ""));
+        let sent_before = harness.sent().len();
+        let error = harness
+            .backend
+            .job_log_tail(&repository(), 42)
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(error, GithubError::UnexpectedResponse { .. }),
+            "{location}: {error:?}"
+        );
+        assert_eq!(
+            harness.sent().len(),
+            sent_before + 1,
+            "{location}: nothing was fetched from it"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_job_log_served_directly_is_read_from_the_answer(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![answer(200, &[], "##[error]boom\n")],
+        cx,
+    );
+    let tail = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect("read the log");
+    assert_eq!(tail, "##[error]boom\n");
+    assert_eq!(harness.sent().len(), 1);
+}
+
+#[gpui::test]
+async fn a_failed_log_download_is_an_error(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(302, &[("location", "https://logs.example/signed")], ""),
+            answer(403, &[], "expired"),
+        ],
+        cx,
+    );
+    let error = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(error, GithubError::UnexpectedResponse { ref message } if message.contains("403")),
+        "{error:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_missing_job_log_reads_as_not_found(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![answer(404, &[], r#"{"message":"Not Found"}"#)],
+        cx,
+    );
+    let error = harness
+        .backend
+        .job_log_tail(&repository(), 42)
+        .await
+        .expect_err("missing");
+    assert!(matches!(error, GithubError::NotFound), "{error:?}");
 }
 
 #[gpui::test]

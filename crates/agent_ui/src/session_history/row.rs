@@ -381,6 +381,23 @@ fn render_menu(
                         controls.fork,
                         |panel, session, window, cx| panel.resume(session, Fork::New, window, cx),
                     );
+                    let handoff_panel = panel.clone();
+                    let handoff_session = session.clone();
+                    menu = menu.submenu("Continue in Another Agent", move |mut menu, _, _| {
+                        for agent in project::BUILTIN_AGENTS {
+                            let panel = handoff_panel.clone();
+                            let session = handoff_session.clone();
+                            let id = agent.id;
+                            menu = menu.entry(agent.display_name, None, move |window, cx| {
+                                panel
+                                    .update(cx, |panel, cx| {
+                                        panel.continue_in_agent(&session, id, window, cx)
+                                    })
+                                    .log_err();
+                            });
+                        }
+                        menu
+                    });
                     menu = add(
                         menu,
                         "Copy Resume Command",

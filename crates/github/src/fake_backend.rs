@@ -109,6 +109,7 @@ struct FakeState {
     held_issue_reads: VecDeque<oneshot::Receiver<()>>,
     held_comment_lists: VecDeque<oneshot::Receiver<()>>,
     held_pull_request_details: VecDeque<oneshot::Receiver<()>>,
+    job_logs: Vec<(RepositoryId, u64, String)>,
     held_merges: VecDeque<oneshot::Receiver<()>>,
     assignable_users: Vec<(RepositoryId, GithubUser)>,
     /// Every assignable-user query asked for, in order.
@@ -317,6 +318,15 @@ impl FakeGithubBackend {
 
     pub fn with_pull_request(self, repository: &RepositoryId, pull_request: PullRequest) -> Self {
         self.with_state(|state| state.pull_requests.push((repository.clone(), pull_request)))
+    }
+
+    /// The whole log of Actions job `job_id`, as GitHub would serve it.
+    pub fn with_job_log(self, repository: &RepositoryId, job_id: u64, log: &str) -> Self {
+        self.with_state(|state| {
+            state
+                .job_logs
+                .push((repository.clone(), job_id, log.to_string()));
+        })
     }
 
     /// Also lists the pull request. One without details answers with
@@ -1704,6 +1714,17 @@ impl GithubBackend for FakeGithubBackend {
             of_repository(&state.pull_requests, repository)
                 .into_iter()
                 .find(|pull_request| pull_request.number == number)
+                .ok_or(GithubError::NotFound)
+        })
+    }
+
+    fn job_log_tail(&self, repository: &RepositoryId, job_id: u64) -> GithubFuture<String> {
+        self.answer(|state| {
+            state
+                .job_logs
+                .iter()
+                .find(|(owner, id, _)| owner == repository && *id == job_id)
+                .map(|(_, _, log)| crate::check_log_tail::failure_tail(log))
                 .ok_or(GithubError::NotFound)
         })
     }

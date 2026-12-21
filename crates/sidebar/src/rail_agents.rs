@@ -1,16 +1,17 @@
 use crate::Sidebar;
 use crate::rail::rail_button;
+use crate::rail_agents_grid::{AgentTile, AgentsGrid};
 use agent_ui::AgentView;
-use gpui::{Action, AnyElement, App, Context, Entity, WeakEntity, Window};
+use gpui::{Action, Anchor, AnyElement, App, AppContext as _, Context, Entity, WeakEntity, Window};
 use settings::{RailAgentMode, RailDefaultAgent, RegisterSetting, Settings};
 use ui::design_metrics::overlay;
-use ui::{ContextMenu, ContextMenuEntry, ListSubHeader, Tooltip, prelude::*, right_click_menu};
+use ui::{ContextMenu, ContextMenuEntry, Tooltip, prelude::*, right_click_menu};
 use util::ResultExt as _;
 use zode_actions::agent::{NewAgent, PermissionPrompts, ToggleAgent};
 
 /// The menu entry that opens the settings below, and where it opens them.
-const SETTINGS_ENTRY: &str = "Settings";
-const SETTINGS_PATH: &str = "rail_agents";
+pub(crate) const SETTINGS_ENTRY: &str = "Settings";
+pub(crate) const SETTINGS_PATH: &str = "rail_agents";
 
 /// What a left click on the Agents button opens, from `rail_agents`.
 #[derive(Clone, Copy, Debug, RegisterSetting)]
@@ -38,6 +39,8 @@ fn configured_agent_id(choice: RailDefaultAgent) -> Option<&'static str> {
         RailDefaultAgent::Antigravity => Some(project::ANTIGRAVITY_AGENT_ID),
         RailDefaultAgent::Copilot => Some(project::COPILOT_AGENT_ID),
         RailDefaultAgent::Opencode => Some(project::OPENCODE_AGENT_ID),
+        RailDefaultAgent::Droid => Some(project::DROID_AGENT_ID),
+        RailDefaultAgent::Pi => Some(project::PI_AGENT_ID),
     }
 }
 
@@ -88,7 +91,7 @@ fn skips_prompts(agent: &str, mode: RailAgentMode, is_open: bool) -> bool {
 /// What a left click dispatches. Skipping the prompts goes through `NewAgent`
 /// with `SkipOnce`, the same launch the menu's entry makes, so the installed
 /// CLI's flag is still verified and the tab still marked.
-fn click_action(agent: &str, mode: RailAgentMode, is_open: bool) -> Box<dyn Action> {
+pub(crate) fn click_action(agent: &str, mode: RailAgentMode, is_open: bool) -> Box<dyn Action> {
     if skips_prompts(agent, mode, is_open) {
         Box::new(NewAgent {
             agent: agent.to_string(),
@@ -100,6 +103,13 @@ fn click_action(agent: &str, mode: RailAgentMode, is_open: bool) -> Box<dyn Acti
             agent: agent.to_string(),
         })
     }
+}
+
+/// Whether this editor knows the flag that starts `agent` without its
+/// permission prompts. Offering the entry otherwise would be an entry whose one
+/// outcome is the refusal `resolve_bypass` raises for a missing mapping.
+pub(crate) fn has_bypass_flag(agent: &str) -> bool {
+    project::builtin_agent(agent).is_some_and(|builtin| builtin.bypass_flag.is_some())
 }
 
 /// One agent the rail's Agents button can start: its id, glyph and name. The
@@ -177,14 +187,31 @@ impl Sidebar {
             .iter()
             .map(|agent| agent.as_ref())
             .collect::<Vec<_>>();
-        let (agent, _, label) = self.current_rail_agent(&agents, &open_agents, cx)?;
+        let default_agent = self.current_rail_agent(&agents, &open_agents, cx);
+        let settings = RailAgentsSettings::get_global(cx);
+        let tiles = agents
+            .iter()
+            .map(|&(agent, icon, label)| AgentTile {
+                agent,
+                icon,
+                label,
+                is_open: open_agents.contains(&agent),
+                is_default: default_agent.is_some_and(|(default, _, _)| default == agent),
+                mode: launch_mode(
+                    settings.default_agent,
+                    self.last_agent,
+                    agent,
+                    settings.default_mode,
+                ),
+            })
+            .collect::<Vec<_>>();
+        let (agent, _, label) = default_agent?;
         // Lit only when the agent it stands for is open, in whichever pane.
         let is_active = open_agents.contains(&agent);
         let sidebar = cx.entity().downgrade();
         let toggle = ToggleAgent {
             agent: agent.to_string(),
         };
-        let settings = RailAgentsSettings::get_global(cx);
         let mode = launch_mode(
             settings.default_agent,
             self.last_agent,
@@ -194,19 +221,22 @@ impl Sidebar {
         // Said on the button, so a click that will not ask first never looks
         // like one that will.
         let tooltip_meta = if skips_prompts(agent, mode, is_active) {
-            "Starts without permission prompts. Right-click for agents and new sessions"
+            "Starts without permission prompts. Right-click for all agents"
         } else {
-            "Right-click for agents and new sessions"
+            "Right-click for all agents"
         };
 
-        // A menu rather than one hidden action: right-click used to go straight
-        // to the terminal, which left nowhere to put anything else and no way to
-        // discover what the gesture did.
         Some(
-            right_click_menu("rail-agents-menu")
+            right_click_menu("rail-agents-grid")
+                .anchor(Anchor::TopLeft)
+                .attach(Anchor::TopRight)
                 .menu({
                     let sidebar = sidebar.clone();
-                    move |window, cx| agents_menu(&agents, sidebar.clone(), window, cx)
+                    move |window, cx| {
+                        let tiles = tiles.clone();
+                        let sidebar = sidebar.clone();
+                        cx.new(|cx| AgentsGrid::new(tiles, sidebar, window, cx))
+                    }
                 })
                 // Built inside the trigger rather than outside: `IconButton` is
                 // not `Clone`, and the trigger is called on every draw of the
@@ -233,7 +263,7 @@ impl Sidebar {
     }
 }
 
-fn remember_agent(sidebar: &WeakEntity<Sidebar>, agent: &'static str, cx: &mut App) {
+pub(crate) fn remember_agent(sidebar: &WeakEntity<Sidebar>, agent: &'static str, cx: &mut App) {
     sidebar
         .update(cx, |sidebar, cx| {
             sidebar.last_agent = Some(agent);
@@ -242,86 +272,52 @@ fn remember_agent(sidebar: &WeakEntity<Sidebar>, agent: &'static str, cx: &mut A
         .log_err();
 }
 
-/// Every agent as a header over its New Session entries.
+/// One agent's right-click menu in the grid: a new session, and the same
+/// session without its permission prompts where a flag for that is known.
 ///
 /// Sized by its longest label with the design's 300px as the floor: a fixed
 /// width cut "New Session Without Permission Prompts" short.
-fn agents_menu(
-    agents: &[RailAgent],
+pub(crate) fn agent_menu(
+    agent: &'static str,
     sidebar: WeakEntity<Sidebar>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
-    let agents = agents.to_vec();
     ContextMenu::build(window, cx, move |menu, _window, _cx| {
-        let mut menu = menu
+        let menu = menu
             .row_height(overlay::MENU_ITEM_HEIGHT_TALL)
-            .min_width(rems_from_px(overlay::NEW_MENU_WIDTH).into());
-        for (ix, (agent, glyph, label)) in agents.iter().copied().enumerate() {
-            if ix > 0 {
-                menu = menu.separator();
-            }
-            menu = menu
-                .custom_row(move |_window, _cx| {
-                    ListSubHeader::new(label)
-                        .left_icon(Some(glyph))
-                        .inset(true)
-                        .into_any_element()
-                })
-                .item(session_entry(
-                    "New Session",
-                    IconName::Plus,
-                    Color::Default,
-                    NewAgent {
-                        agent: agent.to_string(),
-                        mode: None,
-                        permission_prompts: PermissionPrompts::AsConfigured,
-                    },
-                    agent,
-                    &sidebar,
-                ));
-            // The same session, started without the permission prompts, and for
-            // this launch only: nothing is written down, and whatever the
-            // checkout itself is set to is left exactly as it was. The persistent
-            // form of this lives on the worktree row, where it belongs.
-            //
-            // Offered only for an agent this editor knows a flag for. Drawing it
-            // otherwise would be an entry whose one outcome is the refusal
-            // `resolve_bypass` raises for a missing mapping.
-            if project::builtin_agent(agent)
-                .and_then(|builtin| builtin.bypass_flag)
-                .is_some()
-            {
-                menu = menu.item(session_entry(
-                    "Without Permission Prompts",
-                    IconName::FastForward,
-                    Color::Warning,
-                    NewAgent {
-                        agent: agent.to_string(),
-                        mode: None,
-                        permission_prompts: PermissionPrompts::SkipOnce,
-                    },
-                    agent,
-                    &sidebar,
-                ));
-            }
+            .min_width(rems_from_px(overlay::NEW_MENU_WIDTH).into())
+            .item(session_entry(
+                "New Session",
+                IconName::Plus,
+                Color::Default,
+                NewAgent {
+                    agent: agent.to_string(),
+                    mode: None,
+                    permission_prompts: PermissionPrompts::AsConfigured,
+                },
+                agent,
+                &sidebar,
+            ));
+        // For this launch only: nothing is written down, and whatever the
+        // checkout itself is set to is left exactly as it was. The persistent
+        // form of this lives on the worktree row, where it belongs.
+        if has_bypass_flag(agent) {
+            menu.item(session_entry(
+                "New Session Without Permission Prompts",
+                IconName::FastForward,
+                Color::Warning,
+                NewAgent {
+                    agent: agent.to_string(),
+                    mode: None,
+                    permission_prompts: PermissionPrompts::SkipOnce,
+                },
+                agent,
+                &sidebar,
+            ))
+        } else {
+            menu
         }
-        // An explicit handler, not `ContextMenuEntry::action`: that one only
-        // draws the key binding and leaves the click doing nothing.
-        menu.separator().item(
-            ContextMenuEntry::new(SETTINGS_ENTRY)
-                .icon(IconName::Settings)
-                .icon_tile(true)
-                .icon_position(IconPosition::Start)
-                .handler(|window, cx| {
-                    window.dispatch_action(
-                        Box::new(zode_actions::OpenSettingsAt {
-                            path: SETTINGS_PATH.to_string(),
-                        }),
-                        cx,
-                    );
-                }),
-        )
     })
 }
 
@@ -415,37 +411,17 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// The menu answers the right button, and only that.
-    ///
-    /// Both halves matter. A left click has to stay the toggle -- that is the
-    /// rail's primary action, and a menu that also opened on the left button
-    /// would take it away. And the entry has to actually be on screen: it is
-    /// the only thing behind this gesture, so a menu that fails to draw leaves
-    /// the right button doing nothing at all.
+    /// A left click opens an agent and never the grid; a right click opens the
+    /// grid with one tile per agent, and a right click on a tile opens that
+    /// agent's menu while the grid stays.
     ///
     /// The bounds check guards the layout trap `rail_item` already paid for:
-    /// `right_click_menu` requests `Style::default()` and shrink-wraps its
-    /// child, which cost that row its centring. State assertions see none of
-    /// that.
+    /// a shrink-wrapped trigger has no width, so nobody could click it.
     #[gpui::test]
-    async fn the_rail_button_answers_the_right_button_and_not_the_left(cx: &mut TestAppContext) {
-        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
-
-        init_test(cx);
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
-        let (multi_workspace, cx) =
-            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
-
-        multi_workspace.update_in(cx, |mw, window, cx| {
-            let mw_entity = cx.entity();
-            let sidebar = cx.new(|cx| Sidebar::new(mw_entity, window, cx));
-            mw.register_sidebar(sidebar, cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-
+    async fn a_right_click_opens_the_grid_and_a_tile_answers_the_right_button(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = crate::rail_test_support::two_projects(cx).await;
         let button = cx
             .debug_bounds("ICON-Sparkle")
             .expect("the rail must draw the Agents button");
@@ -454,33 +430,89 @@ mod tests {
             "a shrink-wrapped button with no width is one nobody can click: {button:?}"
         );
 
-        // Left first: whatever else it does, it must not be this.
-        cx.simulate_click(button.center(), Modifiers::default());
-        cx.run_until_parked();
+        click_rail_button(cx);
         assert!(
-            cx.debug_bounds("MENU_ITEM-New Session").is_none(),
-            "a left click must stay the toggle, not open a menu"
+            cx.debug_bounds(tile_selector(project::CLAUDE_CODE_AGENT_ID))
+                .is_none(),
+            "a left click opens the agent, not the grid"
         );
 
+        open_grid(cx);
+        for (agent, _, _) in agents() {
+            assert!(
+                cx.debug_bounds(tile_selector(agent)).is_some(),
+                "the grid must draw a tile for {agent}"
+            );
+        }
+
+        let tile = cx
+            .debug_bounds(tile_selector(project::CLAUDE_CODE_AGENT_ID))
+            .expect("a tile for Claude Code");
+        right_click(tile.center(), cx);
+        assert!(
+            cx.debug_bounds("MENU_ITEM-New Session").is_some(),
+            "a right click on a tile opens its menu"
+        );
+        assert!(
+            cx.debug_bounds("MENU_ITEM-New Session Without Permission Prompts")
+                .is_some(),
+            "Claude Code has a flag to start without its prompts"
+        );
+        assert!(
+            cx.debug_bounds(tile_selector(project::CLAUDE_CODE_AGENT_ID))
+                .is_some(),
+            "the grid stays open under the tile's menu"
+        );
+    }
+
+    /// Leaked: `debug_bounds` takes a `'static` selector, and a test leaks a
+    /// handful of short strings at most.
+    fn tile_selector(agent: &str) -> &'static str {
+        let label = project::builtin_agent(agent)
+            .expect("a built-in agent")
+            .display_name;
+        format!("AGENT_TILE-{label}").leak()
+    }
+
+    fn right_click(position: gpui::Point<gpui::Pixels>, cx: &mut gpui::VisualTestContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
         cx.simulate_event(MouseDownEvent {
-            position: button.center(),
+            position,
             modifiers: Modifiers::default(),
             button: MouseButton::Right,
             click_count: 1,
             first_mouse: false,
         });
         cx.simulate_event(MouseUpEvent {
-            position: button.center(),
+            position,
             modifiers: Modifiers::default(),
             button: MouseButton::Right,
             click_count: 1,
         });
         cx.run_until_parked();
+    }
 
-        assert!(
-            cx.debug_bounds("MENU_ITEM-New Session").is_some(),
-            "the menu must carry the one entry it exists for"
-        );
+    fn open_grid(cx: &mut gpui::VisualTestContext) {
+        let button = cx
+            .debug_bounds("ICON-Sparkle")
+            .expect("the rail draws the Agents button");
+        right_click(button.center(), cx);
+    }
+
+    fn click_rail_button(cx: &mut gpui::VisualTestContext) {
+        let button = cx
+            .debug_bounds("ICON-Sparkle")
+            .expect("the rail draws the Agents button");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn click_tile(agent: &str, cx: &mut gpui::VisualTestContext) {
+        let tile = cx
+            .debug_bounds(tile_selector(agent))
+            .unwrap_or_else(|| panic!("the grid draws a tile for {agent}"));
+        cx.simulate_click(tile.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
     }
 
     fn agents() -> Vec<super::RailAgent> {
@@ -604,36 +636,48 @@ mod tests {
         );
     }
 
-    /// Every agent is a header over its own New Session entries, and the one that
-    /// skips the permission prompts is offered only where a flag for it is known.
+    /// Every agent's menu starts a new session; the entry that skips the
+    /// permission prompts is there only for an agent with a known flag.
     #[gpui::test]
-    async fn the_menu_lists_every_agent_with_its_new_session_entries(cx: &mut TestAppContext) {
+    async fn only_an_agent_with_a_flag_offers_to_skip_its_prompts(cx: &mut TestAppContext) {
         let (crate::rail_test_support::TwoProjects { sidebar, .. }, cx) =
             crate::rail_test_support::two_projects(cx).await;
-        let all = agents();
-        let menu =
-            cx.update(|window, cx| super::agents_menu(&all, sidebar.downgrade(), window, cx));
-        let labels = menu.read_with(cx, |menu, _| menu.entry_labels());
-        let with_flag = all
-            .iter()
-            .filter(|(agent, _, _)| {
-                project::builtin_agent(agent).is_some_and(|builtin| builtin.bypass_flag.is_some())
-            })
-            .count();
-        let count = |text: &str| labels.iter().filter(|label| label.as_ref() == text).count();
-        assert_eq!(count("New Session"), all.len(), "{labels:?}");
-        assert_eq!(count("Without Permission Prompts"), with_flag, "{labels:?}");
-        assert!(with_flag > 0, "the test must cover at least one flag");
+        let mut with_flag = 0;
+        let mut without_flag = 0;
+        for (agent, _, _) in agents() {
+            let menu =
+                cx.update(|window, cx| super::agent_menu(agent, sidebar.downgrade(), window, cx));
+            let labels = menu.read_with(cx, |menu: &ui::ContextMenu, _| menu.entry_labels());
+            let offers_skip = labels
+                .iter()
+                .any(|label| label.as_ref() == "New Session Without Permission Prompts");
+            assert!(
+                labels.iter().any(|label| label.as_ref() == "New Session"),
+                "{agent}: {labels:?}"
+            );
+            assert_eq!(
+                offers_skip,
+                super::has_bypass_flag(agent),
+                "{agent}: {labels:?}"
+            );
+            if offers_skip {
+                with_flag += 1;
+            } else {
+                without_flag += 1;
+            }
+        }
+        assert!(with_flag > 0, "the test must cover an agent with a flag");
+        assert!(without_flag > 0, "and one without (Pi never asks)");
     }
 
-    /// Picking an entry makes that agent the one the button toggles.
+    /// Picking an entry makes that agent the one the grid raises.
     #[gpui::test]
     async fn starting_a_session_remembers_the_agent(cx: &mut TestAppContext) {
         let (crate::rail_test_support::TwoProjects { sidebar, .. }, cx) =
             crate::rail_test_support::two_projects(cx).await;
-        let all = agents();
+        let first = agents()[0].0;
         let menu =
-            cx.update(|window, cx| super::agents_menu(&all[..1], sidebar.downgrade(), window, cx));
+            cx.update(|window, cx| super::agent_menu(first, sidebar.downgrade(), window, cx));
         cx.update(|window, cx| {
             assert!(ui::ContextMenu::activate_entry(
                 &menu,
@@ -644,7 +688,7 @@ mod tests {
         });
         assert_eq!(
             sidebar.read_with(cx, |sidebar, _| sidebar.last_agent),
-            Some(all[0].0)
+            Some(first)
         );
     }
 
@@ -703,12 +747,21 @@ mod tests {
         use settings::RailDefaultAgent::{self, *};
         // A variant added later stops this compiling until it is listed below.
         let _listed = |choice: RailDefaultAgent| match choice {
-            LastUsed | Claude | Codex | Antigravity | Copilot | Opencode => (),
+            LastUsed | Claude | Codex | Antigravity | Copilot | Opencode | Droid | Pi => (),
         };
-        let named = [LastUsed, Claude, Codex, Antigravity, Copilot, Opencode]
-            .into_iter()
-            .filter_map(super::configured_agent_id)
-            .collect::<Vec<_>>();
+        let named = [
+            LastUsed,
+            Claude,
+            Codex,
+            Antigravity,
+            Copilot,
+            Opencode,
+            Droid,
+            Pi,
+        ]
+        .into_iter()
+        .filter_map(super::configured_agent_id)
+        .collect::<Vec<_>>();
         let on_the_rail = agents()
             .into_iter()
             .map(|(id, _, _)| id)
@@ -819,6 +872,12 @@ mod tests {
             workspace.register_action(move |_, action: &zode_actions::OpenSettingsAt, _, _| {
                 settings.borrow_mut().push(Box::new(action.clone()));
             });
+            let dashboard = seen.clone();
+            workspace.register_action(
+                move |_, action: &zode_actions::agent::OpenDashboard, _, _| {
+                    dashboard.borrow_mut().push(Box::new(action.clone()));
+                },
+            );
         });
         seen
     }
@@ -837,11 +896,7 @@ mod tests {
         ) = crate::rail_test_support::two_projects(cx).await;
         let seen = record_agent_actions(&multi_workspace, cx);
 
-        let button = cx
-            .debug_bounds("ICON-Sparkle")
-            .expect("the rail draws the Agents button");
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
+        click_rail_button(cx);
         assert!(
             seen.borrow()
                 .last()
@@ -863,11 +918,7 @@ mod tests {
             });
         });
         crate::rail_test_support::redraw(cx);
-        let button = cx
-            .debug_bounds("ICON-Sparkle")
-            .expect("the rail draws the Agents button");
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
+        click_rail_button(cx);
         assert!(
             seen.borrow()
                 .last()
@@ -911,53 +962,57 @@ mod tests {
             });
         });
         crate::rail_test_support::redraw(cx);
-        let button = cx
-            .debug_bounds("ICON-Sparkle")
-            .expect("the rail draws the Agents button");
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        assert!(
-            seen.borrow()
-                .last()
-                .is_some_and(|action| action.partial_eq(&ToggleAgent {
+        click_rail_button(cx);
+        let stands_in = |seen: &std::rc::Rc<std::cell::RefCell<Vec<Box<dyn gpui::Action>>>>| {
+            seen.borrow().last().is_some_and(|action| {
+                action.partial_eq(&ToggleAgent {
                     agent: project::CLAUDE_CODE_AGENT_ID.to_string(),
-                })),
+                })
+            })
+        };
+        assert!(
+            stands_in(&seen),
             "Codex is off the rail, so the click falls back to Claude Code, \
              which was never chosen to skip its prompts: {:?}",
             seen.borrow()
         );
+
+        seen.borrow_mut().clear();
+        open_grid(cx);
+        assert!(
+            cx.debug_bounds(tile_selector(project::CODEX_AGENT_ID))
+                .is_none(),
+            "an agent hidden from the rail has no tile"
+        );
+        click_tile(project::CLAUDE_CODE_AGENT_ID, cx);
+        assert!(
+            stands_in(&seen),
+            "and its tile asks too: {:?}",
+            seen.borrow()
+        );
+        assert!(
+            cx.debug_bounds(tile_selector(project::CLAUDE_CODE_AGENT_ID))
+                .is_none(),
+            "a click on a tile closes the grid"
+        );
     }
 
-    /// The menu ends with a way to the settings that decide what the button
-    /// does, and picking it really opens them there.
+    /// The grid ends with a way to the settings that decide which tile is
+    /// raised and how it starts, and pressing it really opens them there.
     #[gpui::test]
-    async fn the_menu_opens_the_agents_button_settings(cx: &mut TestAppContext) {
+    async fn the_grid_opens_the_agents_button_settings(cx: &mut TestAppContext) {
         let (
             crate::rail_test_support::TwoProjects {
-                multi_workspace,
-                sidebar,
-                ..
+                multi_workspace, ..
             },
             cx,
         ) = crate::rail_test_support::two_projects(cx).await;
         let seen = record_agent_actions(&multi_workspace, cx);
-        let all = agents();
-        let menu =
-            cx.update(|window, cx| super::agents_menu(&all, sidebar.downgrade(), window, cx));
-        let labels = menu.read_with(cx, |menu, _| menu.entry_labels());
-        assert_eq!(
-            labels.last().map(|label| label.as_ref()),
-            Some(super::SETTINGS_ENTRY),
-            "{labels:?}"
-        );
-        cx.update(|window, cx| {
-            assert!(ui::ContextMenu::activate_entry(
-                &menu,
-                super::SETTINGS_ENTRY,
-                window,
-                cx
-            ));
-        });
+        open_grid(cx);
+        let settings = cx
+            .debug_bounds(crate::rail_agents_grid::SETTINGS_SELECTOR)
+            .expect("the grid draws its settings button");
+        cx.simulate_click(settings.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(
             seen.borrow()
@@ -965,8 +1020,141 @@ mod tests {
                 .any(|action| action.partial_eq(&zode_actions::OpenSettingsAt {
                     path: super::SETTINGS_PATH.to_string(),
                 })),
-            "the entry must dispatch, not only label: {:?}",
+            "the button must dispatch, not only label: {:?}",
             seen.borrow()
         );
+    }
+
+    /// The grid offers the dashboard of every open agent, and pressing it
+    /// opens that and puts the grid away.
+    #[gpui::test]
+    async fn the_grid_opens_the_agent_dashboard(cx: &mut TestAppContext) {
+        let (
+            crate::rail_test_support::TwoProjects {
+                multi_workspace, ..
+            },
+            cx,
+        ) = crate::rail_test_support::two_projects(cx).await;
+        let seen = record_agent_actions(&multi_workspace, cx);
+        open_grid(cx);
+        let dashboard = cx
+            .debug_bounds(crate::rail_agents_grid::DASHBOARD_SELECTOR)
+            .expect("the grid draws its dashboard button");
+        cx.simulate_click(dashboard.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            seen.borrow()
+                .iter()
+                .any(|action| action.partial_eq(&zode_actions::agent::OpenDashboard)),
+            "the button must dispatch, not only label: {:?}",
+            seen.borrow()
+        );
+        assert!(
+            cx.debug_bounds(tile_selector(project::CLAUDE_CODE_AGENT_ID))
+                .is_none(),
+            "and the grid closes"
+        );
+    }
+
+    fn grid_is_open(cx: &mut gpui::VisualTestContext) -> bool {
+        cx.debug_bounds(tile_selector(project::CLAUDE_CODE_AGENT_ID))
+            .is_some()
+    }
+
+    fn open_tile_menu(cx: &mut gpui::VisualTestContext) {
+        open_grid(cx);
+        crate::rail_test_support::redraw(cx);
+        let tile = cx
+            .debug_bounds(tile_selector(project::CLAUDE_CODE_AGENT_ID))
+            .expect("a tile for Claude Code");
+        right_click(tile.center(), cx);
+        crate::rail_test_support::redraw(cx);
+        assert!(
+            cx.debug_bounds("MENU_ITEM-New Session").is_some(),
+            "the tile's menu is open"
+        );
+        assert!(
+            grid_is_open(cx),
+            "the grid stays open under the tile's menu"
+        );
+    }
+
+    /// Escape in a tile's menu puts the whole grid away, not only the menu.
+    #[gpui::test]
+    async fn escape_in_a_tile_menu_closes_the_grid_too(cx: &mut TestAppContext) {
+        let (_, cx) = crate::rail_test_support::two_projects(cx).await;
+        open_tile_menu(cx);
+        cx.dispatch_action(menu::Cancel);
+        crate::rail_test_support::redraw(cx);
+        assert!(cx.debug_bounds("MENU_ITEM-New Session").is_none());
+        assert!(!grid_is_open(cx), "the grid closes with its tile's menu");
+    }
+
+    /// Picking from a tile's menu starts the session and closes the grid.
+    #[gpui::test]
+    async fn picking_from_a_tile_menu_closes_the_grid(cx: &mut TestAppContext) {
+        let (
+            crate::rail_test_support::TwoProjects {
+                multi_workspace, ..
+            },
+            cx,
+        ) = crate::rail_test_support::two_projects(cx).await;
+        let seen = record_agent_actions(&multi_workspace, cx);
+        open_tile_menu(cx);
+        let entry = cx
+            .debug_bounds("MENU_ITEM-New Session")
+            .expect("the tile's menu offers a new session");
+        cx.simulate_click(entry.center(), gpui::Modifiers::default());
+        crate::rail_test_support::redraw(cx);
+        assert!(
+            seen.borrow()
+                .iter()
+                .any(|action| action.partial_eq(&zode_actions::agent::NewAgent {
+                    agent: project::CLAUDE_CODE_AGENT_ID.to_string(),
+                    mode: None,
+                    permission_prompts: zode_actions::agent::PermissionPrompts::AsConfigured,
+                })),
+            "the entry starts a session: {:?}",
+            seen.borrow()
+        );
+        assert!(!grid_is_open(cx), "and the grid closes");
+    }
+
+    /// Focus moving elsewhere -- a keyboard shortcut into a pane, another
+    /// window's dock -- puts the grid away like a click outside it would.
+    #[gpui::test]
+    async fn the_grid_closes_when_focus_leaves_it(cx: &mut TestAppContext) {
+        let (
+            crate::rail_test_support::TwoProjects {
+                multi_workspace, ..
+            },
+            cx,
+        ) = crate::rail_test_support::two_projects(cx).await;
+        open_grid(cx);
+        crate::rail_test_support::redraw(cx);
+        // The menu focuses the grid on the frame after next, which a test
+        // window never draws; a press inside the grid focuses it as well.
+        let tile = cx
+            .debug_bounds(tile_selector(project::CLAUDE_CODE_AGENT_ID))
+            .expect("a tile for Claude Code");
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: tile.center(),
+            modifiers: gpui::Modifiers::default(),
+            button: gpui::MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+        crate::rail_test_support::redraw(cx);
+        assert!(grid_is_open(cx), "focusing the grid keeps it open");
+        let pane = multi_workspace.read_with(cx, |multi_workspace, cx| {
+            multi_workspace.workspace().read(cx).active_pane().clone()
+        });
+        cx.update(|window, cx| {
+            use gpui::Focusable as _;
+            let focus = pane.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        crate::rail_test_support::redraw(cx);
+        assert!(!grid_is_open(cx), "focus left the grid, so it closes");
     }
 }

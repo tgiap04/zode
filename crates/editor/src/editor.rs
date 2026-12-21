@@ -1089,6 +1089,17 @@ pub struct DiffHunkKey {
     pub hunk_start_anchor: Anchor,
 }
 
+/// A stored review comment resolved to its file, rows and code, for a prompt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewCommentForPrompt {
+    pub path: Arc<util::rel_path::RelPath>,
+    /// Zero-based rows of the file the comment covers, both inclusive.
+    pub start_row: u32,
+    pub end_row: u32,
+    pub code: String,
+    pub comment: String,
+}
+
 /// A review comment stored locally before being sent to the Agent panel.
 #[derive(Clone)]
 pub struct StoredReviewComment {
@@ -23023,6 +23034,39 @@ impl Editor {
                 return;
             }
         }
+    }
+
+    /// Every stored comment with where it points, oldest first, for a prompt
+    /// to hand to an agent. Leaves the comments stored: the caller takes them
+    /// only once they have been delivered.
+    pub fn review_comments_for_prompt(&self, cx: &App) -> Vec<ReviewCommentForPrompt> {
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let mut comments: Vec<(&DiffHunkKey, &StoredReviewComment)> = self
+            .stored_review_comments
+            .iter()
+            .flat_map(|(key, comments)| comments.iter().map(move |comment| (key, comment)))
+            .collect();
+        comments.sort_by_key(|(_, comment)| comment.created_at);
+        comments
+            .into_iter()
+            .filter_map(|(key, comment)| {
+                let start = comment.range.start.to_point(&snapshot);
+                let end = comment.range.end.to_point(&snapshot);
+                let (_, buffer_start) = snapshot.point_to_buffer_point(start)?;
+                let (_, buffer_end) = snapshot.point_to_buffer_point(end)?;
+                let code_end = Point::new(end.row, snapshot.line_len(MultiBufferRow(end.row)));
+                let code = snapshot
+                    .text_for_range(Point::new(start.row, 0)..code_end)
+                    .collect::<String>();
+                Some(ReviewCommentForPrompt {
+                    path: key.file_path.clone(),
+                    start_row: buffer_start.row,
+                    end_row: buffer_end.row,
+                    code,
+                    comment: comment.comment.clone(),
+                })
+            })
+            .collect()
     }
 
     /// Takes all stored comments from all hunks, clearing the storage.

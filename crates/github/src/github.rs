@@ -6,6 +6,7 @@
 //! cannot be built without one.
 
 mod backend;
+pub mod check_log_tail;
 mod error;
 #[cfg(any(test, feature = "test-support"))]
 mod fake_backend;

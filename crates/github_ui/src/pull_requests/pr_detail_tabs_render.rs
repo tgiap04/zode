@@ -126,9 +126,40 @@ impl PullRequestDetailView {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
+        let failed = super::fix_checks_with_agent::failing(&details.checks).count();
+        let fixing = self.fixing_checks.is_some();
         v_flex()
             .w_full()
             .gap_2()
+            .when(failed > 0, |column| {
+                column.child(
+                    h_flex().justify_end().child(
+                        Button::new(
+                            "github-pr-fix-checks",
+                            if fixing {
+                                "Reading Logs\u{2026}"
+                            } else {
+                                "Fix with Agent"
+                            },
+                        )
+                        .start_icon(Icon::new(IconName::Sparkle).size(IconSize::Small))
+                        .label_size(LabelSize::Small)
+                        .disabled(fixing)
+                        .tooltip(Tooltip::text(format!(
+                            "Puts the {} failing check{} and the end of {} logs at this project's \
+                             running agent, for you to read over and send",
+                            failed.min(super::fix_checks_with_agent::MAX_CHECKS),
+                            if failed == 1 { "" } else { "s" },
+                            if failed == 1 { "its" } else { "their" },
+                        )))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.fix_checks_with_agent(window, cx)
+                            }),
+                        ),
+                    ),
+                )
+            })
             .when(rows.is_empty(), |column| column.child(muted("No checks.")))
             .when(!rows.is_empty(), |column| column.child(list_card(rows, cx)))
             .children(more_on_github(details.checks_total, details.checks.len()))

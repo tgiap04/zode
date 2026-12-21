@@ -9,11 +9,13 @@ mod agent_attention;
 mod agent_browser_env;
 mod agent_browser_launch;
 mod agent_browser_mcp;
+mod agent_hooks;
 mod agent_roster;
 mod agent_tabs;
 mod agent_view;
 mod missing_binary;
 mod permission_bypass;
+mod session_handoff;
 mod session_history;
 mod session_names;
 mod session_store;
@@ -22,12 +24,13 @@ mod turn_tracker;
 
 pub use actions::*;
 pub use agent_roster::{AgentMark, agent_color, agent_icon, agent_marks, agent_working_color};
-pub use agent_tabs::{all_agent_tabs, go_to_tab, observe_tabs};
+pub use agent_tabs::{agent_process_ids, all_agent_tabs, go_to_tab, observe_tabs};
 pub use agent_view::{
     AgentView, AgentViewEvent, RESPONDING_WINDOW, RESPONDING_WRITES, SessionIntent, SessionOrigin,
     agent_can_skip_prompts, responding_at,
 };
 pub use permission_bypass::{BypassHost, PermissionBypassStore};
+pub use session_handoff::continue_in_agent;
 pub use session_history::{
     AgentHistoryPanel, DeleteAll, DeleteTarget, PROJECT_SCOPE, ResumeRefusal,
     close_session_tabs_and_wait, delete_all_detail, delete_session, execute_session_deletion,
@@ -40,7 +43,7 @@ pub use session_store::assign_remote_host_for_test;
 pub use session_store::{ProjectSessionSource, SessionStore, project_session_source};
 pub use turn_tracker::TurnEvent;
 
-use gpui::App;
+use gpui::{App, AppContext as _, Context, Window};
 use project::AgentId;
 use workspace::Workspace;
 use zode_actions::agent::{NewAgent, OpenAgent, ToggleAgent};
@@ -63,6 +66,11 @@ pub fn init(cx: &mut App) {
         workspace.register_action(
             |workspace, _: &zode_actions::agent::ToggleHistory, window, cx| {
                 workspace.toggle_panel_focus::<AgentHistoryPanel>(window, cx);
+            },
+        );
+        workspace.register_action(
+            |_workspace, _: &zode_actions::agent::UpdateAgentClis, window, cx| {
+                update_agent_clis(window, cx);
             },
         );
         workspace.register_action(|workspace, action: &OpenAgent, window, cx| {
@@ -93,4 +101,63 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Types the update command of every agent CLI on this machine into a new
+/// terminal, joined so one failure does not stop the rest, and leaves running
+/// it to the user, as installing is.
+fn update_agent_clis(window: &mut Window, cx: &mut Context<Workspace>) {
+    let commands = cx.background_spawn(async { project::installed_agent_update_commands() });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let commands = commands.await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let Some(line) = update_line(&commands) else {
+                struct NoAgentClis;
+                workspace.show_toast(
+                    workspace::Toast::new(
+                        workspace::notifications::NotificationId::unique::<NoAgentClis>(),
+                        "No agent CLI is installed on this machine",
+                    )
+                    .autohide(),
+                    cx,
+                );
+                return;
+            };
+            crate::missing_binary::open_install_terminal(workspace, line, window, cx);
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+fn update_line(commands: &[&str]) -> Option<String> {
+    if commands.is_empty() {
+        return None;
+    }
+    Some(commands.join("; "))
+}
+
+#[cfg(test)]
+mod update_agent_clis_tests {
+    use super::update_line;
+
+    #[test]
+    fn every_installed_cli_is_updated_in_one_line() {
+        assert_eq!(update_line(&[]), None);
+        assert_eq!(
+            update_line(&["claude update", "codex update"]).as_deref(),
+            Some("claude update; codex update")
+        );
+    }
+
+    #[test]
+    fn every_built_in_agent_says_how_it_updates() {
+        for agent in project::BUILTIN_AGENTS {
+            let command = agent.update_command.unwrap_or_default();
+            assert!(
+                command.starts_with(agent.binary),
+                "{} must update through its own CLI, got {command:?}",
+                agent.id
+            );
+        }
+    }
 }

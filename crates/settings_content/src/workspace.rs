@@ -529,7 +529,8 @@ pub struct StatusBarSettingsContent {
     pub app_version_button: Option<bool>,
 }
 
-/// What a left click on the rail's Agents button opens.
+/// What a left click on the rail's Agents button opens. A right click opens a
+/// grid of every agent.
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct RailAgentsSettingsContent {
@@ -570,6 +571,8 @@ pub enum RailDefaultAgent {
     Antigravity,
     Copilot,
     Opencode,
+    Droid,
+    Pi,
 }
 
 /// How a session started from the rail's Agents button handles the agent's

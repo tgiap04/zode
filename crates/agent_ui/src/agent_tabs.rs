@@ -79,6 +79,21 @@ pub fn all_agent_tabs(cx: &App) -> Vec<Entity<AgentView>> {
     live(cx)
 }
 
+/// The process each agent tab's CLI runs as, for tabs whose CLI is running
+/// on this machine.
+///
+/// The CLIs listen on ports of their own (Claude Code's IDE bridge, opencode's
+/// server); a list of a checkout's dev servers leaves these out.
+pub fn agent_process_ids(cx: &App) -> std::collections::HashSet<u32> {
+    live(cx)
+        .iter()
+        .filter_map(|view| {
+            let terminal = view.read(cx).terminal()?.read(cx).entity().read(cx);
+            Some(terminal.pid()?.as_u32())
+        })
+        .collect()
+}
+
 fn live(cx: &App) -> Vec<Entity<AgentView>> {
     cx.try_global::<AgentTabs>()
         .map(|tabs| tabs.views.iter().filter_map(WeakEntity::upgrade).collect())
@@ -341,10 +356,22 @@ pub(crate) fn open_tab(agent: &AgentId, session_id: &str, cx: &App) -> Option<En
 /// Brings `view` to the front wherever it lives: its window raised, its
 /// workspace made the active one, and its pane showing it.
 ///
+/// Runs once the current update is over: callers are often a button on the
+/// item that pane shows, and leaving that item calls back into it.
+pub fn go_to_tab(view: &Entity<AgentView>, window: &mut Window, cx: &mut App) {
+    let view = view.downgrade();
+    window.defer(cx, move |window, cx| {
+        // The tab may have closed in the meantime.
+        if let Some(view) = view.upgrade() {
+            go_to_tab_now(&view, window, cx);
+        }
+    });
+}
+
 /// `window` is the one the caller is running in. It is already being updated,
 /// so it cannot be reached through its handle and is handled directly; any
 /// other window is entered through its handle.
-pub fn go_to_tab(view: &Entity<AgentView>, window: &mut Window, cx: &mut App) {
+fn go_to_tab_now(view: &Entity<AgentView>, window: &mut Window, cx: &mut App) {
     let Some(workspace) = view.read(cx).workspace().upgrade() else {
         return;
     };

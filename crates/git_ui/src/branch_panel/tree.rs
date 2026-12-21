@@ -141,12 +141,14 @@ pub(crate) enum AgentEntry {
         /// The agent's builtin id, for its vendor mark and colour.
         agent: SharedString,
         view: gpui::WeakEntity<agent_ui::AgentView>,
+        details: SessionDetails,
     },
     Past {
         label: SharedString,
         agent: SharedString,
         id: std::sync::Arc<str>,
         updated_at: std::time::SystemTime,
+        details: SessionDetails,
     },
 }
 
@@ -164,29 +166,87 @@ pub(crate) enum AgentActivity {
     Ready,
     /// Producing a response right now.
     Responding,
+    /// A permission dialog is waiting on the user.
+    AwaitingApproval,
+    /// A turn finished while the tab was out of view, and nobody has looked.
+    Unread,
 }
 
-/// The mark for a tab that still exists, from the two questions asked of it.
+/// What a session's row shows beside its name, taken from its summary when
+/// the tree is built so that drawing never scans the index.
+///
+/// Every field is optional: a tab that has not written a transcript yet has
+/// none of them, and the row leaves the slot empty rather than inventing text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SessionDetails {
+    pub preview: Option<SharedString>,
+    pub model: Option<SharedString>,
+    pub updated_at: Option<std::time::SystemTime>,
+}
+
+impl SessionDetails {
+    pub(crate) fn from_summary(summary: &agent_sessions::SessionSummary) -> Self {
+        let text = |value: &str| {
+            let value = value.trim();
+            (!value.is_empty()).then(|| SharedString::from(value.to_string()))
+        };
+        Self {
+            preview: text(&summary.preview),
+            model: summary.model.as_deref().and_then(text),
+            updated_at: Some(summary.updated_at),
+        }
+    }
+}
+
+/// What a live tab reports, read at render.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AgentSignals {
+    pub working: bool,
+    pub responding: bool,
+    pub a_subagent_is_running: bool,
+    pub awaiting_approval: bool,
+    pub unread: bool,
+}
+
+/// The mark for a tab that still exists.
 ///
 /// Split out because the case worth pinning is the quiet one: a tab whose CLI
 /// has exited is still an open tab, and reporting it as ready would send
 /// someone to a session that ended.
-pub(crate) fn activity_for(
-    working: bool,
-    responding: bool,
-    a_subagent_is_running: bool,
-) -> AgentActivity {
-    match (working, responding, a_subagent_is_running) {
-        (false, _, _) => AgentActivity::Gone,
+pub(crate) fn activity_for(signals: AgentSignals) -> AgentActivity {
+    if !signals.working {
+        return AgentActivity::Gone;
+    }
+    // A dialog stops the agent on the user whatever else is going on, so it
+    // is the one fact the row must not hide.
+    if signals.awaiting_approval {
+        return AgentActivity::AwaitingApproval;
+    }
+    match (signals.responding, signals.a_subagent_is_running) {
         // The work belongs to the subagent, and the row beneath this one is
         // already saying so. Both spinning would claim two things are being
         // produced when there is one -- the pty carries a subagent's output as
         // the session's own, so the session's mark cannot tell them apart and
         // must give way to the row that can.
-        (true, _, true) => AgentActivity::Ready,
-        (true, true, false) => AgentActivity::Responding,
-        (true, false, false) => AgentActivity::Ready,
+        (_, true) => AgentActivity::Ready,
+        (true, false) => AgentActivity::Responding,
+        (false, false) if signals.unread => AgentActivity::Unread,
+        (false, false) => AgentActivity::Ready,
     }
+}
+
+/// What an open agent tab is doing now.
+pub(crate) fn tab_activity(view: &agent_ui::AgentView, cx: &gpui::App) -> AgentActivity {
+    // `is_answering` and not `is_responding`: the tab's mark is the settled
+    // one, and a panel drawing the raw value beside it would disagree with
+    // it several times inside every reply.
+    activity_for(AgentSignals {
+        working: view.is_working(cx),
+        responding: view.is_answering(),
+        a_subagent_is_running: view.any_subagent_running(),
+        awaiting_approval: view.awaiting_approval(),
+        unread: view.has_unread_turn(),
+    })
 }
 
 impl AgentEntry {
@@ -242,15 +302,7 @@ impl AgentEntry {
         let Some(view) = view.upgrade() else {
             return AgentActivity::Gone;
         };
-        let view = view.read(cx);
-        // `is_answering` and not `is_responding`: the tab's mark is the settled
-        // one, and a panel drawing the raw value beside it would disagree with
-        // it several times inside every reply.
-        activity_for(
-            view.is_working(cx),
-            view.is_answering(),
-            view.any_subagent_running(),
-        )
+        tab_activity(view.read(cx), cx)
     }
 
     /// The subagents running under this row's session, newest first.
@@ -269,8 +321,14 @@ impl AgentEntry {
 
     pub(crate) fn updated_at(&self) -> Option<std::time::SystemTime> {
         match self {
-            AgentEntry::Open { .. } => None,
+            AgentEntry::Open { details, .. } => details.updated_at,
             AgentEntry::Past { updated_at, .. } => Some(*updated_at),
+        }
+    }
+
+    pub(crate) fn details(&self) -> &SessionDetails {
+        match self {
+            AgentEntry::Open { details, .. } | AgentEntry::Past { details, .. } => details,
         }
     }
 }

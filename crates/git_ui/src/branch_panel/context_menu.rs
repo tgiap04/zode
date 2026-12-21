@@ -87,10 +87,16 @@ impl BranchPanel {
             }
 
             let create = panel.clone();
+            let clean_up = panel.clone();
             menu.separator()
                 .entry("Create Worktree\u{2026}", None, move |window, cx| {
                     create.update(cx, |panel, cx| {
                         panel.open_create_worktree_modal(id, window, cx)
+                    });
+                })
+                .entry("Clean Up Worktrees\u{2026}", None, move |window, cx| {
+                    clean_up.update(cx, |panel, cx| {
+                        panel.confirm_clean_up_worktrees(id, window, cx)
                     });
                 })
         })

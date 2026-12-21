@@ -501,6 +501,13 @@ impl ProjectDiff {
         self.multibuffer.read(cx).snapshot(cx).total_changed_lines()
     }
 
+    /// Puts the review comments at one of the project's running agents and
+    /// takes them off the diff once the agent's input holds them.
+    pub fn send_review_to_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx).rhs_editor().clone();
+        crate::review_to_agent::send_review_to_agent(&editor, &self.workspace, window, cx);
+    }
+
     /// Returns the total count of review comments across all hunks/files.
     pub fn total_review_comment_count(&self) -> usize {
         self.review_comment_count
@@ -1100,6 +1107,11 @@ impl Render for ProjectDiff {
         div()
             .track_focus(&self.focus_handle)
             .key_context(if is_empty { "EmptyPane" } else { "GitDiff" })
+            .on_action(
+                cx.listener(|this, _: &editor::actions::SendReviewToAgent, window, cx| {
+                    this.send_review_to_agent(window, cx)
+                }),
+            )
             .bg(cx.theme().colors().editor_background)
             .flex()
             .items_center()
@@ -1454,6 +1466,7 @@ impl Render for ProjectDiffToolbar {
         let focus_handle = project_diff.focus_handle(cx);
         let button_states = project_diff.read(cx).button_states(cx);
         let summary = project_diff.read(cx).summary();
+        let review_comments = project_diff.read(cx).total_review_comment_count();
 
         diff_toolbar_row(cx)
             .child(
@@ -1542,6 +1555,34 @@ impl Render for ProjectDiffToolbar {
                         )
                     }),
             )
+            .when(review_comments > 0, |el| {
+                el.child(
+                    Button::new(
+                        "send-review",
+                        if review_comments == 1 {
+                            "Send Comment to Agent".to_string()
+                        } else {
+                            format!("Send {review_comments} Comments to Agent")
+                        },
+                    )
+                    .style(ButtonStyle::Filled)
+                    .tooltip(Tooltip::for_action_title_in(
+                        "Put the review at a running agent's input",
+                        &editor::actions::SendReviewToAgent,
+                        &focus_handle,
+                    ))
+                    .on_click({
+                        let project_diff = project_diff.downgrade();
+                        move |_, window, cx| {
+                            project_diff
+                                .update(cx, |project_diff, cx| {
+                                    project_diff.send_review_to_agent(window, cx)
+                                })
+                                .ok();
+                        }
+                    }),
+                )
+            })
             // n.b. the only reason these arrows are here is because we don't
             // support "undo" for staging so we need a way to go back.
             .child(

@@ -87,6 +87,8 @@ pub struct PullRequestDetailView {
     pub(crate) checkout: crate::pull_requests::pr_detail_checkout::CheckoutState,
     pub(crate) branch_editor: Option<Entity<Editor>>,
     pub(crate) checkout_task: Option<Task<()>>,
+    /// Reading the failing checks' logs for an agent.
+    pub(crate) fixing_checks: Option<Task<()>>,
     /// The head commit shown when the fork warning was accepted: the code the
     /// user agreed to run, whatever a reload shows afterwards.
     pub(crate) accepted_fork_head: Option<String>,
@@ -219,6 +221,7 @@ impl PullRequestDetailView {
             checkout: Default::default(),
             branch_editor: None,
             checkout_task: None,
+            fixing_checks: None,
             accepted_fork_head: None,
             workspace: WeakEntity::new_invalid(),
             page_width: Default::default(),

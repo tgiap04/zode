@@ -97,6 +97,9 @@ pub struct BranchPanel {
     /// that the reader flipped from their default. Not in the shared record:
     /// see `kept_by_panel` for why.
     pub(crate) flipped_rows: collections::HashSet<crate::branch_panel::tree::RowKey>,
+    /// Sessions whose subagent rows the user folded. Open by default: a
+    /// subagent is only listed while it runs, which is when it is worth seeing.
+    pub(crate) collapsed_subagents: collections::HashSet<String>,
     /// How many times the tree has actually been rebuilt. The performance
     /// invariant this panel is built around -- a hidden panel does no work --
     /// is otherwise only true by construction, and construction is not
@@ -146,6 +149,10 @@ pub struct BranchPanel {
     /// or nothing live is listed: this is the only thing here that costs
     /// anything while the user is doing nothing.
     pub(crate) _activity_tick: Option<Task<()>>,
+    /// The ports each checkout's processes listen on, by checkout path.
+    pub(crate) listening_ports: super::listening_ports::PortsByCheckout,
+    /// Rescans `listening_ports` while the panel is shown over a local project.
+    pub(crate) _ports_scan: Option<Task<()>>,
     /// Subscriptions live and die with the panel. Never `.detach()` one that is
     /// tied to panel state -- a detached subscription outlives the entity it
     /// updates and fires into a dropped handle forever after.
@@ -217,6 +224,7 @@ impl Panel for BranchPanel {
         } else {
             // Nothing is drawing it, so nothing needs waking.
             self._activity_tick = None;
+            self._ports_scan = None;
         }
     }
 

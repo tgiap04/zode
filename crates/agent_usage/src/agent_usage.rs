@@ -752,6 +752,8 @@ fn agent_icon(agent: &AgentId) -> IconName {
         project::ANTIGRAVITY_AGENT_ID => IconName::AiAntigravity,
         project::COPILOT_AGENT_ID => IconName::AiCopilot,
         project::OPENCODE_AGENT_ID => IconName::AiOpencode,
+        project::DROID_AGENT_ID => IconName::AiDroid,
+        project::PI_AGENT_ID => IconName::AiPi,
         _ => IconName::Sparkle,
     }
 }
@@ -1991,6 +1993,8 @@ mod tests {
         );
         assert_eq!(glyph(project::COPILOT_AGENT_ID), IconName::AiCopilot);
         assert_eq!(glyph(project::OPENCODE_AGENT_ID), IconName::AiOpencode);
+        assert_eq!(glyph(project::DROID_AGENT_ID), IconName::AiDroid);
+        assert_eq!(glyph(project::PI_AGENT_ID), IconName::AiPi);
         assert_eq!(glyph("some-unregistered-agent"), IconName::Sparkle);
     }
 

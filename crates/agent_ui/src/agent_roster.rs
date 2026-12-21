@@ -60,10 +60,24 @@ const AGENT_MARKS: &[AgentMark] = &[
     AgentMark {
         id: project::OPENCODE_AGENT_ID,
         icon: IconName::AiOpencode,
-        // opencode's mark is an ASCII wordmark, not a coloured logo, so like
+        // The square from opencode.ai's favicon, which is monochrome, so like
         // Copilot's this is a chosen hue rather than a brand one -- picked to
         // stay apart from the four above.
         color: 0xE8A33D,
+    },
+    // Factory's Droid glyph and pi.dev's favicon. Both makers draw them in a
+    // single colour, so these hues are picked to stay apart from the five
+    // above. Droid's glyph is white on a black square in its own art; an icon
+    // here is a one-colour mask, so only the glyph is kept.
+    AgentMark {
+        id: project::DROID_AGENT_ID,
+        icon: IconName::AiDroid,
+        color: 0xE5484D,
+    },
+    AgentMark {
+        id: project::PI_AGENT_ID,
+        icon: IconName::AiPi,
+        color: 0x3DB9CF,
     },
 ];
 

@@ -64,6 +64,7 @@ fn a_root_is_its_own_descendant() {
 #[test]
 fn a_thread_is_not_a_descendant_process() {
     const THREADS: usize = 7;
+    let _no_children_started = crate::hold_child_processes_in_tests();
 
     // Threads, never processes -- see this file's own rule at the top. Parked
     // on a channel rather than spinning, so they are unambiguously alive in

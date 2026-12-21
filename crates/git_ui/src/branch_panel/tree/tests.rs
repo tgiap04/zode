@@ -45,6 +45,7 @@ fn agent(label: &str) -> AgentEntry {
         agent: "claude-acp".into(),
         id: Arc::from(label),
         updated_at: SystemTime::UNIX_EPOCH,
+        details: Default::default(),
     }
 }
 
@@ -598,17 +599,86 @@ mod ordering {
 /// is still an open tab, and `HideStrategy::Never` means it stays open on
 /// purpose -- calling it ready would send someone to a session that ended.
 mod activity {
-    use crate::branch_panel::tree::{AgentActivity, activity_for};
+    use crate::branch_panel::tree::{AgentActivity, AgentSignals, activity_for};
+
+    fn activity(working: bool, responding: bool, subagent: bool) -> AgentActivity {
+        activity_for(AgentSignals {
+            working,
+            responding,
+            a_subagent_is_running: subagent,
+            awaiting_approval: false,
+            unread: false,
+        })
+    }
+
+    fn live() -> AgentSignals {
+        AgentSignals {
+            working: true,
+            responding: false,
+            a_subagent_is_running: false,
+            awaiting_approval: false,
+            unread: false,
+        }
+    }
+
+    /// A permission dialog outranks everything else a live tab can say: the
+    /// agent is stopped on the user, typing or not.
+    #[test]
+    fn an_agent_asking_for_approval_says_so_over_anything_else() {
+        let signals = AgentSignals {
+            awaiting_approval: true,
+            responding: true,
+            unread: true,
+            a_subagent_is_running: true,
+            ..live()
+        };
+        assert_eq!(activity_for(signals), AgentActivity::AwaitingApproval);
+    }
+
+    #[test]
+    fn a_finished_turn_nobody_looked_at_is_unread() {
+        assert_eq!(
+            activity_for(AgentSignals {
+                unread: true,
+                ..live()
+            }),
+            AgentActivity::Unread
+        );
+        assert_eq!(
+            activity_for(AgentSignals {
+                unread: true,
+                responding: true,
+                ..live()
+            }),
+            AgentActivity::Responding,
+            "a new reply in progress is newer news than the one not read"
+        );
+    }
+
+    /// The dialog and the unread turn both belong to a live CLI; once it has
+    /// exited there is nobody left to approve or to answer.
+    #[test]
+    fn an_exited_cli_is_gone_whatever_it_left_on_screen() {
+        assert_eq!(
+            activity_for(AgentSignals {
+                working: false,
+                awaiting_approval: true,
+                unread: true,
+                ..live()
+            }),
+            AgentActivity::Gone
+        );
+    }
 
     #[test]
     fn an_agent_producing_output_is_responding() {
-        assert_eq!(activity_for(true, true, false), AgentActivity::Responding);
+        assert_eq!(activity(true, true, false), AgentActivity::Responding);
     }
 
     #[test]
     fn an_agent_that_has_answered_is_ready() {
         assert_eq!(
-            activity_for(true, false, false),
+            activity(true, false, false),
             AgentActivity::Ready,
             "a live CLI sitting quiet is the one waiting for you"
         );
@@ -624,12 +694,12 @@ mod activity {
     #[test]
     fn a_session_gives_its_mark_to_the_subagent_doing_the_work() {
         assert_eq!(
-            activity_for(true, true, true),
+            activity(true, true, true),
             AgentActivity::Ready,
             "the pty is busy, but it is the subagent's row that says so"
         );
         assert_eq!(
-            activity_for(true, false, true),
+            activity(true, false, true),
             AgentActivity::Ready,
             "and a session whose own writes fell quiet while a subagent works \
              is still not the one producing anything"
@@ -639,7 +709,7 @@ mod activity {
     #[test]
     fn a_tab_whose_cli_has_exited_is_gone() {
         assert_eq!(
-            activity_for(false, false, false),
+            activity(false, false, false),
             AgentActivity::Gone,
             "the tab outlives the process by design; the mark must not"
         );

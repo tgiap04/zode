@@ -1582,6 +1582,32 @@ async fn go_to_tab_activates_the_tab_in_its_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn go_to_tab_works_from_inside_an_update_of_the_shown_item(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let (panel, mut cx) =
+        panel_with(&["/root"], vec![open_session("one")], Vec::new(), fs, cx).await;
+    let workspace = panel_workspace(&panel, &mut cx);
+    let target = tab_in_workspace(Some("one"), &workspace, &mut cx);
+    let shown = tab_in_workspace(None, &workspace, &mut cx);
+    cx.run_until_parked();
+    assert_eq!(active_item_of(&workspace, &mut cx), Some(shown.entity_id()));
+
+    // A button on the shown item (the diff's "Send Comments to Agent") runs
+    // with that item leased; leaving it calls back into it to deactivate it.
+    shown.update_in(&mut cx, |_, window, cx| {
+        crate::agent_tabs::go_to_tab(&target, window, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        active_item_of(&workspace, &mut cx),
+        Some(target.entity_id())
+    );
+}
+
+#[gpui::test]
 async fn go_to_tab_reaches_a_tab_in_another_window(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());

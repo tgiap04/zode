@@ -1577,6 +1577,21 @@ impl AgentHistoryPanel {
         resume_session(&workspace, session, fork, window, cx);
     }
 
+    /// Carries `session` on in a new tab of `agent`, which reads the old
+    /// transcript rather than resuming it.
+    pub(crate) fn continue_in_agent(
+        &mut self,
+        session: &SessionSummary,
+        agent: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace().upgrade() else {
+            return;
+        };
+        crate::session_handoff::continue_in_agent(&workspace, session, agent, window, cx);
+    }
+
     /// Continue a session with its agent running without permission prompts,
     /// for this tab only.
     pub(crate) fn resume_without_prompts(

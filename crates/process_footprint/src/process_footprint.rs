@@ -112,6 +112,7 @@ pub trait ProcessSampler: Send {
 }
 
 mod footprint_memory;
+pub mod listening_ports;
 
 mod sysinfo_process_sampler;
 pub use sysinfo_process_sampler::SysinfoProcessSampler;
@@ -127,3 +128,15 @@ mod footprint_memory_tests;
 
 #[cfg(test)]
 mod sysinfo_process_sampler_tests;
+
+/// Held by a test that starts child processes and by one that asserts this
+/// test binary has none: run together, the second counts the first's children.
+#[cfg(test)]
+static CHILD_PROCESSES_IN_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn hold_child_processes_in_tests() -> std::sync::MutexGuard<'static, ()> {
+    CHILD_PROCESSES_IN_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}

@@ -1,6 +1,7 @@
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
-    SessionSummary, summary::millis_to_time,
+    SessionSummary, SubagentSummary,
+    summary::{is_missing_column, millis_to_time, subagent_active_since_millis},
 };
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OpenFlags};
@@ -26,6 +27,15 @@ const DB_SUFFIX: &str = ".sqlite";
 const FIND_QUERY: &str = "select id, title, preview, first_user_message, cwd, git_branch, model, \
      coalesce(recency_at_ms, updated_at_ms, updated_at * 1000) as at_ms, rollout_path \
      from threads where id = ?1 limit 1";
+
+/// The open spawn edges of one thread whose child wrote recently, with what
+/// the child's own row says about it.
+const SUBAGENTS_QUERY: &str = "select e.child_thread_id, t.agent_nickname, t.agent_role, \
+     t.title, coalesce(t.created_at_ms, t.created_at * 1000) \
+     from thread_spawn_edges e left join threads t on t.id = e.child_thread_id \
+     where e.parent_thread_id = ?1 and e.status = 'open' \
+     and coalesce(t.updated_at_ms, t.updated_at * 1000) >= ?2 \
+     order by coalesce(t.created_at_ms, t.created_at * 1000) desc, e.child_thread_id";
 
 const LIST_QUERY: &str = "select id, title, preview, first_user_message, cwd, git_branch, model, \
      coalesce(recency_at_ms, updated_at_ms, updated_at * 1000) as at_ms, rollout_path \
@@ -234,9 +244,71 @@ impl SessionProvider for CodexProvider {
         };
         Ok(SessionCounts {
             messages: Some(count_rollout_messages(&text)),
-            // Codex records spawned agents in `thread_spawn_edges`, which nothing
-            // reads yet. Zero, not a guess.
+            // The rollout does not say how many agents the thread spawned over
+            // its life; `subagents` lists only the ones still open.
             subagents: 0,
+        })
+    }
+
+    /// The agents this thread spawned that are still at work, newest first.
+    ///
+    /// Codex writes one `thread_spawn_edges` row per spawned agent, but leaves
+    /// it open after the agent is done -- on a real store every edge was still
+    /// open days later. So an open edge counts only while its child keeps
+    /// writing, within [`SUBAGENT_QUIET_LIMIT`](crate::summary::SUBAGENT_QUIET_LIMIT). Each is reported as background,
+    /// running until a later list leaves it out. The child's own thread row
+    /// names it: a role when one was asked for, else the nickname Codex gave it.
+    fn subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
+        if self.database_path().is_none() {
+            return Ok(Vec::new());
+        }
+        self.with_connection(|connection| {
+            let has_edges: bool = connection.query_row(
+                "select exists(select 1 from sqlite_master \
+                 where type = 'table' and name = 'thread_spawn_edges')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_edges {
+                return Ok(Vec::new());
+            }
+            let mut statement = match connection.prepare(SUBAGENTS_QUERY) {
+                Ok(statement) => statement,
+                Err(error) if is_missing_column(&error) => return Ok(Vec::new()),
+                Err(error) => return Err(error.into()),
+            };
+            let since = subagent_active_since_millis();
+            let rows =
+                statement.query_map(rusqlite::params![session.id.as_ref(), since], |row| {
+                    let id: String = row.get(0)?;
+                    let nickname: Option<String> = row.get(1)?;
+                    let role: Option<String> = row.get(2)?;
+                    let title: Option<String> = row.get(3)?;
+                    let created_at_ms: Option<i64> = row.get(4)?;
+                    Ok((id, nickname, role, title, created_at_ms))
+                })?;
+            let mut subagents = Vec::new();
+            for row in rows {
+                let (id, nickname, role, title, created_at_ms) = row?;
+                let filled = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
+                let nickname = filled(nickname);
+                let (kind, description) = match (filled(role), filled(title)) {
+                    (Some(role), Some(title)) => (role, title),
+                    (Some(role), None) => (role, nickname.unwrap_or_default()),
+                    (None, Some(title)) => (nickname.unwrap_or_else(|| "agent".into()), title),
+                    (None, None) => ("agent".into(), nickname.unwrap_or_default()),
+                };
+                let spawned_at = created_at_ms.map_or(UNIX_EPOCH, millis_to_time);
+                subagents.push(SubagentSummary {
+                    tool_use_id: Arc::from(id.as_str()),
+                    id: Arc::from(id),
+                    kind: Arc::from(kind),
+                    description: Arc::from(description),
+                    background: true,
+                    spawned_at,
+                });
+            }
+            Ok(subagents)
         })
     }
 
@@ -376,6 +448,7 @@ fn non_empty(value: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     #[test]
     fn the_newest_schema_wins_numerically_not_lexically() {
@@ -438,6 +511,181 @@ mod tests {
             )
             .unwrap();
         connection
+    }
+
+    fn spawn_store(dir: &Path) -> Connection {
+        let connection = thread_store(dir);
+        connection
+            .execute_batch(
+                "alter table threads add column agent_nickname text;
+                 alter table threads add column agent_role text;
+                 alter table threads add column created_at_ms integer;
+                 create table thread_spawn_edges (
+                    parent_thread_id text not null,
+                    child_thread_id text not null primary key,
+                    status text not null);",
+            )
+            .unwrap();
+        connection
+    }
+
+    fn insert_child(
+        connection: &Connection,
+        id: &str,
+        nickname: &str,
+        role: Option<&str>,
+        title: &str,
+        created_at_ms: i64,
+    ) {
+        insert_child_updated(
+            connection,
+            id,
+            nickname,
+            role,
+            title,
+            created_at_ms,
+            now_ms(),
+        );
+    }
+
+    fn now_ms() -> i64 {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    fn insert_child_updated(
+        connection: &Connection,
+        id: &str,
+        nickname: &str,
+        role: Option<&str>,
+        title: &str,
+        created_at_ms: i64,
+        updated_at_ms: i64,
+    ) {
+        connection
+            .execute(
+                "insert into threads (id, rollout_path, created_at, updated_at, source, \
+                 model_provider, cwd, title, sandbox_policy, approval_mode, agent_nickname, \
+                 agent_role, created_at_ms, updated_at_ms) values (?1, '', 1, 2, 'subagent', \
+                 'openai', '/w', ?2, 'ro', 'auto', ?3, ?4, ?5, ?6)",
+                rusqlite::params![id, title, nickname, role, created_at_ms, updated_at_ms],
+            )
+            .unwrap();
+    }
+
+    fn parent(id: &str) -> SessionSummary {
+        SessionSummary {
+            id: Arc::from(id),
+            agent: AgentKind::Codex,
+            title: String::new(),
+            preview: String::new(),
+            preview_speaker: None,
+            cwd: PathBuf::from("/w"),
+            branch: None,
+            model: None,
+            updated_at: SystemTime::UNIX_EPOCH,
+            log_path: None,
+            log_bytes: 0,
+        }
+    }
+
+    /// Codex records each spawned agent as an edge from the parent thread; only
+    /// an open edge is an agent still at work, and the newest comes first.
+    #[test]
+    fn the_open_spawn_edges_of_a_thread_are_its_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = spawn_store(dir.path());
+        insert_child(&connection, "c-old", "Faraday", Some("explorer"), "", 1_000);
+        insert_child(
+            &connection,
+            "c-new",
+            "Hubble",
+            None,
+            "Check the parser",
+            2_000,
+        );
+        insert_child(&connection, "c-done", "Curie", None, "", 3_000);
+        connection
+            .execute_batch(
+                "insert into thread_spawn_edges values ('p', 'c-old', 'open');
+                 insert into thread_spawn_edges values ('p', 'c-new', 'open');
+                 insert into thread_spawn_edges values ('p', 'c-done', 'closed');
+                 insert into thread_spawn_edges values ('other', 'c-x', 'open');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let provider = CodexProvider::new(dir.path().to_path_buf());
+        let subagents = provider.subagents(&parent("p")).unwrap();
+        let ids: Vec<&str> = subagents.iter().map(|agent| agent.id.as_ref()).collect();
+        assert_eq!(ids, ["c-new", "c-old"], "open edges only, newest first");
+
+        let newest = &subagents[0];
+        assert_eq!(
+            newest.kind.as_ref(),
+            "Hubble",
+            "no role: the nickname leads"
+        );
+        assert_eq!(newest.description.as_ref(), "Check the parser");
+        assert!(newest.background, "only its closed edge says it ended");
+        assert_eq!(
+            newest.spawned_at,
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(2_000)
+        );
+        let oldest = &subagents[1];
+        assert_eq!(oldest.kind.as_ref(), "explorer");
+        assert_eq!(oldest.description.as_ref(), "Faraday");
+    }
+
+    /// Codex leaves an edge open after its agent is done -- measured on a real
+    /// store, every edge was still open days later -- so a child that has not
+    /// written for a while is finished, whatever its edge says.
+    #[test]
+    fn an_open_edge_to_a_child_gone_quiet_is_not_a_running_subagent() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = spawn_store(dir.path());
+        insert_child(&connection, "c-live", "Hubble", None, "", 2_000);
+        insert_child_updated(
+            &connection,
+            "c-stale",
+            "Curie",
+            None,
+            "",
+            1_000,
+            now_ms() - 8 * 24 * 3_600 * 1_000,
+        );
+        connection
+            .execute_batch(
+                "insert into thread_spawn_edges values ('p', 'c-live', 'open');
+                 insert into thread_spawn_edges values ('p', 'c-stale', 'open');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let provider = CodexProvider::new(dir.path().to_path_buf());
+        let ids: Vec<String> = provider
+            .subagents(&parent("p"))
+            .unwrap()
+            .iter()
+            .map(|agent| agent.id.to_string())
+            .collect();
+        assert_eq!(ids, ["c-live"]);
+    }
+
+    /// A store from before spawn edges, or none at all, has no subagents to
+    /// list -- and that is not an error the history should show.
+    #[test]
+    fn a_store_without_spawn_edges_lists_no_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(thread_store(dir.path()));
+        let provider = CodexProvider::new(dir.path().to_path_buf());
+        assert!(provider.subagents(&parent("p")).unwrap().is_empty());
+
+        let empty = tempfile::tempdir().unwrap();
+        let provider = CodexProvider::new(empty.path().to_path_buf());
+        assert!(provider.subagents(&parent("p")).unwrap().is_empty());
     }
 
     #[test]

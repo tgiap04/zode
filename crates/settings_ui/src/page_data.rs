@@ -6195,7 +6195,7 @@ fn rail_agents_section() -> Vec<SettingsPageItem> {
         SettingsPageItem::SectionHeader("Agents Button"),
         SettingsPageItem::SettingItem(SettingItem {
             title: "Default Agent",
-            description: "The agent a click on the rail's Agents button opens. Last Used opens the one used last.",
+            description: "The agent a click on the rail's Agents button opens. Last Used opens the one used last. Right-click the button for every agent.",
             field: Box::new(SettingField {
                 json_path: Some("rail_agents.default_agent"),
                 pick: |settings_content| {

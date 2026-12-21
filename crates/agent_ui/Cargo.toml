@@ -38,6 +38,7 @@ serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 task.workspace = true
+tempfile.workspace = true
 terminal.workspace = true
 terminal_view.workspace = true
 theme.workspace = true
@@ -51,7 +52,6 @@ workspace.workspace = true
 zode_actions.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 fs = { workspace = true, features = ["test-support"] }
 terminal = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

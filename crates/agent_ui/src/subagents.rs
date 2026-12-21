@@ -203,6 +203,9 @@ pub struct SubagentTracker {
     /// drive them.
     passes_since_list: u32,
     passes_since_search: u32,
+    /// Whether this transcript's subagents have been listed at all. The first
+    /// pass always lists; after that a listing waits for a reason.
+    listed_once: bool,
     /// The failure the last pass reported, so a persistent one is logged once.
     last_failure: Option<String>,
     /// The sessions this tab has left, oldest first. Never followed back to: the
@@ -256,7 +259,12 @@ impl SubagentTracker {
         search: Option<SuccessorSearch>,
     ) -> ScanRequest {
         self.passes_since_list = self.passes_since_list.saturating_add(1);
-        let relist = call_open && self.passes_since_list >= RELIST_EVERY_PASSES;
+        // A store whose transcript never moves (Codex, opencode: the subagents
+        // live in its database) gives no other reason to look, so it is
+        // listed on the same beat as a call held open.
+        let transcript_still = call_open || self.scanned_to == 0;
+        let relist = !self.listed_once
+            || (transcript_still && self.passes_since_list >= RELIST_EVERY_PASSES);
         if relist {
             self.passes_since_list = 0;
         }
@@ -360,10 +368,10 @@ impl SubagentTracker {
         // sidecar file once a second for the life of every open tab -- twenty-five
         // of them in the session that was measured.
         //
-        // `from == 0` is the first pass, which has to list whatever is already
-        // there.
+        // The first pass, which has to list whatever is already there, comes
+        // in as `relist`.
         let grew = completed.scanned_to != from;
-        let subagents = if grew || from == 0 || relist {
+        let subagents = if grew || relist {
             match cx.update(|cx| host.subagents(&session, cx)).await {
                 Ok(subagents) => Some(subagents),
                 Err(error) => {
@@ -480,6 +488,7 @@ impl SubagentTracker {
         if let Some(subagents) = pass.subagents {
             self.subagents = Arc::from(subagents);
             self.passes_since_list = 0;
+            self.listed_once = true;
         }
         self.finished.extend(pass.finished.iter().cloned());
         for event in pass.events {
@@ -566,6 +575,8 @@ impl SubagentTracker {
         self.unlisted = Unlisted::default();
         self.scanned_to = 0;
         self.baselined = false;
+        // A new file is listed afresh, as the first pass of a tab is.
+        self.listed_once = false;
         // Not reset to "never seen a pass": a replaced file that has no
         // complete line yet would then read as a brand-new session, and
         // whatever it holds when it does fill would be announced as news.
@@ -1524,6 +1535,38 @@ mod tests {
             scripted.lists.load(Ordering::SeqCst),
             2,
             "the listing that follows a few quiet passes with a call still open"
+        );
+    }
+
+    /// Codex and opencode keep their subagents in a database, not beside a
+    /// transcript, so the transcript never moves and cannot say when to look.
+    /// They are listed on a beat instead: often enough for a finished one to
+    /// leave its row, not so often that every tab opens the store each second.
+    #[gpui::test]
+    async fn a_store_with_no_transcript_progress_is_listed_on_a_beat(cx: &mut TestAppContext) {
+        let scripted = Arc::new(Scripted::default());
+        let provider: Arc<dyn SessionProvider> = scripted.clone();
+        let mut tracker = SubagentTracker::default();
+
+        run_pass(&mut tracker, &provider, false, false, None, cx).await;
+        assert_eq!(
+            scripted.lists.load(Ordering::SeqCst),
+            1,
+            "the first pass lists"
+        );
+        for _ in 0..(RELIST_EVERY_PASSES - 1) {
+            run_pass(&mut tracker, &provider, false, false, None, cx).await;
+        }
+        assert_eq!(
+            scripted.lists.load(Ordering::SeqCst),
+            1,
+            "not on every pass: each listing opens the store"
+        );
+        run_pass(&mut tracker, &provider, false, false, None, cx).await;
+        assert_eq!(
+            scripted.lists.load(Ordering::SeqCst),
+            2,
+            "but again on the beat"
         );
     }
 

@@ -540,7 +540,7 @@ impl BranchPanel {
     /// Run on every branch a delete can take, successful or not: the
     /// reader's opinions about a path that may be gone are not worth
     /// keeping either way.
-    fn prune_checkout_state(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn prune_checkout_state(&mut self, path: &Path, cx: &mut Context<Self>) {
         let path_string = path.to_string_lossy().to_string();
         self.checkout_state.update(cx, |state, cx| {
             let mut pinned = state.pinned().to_vec();

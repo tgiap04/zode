@@ -26,13 +26,16 @@ mod create_repo_modal;
 mod create_worktree_modal;
 mod data;
 mod lifecycle;
+mod listening_ports;
 mod panel;
 mod remote;
 mod render;
 mod render_tree;
 mod settings;
+mod stale_worktrees;
 mod state;
 mod tree;
 
 pub use panel::{BranchPanel, Toggle, ToggleFocus, register};
 pub use settings::BranchPanelSettings;
+pub(crate) use tree::{AgentActivity, tab_activity};

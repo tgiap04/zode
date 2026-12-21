@@ -65,11 +65,34 @@ pub struct ProjectTerminalSettingsContent {
     pub path_hyperlink_timeout_ms: Option<u64>,
 }
 
+/// One entry of the terminal's quick commands menu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct QuickCommand {
+    /// The name the menu shows.
+    pub label: String,
+    /// The text typed into the terminal.
+    pub command: String,
+    /// Whether to press Enter after it. Off leaves the command at the prompt
+    /// to finish or edit.
+    #[serde(default = "default_true")]
+    pub submit: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct TerminalSettingsContent {
     #[serde(flatten)]
     pub project: ProjectTerminalSettingsContent,
+    /// Commands offered from the terminal panel's quick commands menu, which
+    /// types the chosen one into the terminal in front. Read from user
+    /// settings only: a project's settings file cannot add to it.
+    ///
+    /// Default: []
+    pub quick_commands: Option<Vec<QuickCommand>>,
     /// Sets the terminal's font size.
     ///
     /// If this option is not included,
@@ -513,7 +536,25 @@ pub enum ActivateScript {
 mod test {
     use serde_json::json;
 
-    use crate::{ProjectSettingsContent, Shell};
+    use crate::{ProjectSettingsContent, SettingsContent, Shell};
+
+    #[test]
+    fn quick_commands_press_enter_unless_told_not_to_and_only_users_set_them() {
+        let terminal = json!({"terminal": {"quick_commands": [
+            {"label": "Test", "command": "cargo test"},
+            {"label": "Log", "command": "git log", "submit": false}
+        ]}});
+        let user_settings = serde_json::from_value::<SettingsContent>(terminal.clone()).unwrap();
+        let commands = user_settings.terminal.unwrap().quick_commands.unwrap();
+        assert_eq!(commands.len(), 2);
+        assert!(commands[0].submit);
+        assert!(!commands[1].submit);
+        assert_eq!(commands[1].command, "git log");
+
+        let project_settings = serde_json::from_value::<ProjectSettingsContent>(terminal).unwrap();
+        let project_terminal = serde_json::to_value(project_settings.terminal.unwrap()).unwrap();
+        assert!(project_terminal.get("quick_commands").is_none());
+    }
 
     #[test]
     #[ignore]

@@ -301,6 +301,10 @@ pub trait GithubBackend: Send + Sync {
     /// GitHub refuses.
     fn reopen_pull_request(&self, pull_request_id: String) -> GithubFuture<()>;
 
+    /// The end of an Actions job's log, trimmed for reading
+    /// ([`crate::check_log_tail::failure_tail`]).
+    fn job_log_tail(&self, repository: &RepositoryId, job_id: u64) -> GithubFuture<String>;
+
     /// Deletes `refs/heads/{branch}` only while it still points at
     /// `expected_oid`. `repository_node_id` is the GraphQL node id.
     fn delete_branch_at(

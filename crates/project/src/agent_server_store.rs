@@ -1,6 +1,6 @@
 use crate::agent_print_mode::{
     ANTIGRAVITY_PRINT_MODE, CLAUDE_CODE_PRINT_MODE, CODEX_PRINT_MODE, COPILOT_PRINT_MODE,
-    OPENCODE_PRINT_MODE, PrintMode,
+    DROID_PRINT_MODE, OPENCODE_PRINT_MODE, PI_PRINT_MODE, PrintMode,
 };
 use std::{
     any::Any,
@@ -140,6 +140,8 @@ pub struct BuiltinAgent {
     /// How this CLI answers one prompt and exits. No `Default` either, for the
     /// same reason: an agent nobody has checked would run with its tools on.
     pub print_mode: PrintMode,
+    /// The CLI's own command to update itself, read from its `--help`.
+    pub update_command: Option<&'static str>,
 }
 
 impl BuiltinAgent {
@@ -177,6 +179,8 @@ pub const COPILOT_AGENT_ID: &str = "github-copilot-cli";
 /// ACP, so matching that registry's ids like the three above would be following
 /// a constraint that no longer applies here.
 pub const OPENCODE_AGENT_ID: &str = "opencode";
+pub const DROID_AGENT_ID: &str = "droid";
+pub const PI_AGENT_ID: &str = "pi";
 
 pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
     BuiltinAgent {
@@ -188,6 +192,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_windows: "irm https://claude.ai/install.ps1 | iex",
         bypass_flag: Some("--dangerously-skip-permissions"),
         print_mode: CLAUDE_CODE_PRINT_MODE,
+        update_command: Some("claude update"),
     },
     BuiltinAgent {
         id: CODEX_AGENT_ID,
@@ -202,6 +207,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // other four do, since none of them has a sandbox to drop.
         bypass_flag: Some("--approve-for-me"),
         print_mode: CODEX_PRINT_MODE,
+        update_command: Some("codex update"),
     },
     BuiltinAgent {
         id: ANTIGRAVITY_AGENT_ID,
@@ -212,6 +218,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_windows: "irm https://antigravity.google/cli/install.ps1 | iex",
         bypass_flag: Some("--dangerously-skip-permissions"),
         print_mode: ANTIGRAVITY_PRINT_MODE,
+        update_command: Some("agy update"),
     },
     BuiltinAgent {
         id: COPILOT_AGENT_ID,
@@ -222,6 +229,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_windows: "winget install GitHub.Copilot",
         bypass_flag: Some("--allow-all"),
         print_mode: COPILOT_PRINT_MODE,
+        update_command: Some("copilot update"),
     },
     BuiltinAgent {
         id: OPENCODE_AGENT_ID,
@@ -238,6 +246,32 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // explicitly denied, so a deny-list still holds under it.
         bypass_flag: Some("--auto"),
         print_mode: OPENCODE_PRINT_MODE,
+        update_command: Some("opencode upgrade"),
+    },
+    BuiltinAgent {
+        id: DROID_AGENT_ID,
+        display_name: "Droid",
+        binary: "droid",
+        docs_url: "https://docs.factory.ai/cli/getting-started/overview",
+        install_unix: "curl -fsSL https://app.factory.ai/cli | sh",
+        install_windows: "irm https://app.factory.ai/cli/windows | iex",
+        // The interactive `droid` takes no autonomy flag (0.137): its levels
+        // belong to `droid exec` and to the TUI's own mode switch.
+        bypass_flag: None,
+        print_mode: DROID_PRINT_MODE,
+        update_command: Some("droid update"),
+    },
+    BuiltinAgent {
+        id: PI_AGENT_ID,
+        display_name: "Pi",
+        binary: "pi",
+        docs_url: "https://pi.dev",
+        install_unix: "curl -fsSL https://pi.dev/install.sh | sh",
+        install_windows: "npm install -g @earendil-works/pi-coding-agent",
+        // Pi never asks before it acts, so there is nothing to bypass.
+        bypass_flag: None,
+        print_mode: PI_PRINT_MODE,
+        update_command: Some("pi update self"),
     },
 ];
 
@@ -393,6 +427,18 @@ fn locate_binary(
     // unreadable working directory must not fail the lookup.
     let cwd = std::env::current_dir().unwrap_or_default();
     which::which_in(binary, Some(search_path), cwd).ok()
+}
+
+/// The update command of every built-in agent whose CLI is on this machine's
+/// `PATH`. Blocking: it searches the `PATH` once per agent.
+pub fn installed_agent_update_commands() -> Vec<&'static str> {
+    BUILTIN_AGENTS
+        .iter()
+        .filter_map(|agent| {
+            let command = agent.update_command?;
+            locate_binary(agent.binary, None, false).map(|_| command)
+        })
+        .collect()
 }
 
 /// `search_path` without the Windows drives WSL mounts under `/mnt/<letter>/`.
@@ -2679,7 +2725,15 @@ mod tests {
     /// `None`. This is what stops `None` being used as "decide later".
     #[test]
     fn every_builtin_has_a_decided_posture() {
+        // Agents with no prompt to skip, each checked against its own `--help`:
+        // the interactive `droid` (0.137) has no autonomy flag, and `pi`
+        // (1.10) never asks before it acts.
+        let nothing_to_bypass = [DROID_AGENT_ID, PI_AGENT_ID];
         for agent in BUILTIN_AGENTS {
+            if nothing_to_bypass.contains(&agent.id) {
+                assert!(agent.bypass_flag.is_none(), "`{}` gained a flag", agent.id);
+                continue;
+            }
             assert!(
                 agent.bypass_flag.is_some(),
                 "`{}` has no auto-approve posture recorded; if it genuinely has \

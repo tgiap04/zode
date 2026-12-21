@@ -183,6 +183,9 @@ pub struct AgentView {
     /// The MCP server whose browser tools the running agent was pointed at,
     /// kept alive for as long as that agent may call it.
     _browser_tools: Option<workspace::AgentBrowserToolsServer>,
+    /// Claude's own word on its permission dialog, for a Claude on this
+    /// machine. Read before the screen, which is the fallback.
+    claude_hooks: Option<crate::agent_hooks::ClaudeHooks>,
     /// Watching the agent's CLI for the moment it ends, so the tab can hand back
     /// a shell.
     ///
@@ -191,6 +194,9 @@ pub struct AgentView {
     /// already gone. Reused afterwards for the build itself, which the completed
     /// watch no longer needs.
     _exit_watch: Option<Task<()>>,
+    /// The exit code of a CLI that ended in failure, shown above its output
+    /// until the tab starts again.
+    failed_exit: Option<i32>,
     /// Carries the shell's own `CloseItem` outward. See [`AgentView::hand_back_a_shell`].
     _shell_close: Option<Subscription>,
     /// Whether the agent was answering as of the last [`ACTIVITY_TICK`].
@@ -649,7 +655,9 @@ impl AgentView {
             self_handle: cx.entity().downgrade(),
             _startup: None,
             _browser_tools: None,
+            claude_hooks: None,
             _exit_watch: None,
+            failed_exit: None,
             _shell_close: None,
             responding: false,
             _activity_tick: None,
@@ -863,7 +871,9 @@ impl AgentView {
             self_handle: cx.entity().downgrade(),
             _startup: None,
             _browser_tools: None,
+            claude_hooks: None,
             _exit_watch: None,
+            failed_exit: None,
             _shell_close: None,
             responding: false,
             _activity_tick: None,
@@ -886,6 +896,47 @@ impl AgentView {
     #[cfg(test)]
     pub(crate) fn rename_editor(&self) -> Option<&Entity<Editor>> {
         self.rename_editor.as_ref()
+    }
+
+    /// Puts `prompt` at the agent's input without sending it, for the user to
+    /// read over and submit. `false` when there is no running CLI to take it.
+    ///
+    /// A TUI that has not turned bracketed paste on would take every newline
+    /// as Enter and send the prompt in pieces, so it gets one line instead.
+    pub fn paste_prompt(&mut self, prompt: &str, cx: &mut Context<Self>) -> bool {
+        let Some(terminal_view) = self.terminal() else {
+            return false;
+        };
+        if !self.is_working(cx) {
+            return false;
+        }
+        let terminal = terminal_view.read(cx).terminal().clone();
+        terminal.update(cx, |terminal, _| {
+            let bracketed = terminal
+                .last_content
+                .mode
+                .contains(terminal::alacritty_terminal::term::TermMode::BRACKETED_PASTE);
+            terminal.paste(&prompt_as_pasted(prompt, bracketed));
+        });
+        true
+    }
+
+    /// Whether the CLI's prompt input would take a paste now: the CLI is
+    /// running, has turned bracketed paste on -- which a TUI does once its
+    /// input is drawn -- and no permission dialog would take the paste as its
+    /// answer.
+    pub(crate) fn ready_for_prompt(&self, cx: &App) -> bool {
+        self.is_working(cx)
+            && !self.turns.awaiting_approval()
+            && self.terminal().is_some_and(|terminal_view| {
+                terminal_view
+                    .read(cx)
+                    .terminal()
+                    .read(cx)
+                    .last_content
+                    .mode
+                    .contains(terminal::alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+            })
     }
 
     /// The terminal this agent's CLI runs in, once it has started.
@@ -1069,6 +1120,19 @@ impl AgentView {
         self.ticks_since_screen_read = self.ticks_since_screen_read.saturating_add(1);
         let tool_pending = working && self.turns.tool_pending();
         let was_asking = self.turns.awaiting_approval();
+        // A hook can only add certainty. Claude fires none for some dialogs, so
+        // its "not asking" still leaves the screen to be read.
+        if let Some(hooks) = self.claude_hooks.as_mut() {
+            if hooks.asking() == Some(true) {
+                self.set_approval(tool_pending, cx);
+                return;
+            }
+            if hooks.just_settled() {
+                // The dialog the hook raised is gone; read now rather than
+                // leave it up until the next scheduled read.
+                self.ticks_since_screen_read = APPROVAL_READ_TICKS;
+            }
+        }
         let asking = match self.terminal() {
             Some(terminal_view) if tool_pending => {
                 let terminal = terminal_view.read(cx).terminal().read(cx);
@@ -1149,6 +1213,12 @@ impl AgentView {
     /// watching from afar can tell a stalled agent from a working one.
     pub fn awaiting_approval(&self) -> bool {
         self.turns.awaiting_approval()
+    }
+
+    /// Whether a turn finished while this tab was out of view and nobody has
+    /// looked since. Always false for a tab that does not report turns.
+    pub fn has_unread_turn(&self) -> bool {
+        self.reports_turns() && self.attention.unread()
     }
 
     /// Whether this tab holds something the user has to come back for: a
@@ -2002,6 +2072,56 @@ impl AgentView {
             .log_err();
     }
 
+    /// The line above a failed CLI's output: how it ended, and the two things
+    /// worth doing next.
+    fn render_failed_exit(
+        &self,
+        code: i32,
+        terminal: &Entity<TerminalView>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let terminal = terminal.downgrade();
+        h_flex()
+            .flex_none()
+            .w_full()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .bg(cx.theme().status().error_background)
+            .child(
+                Icon::new(IconName::Warning)
+                    .size(IconSize::Small)
+                    .color(Color::Error),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Label::new(failed_exit_notice(&self.display_name, code))
+                        .size(LabelSize::Small)
+                        .truncate(),
+                ),
+            )
+            .child(
+                Button::new("copy-agent-output", "Copy Output")
+                    .style(ButtonStyle::Subtle)
+                    .label_size(LabelSize::Small)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let Some(terminal) = terminal.upgrade() else {
+                            return;
+                        };
+                        let output = terminal.read(cx).terminal().read(cx).get_content();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(output));
+                    })),
+            )
+            .child(
+                Button::new("restart-failed-agent", "Restart")
+                    .style(ButtonStyle::Filled)
+                    .label_size(LabelSize::Small)
+                    .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
+            )
+    }
+
     /// Waits for the agent's CLI to end, and hands the tab back to a shell when
     /// the way it ended says the person meant to leave it.
     ///
@@ -2016,7 +2136,15 @@ impl AgentView {
         cx: &mut Context<Self>,
     ) {
         self._exit_watch = Some(cx.spawn_in(window, async move |this, cx| {
-            if !ends_at_a_prompt(completed.await) {
+            let status = completed.await;
+            if !ends_at_a_prompt(status) {
+                if let Some(code) = status.and_then(|status| status.code()) {
+                    this.update(cx, |this, cx| {
+                        this.failed_exit = Some(code);
+                        cx.notify();
+                    })
+                    .ok();
+                }
                 return;
             }
 
@@ -2090,6 +2218,7 @@ impl AgentView {
     }
 
     fn start(&mut self, recheck_binary: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.failed_exit = None;
         self.forget_launch_mode();
         let agent = self.agent.clone();
         let intent = self.origin.intent.clone();
@@ -2318,6 +2447,24 @@ impl AgentView {
                 extra_args.extend(launch.args.iter().cloned());
                 browser_env.extend(launch.env.iter().cloned());
             }
+            // A hook runs where the agent does, and only a local one can write
+            // to the file this tab reads.
+            let claude_hooks = (agent.as_ref()
+                == project::agent_server_store::CLAUDE_CODE_AGENT_ID
+                && matches!(
+                    browser_tools_host,
+                    Some(crate::agent_browser_launch::BrowserToolsHost::Local)
+                ))
+            .then(crate::agent_hooks::ClaudeHooks::create)
+            .and_then(|created| {
+                created
+                    .inspect_err(|error| log::warn!("preparing Claude's hooks failed: {error:#}"))
+                    .ok()
+            })
+            .map(|(hooks, args)| {
+                extra_args.extend(args);
+                hooks
+            });
             let launch_record = launch_record(
                 previous_mode.as_deref(),
                 bypassed,
@@ -2350,6 +2497,7 @@ impl AgentView {
                 this.bypassed = bypassed;
                 this.fell_back_since = fell_back_since;
                 this._browser_tools = browser_tools.map(|(_, server)| server);
+                this.claude_hooks = claude_hooks;
                 this.transcript = transcript;
                 if let Some(record) = launch_record {
                     this.record_permission_mode(record, cx);
@@ -2413,6 +2561,13 @@ fn ends_at_a_prompt(status: Option<ExitStatus>) -> bool {
 /// on the one whose raw wait status a test can forge.
 fn user_ended_it(code: Option<i32>) -> bool {
     matches!(code, None | Some(0) | Some(130))
+}
+
+fn failed_exit_notice(display_name: &str, code: i32) -> String {
+    match code {
+        127 => format!("{display_name} exited with code 127: the command was not found."),
+        _ => format!("{display_name} exited with code {code}. Its output is below."),
+    }
 }
 
 fn display_name(agent: &AgentId) -> SharedString {
@@ -3575,9 +3730,15 @@ impl Render for AgentView {
         // Built before the theme is borrowed: this needs `cx` mutably, and that
         // borrow lives to the end of the element tree below.
         let body = match &self.state {
-            State::Terminal(terminal) | State::Shell(terminal) => {
-                terminal.clone().into_any_element()
-            }
+            State::Terminal(terminal) => match self.failed_exit {
+                Some(code) => v_flex()
+                    .size_full()
+                    .child(self.render_failed_exit(code, terminal, cx))
+                    .child(div().flex_1().min_h_0().child(terminal.clone()))
+                    .into_any_element(),
+                None => terminal.clone().into_any_element(),
+            },
+            State::Shell(terminal) => terminal.clone().into_any_element(),
             State::Starting => pane_state(
                 Icon::new(IconName::LoadCircle)
                     .size(IconSize::Medium)
@@ -3717,6 +3878,33 @@ pub(crate) fn pane_state(
                 .size(HeadlineSize::Small)
                 .color(title_color),
         )
+}
+
+/// `prompt` as it goes into an agent's terminal: one line when the TUI has
+/// not turned bracketed paste on, since it would take every newline as Enter.
+///
+/// Control characters go either way. The prompt can carry text from outside
+/// the user's hands (a session's history), and an escape sequence, Ctrl-C or
+/// Ctrl-D in it would drive the CLI instead of being read by it; an escape
+/// could also close the bracketed paste early.
+fn prompt_as_pasted(prompt: &str, bracketed: bool) -> String {
+    if bracketed {
+        prompt
+            .chars()
+            .filter(|character| *character == '\n' || *character == '\t' || !character.is_control())
+            .collect()
+    } else {
+        prompt
+            .split_whitespace()
+            .map(|word| {
+                word.chars()
+                    .filter(|character| !character.is_control())
+                    .collect::<String>()
+            })
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 #[cfg(test)]
@@ -4956,7 +5144,25 @@ mod tests {
                 matches!(view.state, State::Terminal(_)),
                 "a failed agent must keep the terminal holding its error"
             );
+            assert_eq!(view.failed_exit, Some(1), "the tab says how it ended");
         });
+
+        agent_view.update_in(cx, |view, window, cx| view.restart(window, cx));
+        agent_view.read_with(cx, |view, _| {
+            assert_eq!(view.failed_exit, None, "a restart starts over");
+        });
+    }
+
+    #[test]
+    fn the_failure_notice_names_the_agent_and_its_code() {
+        assert_eq!(
+            failed_exit_notice("Claude Code", 1),
+            "Claude Code exited with code 1. Its output is below."
+        );
+        assert_eq!(
+            failed_exit_notice("Codex", 127),
+            "Codex exited with code 127: the command was not found."
+        );
     }
 
     /// A Ctrl+C leaves a working prompt where the agent was.
@@ -5093,6 +5299,72 @@ mod tests {
         );
     }
 
+    /// A pasted prompt arrives as text: the CLI must not see an escape
+    /// sequence, Ctrl-C or Ctrl-D from it, whichever way it takes pastes.
+    #[test]
+    fn a_pasted_prompt_carries_no_control_characters() {
+        let prompt = "fix\x1b[201~ it\x03\r\nnow\x04\tplease\x7f\u{9b}2J";
+        assert_eq!(
+            super::prompt_as_pasted(prompt, true),
+            "fix[201~ it\nnow\tplease2J"
+        );
+        assert_eq!(
+            super::prompt_as_pasted(prompt, false),
+            "fix[201~ it now please2J"
+        );
+        assert_eq!(super::prompt_as_pasted("a\rb", false), "a b");
+    }
+
+    /// A hook can only add certainty: when it says Claude is not asking but a
+    /// dialog is on screen -- one it fires no hook for -- the screen still
+    /// raises it.
+    #[gpui::test]
+    #[cfg(unix)]
+    async fn a_dialog_on_screen_is_seen_though_the_hook_says_nobody_asked(cx: &mut TestAppContext) {
+        let (agent_view, cx) = an_agent_showing_a_terminal(cx).await;
+        let (hooks, _) = crate::agent_hooks::ClaudeHooks::create().unwrap();
+        std::fs::write(hooks.events_path(), "PostToolUse\n").unwrap();
+        let terminal = agent_view.read_with(cx, |view, cx| {
+            view.terminal().unwrap().read(cx).terminal().clone()
+        });
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(
+                b"Do you want to proceed?\n\xe2\x9d\xaf 1. Yes\n  2. No\n",
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        agent_view.update(cx, |view, cx| {
+            view.claude_hooks = Some(hooks);
+            view.turns.apply(TurnPass {
+                marks: &[
+                    agent_sessions::TurnMark::Prompt,
+                    agent_sessions::TurnMark::ToolCall("toolu_one".into()),
+                ],
+                finished: &[],
+                live: true,
+                background_quiet_for: None,
+            });
+            for _ in 0..=APPROVAL_READ_TICKS {
+                view.check_for_approval(true, cx);
+            }
+        });
+        assert!(agent_view.read_with(cx, |view, _| view.turns.awaiting_approval()));
+    }
+
+    /// A prompt goes only to a CLI that is running: a tab whose agent has
+    /// exited would hand it to nobody, and the caller keeps what it sends.
+    #[gpui::test]
+    #[cfg(unix)]
+    async fn a_prompt_is_pasted_only_into_a_running_cli(cx: &mut TestAppContext) {
+        tolerate_the_pty_reader(cx);
+        let (agent_view, cx) = an_agent_showing_a_terminal(cx).await;
+
+        assert!(!agent_view.update(cx, |view, cx| view.paste_prompt("review", cx)));
+        agent_view.update(cx, |view, cx| view.simulate_cli_alive(true, cx));
+        assert!(agent_view.update(cx, |view, cx| view.paste_prompt("review", cx)));
+    }
+
     /// An agent tab showing a terminal, with no agent process behind it.
     ///
     /// Display-only: what these tests drive is the exit path, and a real CLI
@@ -5147,7 +5419,9 @@ mod tests {
             self_handle: cx.entity().downgrade(),
             _startup: None,
             _browser_tools: None,
+            claude_hooks: None,
             _exit_watch: None,
+            failed_exit: None,
             _shell_close: None,
             responding: false,
             _activity_tick: None,
@@ -5753,7 +6027,9 @@ mod tests {
             self_handle: cx.entity().downgrade(),
             _startup: None,
             _browser_tools: None,
+            claude_hooks: None,
             _exit_watch: None,
+            failed_exit: None,
             _shell_close: None,
             responding: false,
             _activity_tick: None,
@@ -7661,6 +7937,47 @@ mod tests {
             view.update(cx, |view, cx| view.simulate_approval(false, cx));
             assert!(!needs(&view, cx));
             assert_eq!(*count.borrow(), 2);
+        }
+
+        /// Claude's hooks decide the dialog when they speak: this tab has no
+        /// screen to read, so only the hook can raise it.
+        #[gpui::test]
+        async fn claudes_hooks_raise_and_settle_the_dialog_without_a_screen_read(
+            cx: &mut TestAppContext,
+        ) {
+            let (workspace, project, cx) = workspace_with_agents(cx).await;
+            let view = claude(&workspace, &project, false, cx);
+            let (hooks, _) = crate::agent_hooks::ClaudeHooks::create().unwrap();
+            let events = hooks.events_path().to_path_buf();
+            view.update(cx, |view, _| {
+                view.claude_hooks = Some(hooks);
+                view.turns.apply(TurnPass {
+                    marks: &[
+                        agent_sessions::TurnMark::Prompt,
+                        agent_sessions::TurnMark::ToolCall("toolu_one".into()),
+                    ],
+                    finished: &[],
+                    live: true,
+                    background_quiet_for: None,
+                });
+            });
+            let hook = |name: &str| {
+                use std::io::Write as _;
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&events)
+                    .unwrap()
+                    .write_all(format!("{name}\n").as_bytes())
+                    .unwrap();
+            };
+
+            hook("PermissionRequest");
+            view.update(cx, |view, cx| view.check_for_approval(true, cx));
+            assert!(needs(&view, cx), "the hook alone raises the dialog");
+
+            hook("PostToolUse");
+            view.update(cx, |view, cx| view.check_for_approval(true, cx));
+            assert!(!needs(&view, cx));
         }
 
         #[gpui::test]

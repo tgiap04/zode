@@ -13,7 +13,7 @@ use crate::branch_panel::panel::BranchPanel;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::branch_panel::tree::{AgentEntry, RepoData};
+use crate::branch_panel::tree::{AgentEntry, RepoData, SessionDetails};
 use crate::branch_service::process_branches;
 use workspace::Workspace;
 
@@ -269,6 +269,10 @@ impl BranchPanel {
         collections::HashMap<SharedString, Arc<[AgentEntry]>>,
     ) {
         let mut by_path: collections::HashMap<Arc<Path>, Vec<AgentEntry>> = Default::default();
+        let index = self
+            .session_store
+            .as_ref()
+            .map(|store| store.read(cx).index().clone());
         // Sessions an open tab is already showing. Their transcripts are on
         // disk and the index finds them, so without this the same session is
         // listed twice -- once as the tab you are looking at, once as a
@@ -316,14 +320,11 @@ impl BranchPanel {
                     label: tab.tab_label(),
                     agent: tab.agent_id().to_string().into(),
                     view: view.downgrade(),
+                    details: open_tab_details(index.as_ref(), tab.session_id()),
                 });
         }
 
-        let Some(index) = self
-            .session_store
-            .as_ref()
-            .map(|store| store.read(cx).index().clone())
-        else {
+        let Some(index) = index else {
             return (finish(by_path), Default::default());
         };
         let branch_names: collections::HashSet<&str> =
@@ -356,6 +357,7 @@ impl BranchPanel {
                     agent: session.agent.builtin_agent_id().into(),
                     id: session.id.clone(),
                     updated_at: session.updated_at,
+                    details: SessionDetails::from_summary(session),
                 };
                 match session
                     .branch
@@ -412,6 +414,10 @@ impl BranchPanel {
         let in_a_checkout = |paths: &[Arc<Path>]| checkout_containing(&checkouts, paths).is_some();
 
         let mut entries = Vec::new();
+        let index = self
+            .session_store
+            .as_ref()
+            .map(|store| store.read(cx).index().clone());
         // As in `agents_by_checkout`: only a tab drawn here hides its session's
         // finished row, so a session open elsewhere is not lost from this list.
         let mut open_sessions: collections::HashSet<String> = Default::default();
@@ -428,15 +434,12 @@ impl BranchPanel {
                     label: tab.tab_label(),
                     agent: tab.agent_id().to_string().into(),
                     view: view.downgrade(),
+                    details: open_tab_details(index.as_ref(), tab.session_id()),
                 });
             }
         }
 
-        let Some(index) = self
-            .session_store
-            .as_ref()
-            .map(|store| store.read(cx).index().clone())
-        else {
+        let Some(index) = index else {
             return Arc::from(entries);
         };
         let names = agent_ui::SessionNames::try_global(cx);
@@ -458,6 +461,7 @@ impl BranchPanel {
                         agent: session.agent.builtin_agent_id().into(),
                         id: session.id.clone(),
                         updated_at: session.updated_at,
+                        details: SessionDetails::from_summary(session),
                     }),
             );
         }
@@ -465,6 +469,21 @@ impl BranchPanel {
         entries.extend(past);
         Arc::from(entries)
     }
+}
+
+/// The details of the session an open tab runs, when the index knows it.
+///
+/// Linear in the index, and run once per open tab while the tree is built --
+/// never while a row is drawn.
+fn open_tab_details(
+    index: Option<&Arc<agent_sessions::SessionIndex>>,
+    session_id: Option<&str>,
+) -> SessionDetails {
+    index
+        .zip(session_id)
+        .and_then(|(index, id)| index.find(id))
+        .map(SessionDetails::from_summary)
+        .unwrap_or_default()
 }
 
 /// The local branches the panel offers to switch to: every one no checkout has

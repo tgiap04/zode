@@ -556,6 +556,18 @@ impl ContextMenu {
             .collect()
     }
 
+    /// The labels of the menu's submenus, in order.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn submenu_labels(&self) -> Vec<SharedString> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                ContextMenuItem::Submenu { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether the entry labelled `label` is ticked: `None` when there is no
     /// such entry or it is not a toggle.
     #[cfg(any(test, feature = "test-support"))]

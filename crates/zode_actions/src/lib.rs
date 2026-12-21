@@ -394,7 +394,10 @@ pub mod git {
             /// Opens the git worktree selector.
             Worktree,
             /// Creates a pull request for the current branch.
-            CreatePullRequest
+            CreatePullRequest,
+            /// Has the commit message agent write the title and description,
+            /// then opens the pull request page with them filled in.
+            CreatePullRequestWithDescription
         ]
     );
 }
@@ -635,6 +638,12 @@ pub mod agent {
             /// another face of the same feature, and a namespace exists to group
             /// what a user would look for together.
             ToggleHistory,
+            /// Opens a terminal with the update command of every installed agent
+            /// CLI typed in, for you to run.
+            UpdateAgentClis,
+            /// Shows every open agent, in every window, grouped by what it
+            /// needs from you.
+            OpenDashboard,
         ]
     );
 }

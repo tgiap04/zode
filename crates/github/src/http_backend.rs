@@ -1040,6 +1040,18 @@ impl GithubBackend for HttpBackend {
         })
     }
 
+    fn job_log_tail(&self, repository: &RepositoryId, job_id: u64) -> GithubFuture<String> {
+        let repository = repository.clone();
+        self.run(move |transport| async move {
+            let job = job_id.to_string();
+            let url = api_url(
+                &repository_segments(&repository, &["actions", "jobs", &job, "logs"]),
+                &[],
+            )?;
+            transport.job_log_tail(url).await
+        })
+    }
+
     fn delete_branch_at(
         &self,
         repository_node_id: String,

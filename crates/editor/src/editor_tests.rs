@@ -34864,6 +34864,46 @@ fn test_review_comment_update(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn test_review_comments_for_prompt_name_rows_and_code_and_keep_the_comments(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx, |_| {});
+
+    let editor = cx.add_window(|window, cx| {
+        let buffer = MultiBuffer::build_simple("zero\none\ntwo\nthree\n", cx);
+        Editor::new(EditorMode::full(), buffer, None, window, cx)
+    });
+
+    _ = editor.update(cx, |editor: &mut Editor, _window, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let key = test_hunk_key_with_anchor("src/lib.rs", snapshot.anchor_before(Point::new(0, 0)));
+        let range =
+            snapshot.anchor_before(Point::new(1, 1))..snapshot.anchor_after(Point::new(2, 1));
+        editor.add_review_comment(key.clone(), "rename these".to_string(), range, cx);
+        let one_row =
+            snapshot.anchor_before(Point::new(3, 0))..snapshot.anchor_after(Point::new(3, 0));
+        editor.add_review_comment(key, "and this".to_string(), one_row, cx);
+
+        let comments = editor.review_comments_for_prompt(cx);
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0].path.as_unix_str(), "src/lib.rs");
+        assert_eq!((comments[0].start_row, comments[0].end_row), (1, 2));
+        assert_eq!(
+            comments[0].code, "one\ntwo",
+            "whole rows, not the selected columns"
+        );
+        assert_eq!(comments[0].comment, "rename these");
+        assert_eq!((comments[1].start_row, comments[1].end_row), (3, 3));
+        assert_eq!(comments[1].code, "three");
+        assert_eq!(
+            editor.total_review_comment_count(),
+            2,
+            "reading for a prompt does not take them"
+        );
+    });
+}
+
+#[gpui::test]
 fn test_review_comment_take_all(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 

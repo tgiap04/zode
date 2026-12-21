@@ -65,7 +65,6 @@ impl BranchPanel {
         let switch_to = name.clone();
         let menu_for = name.clone();
         let is_pinned = self.branch_is_pinned(id, &name, cx);
-        let background = cx.theme().colors().panel_background;
 
         div()
             .w_full()
@@ -113,14 +112,7 @@ impl BranchPanel {
                                     .color(Color::Disabled)
                             })),
                     )
-                    .children(self.render_agents(
-                        ix,
-                        agents,
-                        expanded,
-                        row.toggle_key(),
-                        background,
-                        cx,
-                    ))
+                    .children(self.render_agents(ix, agents, expanded, row.toggle_key(), cx))
                     .when(!self.menu_is_open(), |this| {
                         this.tooltip(move |_, cx| Tooltip::simple(tooltip.clone(), cx))
                     })

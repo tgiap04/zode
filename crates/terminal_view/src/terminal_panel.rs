@@ -22,8 +22,8 @@ use settings::{Settings, TerminalDockPosition};
 use task::{RevealStrategy, RevealTarget, Shell, ShellBuilder, SpawnInTerminal, TaskId};
 use terminal::{Terminal, terminal_settings::TerminalSettings};
 use ui::{
-    ButtonLike, Clickable, ContextMenu, FluentBuilder, PopoverMenu, SplitButton, Toggleable,
-    Tooltip, prelude::*,
+    ButtonLike, Clickable, ContextMenu, ContextMenuEntry, DocumentationSide, FluentBuilder,
+    PopoverMenu, SplitButton, Toggleable, Tooltip, prelude::*,
 };
 use util::{ResultExt, TryFutureExt};
 use workspace::{
@@ -212,6 +212,16 @@ impl TerminalPanel {
                 {
                     return (None, None);
                 }
+                let quick_commands = pane
+                    .active_item()
+                    .and_then(|item| item.downcast::<TerminalView>())
+                    .map(|view| {
+                        (
+                            crate::quick_commands::quick_commands(cx),
+                            view.read(cx).terminal().clone(),
+                        )
+                    })
+                    .filter(|(commands, _)| !commands.is_empty());
                 let focus_handle = pane.focus_handle(cx);
                 let right_children = h_flex()
                     .gap(DynamicSpacing::Base02.rems(cx))
@@ -237,6 +247,46 @@ impl TerminalPanel {
                             }),
                     )
                     .children(assistant_tab_bar_button.clone())
+                    .when_some(quick_commands, |this, (commands, terminal)| {
+                        this.child(
+                            PopoverMenu::new("terminal-quick-commands")
+                                .trigger_with_tooltip(
+                                    IconButton::new("terminal-quick-commands", IconName::Command)
+                                        .icon_size(IconSize::Small)
+                                        .icon_color(Color::Muted),
+                                    Tooltip::text("Quick Commands"),
+                                )
+                                .anchor(Anchor::TopRight)
+                                .menu(move |window, cx| {
+                                    let commands = commands.clone();
+                                    let terminal = terminal.clone();
+                                    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                                        for command in commands {
+                                            let terminal = terminal.clone();
+                                            let typed_text: SharedString =
+                                                command.command.clone().into();
+                                            let entry =
+                                                ContextMenuEntry::new(command.label.clone())
+                                                    .documentation_aside(
+                                                        DocumentationSide::Left,
+                                                        move |cx| {
+                                                            Label::new(typed_text.clone())
+                                                                .buffer_font(cx)
+                                                                .into_any_element()
+                                                        },
+                                                    )
+                                                    .handler(move |_, cx| {
+                                                        crate::quick_commands::run_quick_command(
+                                                            &terminal, &command, cx,
+                                                        );
+                                                    });
+                                            menu = menu.item(entry);
+                                        }
+                                        menu
+                                    }))
+                                }),
+                        )
+                    })
                     .child(
                         PopoverMenu::new("terminal-pane-tab-bar-split")
                             .trigger_with_tooltip(

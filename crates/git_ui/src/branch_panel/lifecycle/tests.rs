@@ -86,6 +86,28 @@ async fn a_hidden_panel_does_not_rebuild(cx: &mut TestAppContext) {
     });
 }
 
+/// Ports are scanned only while the panel is on screen: a hidden panel runs
+/// no `lsof`, and hiding a shown one stops the scan it started.
+#[gpui::test]
+async fn ports_are_scanned_only_while_the_panel_is_shown(cx: &mut TestAppContext) {
+    let (panel, cx) = panel(cx).await;
+
+    panel.update_in(cx, |panel, _, cx| {
+        panel.stale = true;
+        panel.refresh_if_stale(cx);
+        assert!(panel._ports_scan.is_none(), "a hidden panel does not scan");
+
+        panel.is_active = true;
+        panel.stale = true;
+        panel.refresh_if_stale(cx);
+        assert!(panel._ports_scan.is_some(), "a shown panel scans");
+    });
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_active(false, window, cx);
+        assert!(panel._ports_scan.is_none(), "hiding it stops the scan");
+    });
+}
+
 /// A burst of events collapses into one rebuild rather than one each. This is
 /// what keeps a `git fetch` that touches fifty refs from rebuilding the tree
 /// fifty times.
@@ -891,6 +913,7 @@ async fn an_open_rows_label_follows_its_tab(cx: &mut TestAppContext) {
         label: "what it was called an hour ago".into(),
         agent: project::CLAUDE_CODE_AGENT_ID.into(),
         view: view.downgrade(),
+        details: Default::default(),
     };
 
     cx.update(|_, cx| {
@@ -1106,6 +1129,7 @@ mod hold_known_agents {
             agent: "claude-acp".into(),
             id: Arc::from(label),
             updated_at: SystemTime::UNIX_EPOCH,
+            details: Default::default(),
         }
     }
 
@@ -1820,6 +1844,118 @@ mod confirm_delete_checkout {
         branches
     }
 
+    /// A repository with one linked worktree, `TARGET`, on a branch whose
+    /// only commit the fake dates at the Unix epoch. `made_at` stamps the
+    /// worktree's own git files; `None` leaves them as old as the commit.
+    async fn panel_with_a_worktree_on_an_old_commit(
+        made_at: Option<std::time::SystemTime>,
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<BranchPanel>,
+        RepositoryId,
+        Arc<fs::FakeFs>,
+        &mut VisualTestContext,
+    ) {
+        super::init_test(cx);
+        let fs = fs::FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/repos/zode",
+            serde_json::json!({ ".git": {}, "src": { "main.rs": "fn main() {}" } }),
+        )
+        .await;
+        fs.insert_branches("/repos/zode/.git".as_ref(), &["main", "wt-a"]);
+        // A commit the fake reports at the Unix epoch: decades without one.
+        fs.with_git_state("/repos/zode/.git".as_ref(), false, |state| {
+            state
+                .refs
+                .insert("refs/heads/wt-a".to_string(), "deadbeef".to_string());
+        })
+        .expect("the repository has git state");
+        if let Some(made_at) = made_at {
+            fs.set_next_mtime(made_at);
+        }
+        fs.add_linked_worktree_for_repo(
+            "/repos/zode/.git".as_ref(),
+            false,
+            git::repository::Worktree {
+                path: PathBuf::from(TARGET),
+                ref_name: Some("refs/heads/wt-a".into()),
+                sha: "deadbeef".into(),
+                is_main: false,
+                is_bare: false,
+                is_prunable: false,
+            },
+        )
+        .await;
+        let project = project::Project::test(fs.clone(), ["/repos/zode".as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| workspace::Workspace::test_new(project, window, cx));
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            BranchPanel::new(workspace, window, cx)
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            panel.stale = true;
+            panel.refresh_if_stale(cx);
+        });
+        cx.run_until_parked();
+        let id = panel.read_with(cx, |panel, _| panel.repos[0].id);
+
+        (panel, id, fs, cx)
+    }
+
+    /// A worktree whose branch has gone a month without a commit is offered,
+    /// and removed once the reader agrees; its branch stays.
+    #[gpui::test]
+    async fn cleaning_up_removes_an_idle_worktree_and_keeps_its_branch(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        let (_, detail) = cx.pending_prompt().expect("the clean-up must ask first");
+        assert!(detail.contains("• wt-a — untouched for"), "{detail}");
+        cx.simulate_prompt_answer("Remove 1 Worktree");
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.refresh_if_stale(cx));
+        cx.run_until_parked();
+
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                !panel.repos[0]
+                    .worktrees
+                    .iter()
+                    .any(|worktree| worktree.path.as_path() == std::path::Path::new(TARGET)),
+                "the idle worktree was removed"
+            );
+        });
+        let branches = fs
+            .with_git_state("/repos/zode/.git".as_ref(), false, |state| {
+                state.branches.contains("wt-a")
+            })
+            .expect("the repository has git state");
+        assert!(branches, "its branch stays");
+    }
+
+    /// A worktree made today from a branch whose last commit is decades old
+    /// is new work: the clean-up must not offer it.
+    #[gpui::test]
+    async fn cleaning_up_leaves_a_worktree_made_today_from_an_old_commit(cx: &mut TestAppContext) {
+        let (panel, id, _fs, cx) =
+            panel_with_a_worktree_on_an_old_commit(Some(std::time::SystemTime::now()), cx).await;
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.pending_prompt().is_none(),
+            "nothing is offered for removal: {:?}",
+            cx.pending_prompt()
+        );
+    }
+
     #[gpui::test]
     async fn deleting_a_checkout_with_its_branch_takes_the_branch(cx: &mut TestAppContext) {
         let branches =
@@ -2302,6 +2438,70 @@ mod single_delete {
         (panel, store, session, real_log, cx)
     }
 
+    /// A row whose session the store knows can be carried on in another agent,
+    /// from the same submenu the history panel offers; one it does not know
+    /// has nothing to hand over.
+    #[gpui::test]
+    async fn a_row_with_a_session_offers_continuing_in_another_agent(cx: &mut TestAppContext) {
+        let (panel, _store, _session, _log, cx) = panel_listing_one_session(cx, "handoff").await;
+        let labels = |id: &'static str, cx: &mut VisualTestContext| {
+            let entry = AgentEntry::Past {
+                label: "Fix the parser".into(),
+                agent: project::CLAUDE_CODE_AGENT_ID.into(),
+                id: id.into(),
+                updated_at: SystemTime::UNIX_EPOCH,
+                details: Default::default(),
+            };
+            let menu = panel.update_in(cx, |panel, window, cx| {
+                panel.agent_context_menu(&entry, window, cx)
+            });
+            menu.read_with(cx, |menu, _| menu.submenu_labels())
+        };
+        let known = labels("handoff", cx);
+        assert!(
+            known
+                .iter()
+                .any(|label| label.as_ref() == "Continue in Another Agent"),
+            "{known:?}"
+        );
+        let unknown = labels("nobody-has-this", cx);
+        assert!(
+            !unknown
+                .iter()
+                .any(|label| label.as_ref() == "Continue in Another Agent"),
+            "{unknown:?}"
+        );
+    }
+
+    /// Picking an agent opens a tab of that agent, in the directory the
+    /// session ran in.
+    #[gpui::test]
+    async fn continuing_in_another_agent_opens_its_tab(cx: &mut TestAppContext) {
+        let (panel, _store, _session, _log, cx) = panel_listing_one_session(cx, "handoff").await;
+        let workspace = panel
+            .read_with(cx, |panel, _| panel.workspace.clone())
+            .upgrade()
+            .expect("workspace still alive");
+        let entry = AgentEntry::Past {
+            label: "Fix the parser".into(),
+            agent: project::CLAUDE_CODE_AGENT_ID.into(),
+            id: "handoff".into(),
+            updated_at: SystemTime::UNIX_EPOCH,
+            details: Default::default(),
+        };
+        panel.update_in(cx, |panel, window, cx| {
+            panel.continue_in_another_agent(&entry, project::CODEX_AGENT_ID, window, cx)
+        });
+        cx.run_until_parked();
+        let agents: Vec<String> = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .items_of_type::<agent_ui::AgentView>(cx)
+                .map(|view| view.read(cx).agent_id().to_string())
+                .collect()
+        });
+        assert_eq!(agents, vec![project::CODEX_AGENT_ID.to_string()]);
+    }
+
     /// A row with a tab open on it can be deleted too, and the tab is closed
     /// with the session rather than left writing to a moved transcript.
     #[gpui::test]
@@ -2336,6 +2536,7 @@ mod single_delete {
             label: "Claude Code".into(),
             agent: project::CLAUDE_CODE_AGENT_ID.into(),
             view: view.downgrade(),
+            details: Default::default(),
         };
 
         panel.update_in(cx, |panel, window, cx| {
@@ -2447,6 +2648,42 @@ mod single_delete {
         );
         panel.read_with(cx, |panel, _| {
             assert_eq!(listed_ids(panel), vec!["guest".to_string()]);
+        });
+    }
+
+    /// The fold of a session's subagents is kept while the session is listed
+    /// and forgotten once it is not, so the set does not grow forever.
+    #[gpui::test]
+    async fn folded_subagents_of_unlisted_sessions_are_forgotten(cx: &mut TestAppContext) {
+        let (panel, _store, _session, _log, cx) = panel_listing_one_session(cx, "fold").await;
+        let listed = panel.read_with(cx, |panel, _| {
+            panel
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    TreeRow::Worktree { agents, .. } => Some(agents.clone()),
+                    _ => None,
+                })
+                .flat_map(|agents| agents.iter().cloned().collect::<Vec<_>>())
+                .next()
+                .map(|entry| BranchPanel::subagents_key(&entry))
+                .expect("the fixture lists one session")
+        });
+        panel.update(cx, |panel, cx| {
+            panel.collapsed_subagents.insert(listed.clone());
+            panel
+                .collapsed_subagents
+                .insert("agent-session-long-gone".into());
+            panel.stale = true;
+            panel.refresh_if_stale(cx);
+        });
+
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(
+                panel.collapsed_subagents,
+                collections::HashSet::from_iter([listed]),
+                "only the listed session's fold is kept"
+            );
         });
     }
 
@@ -2706,9 +2943,8 @@ mod running_subagents {
 
         assert!(cx.debug_bounds("subagent-row:agent-a").is_some());
         assert!(
-            cx.debug_bounds("agent-typing-mark:subagent-typing-agent-a")
-                .is_some(),
-            "a running subagent types"
+            cx.debug_bounds("subagent-spinner:agent-a").is_some(),
+            "a running subagent spins"
         );
     }
 
@@ -2822,9 +3058,7 @@ mod running_subagents {
         });
         assert!(
             cx.debug_bounds("subagent-row:agent-a").is_none()
-                && cx
-                    .debug_bounds("agent-typing-mark:subagent-typing-agent-a")
-                    .is_none()
+                && cx.debug_bounds("subagent-spinner:agent-a").is_none()
         );
     }
 
@@ -2849,6 +3083,107 @@ mod running_subagents {
         assert!(cx.debug_bounds("subagent-row:agent-b").is_some());
     }
 
+    /// The row's state has a slot of its own, beside a logo that stays still.
+    #[gpui::test]
+    async fn the_state_mark_follows_the_tab(cx: &mut TestAppContext) {
+        let (_panel, view, cx) = panel_showing_an_agent(cx).await;
+        draw(cx);
+        assert!(cx.debug_bounds("agent-state:Ready").is_some());
+
+        view.update(cx, |view, cx| view.simulate_answering(true, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("agent-state:Responding").is_some());
+        assert!(cx.debug_bounds("agent-state:Ready").is_none());
+
+        view.update(cx, |view, cx| view.simulate_approval(true, cx));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("agent-state:AwaitingApproval").is_some(),
+            "a dialog waiting on the user outranks the reply in progress"
+        );
+
+        view.update(cx, |view, cx| view.simulate_cli_alive(false, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("agent-state:Gone").is_some());
+    }
+
+    /// Folding a session's subagents hides their rows and says how many there
+    /// are; unfolding brings them back.
+    #[gpui::test]
+    async fn a_sessions_subagents_fold_into_a_count(cx: &mut TestAppContext) {
+        let (_panel, view, cx) = panel_showing_an_agent(cx).await;
+        view.update(cx, |view, cx| {
+            view.simulate_subagent_pass(vec![background("agent-a"), background("agent-b")], &[], cx)
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("subagent-row:agent-a").is_some());
+        assert!(
+            cx.debug_bounds("subagent-count:2").is_none(),
+            "open by default"
+        );
+
+        let toggle = cx
+            .debug_bounds("subagent-toggle")
+            .expect("a session with subagents has a toggle");
+        cx.simulate_click(
+            toggle.origin + gpui::point(gpui::px(4.), gpui::px(4.)),
+            gpui::Modifiers::default(),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("subagent-row:agent-a").is_none());
+        assert!(cx.debug_bounds("subagent-row:agent-b").is_none());
+        assert!(cx.debug_bounds("subagent-count:2").is_some());
+
+        let toggle = cx.debug_bounds("subagent-toggle").expect("still there");
+        cx.simulate_click(
+            toggle.origin + gpui::point(gpui::px(4.), gpui::px(4.)),
+            gpui::Modifiers::default(),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("subagent-row:agent-a").is_some());
+    }
+
+    /// A tab's row shows what its session's summary says: the last message and
+    /// the model, and how long ago.
+    #[test]
+    fn an_open_rows_details_come_from_its_session() {
+        let summary = |id: &str| agent_sessions::SessionSummary {
+            id: Arc::from(id),
+            agent: agent_sessions::AgentKind::Claude,
+            title: "t".into(),
+            preview: "  done with the parser  ".into(),
+            preview_speaker: None,
+            cwd: std::path::PathBuf::from("/repos/zode"),
+            branch: None,
+            model: Some("claude-opus".into()),
+            updated_at: SystemTime::UNIX_EPOCH,
+            log_path: None,
+            log_bytes: 0,
+        };
+        let details = crate::branch_panel::tree::SessionDetails::from_summary(&summary("s"));
+        assert_eq!(
+            details.preview.as_ref().map(|text| text.as_ref()),
+            Some("done with the parser")
+        );
+        assert_eq!(
+            details.model.as_ref().map(|text| text.as_ref()),
+            Some("claude-opus")
+        );
+        assert_eq!(details.updated_at, Some(SystemTime::UNIX_EPOCH));
+
+        let blank = agent_sessions::SessionSummary {
+            preview: "   ".into(),
+            model: Some(String::new()),
+            ..summary("s")
+        };
+        let details = crate::branch_panel::tree::SessionDetails::from_summary(&blank);
+        assert_eq!(
+            details.preview, None,
+            "nothing to say leaves the slot empty"
+        );
+        assert_eq!(details.model, None);
+    }
+
     #[gpui::test]
     async fn a_session_without_a_tab_shows_no_subagents(cx: &mut TestAppContext) {
         let (_panel, _view, cx) = panel_showing_an_agent(cx).await;
@@ -2857,6 +3192,7 @@ mod running_subagents {
             agent: project::CLAUDE_CODE_AGENT_ID.into(),
             id: Arc::from("old-session"),
             updated_at: SystemTime::now(),
+            details: Default::default(),
         };
 
         cx.update(|_, cx| {
@@ -4848,5 +5184,107 @@ mod branch_switching {
         switch_to_feature(&panel, cx);
         assert!(!cx.has_pending_prompt());
         assert_eq!(current_branch(&fs).as_deref(), Some("feature"));
+    }
+}
+
+/// Stopping a dev server from its port chip. Only the confirm and report
+/// paths are driven here: the pid is one no process holds, so nothing is
+/// ever signalled; the identity check itself is unit-tested in
+/// `process_footprint::listening_ports`.
+mod stop_process {
+    use std::path::PathBuf;
+
+    use gpui::{TestAppContext, VisualTestContext};
+    use process_footprint::listening_ports::{ListeningPort, ProcessIdentity};
+
+    use crate::branch_panel::panel::BranchPanel;
+
+    use super::panel_over_a_repo;
+
+    /// Above any pid macOS or Linux hands out by default.
+    const NO_SUCH_PID: u32 = 4_000_000;
+
+    fn port() -> ListeningPort {
+        ListeningPort {
+            port: 3000,
+            pid: NO_SUCH_PID,
+            process_name: "node".into(),
+            identity: Some(ProcessIdentity {
+                name: "node".into(),
+                start_time: 1,
+            }),
+        }
+    }
+
+    async fn panel_with_a_port(
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<BranchPanel>, &mut VisualTestContext) {
+        let (panel, cx) = panel_over_a_repo(cx).await;
+        cx.run_until_parked();
+        panel.update(cx, |panel, _| {
+            panel
+                .listening_ports
+                .insert(PathBuf::from("/repos/zode"), vec![port()]);
+        });
+        (panel, cx)
+    }
+
+    fn failure_toast(panel: &gpui::Entity<BranchPanel>, cx: &mut VisualTestContext) -> bool {
+        panel.read_with(cx, |panel, cx| {
+            panel.workspace.upgrade().is_some_and(|workspace| {
+                workspace
+                    .read(cx)
+                    .toast_layer()
+                    .read(cx)
+                    .active_toast::<notifications::status_toast::StatusToast>()
+                    .is_some()
+            })
+        })
+    }
+
+    #[gpui::test]
+    async fn cancelling_the_stop_leaves_the_port_alone(cx: &mut TestAppContext) {
+        let (panel, cx) = panel_with_a_port(cx).await;
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_stop_process(&port(), window, cx)
+        });
+        cx.run_until_parked();
+        let (_, detail) = cx.pending_prompt().expect("a stop must ask first");
+        assert!(detail.contains("SIGTERM"), "{detail}");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+
+        assert!(!failure_toast(&panel, cx), "nothing was attempted");
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(
+                panel.listening_ports.get(&PathBuf::from("/repos/zode")),
+                Some(&vec![port()]),
+                "the chip stays"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn a_stop_that_fails_is_reported_and_the_chip_stays(cx: &mut TestAppContext) {
+        let (panel, cx) = panel_with_a_port(cx).await;
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_stop_process(&port(), window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Stop Process");
+        cx.run_until_parked();
+
+        assert!(
+            failure_toast(&panel, cx),
+            "the refusal is said, not swallowed"
+        );
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                panel
+                    .listening_ports
+                    .contains_key(&PathBuf::from("/repos/zode")),
+                "a failed stop removes nothing"
+            );
+        });
     }
 }

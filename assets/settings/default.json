@@ -106,10 +106,11 @@
   },
   // Buttons left off the rail, by name. Right-click the rail to choose them.
   "hidden_rail_buttons": [],
-  // What a left click on the rail's Agents button opens.
+  // What a left click on the rail's Agents button opens. A right click opens
+  // a grid of every agent.
   "rail_agents": {
     // Which agent it opens: "last_used", "claude", "codex", "antigravity",
-    // "copilot" or "opencode". An agent taken off the rail falls back to the
+    // "copilot", "opencode", "droid" or "pi". An agent taken off the rail falls back to the
     // one used last.
     "default_agent": "last_used",
     // How a new session asks before the agent acts: "normal" keeps the
@@ -2005,6 +2006,15 @@
     // Timeout for hover and Cmd-click path hyperlink discovery in milliseconds. Specifying a
     // timeout of `0` will disable path hyperlinking in terminal.
     "path_hyperlink_timeout_ms": 1,
+    // Commands the terminal panel's quick commands menu types into the
+    // terminal in front, for example:
+    //   "quick_commands": [
+    //     { "label": "Run tests", "command": "cargo test" },
+    //     { "label": "Log", "command": "git log --oneline -20", "submit": false }
+    //   ]
+    // "submit": false leaves the command at the prompt without pressing Enter.
+    // Read from user settings only; a project's settings file cannot set it.
+    "quick_commands": [],
     // Whether to show a badge on the terminal panel icon with the count of open terminals.
     "show_count_badge": false,
   },

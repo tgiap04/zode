@@ -204,7 +204,8 @@ impl BranchPanel {
                             .color(Color::Muted)
                             .truncate(),
                     )
-                    .children(self.render_agents(ix, agents, expanded, toggle_key, background, cx))
+                    .children(self.render_listening_ports(ix, &worktree.path, cx))
+                    .children(self.render_agents(ix, agents, expanded, toggle_key, cx))
                     .when(!self.menu_is_open(), |this| {
                         this.tooltip(move |_, cx| Tooltip::simple(tooltip.clone(), cx))
                     })
@@ -279,14 +280,7 @@ impl BranchPanel {
                                     .color(Color::Custom(ui::brand_text_secondary(cx))),
                             ),
                     )
-                    .children(self.render_agents(
-                        ix,
-                        agents,
-                        expanded,
-                        row.toggle_key(),
-                        background,
-                        cx,
-                    )),
+                    .children(self.render_agents(ix, agents, expanded, row.toggle_key(), cx)),
             )
             .into_any_element()
     }

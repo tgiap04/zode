@@ -98,12 +98,11 @@ pub trait SessionProvider: Send + Sync {
 
     /// The subagents this session spawned, newest first.
     ///
-    /// Empty for every agent but Claude, and that is the honest answer rather
-    /// than an unfinished one — the same split [`Self::counts`] already records.
-    /// Codex writes spawn edges to `thread_spawn_edges` that nothing reads,
-    /// Copilot's `--agent` runs inside the session's own transcript so there is
-    /// nothing separate to name, and opencode's store can count them but cannot
-    /// say what they were.
+    /// Claude names them in sidecar files, Codex in open `thread_spawn_edges`,
+    /// and an opencode v2 store in child sessions stamped busy. Empty for the
+    /// rest, and that is the honest answer rather than an unfinished one: an
+    /// opencode v1 store never says whether a child still works, and Copilot
+    /// reports its subagents only to hooks, writing no start or stop of its own.
     fn subagents(&self, _session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
         Ok(Vec::new())
     }

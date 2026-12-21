@@ -4,6 +4,7 @@
 
 mod branch_name;
 mod check_link;
+mod fix_checks_with_agent;
 mod fork_checkout;
 mod merge_modal;
 mod merge_modal_render;

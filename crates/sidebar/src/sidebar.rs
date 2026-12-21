@@ -19,6 +19,7 @@ mod project_menu;
 mod rail;
 mod rail_account;
 mod rail_agents;
+mod rail_agents_grid;
 mod rail_avatar;
 mod rail_browser;
 mod rail_container;

@@ -82,6 +82,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_process_carrying_the_marker_is_found_and_others_are_not() {
+        let _no_child_counting = crate::hold_child_processes_in_tests();
         let marker = format!("marker-test-{}", std::process::id());
         let mut marked = sleeper(Some(&marker));
         let mut other = sleeper(Some("some-other-project"));

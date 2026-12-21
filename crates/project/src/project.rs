@@ -51,7 +51,8 @@ use crate::{
 pub use agent_server_store::{
     ANTIGRAVITY_AGENT_ID, AgentBinary, AgentBinaryMissing, AgentId, AgentServerStore,
     AgentServersUpdated, BUILTIN_AGENTS, BuiltinAgent, CLAUDE_CODE_AGENT_ID, CODEX_AGENT_ID,
-    COPILOT_AGENT_ID, ExternalAgentSource, OPENCODE_AGENT_ID, builtin_agent,
+    COPILOT_AGENT_ID, DROID_AGENT_ID, ExternalAgentSource, OPENCODE_AGENT_ID, PI_AGENT_ID,
+    builtin_agent, installed_agent_update_commands,
 };
 pub use git_store::{
     ConflictRegion, ConflictSet, ConflictSetSnapshot, ConflictSetUpdate,

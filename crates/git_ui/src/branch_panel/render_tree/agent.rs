@@ -10,56 +10,67 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use agent_sessions::SubagentSummary;
-use gpui::{AnyElement, ClickEvent, Hsla};
-use ui::{AgentTypingMark, Disclosure, Tooltip, prelude::*};
+use gpui::{AnyElement, ClickEvent};
+use ui::{CommonAnimationExt as _, Disclosure, Tooltip, prelude::*};
 
 use crate::branch_panel::panel::BranchPanel;
 use crate::branch_panel::tree::{AgentActivity, AgentEntry, RowKey};
 
-/// The design's agent row height.
+/// The design's agent row height, for a row with one line of text.
 const AGENT_ROW_HEIGHT: f32 = 32.;
+const SUBAGENT_ROW_HEIGHT: f32 = 24.;
 
 /// One running subagent, under the session that spawned it.
 ///
-/// The same typing mark the session's own row uses, because it is the same fact
-/// about a different worker. Only running ones are drawn, so there is no
-/// finished state to tell apart from it.
-fn render_subagent(subagent: &SubagentSummary, agent: &str, background: Hsla) -> impl IntoElement {
+/// No vendor mark: a subagent is the same vendor as the row above it, and its
+/// `kind` names a role, not a provider. The spinner says what the row is for.
+/// Only running ones are drawn, so there is no finished state to tell apart.
+fn render_subagent(subagent: &SubagentSummary, cx: &App) -> impl IntoElement {
     let id = subagent.id.clone();
+    let age = Some(compact_age(subagent.spawned_at));
     h_flex()
         .debug_selector({
             let id = id.clone();
             move || format!("subagent-row:{id}")
         })
         .w_full()
+        .h(px(SUBAGENT_ROW_HEIGHT))
         .gap_1p5()
         .pl_2()
-        .py_0p5()
+        .pr(px(6.))
+        // The lane: what says "these belong to the row above" without a box.
+        .border_l_1()
+        .border_color(cx.theme().colors().border_variant)
         .child(
-            AgentTypingMark::new(
-                // Keyed by the subagent, not by where it sits in the list: a
-                // row above this one finishing shifts every position, and a
-                // position-keyed animation would restart the rows that are
-                // still going.
-                (
-                    gpui::ElementId::from("subagent-typing"),
-                    SharedString::from(id),
-                ),
-                agent_ui::agent_icon(agent),
-                agent_ui::agent_working_color(agent),
-            )
-            .size(IconSize::XSmall)
-            .background(background),
+            div()
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("subagent-spinner:{id}")
+                })
+                .child(state_slot(spinner(
+                    // Keyed by the subagent, not by where it sits in the list: a row
+                    // above this one finishing shifts every position, and a
+                    // position-keyed animation would restart the rows still going.
+                    (
+                        gpui::ElementId::from("subagent-spinner"),
+                        SharedString::from(id),
+                    ),
+                ))),
         )
-        .child(Label::new(SharedString::from(subagent.kind.clone())).size(LabelSize::Small))
+        .child(
+            Label::new(SharedString::from(subagent.kind.clone()))
+                .size(LabelSize::Small)
+                .flex_none(),
+        )
         .child(
             div().flex_1().min_w_0().child(
                 Label::new(SharedString::from(subagent.description.clone()))
                     .size(LabelSize::XSmall)
                     .truncate()
-                    .color(Color::Disabled),
+                    .color(Color::Muted),
             ),
         )
+        .children(age.map(age_label))
 }
 
 /// What an agent row is keyed by: the session itself, not its place in the list.
@@ -80,8 +91,68 @@ fn row_id(entry: &AgentEntry) -> gpui::ElementId {
     }
 }
 
-fn typing_mark_id(entry: &AgentEntry) -> gpui::ElementId {
-    (row_id(entry), "typing").into()
+fn spinner_id(entry: &AgentEntry) -> gpui::ElementId {
+    (row_id(entry), "spinner").into()
+}
+
+/// The fixed box every state mark sits in. The marks differ in size, and a
+/// slot that resized with the state would slide the name sideways every time
+/// an agent started or stopped answering.
+fn state_slot(mark: AnyElement) -> impl IntoElement {
+    div()
+        .flex_none()
+        .size(IconSize::XSmall.rems())
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
+}
+
+/// The one "working" mark: a rotating arc, the same for a session and for a
+/// subagent, so the list has a single way of saying "still going".
+fn spinner(id: impl Into<gpui::ElementId>) -> AnyElement {
+    Icon::new(IconName::LoadCircle)
+        .size(IconSize::XSmall)
+        .color(Color::Accent)
+        .with_keyed_rotate_animation(id, 1)
+        .into_any_element()
+}
+
+/// The state mark of a session row, one per [`AgentActivity`].
+fn state_mark(entry: &AgentEntry, activity: AgentActivity, cx: &App) -> AnyElement {
+    let icon = |name: IconName, color: Color| {
+        Icon::new(name)
+            .size(IconSize::XSmall)
+            .color(color)
+            .into_any_element()
+    };
+    match activity {
+        AgentActivity::Responding => spinner(spinner_id(entry)),
+        AgentActivity::AwaitingApproval => icon(IconName::CircleHelp, Color::Warning),
+        // The one worth scanning for: done, and nobody has looked yet.
+        AgentActivity::Unread => icon(IconName::CircleCheck, Color::Success),
+        AgentActivity::Ready => icon(IconName::Check, Color::Muted),
+        AgentActivity::Gone => status_dot(Color::Muted, cx),
+    }
+}
+
+fn state_tooltip(activity: AgentActivity) -> &'static str {
+    match activity {
+        AgentActivity::Responding => "Working",
+        AgentActivity::AwaitingApproval => "Waiting for approval",
+        AgentActivity::Unread => "Done · unread",
+        AgentActivity::Ready => "Idle",
+        AgentActivity::Gone => "Not running",
+    }
+}
+
+fn age_label(age: String) -> impl IntoElement {
+    div()
+        .flex_none()
+        .min_w(px(18.))
+        .flex()
+        .justify_end()
+        .child(Label::new(age).size(LabelSize::XSmall).color(Color::Muted))
 }
 
 impl BranchPanel {
@@ -89,16 +160,12 @@ impl BranchPanel {
     ///
     /// `None` when the branch has none: a control that opens on nothing reads
     /// as broken.
-    ///
-    /// `background` is what the card paints behind the list. The typing marks
-    /// keep their dots legible against it, and it is not the panel's.
     pub(super) fn render_agents(
         &self,
         ix: usize,
         agents: &Arc<[AgentEntry]>,
         expanded: bool,
         toggle_key: Option<RowKey>,
-        background: Hsla,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if agents.is_empty() {
@@ -150,42 +217,91 @@ impl BranchPanel {
                         .on_click(move |event, window, cx| toggle(event, window, cx)),
                 )
                 .when(expanded, |this| {
-                    this.children(
-                        agents
-                            .iter()
-                            .map(|entry| self.render_agent(entry, background, cx)),
-                    )
+                    this.children(agents.iter().map(|entry| self.render_agent(entry, cx)))
                 })
                 .into_any_element(),
         )
     }
 
-    fn render_agent(
-        &self,
-        entry: &AgentEntry,
-        background: Hsla,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_agent(&self, entry: &AgentEntry, cx: &mut Context<Self>) -> AnyElement {
         let activity = entry.activity(cx);
         let label = entry.label(cx);
-        let tooltip = label.clone();
-        let tooltip = match entry.updated_at().map(compact_age) {
-            Some(age) => SharedString::from(format!("{tooltip} · {age}")),
-            None => tooltip,
+        let details = entry.details().clone();
+        let age = entry.updated_at().map(compact_age);
+        let tooltip = {
+            let mut text = format!("Open session · {}", state_tooltip(activity));
+            if let Some(age) = &age {
+                text.push_str(" · ");
+                text.push_str(age);
+            }
+            SharedString::from(text)
         };
-        let running = session_badges(matches!(entry, AgentEntry::Open { .. }), activity)
-            .contains(&SessionBadge::Running);
-        let open_entry = entry.clone();
         let agent = entry.agent().clone();
-        // Built before the entry is moved into the handlers below, and drawn
-        // under the row rather than inside it: the session's own line is one
-        // click target, and anything clickable nested inside it would put a
-        // second one in the middle of it.
-        let subagents = self.render_subagents(entry, background, cx);
+        let row_id = row_id(entry);
+        let running_subagents = entry.running_subagents(cx);
+        let subagents_collapsed = self.subagents_collapsed(&row_id);
+        let subagent_count = running_subagents.len();
         let entry = entry.clone();
 
-        let row_id = row_id(&entry);
-        let row_id_text = row_id.to_string();
+        let name_color = if activity == AgentActivity::Gone {
+            Color::Muted
+        } else {
+            Color::Default
+        };
+        let second_line = (details.preview.is_some() || details.model.is_some()).then(|| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .children(details.preview.map(|preview| {
+                            Label::new(preview)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .truncate()
+                        })),
+                )
+                .children(details.model.map(|model| {
+                    div().flex_none().max_w(px(96.)).child(
+                        Label::new(model)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .buffer_font(cx)
+                            .truncate(),
+                    )
+                }))
+        });
+
+        let disclosure = (subagent_count > 0).then(|| {
+            let row_id = row_id.clone();
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .debug_selector(|| "subagent-toggle".into())
+                .child(
+                    Disclosure::new((row_id.clone(), "subagents"), !subagents_collapsed).on_click(
+                        cx.listener(move |panel, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            panel.toggle_subagents(row_id.clone(), cx);
+                        }),
+                    ),
+                )
+                .when(subagents_collapsed, |this| {
+                    this.child(
+                        div()
+                            .debug_selector(move || format!("subagent-count:{subagent_count}"))
+                            .child(
+                                Label::new(format!("+{subagent_count}"))
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                })
+        });
+
         let row = h_flex()
             .debug_selector({
                 let row_id = row_id.clone();
@@ -193,75 +309,56 @@ impl BranchPanel {
             })
             .id(row_id)
             .w_full()
-            .h(px(AGENT_ROW_HEIGHT))
-            .items_center()
+            .min_h(px(AGENT_ROW_HEIGHT))
+            .py_1()
+            .items_start()
             .gap_1p5()
             .px(px(6.))
             .rounded(px(7.))
             .hover(|style| style.bg(cx.theme().colors().element_hover))
-            // The status slot is a fixed box: the dot is 6px and the mark 12px,
-            // and a slot that resizes with the state slides the label sideways
-            // every time an agent starts or stops answering.
             .child(
-                div()
+                h_flex()
                     .flex_none()
-                    .w(IconSize::XSmall.rems())
-                    .flex()
-                    .justify_center()
-                    .children(match activity {
-                        // The typing mark beside it is the moving fact.
-                        AgentActivity::Responding => None,
-                        // A green dot is the one worth scanning for -- that
-                        // agent is done and waiting for you.
-                        AgentActivity::Ready => Some(status_dot(Color::Success, true, cx)),
-                        AgentActivity::Gone => Some(status_dot(Color::Muted, false, cx)),
-                    }),
+                    .h(rems_from_px(18.))
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .debug_selector(move || format!("agent-state:{activity:?}"))
+                            .child(state_slot(state_mark(&entry, activity, cx))),
+                    )
+                    // The vendor's mark in the vendor's colour, standing still:
+                    // the state has its own slot, so the logo only says which
+                    // agent this is.
+                    .child(
+                        Icon::new(agent_ui::agent_icon(&agent))
+                            .size(IconSize::XSmall)
+                            .color(Color::Custom(agent_ui::agent_color(&agent))),
+                    ),
             )
-            // The vendor's own mark in the vendor's own colour, so a glance at
-            // the list says which agent as well as which session. While the
-            // agent answers the same mark types: a moving fact says "still
-            // going" better than a static glyph, and swapping rather than
-            // adding keeps one logo per row.
-            .child(if activity == AgentActivity::Responding {
-                AgentTypingMark::new(
-                    // Keyed, not caller-located: every running agent in the
-                    // list shares this call site, and one id for all of them
-                    // is one animation state for all of them.
-                    typing_mark_id(&entry),
-                    agent_ui::agent_icon(&agent),
-                    agent_ui::agent_working_color(&agent),
-                )
-                .size(IconSize::XSmall)
-                .background(background)
-                .into_any_element()
-            } else {
-                Icon::new(agent_ui::agent_icon(&agent))
-                    .size(IconSize::XSmall)
-                    .color(Color::Custom(agent_ui::agent_color(&agent)))
-                    .into_any_element()
-            })
-            .child(div().flex_1().min_w_0().child(
-                Label::new(label).size(LabelSize::Default).truncate().color(
-                    if activity == AgentActivity::Gone {
-                        Color::Muted
-                    } else {
-                        Color::Default
-                    },
-                ),
-            ))
-            .when(running, |this| this.child(render_running_pill(cx)))
             .child(
-                Button::new(
-                    SharedString::from(format!("agent-open-{}", row_id_text)),
-                    "Open",
-                )
-                .style(ButtonStyle::Outlined)
-                .size(ButtonSize::Compact)
-                .label_size(LabelSize::XSmall)
-                .on_click(cx.listener(move |panel, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    panel.open_agent(&open_entry, window, cx);
-                })),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(rems_from_px(18.))
+                            .gap_1()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(label)
+                                        .size(LabelSize::Default)
+                                        .truncate()
+                                        .color(name_color)
+                                        .when(activity == AgentActivity::Unread, |label| {
+                                            label.weight(gpui::FontWeight::SEMIBOLD)
+                                        }),
+                                ),
+                            )
+                            .children(disclosure)
+                            .children(age.map(age_label)),
+                    )
+                    .children(second_line),
             )
             .when(!self.menu_is_open(), |this| {
                 this.tooltip(move |_, cx| Tooltip::simple(tooltip.clone(), cx))
@@ -281,6 +378,19 @@ impl BranchPanel {
                 }),
             );
 
+        let subagents = (!subagents_collapsed && subagent_count > 0).then(|| {
+            v_flex()
+                .w_full()
+                // Under the mark column, so the lane starts where the parent's
+                // state does.
+                .pl(px(13.))
+                .children(
+                    running_subagents
+                        .iter()
+                        .map(|subagent| render_subagent(subagent, cx)),
+                )
+        });
+
         v_flex()
             .w_full()
             .child(row)
@@ -288,40 +398,45 @@ impl BranchPanel {
             .into_any_element()
     }
 
-    /// The subagents running under one session, a row each.
-    ///
-    /// `None` when none is running: a finished one is gone from here rather
-    /// than left behind as history, and a session with no tab open has no
-    /// running subagents to show.
-    fn render_subagents(
-        &self,
-        entry: &AgentEntry,
-        background: Hsla,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        let running = entry.running_subagents(cx);
-        if running.is_empty() {
-            return None;
+    /// What `collapsed_subagents` knows a session's row by.
+    pub(crate) fn subagents_key(entry: &AgentEntry) -> String {
+        row_id(entry).to_string()
+    }
+
+    /// Forgets the folded state of sessions no longer listed, so the set
+    /// does not grow with every session the panel has ever shown.
+    pub(crate) fn prune_collapsed_subagents(&mut self, loose: &[AgentEntry]) {
+        if self.collapsed_subagents.is_empty() {
+            return;
         }
-        Some(
-            v_flex()
-                .w_full()
-                .pl_3()
-                .gap_0p5()
-                .children(
-                    running
-                        .iter()
-                        .map(|subagent| render_subagent(subagent, entry.agent(), background)),
-                )
-                .into_any_element(),
-        )
+        let listed: collections::HashSet<String> = self
+            .repos
+            .iter()
+            .flat_map(|repo| repo.agents.values().chain(repo.branch_agents.values()))
+            .flat_map(|agents| agents.iter())
+            .chain(loose)
+            .map(Self::subagents_key)
+            .collect();
+        self.collapsed_subagents.retain(|key| listed.contains(key));
+    }
+
+    fn subagents_collapsed(&self, row_id: &gpui::ElementId) -> bool {
+        self.collapsed_subagents.contains(&row_id.to_string())
+    }
+
+    fn toggle_subagents(&mut self, row_id: gpui::ElementId, cx: &mut Context<Self>) {
+        let key = row_id.to_string();
+        if !self.collapsed_subagents.remove(&key) {
+            self.collapsed_subagents.insert(key);
+        }
+        cx.notify();
     }
 
     /// The right-click menu on an agent.
     ///
     /// Deleting an open row closes its tab with the session. A tab that has no
     /// session yet has nothing to delete.
-    fn agent_context_menu(
+    pub(crate) fn agent_context_menu(
         &self,
         entry: &AgentEntry,
         window: &mut Window,
@@ -329,6 +444,11 @@ impl BranchPanel {
     ) -> gpui::Entity<ui::ContextMenu> {
         let panel = cx.entity();
         let entry = entry.clone();
+        // Read here, from `self`: the menu is built while the panel is being
+        // updated, so its builder cannot read the panel back. Offered only for
+        // a session the store can hand over; a tab that has not started one
+        // has no transcript to carry.
+        let can_hand_over = self.session_of(&entry, cx).is_some();
 
         ui::ContextMenu::build(window, cx, move |menu, _window, cx| {
             let open = panel.clone();
@@ -340,6 +460,8 @@ impl BranchPanel {
             let skip_prompts = skip_prompts_label(&entry, cx);
             let unprompted = panel.clone();
             let unprompted_entry = entry.clone();
+            let handoff = panel.clone();
+            let handoff_entry = entry.clone();
 
             menu.item(
                 ui::ContextMenuEntry::new(if has_tab { "Go to Tab" } else { "Resume" })
@@ -364,6 +486,21 @@ impl BranchPanel {
                             });
                         }),
                 )
+            })
+            .when(can_hand_over, |menu| {
+                menu.submenu("Continue in Another Agent", move |mut menu, _, _| {
+                    for agent in project::BUILTIN_AGENTS {
+                        let panel = handoff.clone();
+                        let entry = handoff_entry.clone();
+                        let id = agent.id;
+                        menu = menu.entry(agent.display_name, None, move |window, cx| {
+                            panel.update(cx, |panel, cx| {
+                                panel.continue_in_another_agent(&entry, id, window, cx)
+                            });
+                        });
+                    }
+                    menu
+                })
             })
             .separator()
             .item(
@@ -411,6 +548,36 @@ impl BranchPanel {
         // The store is shared, so removing the entry there is what refreshes
         // this panel -- no callback needed.
         agent_ui::delete_session(&workspace, session, window, cx);
+    }
+
+    /// The stored session behind a row: a past one's, or the one an open tab
+    /// has started.
+    fn session_of(&self, entry: &AgentEntry, cx: &App) -> Option<agent_sessions::SessionSummary> {
+        let id = session_to_delete(entry, cx)?;
+        let store = self.session_store.as_ref()?;
+        store.read(cx).index().find(&id).cloned()
+    }
+
+    /// Opens `agent` where the row's session ran and puts a prompt at it that
+    /// points it at that session's transcript, through
+    /// `agent_ui::continue_in_agent`, the same call the history panel makes.
+    pub(crate) fn continue_in_another_agent(
+        &mut self,
+        entry: &AgentEntry,
+        agent: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(session), Some(workspace)) =
+            (self.session_of(entry, cx), self.workspace.upgrade())
+        else {
+            return;
+        };
+        // Deferred for the reason `open_agent` defers: the panel is leased
+        // here, and opening a tab reaches the workspace.
+        window.defer(cx, move |window, cx| {
+            agent_ui::continue_in_agent(&workspace, &session, agent, window, cx);
+        });
     }
 
     /// Restarts an open tab, or resumes a past session, without permission
@@ -516,81 +683,19 @@ fn agents_summary(total: usize, running: usize) -> String {
     }
 }
 
+/// A quiet 6px dot, for a session with no CLI behind it.
+fn status_dot(color: Color, cx: &App) -> AnyElement {
+    div()
+        .size(px(6.))
+        .rounded_full()
+        .bg(color.color(cx))
+        .into_any_element()
+}
+
 /// How long ago, in the space a 360px panel can spare.
 ///
 /// `time_format::TimestampFormat::Relative` says "3 hours ago", which is right
 /// in a list with room for it and wrong at the end of a row that already
-/// What a session's row is tagged with, the way the agent history tags one.
-///
-/// Per session and not per checkout: a checkout holds many sessions, and only
-/// some of them are open or running.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SessionBadge {
-    /// It has a tab open in this window.
-    Open,
-    /// Its CLI is alive -- answering, or waiting for the next prompt.
-    Running,
-}
-
-impl SessionBadge {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Open => "Open",
-            Self::Running => "Running",
-        }
-    }
-}
-
-/// The badges for a session, in the order they are drawn. Open and Running are
-/// asked separately because they differ: a tab stays open after its CLI exits.
-pub(crate) fn session_badges(open_tab: bool, activity: AgentActivity) -> Vec<SessionBadge> {
-    let running = activity != AgentActivity::Gone;
-    [
-        (open_tab, SessionBadge::Open),
-        (running, SessionBadge::Running),
-    ]
-    .into_iter()
-    .filter_map(|(shown, badge)| shown.then_some(badge))
-    .collect()
-}
-
-/// A filled pill with no border: the status is the colour, not an outline.
-fn render_running_pill(cx: &App) -> impl IntoElement {
-    let success = Color::Success.color(cx);
-    h_flex()
-        .flex_none()
-        .gap(px(4.))
-        .px(px(7.))
-        .py(px(1.))
-        .rounded(px(10.))
-        .bg(success.opacity(0.1))
-        .child(div().size(px(5.)).rounded_full().bg(success))
-        .child(
-            Label::new(SessionBadge::Running.label())
-                .size(LabelSize::Custom(rems_from_px(10.5)))
-                .color(Color::Success),
-        )
-}
-
-/// The status dot: 6px, and a 3px ring of the same colour at low strength when the agent is
-/// live, so a quiet one does not shout.
-fn status_dot(color: Color, glow: bool, cx: &App) -> AnyElement {
-    let fill = color.color(cx);
-    div()
-        .size(px(6.))
-        .rounded_full()
-        .bg(fill)
-        .when(glow, |dot| {
-            dot.shadow(vec![gpui::BoxShadow {
-                color: fill.opacity(0.12),
-                offset: gpui::point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(3.),
-            }])
-        })
-        .into_any_element()
-}
-
 /// carries a session title. Deliberately coarse: nobody reads this to the
 /// minute, and the exact time is in the tooltip of the row it belongs to.
 pub(crate) fn compact_age(at: SystemTime) -> String {
@@ -642,8 +747,8 @@ fn skip_prompts_label(entry: &AgentEntry, cx: &App) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionBadge, agents_summary, compact_age, session_badges, skip_prompts_label};
-    use crate::branch_panel::tree::{AgentActivity, AgentEntry};
+    use super::{agents_summary, compact_age, skip_prompts_label};
+    use crate::branch_panel::tree::AgentEntry;
 
     fn past(agent: &'static str) -> AgentEntry {
         AgentEntry::Past {
@@ -651,6 +756,7 @@ mod tests {
             agent: agent.into(),
             id: "0b1c".into(),
             updated_at: std::time::SystemTime::UNIX_EPOCH,
+            details: Default::default(),
         }
     }
 
@@ -680,33 +786,11 @@ mod tests {
             label: "Claude Code".into(),
             agent: project::CLAUDE_CODE_AGENT_ID.into(),
             view: gpui::WeakEntity::new_invalid(),
+            details: Default::default(),
         };
         cx.update(|cx| assert_eq!(skip_prompts_label(&entry, cx), None));
     }
 
-    /// A checkout holds many sessions, and only some are open or running. The
-    /// two are separate facts: a tab can stay open after its CLI has exited,
-    /// and a past session is neither.
-    #[test]
-    fn a_session_is_tagged_open_and_running_independently() {
-        assert!(
-            session_badges(false, AgentActivity::Gone).is_empty(),
-            "a past session says nothing"
-        );
-        assert_eq!(
-            session_badges(true, AgentActivity::Gone),
-            vec![SessionBadge::Open],
-            "a tab whose CLI exited is open, not running"
-        );
-        assert_eq!(
-            session_badges(true, AgentActivity::Ready),
-            vec![SessionBadge::Open, SessionBadge::Running]
-        );
-        assert_eq!(
-            session_badges(true, AgentActivity::Responding),
-            vec![SessionBadge::Open, SessionBadge::Running]
-        );
-    }
     #[test]
     fn the_agents_header_says_how_many_are_running() {
         assert_eq!(agents_summary(1, 0), "1 agent");

@@ -59,10 +59,11 @@ pub(crate) fn notify(
 /// own. Nothing is sent after the command text — no newline, no carriage return.
 pub(crate) fn open_install_terminal(
     workspace: &mut Workspace,
-    command: &'static str,
+    command: impl Into<String>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let command: String = command.into();
     let cwd = workspace
         .project()
         .read(cx)
@@ -77,7 +78,7 @@ pub(crate) fn open_install_terminal(
     cx.spawn_in(window, async move |_, cx| {
         let terminal = terminal.await?;
         terminal.update(cx, |terminal, _| {
-            terminal.input(command.as_bytes().to_vec());
+            terminal.input(command.into_bytes());
         })?;
         anyhow::Ok(())
     })

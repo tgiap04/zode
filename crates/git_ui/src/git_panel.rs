@@ -738,6 +738,7 @@ pub struct GitPanel {
     pending_commit: Option<Task<()>>,
     /// An agent writing a commit message; dropping it stops the agent.
     generating_commit_message: Option<Task<()>>,
+    generating_pull_request: Option<Task<()>>,
     /// Looking up which agent CLIs are installed, to offer them the first time.
     choosing_commit_message_agent: Option<Task<()>>,
     amend_pending: bool,
@@ -1062,6 +1063,7 @@ impl GitPanel {
                 changes_count: 0,
                 pending_commit: None,
                 generating_commit_message: None,
+                generating_pull_request: None,
                 choosing_commit_message_agent: None,
                 amend_pending: false,
                 original_commit_message: None,
@@ -3392,65 +3394,148 @@ impl GitPanel {
     }
 
     pub fn create_pull_request(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let result = (|| -> anyhow::Result<()> {
-            let repo = self
-                .active_repository
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("No active repository"))?;
+        match self.pull_request_url(cx) {
+            Ok((url, _)) => cx.open_url(url.as_str()),
+            Err(err) => self.report_pull_request_error(err, window, cx),
+        }
+    }
 
-            let (branch, remote_origin, remote_upstream) = {
-                let repository = repo.read(cx);
-                (
-                    repository.branch.clone(),
-                    repository.remote_origin_url.clone(),
-                    repository.remote_upstream_url.clone(),
+    fn report_pull_request_error(
+        &self,
+        err: anyhow::Error,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        log::error!("Error while creating pull request {:?}", err);
+        cx.defer_in(window, |panel, _window, cx| {
+            panel.show_error_toast("create pull request", err, cx);
+        });
+    }
+
+    /// The host's page for opening a pull request from the current branch, and
+    /// whether that host is GitHub, the one whose page takes a title and body.
+    fn pull_request_url(&self, cx: &App) -> anyhow::Result<(url::Url, bool)> {
+        let repo = self
+            .active_repository
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("No active repository"))?;
+
+        let (branch, remote_origin, remote_upstream) = {
+            let repository = repo.read(cx);
+            (
+                repository.branch.clone(),
+                repository.remote_origin_url.clone(),
+                repository.remote_upstream_url.clone(),
+            )
+        };
+
+        let branch = branch.ok_or_else(|| anyhow::anyhow!("No active branch"))?;
+        let source_branch = branch
+            .upstream
+            .as_ref()
+            .filter(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)))
+            .and_then(|upstream| upstream.branch_name())
+            .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
+        let source_branch = source_branch.to_string();
+
+        let remote_url = branch
+            .upstream
+            .as_ref()
+            .and_then(|upstream| match upstream.remote_name() {
+                Some("upstream") => remote_upstream.as_deref(),
+                Some(_) => remote_origin.as_deref(),
+                None => None,
+            })
+            .or(remote_origin.as_deref())
+            .or(remote_upstream.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
+        let remote_url = remote_url.to_string();
+
+        let provider_registry = GitHostingProviderRegistry::global(cx);
+        let Some((provider, parsed_remote)) =
+            git::parse_git_remote_url(provider_registry, &remote_url)
+        else {
+            return Err(anyhow::anyhow!("Unsupported remote URL: {}", remote_url));
+        };
+
+        let Some(url) = provider.build_create_pull_request_url(&parsed_remote, &source_branch)
+        else {
+            return Err(anyhow::anyhow!("Unable to construct pull request URL"));
+        };
+        Ok((url, provider.name() == "GitHub"))
+    }
+
+    /// Has the commit box's agent write a title and description from the
+    /// branch's changes, then opens the host's pull request page with them
+    /// filled in. Run again while it writes to stop it.
+    pub fn create_pull_request_with_description(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.generating_pull_request.take().is_some() {
+            return;
+        }
+        let (url, is_github) = match self.pull_request_url(cx) {
+            Ok(found) => found,
+            Err(err) => return self.report_pull_request_error(err, window, cx),
+        };
+        if !is_github {
+            return self.report_pull_request_error(
+                anyhow::anyhow!("Only GitHub's pull request page can be filled in"),
+                window,
+                cx,
+            );
+        }
+        let settings = GitPanelSettings::get_global(cx).commit_message.clone();
+        let Some(agent) =
+            project::commit_message_generation::commit_message_agent_id(settings.agent)
+        else {
+            return self.report_pull_request_error(
+                anyhow::anyhow!(
+                    "Choose an agent with the commit box's Generate Commit Message button first"
+                ),
+                window,
+                cx,
+            );
+        };
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let store = self.project.read(cx).agent_server_store().clone();
+        let request = project::commit_message_generation::CommitMessageRequest {
+            agent: project::agent_server_store::AgentId::new(agent),
+            model: settings.model,
+            instructions: None,
+            include_recent_commits: false,
+        };
+        struct WritingPullRequest;
+        if let Some(workspace) = self.workspace.upgrade() {
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_toast(
+                    workspace::Toast::new(
+                        workspace::notifications::NotificationId::unique::<WritingPullRequest>(),
+                        "Writing the pull request description…",
+                    )
+                    .autohide(),
+                    cx,
                 )
-            };
-
-            let branch = branch.ok_or_else(|| anyhow::anyhow!("No active branch"))?;
-            let source_branch = branch
-                .upstream
-                .as_ref()
-                .filter(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)))
-                .and_then(|upstream| upstream.branch_name())
-                .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
-            let source_branch = source_branch.to_string();
-
-            let remote_url = branch
-                .upstream
-                .as_ref()
-                .and_then(|upstream| match upstream.remote_name() {
-                    Some("upstream") => remote_upstream.as_deref(),
-                    Some(_) => remote_origin.as_deref(),
-                    None => None,
-                })
-                .or(remote_origin.as_deref())
-                .or(remote_upstream.as_deref())
-                .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
-            let remote_url = remote_url.to_string();
-
-            let provider_registry = GitHostingProviderRegistry::global(cx);
-            let Some((provider, parsed_remote)) =
-                git::parse_git_remote_url(provider_registry, &remote_url)
-            else {
-                return Err(anyhow::anyhow!("Unsupported remote URL: {}", remote_url));
-            };
-
-            let Some(url) = provider.build_create_pull_request_url(&parsed_remote, &source_branch)
-            else {
-                return Err(anyhow::anyhow!("Unable to construct pull request URL"));
-            };
-
-            cx.open_url(url.as_str());
-            Ok(())
-        })();
-
-        if let Err(err) = result {
-            log::error!("Error while creating pull request {:?}", err);
-            cx.defer_in(window, |panel, _window, cx| {
-                panel.show_error_toast("create pull request", err, cx);
             });
         }
+        self.generating_pull_request = Some(cx.spawn_in(window, async move |this, cx| {
+            let draft = project::commit_message_generation::generate_pull_request_description(
+                repository, store, request, cx,
+            )
+            .await;
+            this.update_in(cx, |this, window, cx| {
+                this.generating_pull_request = None;
+                match draft {
+                    Ok(draft) => cx.open_url(filled_pull_request_url(url, &draft).as_str()),
+                    Err(err) => this.report_pull_request_error(err, window, cx),
+                }
+            })
+            .ok();
+        }));
     }
 
     fn askpass_delegate(
@@ -5461,3 +5546,102 @@ fn format_git_error_toast_message(error: &anyhow::Error) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// The most of a description put in the page's address, before encoding.
+/// GitHub refuses addresses much past 8 KB, and encoding can triple a byte.
+const PULL_REQUEST_BODY_LIMIT: usize = 2_500;
+/// A title is one line; anything past this only lengthens the address.
+const PULL_REQUEST_TITLE_LIMIT: usize = 256;
+
+/// `url` with `draft` as the `title` and `body` GitHub's compare page reads.
+fn filled_pull_request_url(
+    mut url: url::Url,
+    draft: &project::commit_message_generation::PullRequestDraft,
+) -> url::Url {
+    let (title, _) = cut_on_character(&draft.title, PULL_REQUEST_TITLE_LIMIT);
+    let (body, cut) = cut_on_character(&draft.body, PULL_REQUEST_BODY_LIMIT);
+    let body = if cut {
+        format!("{body}\n\n…")
+    } else {
+        body.to_string()
+    };
+    url.query_pairs_mut()
+        .append_pair("expand", "1")
+        .append_pair("title", title)
+        .append_pair("body", &body);
+    url
+}
+
+/// `text` within `limit` bytes, cut on a character boundary, and whether it was cut.
+fn cut_on_character(text: &str, limit: usize) -> (&str, bool) {
+    if text.len() <= limit {
+        return (text, false);
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], true)
+}
+
+#[cfg(test)]
+mod pull_request_url_tests {
+    use super::*;
+    use project::commit_message_generation::PullRequestDraft;
+
+    #[test]
+    fn the_draft_goes_in_the_query_and_a_long_body_is_cut() {
+        let base = url::Url::parse("https://github.com/o/r/pull/new/feature%2Fx").unwrap();
+        let url = filled_pull_request_url(
+            base.clone(),
+            &PullRequestDraft {
+                title: "Add login & tests".into(),
+                body: "- one\n- two".into(),
+            },
+        );
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(url.path(), "/o/r/pull/new/feature%2Fx");
+        assert_eq!(
+            pairs,
+            [
+                ("expand".into(), "1".into()),
+                ("title".into(), "Add login & tests".into()),
+                ("body".into(), "- one\n- two".into()),
+            ]
+        );
+
+        let long = filled_pull_request_url(
+            base,
+            &PullRequestDraft {
+                title: "T".into(),
+                body: "é".repeat(PULL_REQUEST_BODY_LIMIT),
+            },
+        );
+        let body = long
+            .query_pairs()
+            .find(|(key, _)| key == "body")
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_default();
+        assert!(body.ends_with("\n\n…"));
+        assert!(body.len() <= PULL_REQUEST_BODY_LIMIT + 5);
+    }
+
+    #[test]
+    fn a_long_title_is_cut_on_a_character() {
+        let base = url::Url::parse("https://github.com/o/r/pull/new/x").unwrap();
+        let url = filled_pull_request_url(
+            base,
+            &PullRequestDraft {
+                title: "é".repeat(PULL_REQUEST_TITLE_LIMIT),
+                body: String::new(),
+            },
+        );
+        let title = url
+            .query_pairs()
+            .find(|(key, _)| key == "title")
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_default();
+        assert!(title.len() <= PULL_REQUEST_TITLE_LIMIT, "{}", title.len());
+        assert!(title.starts_with('é') && title.chars().all(|character| character == 'é'));
+    }
+}

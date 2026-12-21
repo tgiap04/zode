@@ -16,12 +16,12 @@ path = "src/git_ui.rs"
 test-support = ["multi_buffer/test-support", "remote_connection/test-support"]
 
 [dependencies]
+agent_sessions.workspace = true
+agent_ui.workspace = true
 alacritty_terminal.workspace = true
 anyhow.workspace = true
 askpass.workspace = true
 buffer_diff.workspace = true
-agent_sessions.workspace = true
-agent_ui.workspace = true
 collections.workspace = true
 component.workspace = true
 db.workspace = true
@@ -33,6 +33,7 @@ fuzzy.workspace = true
 fuzzy_nucleo.workspace = true
 git.workspace = true
 git_graph_core.workspace = true
+github.workspace = true
 gpui.workspace = true
 itertools.workspace = true
 language.workspace = true
@@ -44,11 +45,12 @@ multi_buffer.workspace = true
 notifications.workspace = true
 panel.workspace = true
 picker.workspace = true
+process_footprint.workspace = true
 project.workspace = true
 proto.workspace = true
 rand.workspace = true
-remote_connection.workspace = true
 remote.workspace = true
+remote_connection.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -62,15 +64,16 @@ theme.workspace = true
 theme_settings.workspace = true
 time.workspace = true
 time_format.workspace = true
+tracing.workspace = true
 ui.workspace = true
 ui_input.workspace = true
+url.workspace = true
 util.workspace = true
 watch.workspace = true
 workspace.workspace = true
-zode_actions.workspace = true
 zeroize.workspace = true
+zode_actions.workspace = true
 ztracing.workspace = true
-tracing.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
@@ -86,6 +89,7 @@ project = { workspace = true, features = ["test-support"] }
 rand.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+terminal.workspace = true
 unindent.workspace = true
 ui = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

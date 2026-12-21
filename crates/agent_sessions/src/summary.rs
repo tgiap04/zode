@@ -349,6 +349,28 @@ impl Availability {
 /// store it. Shared here rather than duplicated in each provider: two sites
 /// reading the same six lines is the kind of divergence that only shows up the
 /// day one of them is fixed and the other is not.
+/// How long a subagent may go without writing before a store that never
+/// records its end is taken to mean it has ended. A store's "open" or "busy"
+/// flag outlives a CLI that crashed or simply never closed it, and a row that
+/// spins for days is worse than one that drops a quiet worker a little early.
+pub(crate) const SUBAGENT_QUIET_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// The earliest last-write, in Unix milliseconds, of a subagent still counted
+/// as working.
+pub(crate) fn subagent_active_since_millis() -> i64 {
+    SystemTime::now()
+        .checked_sub(SUBAGENT_QUIET_LIMIT)
+        .and_then(|since| since.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// A query naming a column an older schema lacks: no answer, not a failure.
+pub(crate) fn is_missing_column(error: &rusqlite::Error) -> bool {
+    error.to_string().contains("no such column")
+}
+
 pub(crate) fn millis_to_time(millis: i64) -> SystemTime {
     if millis <= 0 {
         return UNIX_EPOCH;

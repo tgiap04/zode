@@ -867,6 +867,67 @@ pub(crate) const OPENCODE_PRINT_MODE: PrintMode = PrintMode {
     },
 };
 
+pub(crate) const DROID_PRINT_MODE: PrintMode = PrintMode {
+    // `droid exec` with no autonomy flag is read-only (0.137): it can read and
+    // run read-only commands but not edit. That is not every tool taken away.
+    // `--` before the prompt keeps a diff that starts with `-` from being read
+    // as a flag; 0.137.1 takes it.
+    args: &["exec", "--output-format", "text"],
+    locked_down: false,
+    env: &[],
+    model_flag: "-m",
+    prompt: PromptInput::Argument { flag: Some("--") },
+    output: PrintOutput::Stdout,
+    // `droid` 0.137 has no command that lists its models.
+    models: ModelListing {
+        args: &[],
+        parse: no_models,
+    },
+};
+
+pub(crate) const PI_PRINT_MODE: PrintMode = PrintMode {
+    // `--no-tools` drops built-in and extension tools and `--no-mcp` the MCP
+    // ones; the rest keeps the user's extensions, skills and context files
+    // out of a one-off answer. `--` before the prompt keeps a diff that
+    // starts with `-` from being read as a flag.
+    args: &[
+        "-p",
+        "--no-tools",
+        "--no-mcp",
+        "--no-session",
+        "--no-extensions",
+        "--no-skills",
+        "--no-context-files",
+    ],
+    locked_down: true,
+    env: &[],
+    model_flag: "--model",
+    prompt: PromptInput::Argument { flag: Some("--") },
+    output: PrintOutput::Stdout,
+    models: ModelListing {
+        args: &["--list-models", "--offline"],
+        parse: parse_pi_models,
+    },
+};
+
+fn no_models(_output: &str) -> Vec<String> {
+    Vec::new()
+}
+
+/// `pi --list-models` prints a table, `provider  model  context ...`, under a
+/// header row; `--model` takes `provider/model`.
+fn parse_pi_models(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .skip_while(|line| !line.trim_start().starts_with("provider"))
+        .skip(1)
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            Some(format!("{}/{}", columns.next()?, columns.next()?))
+        })
+        .collect()
+}
+
 pub(crate) const ANTIGRAVITY_PRINT_MODE: PrintMode = PrintMode {
     // `-p` takes the prompt as its value, so it has to come last: put before
     // `--mode` it swallows `--mode` as the prompt. Plan mode keeps it from
@@ -895,6 +956,50 @@ pub(crate) const ANTIGRAVITY_PRINT_MODE: PrintMode = PrintMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_models_are_read_off_its_table_as_provider_slash_model() {
+        let output = "provider      model          context  max-out\n\
+                      openai-codex  gpt-6-sol      272K     128K\n\
+                      anthropic     claude-sonnet  200K     64K\n";
+        assert_eq!(
+            parse_pi_models(output),
+            ["openai-codex/gpt-6-sol", "anthropic/claude-sonnet"]
+        );
+        assert!(parse_pi_models("No models available\n").is_empty());
+    }
+
+    #[test]
+    fn a_pi_prompt_that_looks_like_a_flag_stays_a_prompt() {
+        let invocation = PI_PRINT_MODE
+            .invocation(None, "--no-tools=false", Path::new("/unused"))
+            .unwrap();
+        let separator = invocation.args.iter().position(|arg| arg == "--").unwrap();
+        assert_eq!(invocation.args[separator + 1], "--no-tools=false");
+        assert_eq!(separator + 2, invocation.args.len());
+    }
+
+    #[test]
+    fn droid_takes_the_prompt_after_a_separator_so_a_flag_stays_a_prompt() {
+        assert_eq!(
+            DROID_PRINT_MODE
+                .invocation(Some("glm-4.6"), "--help", Path::new("/unused"))
+                .expect("a valid invocation"),
+            PrintInvocation {
+                args: args(&[
+                    "exec",
+                    "--output-format",
+                    "text",
+                    "-m",
+                    "glm-4.6",
+                    "--",
+                    "--help",
+                ]),
+                stdin: None,
+                output_file: None,
+            }
+        );
+    }
 
     struct CountingWaker(std::sync::atomic::AtomicUsize);
 
