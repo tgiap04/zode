@@ -7658,9 +7658,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "client",
+ "db",
  "gpui",
+ "log",
  "release_channel",
  "smol",
+ "tempfile",
  "util",
  "workspace",
 ]
@@ -20856,7 +20859,7 @@ dependencies = [
 
 [[package]]
 name = "zode"
-version = "0.2.2"
+version = "1.0.0"
 dependencies = [
  "activity_indicator",
  "agent_notify",
