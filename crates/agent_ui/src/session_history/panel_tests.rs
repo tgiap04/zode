@@ -2930,6 +2930,7 @@ fn running_agent_terminal(cx: &mut TestAppContext) -> Entity<terminal::Terminal>
                 }),
                 completion_tx: Some(completion_tx),
                 title_override: None,
+                local_process: None,
             },
             terminal::terminal_settings::CursorShape::default(),
             terminal::terminal_settings::AlternateScroll::On,

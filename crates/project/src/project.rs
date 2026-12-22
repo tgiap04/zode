@@ -12,6 +12,7 @@ pub mod context_server_store;
 pub mod debounced_delay;
 pub mod debugger;
 pub mod git_store;
+pub mod hosted_terminals;
 pub mod image_store;
 pub mod lsp_command;
 pub mod lsp_store;
@@ -29,6 +30,7 @@ pub mod trusted_worktrees;
 pub mod worktree_store;
 
 mod environment;
+mod more_agents;
 mod windows_registry_path;
 use buffer_diff::BufferDiff;
 use context_server_store::ContextServerStore;
@@ -61,6 +63,7 @@ pub use git_store::{
     linked_worktree_short_name, worktrees_directory_for_repo,
 };
 pub use manifest_tree::ManifestTree;
+pub use more_agents::{MORE_AGENTS, known_agents, offered_agents, refresh_installed_agents};
 pub use project_search::{Search, SearchResults};
 pub use worktree_store::WorktreePaths;
 

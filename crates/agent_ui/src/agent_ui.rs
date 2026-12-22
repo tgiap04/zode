@@ -4,6 +4,7 @@
 //! CLI already has an interface, so this crate's job is to give it a tab, a
 //! name, and a way back to it.
 
+mod account_launch;
 mod actions;
 mod agent_attention;
 mod agent_browser_env;
@@ -14,12 +15,20 @@ mod agent_hooks_launch;
 mod agent_roster;
 mod agent_tabs;
 mod agent_view;
+mod agents_settings;
+mod automations;
+mod first_prompt;
+mod hibernation;
+mod hosted;
+mod manager;
 mod missing_binary;
+mod orchestration;
 mod permission_bypass;
 mod session_handoff;
 mod session_history;
 mod session_names;
 mod session_store;
+mod skill_sources;
 pub mod subagents;
 mod turn_tracker;
 
@@ -49,6 +58,12 @@ use project::AgentId;
 use workspace::Workspace;
 use zode_actions::agent::{NewAgent, OpenAgent, ToggleAgent};
 
+/// Starts the timer that runs the user's automations. Apart from [`init`],
+/// which tests call: this one reads the user's own list and acts on it.
+pub fn start_automations(cx: &mut App) {
+    automations::init(cx);
+}
+
 pub fn init(cx: &mut App) {
     // The agent is an item of the editor's panes, so the workspace's own
     // item-restore machinery is what brings a tab back — the same path an editor,
@@ -74,6 +89,7 @@ pub fn init(cx: &mut App) {
                 update_agent_clis(window, cx);
             },
         );
+        manager::register(workspace);
         workspace.register_action(|workspace, action: &OpenAgent, window, cx| {
             AgentView::open(workspace, action.agent.as_str(), action.mode, window, cx);
         });

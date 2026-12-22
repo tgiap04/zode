@@ -14,6 +14,7 @@ const TILE_SIZE: f32 = 40.;
 const GRID_WIDTH: f32 = 196.;
 pub(crate) const SETTINGS_SELECTOR: &str = "AGENTS_GRID_SETTINGS";
 pub(crate) const DASHBOARD_SELECTOR: &str = "AGENTS_GRID_DASHBOARD";
+pub(crate) const MANAGE_SELECTOR: &str = "AGENTS_GRID_MANAGE";
 
 /// One agent as the grid draws it.
 #[derive(Clone)]
@@ -191,6 +192,8 @@ impl Render for AgentsGrid {
             .child(div().grid().grid_cols(COLUMNS).gap_1().children(tiles))
             .child(
                 h_flex()
+                    .flex_wrap()
+                    .gap_1()
                     .justify_between()
                     .child(
                         div().debug_selector(|| DASHBOARD_SELECTOR.into()).child(
@@ -203,6 +206,23 @@ impl Render for AgentsGrid {
                                 .on_click(cx.listener(|_, _, window, cx| {
                                     window.dispatch_action(
                                         zode_actions::agent::OpenDashboard.boxed_clone(),
+                                        cx,
+                                    );
+                                    cx.emit(DismissEvent);
+                                })),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| MANAGE_SELECTOR.into()).child(
+                            Button::new("rail-agents-manage", "Manage")
+                                .start_icon(Icon::new(IconName::Sliders).size(IconSize::Small))
+                                .label_size(LabelSize::Small)
+                                .tooltip(Tooltip::text(
+                                    "Accounts, more agents, MCP servers, skills, costs and automations",
+                                ))
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(
+                                        zode_actions::agent::ManageAgents.boxed_clone(),
                                         cx,
                                     );
                                     cx.emit(DismissEvent);

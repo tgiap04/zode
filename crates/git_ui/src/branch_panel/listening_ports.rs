@@ -54,10 +54,8 @@ impl BranchPanel {
                         // window: another Zode, or a terminal, may have started
                         // it in the same checkout. Its tab's pid catches a
                         // custom agent; the program name catches the rest.
-                        let agent_programs: Vec<&str> = project::BUILTIN_AGENTS
-                            .iter()
-                            .map(|agent| agent.binary)
-                            .collect();
+                        let agent_programs: Vec<&str> =
+                            project::known_agents().map(|agent| agent.binary).collect();
                         let skip = processes_to_skip(
                             listening_ports::processes_running(&pids, &agent_programs),
                             agent_processes,

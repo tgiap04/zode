@@ -179,6 +179,9 @@ pub struct SettingsContent {
     /// its CLI exits.
     pub agent_finished_notification: Option<AgentFinishedNotificationContent>,
 
+    /// What agents may do beyond answering in their tab.
+    pub agents: Option<AgentsContent>,
+
     /// Reminders to drink water, rest the eyes and stand up, and a focus timer
     /// that alternates work and breaks. Each interval is yours to set.
     pub reminders: Option<RemindersContent>,
@@ -1613,6 +1616,44 @@ pub enum ReminderStyle {
     Bubble,
     /// Always an OS notification.
     System,
+}
+
+/// What agents may do beyond answering in their tab.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct AgentsContent {
+    /// Whether an agent may start other agents in tabs of their own, give them
+    /// tasks and wait for the results. Each one spends tokens of its own and
+    /// keeps its permission prompts. For Claude Code, Codex, Copilot and
+    /// OpenCode in local and WSL projects; applies to agents started afterwards.
+    ///
+    /// Default: false
+    pub orchestration: Option<bool>,
+    /// Whether an agent started by another agent works in a Git worktree of
+    /// its own, on a new branch, unless the agent starting it says otherwise.
+    ///
+    /// Default: false
+    pub own_worktree: Option<bool>,
+    /// Whether an agent that stopped at its usage limit goes on by itself once
+    /// the limit has reset. For Claude Code and Codex in local projects, while
+    /// Zode is open.
+    ///
+    /// Default: true
+    pub continue_after_limit: Option<bool>,
+    /// Whether to end the process of an agent that has been idle, and start it
+    /// again on the same session when its tab is opened. For Claude Code tabs.
+    ///
+    /// Default: false
+    pub hibernate_idle: Option<bool>,
+    /// How long an agent has to be idle for that, in minutes, from 1 to 1440.
+    ///
+    /// Default: 30
+    pub hibernate_after_minutes: Option<u64>,
+    /// Whether agents keep running when Zode is closed, to be picked up again
+    /// when it is next opened. Closing an agent's tab still ends it. Local
+    /// projects; applies to agents started afterwards.
+    ///
+    /// Default: false
+    pub keep_running: Option<bool>,
 }
 
 /// Settings for OS notifications when an agent finishes answering.

@@ -108,20 +108,151 @@ const AGENT_MARKS: &[AgentMark] = &[
         icon: IconName::AiQwen,
         color: 0xB45CE0,
     },
+    // The agents of `project::MORE_AGENTS`. Most have no one-colour mark to
+    // reuse, so they wear their initials, and the hues are spread evenly rather
+    // than taken from the vendors.
+    AgentMark {
+        id: "aider",
+        icon: IconName::AiAider,
+        color: 0xD16161,
+    },
+    AgentMark {
+        id: "ante",
+        icon: IconName::AiAnte,
+        color: 0x6182D1,
+    },
+    AgentMark {
+        id: "auggie",
+        icon: IconName::AiAuggie,
+        color: 0xA2D161,
+    },
+    AgentMark {
+        id: "autohand",
+        icon: IconName::AiAutohand,
+        color: 0xD161C3,
+    },
+    AgentMark {
+        id: "cline",
+        icon: IconName::AiCline,
+        color: 0x61D1BE,
+    },
+    AgentMark {
+        id: "codebuddy",
+        icon: IconName::AiCodebuddy,
+        color: 0xD19E61,
+    },
+    AgentMark {
+        id: "command-code",
+        icon: IconName::AiCommandCode,
+        color: 0x7D61D1,
+    },
+    AgentMark {
+        id: "continue",
+        icon: IconName::AiContinue,
+        color: 0x66D161,
+    },
+    AgentMark {
+        id: "crush",
+        icon: IconName::AiCrush,
+        color: 0xD16186,
+    },
+    AgentMark {
+        id: "devin",
+        icon: IconName::AiDevin,
+        color: 0x61A7D1,
+    },
+    AgentMark {
+        id: "freebuff",
+        icon: IconName::AiFreebuff,
+        color: 0xC8D161,
+    },
+    AgentMark {
+        id: "grok",
+        icon: IconName::AiGrok,
+        color: 0xBA61D1,
+    },
+    AgentMark {
+        id: "hermes",
+        icon: IconName::AiHermes,
+        color: 0x61D199,
+    },
+    AgentMark {
+        id: "kilo",
+        icon: IconName::AiKilo,
+        color: 0xD17861,
+    },
+    AgentMark {
+        id: "kimi",
+        icon: IconName::AiKimi,
+        color: 0x616AD1,
+    },
+    AgentMark {
+        id: "kiro",
+        icon: IconName::AiKiro,
+        color: 0x8BD161,
+    },
+    AgentMark {
+        id: "mimo-code",
+        icon: IconName::AiMimoCode,
+        color: 0xD161AC,
+    },
+    AgentMark {
+        id: "minimax-code",
+        icon: IconName::AiMinimaxCode,
+        color: 0x61CDD1,
+    },
+    AgentMark {
+        id: "mistral-vibe",
+        icon: IconName::AiMistralVibe,
+        color: 0xD1B561,
+    },
+    AgentMark {
+        id: "muse",
+        icon: IconName::AiMuse,
+        color: 0x9461D1,
+    },
+    AgentMark {
+        id: "omp",
+        icon: IconName::AiOmp,
+        color: 0x61D173,
+    },
+    AgentMark {
+        id: "openclaude",
+        icon: IconName::AiOpenclaude,
+        color: 0xD1616F,
+    },
+    AgentMark {
+        id: "openclaw",
+        icon: IconName::AiOpenclaw,
+        color: 0x6190D1,
+    },
+    AgentMark {
+        id: "prime-agent",
+        icon: IconName::AiPrimeAgent,
+        color: 0xB1D161,
+    },
+    AgentMark {
+        id: "qoder",
+        icon: IconName::AiQoder,
+        color: 0xD161D1,
+    },
+    AgentMark {
+        id: "reasonix",
+        icon: IconName::AiReasonix,
+        color: 0x61D1B0,
+    },
+    AgentMark {
+        id: "rovo",
+        icon: IconName::AiRovo,
+        color: 0xD18F61,
+    },
 ];
 
-/// Every built-in agent a surface should offer, in rail order: the id, its glyph,
-/// and the name `project` records for it.
-///
-/// An entry whose id no longer names a built-in is skipped rather than drawn
-/// under a placeholder: a button dispatching an id `AgentServerStore` cannot
-/// resolve is a button that does nothing.
-/// `every_agent_mark_is_a_registered_builtin` is what keeps that branch
-/// unreachable in practice.
+/// Every agent a surface should offer, in rail order: the id, its glyph, and
+/// the name `project` records for it. See [`project::offered_agents`].
 pub fn agent_marks() -> impl Iterator<Item = (&'static str, IconName, &'static str)> {
-    AGENT_MARKS.iter().filter_map(|mark| {
-        project::builtin_agent(mark.id).map(|builtin| (mark.id, mark.icon, builtin.display_name))
-    })
+    project::offered_agents()
+        .map(|builtin| (builtin.id, agent_icon(builtin.id), builtin.display_name))
 }
 
 /// The rail draws hard-coded buttons for the built-in agents, and the tab has to
@@ -186,7 +317,7 @@ mod tests {
     /// surface that reads this table.
     #[test]
     fn every_builtin_has_exactly_one_agent_mark() {
-        for builtin in project::BUILTIN_AGENTS {
+        for builtin in project::known_agents() {
             let count = AGENT_MARKS
                 .iter()
                 .filter(|mark| mark.id == builtin.id)

@@ -65,8 +65,8 @@ pub fn is_editor_session(session: &SessionSummary) -> bool {
 
 pub use antigravity::AntigravityProvider;
 pub use claude::{
-    ClaudeProvider, PermissionModeLine, PermissionModeScan,
-    last_permission_mode as last_claude_permission_mode,
+    ClaudeProvider, PermissionModeLine, PermissionModeScan, ReplyError,
+    error_at_end as claude_error_at_end, last_permission_mode as last_claude_permission_mode,
 };
 pub use codex::CodexProvider;
 pub use copilot::CopilotProvider;

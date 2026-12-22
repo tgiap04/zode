@@ -61,7 +61,7 @@ impl BranchPanel {
             // goes to the branch first -- or, with the checkout busy, to a
             // worktree of the branch's own.
             let mut menu = menu;
-            for builtin in project::BUILTIN_AGENTS {
+            for builtin in project::offered_agents() {
                 let start = panel.clone();
                 let branch = branch.clone();
                 menu = menu.item(

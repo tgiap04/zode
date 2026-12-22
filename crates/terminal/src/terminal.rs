@@ -69,7 +69,10 @@ use std::{
     ops::{Deref, RangeInclusive},
     path::PathBuf,
     process::ExitStatus,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use thiserror::Error;
@@ -205,11 +208,30 @@ enum InternalEvent {
 
 ///A translation struct for Alacritty to communicate with us from their event loop
 #[derive(Clone)]
-pub struct ZodeListener(pub UnboundedSender<AlacTermEvent>);
+pub struct ZodeListener {
+    events: UnboundedSender<AlacTermEvent>,
+    replaying: Arc<AtomicBool>,
+}
+
+impl ZodeListener {
+    fn new(events: UnboundedSender<AlacTermEvent>) -> Self {
+        Self {
+            events,
+            replaying: Arc::default(),
+        }
+    }
+}
 
 impl EventListener for ZodeListener {
     fn send_event(&self, event: AlacTermEvent) {
-        self.0.unbounded_send(event).ok();
+        // Old output asks its questions again, rings its bells and copies its
+        // text again. All of that was dealt with when it was new.
+        if self.replaying.load(Ordering::Relaxed)
+            && !matches!(event, AlacTermEvent::Title(_) | AlacTermEvent::ResetTitle)
+        {
+            return;
+        }
+        self.events.unbounded_send(event).ok();
     }
 }
 
@@ -469,7 +491,8 @@ impl TerminalBuilder {
                 task: options.task,
                 completion_tx: options.completion_tx,
                 title_override: options.title_override,
-                is_remote_terminal: true,
+                is_remote_terminal: options.local_process.is_none(),
+                local_process: options.local_process,
             },
             cursor_shape,
             alternate_scroll,
@@ -501,11 +524,9 @@ impl TerminalBuilder {
         };
 
         let (events_tx, events_rx) = unbounded();
-        let mut term = Term::new(
-            config.clone(),
-            &TerminalBounds::default(),
-            ZodeListener(events_tx),
-        );
+        let listener = ZodeListener::new(events_tx);
+        let replaying = listener.replaying.clone();
+        let mut term = Term::new(config.clone(), &TerminalBounds::default(), listener);
 
         if let AlternateScroll::Off = alternate_scroll {
             term.unset_private_mode(PrivateMode::Named(NamedPrivateMode::AlternateScroll));
@@ -532,7 +553,17 @@ impl TerminalBuilder {
             scroll_px: px(0.),
             next_link_id: 0,
             selection_phase: SelectionPhase::Ended,
-            hyperlink_regex_searches: RegexSearches::default(),
+            hyperlink_regex_searches: options.local_process.as_ref().map_or_else(
+                RegexSearches::default,
+                |process| {
+                    RegexSearches::new(
+                        &process.path_hyperlink_regexes,
+                        process.path_hyperlink_timeout_ms,
+                    )
+                },
+            ),
+            replaying,
+            local_process: options.local_process,
             vi_mode_enabled: false,
             is_remote_terminal: options.is_remote_terminal,
             last_mouse_move_time: Instant::now(),
@@ -557,6 +588,9 @@ impl TerminalBuilder {
             },
             child_exited: None,
             keyboard_input_sent: false,
+            last_input_at: None,
+            unsent_input: UnsentInput::default(),
+            last_enter_at: None,
             event_loop_task: Task::ready(Ok(())),
             background_executor: background_executor.clone(),
             path_style,
@@ -722,7 +756,7 @@ impl TerminalBuilder {
             let mut term = Term::new(
                 config.clone(),
                 &TerminalBounds::default(),
-                ZodeListener(events_tx.clone()),
+                ZodeListener::new(events_tx.clone()),
             );
 
             //Alacritty defaults to alternate scrolling being on, so we just need to turn it off.
@@ -737,7 +771,7 @@ impl TerminalBuilder {
             //And connect them together
             let mut event_loop = EventLoop::new(
                 term.clone(),
-                ZodeListener(events_tx),
+                ZodeListener::new(events_tx),
                 pty,
                 pty_options.drain_on_exit,
                 false,
@@ -779,6 +813,8 @@ impl TerminalBuilder {
                     &path_hyperlink_regexes,
                     path_hyperlink_timeout_ms,
                 ),
+                replaying: Arc::default(),
+                local_process: None,
                 vi_mode_enabled: false,
                 is_remote_terminal,
                 last_mouse_move_time: Instant::now(),
@@ -803,6 +839,9 @@ impl TerminalBuilder {
                 },
                 child_exited: None,
                 keyboard_input_sent: false,
+                last_input_at: None,
+                unsent_input: UnsentInput::default(),
+                last_enter_at: None,
                 event_loop_task: Task::ready(Ok(())),
                 background_executor,
                 path_style,
@@ -1034,6 +1073,17 @@ pub struct RemoteBackedOptions {
     pub task: Option<TaskState>,
     pub completion_tx: Option<Sender<Option<ExitStatus>>>,
     pub title_override: Option<String>,
+    /// Set when the process, though not this one's child, runs on this machine.
+    pub local_process: Option<LocalProcess>,
+}
+
+/// A process on this machine that another one started and holds the pty of.
+#[derive(Clone, Default)]
+pub struct LocalProcess {
+    pub pid: u32,
+    pub working_directory: Option<PathBuf>,
+    pub path_hyperlink_regexes: Vec<String>,
+    pub path_hyperlink_timeout_ms: u64,
 }
 
 #[derive(Default)]
@@ -1042,6 +1092,225 @@ struct SurfaceOptions {
     completion_tx: Option<Sender<Option<ExitStatus>>>,
     title_override: Option<String>,
     is_remote_terminal: bool,
+    local_process: Option<LocalProcess>,
+}
+
+fn is_enter(input: &[u8]) -> bool {
+    matches!(input, b"\r" | b"\x1b[13u")
+}
+
+/// What was typed at the program's prompt since it was last sent or dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnsentInput {
+    /// This many characters, all typed at the end.
+    Characters(usize),
+    /// The same, where Enter need not send: it is a line break after a
+    /// backslash, and takes a suggestion while a file is being named by `@`.
+    Open { count: usize, until: OpenUntil },
+    /// Something that is not followed here.
+    Unknown {
+        until: Option<OpenUntil>,
+        last: LastKeys,
+    },
+}
+
+/// What a draft that is not followed was last given, which tells whether Enter
+/// surely sends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastKeys {
+    /// Keys such as an arrow: Enter may choose from a list, which can bring an
+    /// earlier prompt back.
+    Edits,
+    /// Enter, that may have sent it or not. A turn that begins shows that it
+    /// did: see [`Terminal::enter_has_sent`].
+    Enter,
+    /// Text alone since then, or since there was nothing. Enter sends it.
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenUntil {
+    /// Whatever comes after the backslash.
+    NextKey,
+    /// The end of the word.
+    Space,
+}
+
+impl Default for UnsentInput {
+    fn default() -> Self {
+        Self::Characters(0)
+    }
+}
+
+impl UnsentInput {
+    fn on_input(&mut self, input: &[u8]) {
+        *self = match (input, *self) {
+            // Shift-Tab, Page Up and Page Down, and being looked at or not;
+            // Ctrl-O and Ctrl-T, which show more or less.
+            (
+                b"\x1b[Z" | b"\x1b[5~" | b"\x1b[6~" | b"\x1b[I" | b"\x1b[O" | b"\x0f" | b"\x14",
+                unsent,
+            ) => unsent,
+            // Home and End, with nothing there to move in.
+            (
+                b"\x1b[H" | b"\x1b[F" | b"\x1bOH" | b"\x1bOF" | b"\x1b[1~" | b"\x1b[4~",
+                Self::Characters(0),
+            ) => Self::default(),
+            // Dropped with Ctrl-C.
+            (b"\x03" | b"\x1b[99;5u", _) => Self::default(),
+            (
+                input,
+                Self::Characters(_)
+                | Self::Unknown {
+                    until: None,
+                    last: LastKeys::Text,
+                },
+            ) if is_enter(input) => Self::default(),
+            (input, Self::Open { until, .. }) if is_enter(input) => Self::entered(Some(until)),
+            (input, Self::Unknown { until, .. }) if is_enter(input) => Self::entered(until),
+            // Escape closes a menu and leaves a draft where it is.
+            (b"\x1b" | b"\x1b[27u", unsent) => unsent,
+            (b"\x7f" | b"\x08", Self::Characters(count)) => {
+                Self::Characters(count.saturating_sub(1))
+            }
+            (b"\x7f" | b"\x08", Self::Open { count: 0 | 1, .. }) => Self::default(),
+            // What is before it may be of either kind.
+            (b"\x7f" | b"\x08", Self::Open { count, .. }) => Self::Open {
+                count: count - 1,
+                until: OpenUntil::Space,
+            },
+            (b"\x7f" | b"\x08", Self::Unknown { until, last }) => Self::Unknown {
+                until: until.map(|_| OpenUntil::Space),
+                last,
+            },
+            (input, unsent) => unsent.after(input),
+        };
+    }
+
+    fn entered(until: Option<OpenUntil>) -> Self {
+        Self::Unknown {
+            // A folder that was picked is gone on with.
+            until: until.filter(|until| *until == OpenUntil::Space),
+            last: LastKeys::Enter,
+        }
+    }
+
+    fn after(self, input: &[u8]) -> Self {
+        let pasted = input
+            .strip_prefix(b"\x1b[200~")
+            .and_then(|input| input.strip_suffix(b"\x1b[201~"));
+        let (count, before, last) = match self {
+            Self::Characters(count) => (Some(count), None, LastKeys::Text),
+            Self::Open { count, until } => (Some(count), Some(until), LastKeys::Text),
+            Self::Unknown { until, last } => (None, until, last),
+        };
+        // A line feed is Shift-Enter: a new line of the draft.
+        let is_text = |text: &&str| {
+            pasted.is_some()
+                || text
+                    .chars()
+                    .all(|typed| typed == '\n' || !typed.is_control())
+        };
+        let text = std::str::from_utf8(pasted.unwrap_or(input))
+            .ok()
+            .filter(is_text);
+        let Some(text) = text else {
+            // Such as an arrow, which can pick another of the files suggested.
+            return Self::Unknown {
+                until: before,
+                last: LastKeys::Edits,
+            };
+        };
+        let until = open_until(before, text);
+        match (count, until) {
+            (Some(count), None) if pasted.is_none() => {
+                Self::Characters(count + text.chars().count())
+            }
+            (Some(count), Some(until)) if pasted.is_none() => Self::Open {
+                count: count + text.chars().count(),
+                until,
+            },
+            // What is pasted may be shown as one thing, and deleted as one.
+            _ => Self::Unknown {
+                until,
+                last: match last {
+                    LastKeys::Enter => LastKeys::Text,
+                    last => last,
+                },
+            },
+        }
+    }
+}
+
+/// Whether Enter need not send once `text` is typed, `before` having been so.
+fn open_until(before: Option<OpenUntil>, text: &str) -> Option<OpenUntil> {
+    let word = text.rsplit(char::is_whitespace).next().unwrap_or(text);
+    let goes_on = word.len() == text.len();
+    if text.ends_with('\\') {
+        Some(OpenUntil::NextKey)
+    } else if word.contains('@') || (before == Some(OpenUntil::Space) && goes_on) {
+        Some(OpenUntil::Space)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod unsent_input_tests {
+    use super::UnsentInput;
+
+    fn after(keys: &[&str]) -> UnsentInput {
+        let mut unsent = UnsentInput::default();
+        for key in keys {
+            unsent.on_input(key.as_bytes());
+        }
+        unsent
+    }
+
+    #[test]
+    fn a_draft_stays_until_it_is_sent_or_deleted() {
+        let none = UnsentInput::default();
+        assert_eq!(after(&[]), none);
+        assert_eq!(after(&["h", "\u{1ec7}", "\r"]), none);
+        assert_eq!(after(&["h", "i", "\u{7f}", "\u{7f}"]), none);
+        assert_eq!(after(&["h", "\u{3}"]), none);
+        assert_eq!(after(&["\u{1b}"]), none);
+        assert_eq!(after(&["\u{1b}[Z", "\u{1b}[5~"]), none);
+        assert_eq!(after(&["\u{f}", "\u{14}", "\u{1b}[H", "\u{1b}[F"]), none);
+        assert_eq!(after(&["a@b.c is ok", "\r"]), none);
+        assert_eq!(after(&["see @src ", "now", "\r"]), none);
+        assert_eq!(after(&["\\", "n", "\r"]), none);
+        assert_eq!(after(&["@", "\u{7f}", "\r"]), none);
+        // A choice made from a list, and then a prompt.
+        assert_eq!(after(&["\u{1b}[B", "\r", "go on", "\r"]), none);
+        assert_eq!(after(&["\u{1b}[200~some text\u{1b}[201~", "\r"]), none);
+        assert_eq!(after(&["see @s", "\r", " now", "\r"]), none);
+        for draft in [
+            &["a", "\n"][..],
+            // A line break, and a suggestion taken.
+            &["a", "\\", "\r"],
+            &["see ", "@", "s", "r", "\r"],
+            &["see @src", "\r"],
+            // And a second one.
+            &["see @s", "\r", " and @t", "\r"],
+            &["a\\", "\r", "b\\", "\r"],
+            &["\u{1b}[200~a\nb\u{1b}[201~", "\\", "\r"],
+            &["see @s", "\u{1b}[B", "\r"],
+            // A folder picked, and a file in it.
+            &["see @s", "\r", "ma", "\r"],
+            // Goes back to an earlier prompt, which is there to be edited.
+            &["\u{1b}", "\u{1b}", "\u{1b}[A", "\r", "\r"],
+            &["a", "\u{1b}[H"],
+            &["a", "\u{1b}"],
+            &["ab", "\u{7f}"],
+            // The cursor moved, so a Backspace need not delete anything.
+            &["a", "\u{1b}[D", "\u{7f}"],
+            // Recalls the last prompt.
+            &["\u{1b}[A"],
+        ] {
+            assert_ne!(after(draft), none, "{draft:?}");
+        }
+    }
 }
 
 pub struct Terminal {
@@ -1074,6 +1343,9 @@ pub struct Terminal {
     task: Option<TaskState>,
     vi_mode_enabled: bool,
     is_remote_terminal: bool,
+    local_process: Option<LocalProcess>,
+    /// Shared with the emulator's listener; see [`Terminal::replay_output`].
+    replaying: Arc<AtomicBool>,
     last_mouse_move_time: Instant,
     /// When the pty last handed us output, most recent last.
     ///
@@ -1112,6 +1384,9 @@ pub struct Terminal {
     activation_script: Vec<String>,
     child_exited: Option<ExitStatus>,
     keyboard_input_sent: bool,
+    last_input_at: Option<Instant>,
+    unsent_input: UnsentInput,
+    last_enter_at: Option<Instant>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
     background_executor: BackgroundExecutor,
     path_style: PathStyle,
@@ -1800,12 +2075,24 @@ impl Terminal {
         let parser = self.remote_parser.get_or_insert_with(RemoteParser::new);
         let sync_deadline = {
             let mut term = self.term.lock();
+            if self.local_process.is_some() {
+                self.remote_tap_slot.observe(bytes);
+            }
             parser.advance(&mut *term, bytes);
             parser.sync_timeout().sync_timeout()
         };
         self.watch_remote_sync(sync_deadline, cx);
         self.record_pty_output();
         cx.emit(Event::Wakeup);
+    }
+
+    /// Draws output from before this terminal was there, without acting on it:
+    /// an answer to a question asked then would be typed at the program now.
+    pub fn replay_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.replaying.store(true, Ordering::Relaxed);
+        self.feed_remote_output(bytes, cx);
+        self.replaying.store(false, Ordering::Relaxed);
+        self.recent_pty_output.clear();
     }
 
     /// While a synchronized update is open the parser holds every byte back
@@ -1859,14 +2146,79 @@ impl Terminal {
         self.events.push_back(InternalEvent::SetSelection(None));
 
         self.keyboard_input_sent = true;
+        self.last_input_at = Some(self.background_executor.now());
         // Once the user has typed or pasted, the key is about their own
         // input, not the program's copy from before it.
         self.program_copy = None;
         let input = input.into();
+        self.unsent_input.on_input(&input);
+        if is_enter(&input) {
+            self.last_enter_at = self.last_input_at;
+        }
         #[cfg(any(test, feature = "test-support"))]
         self.input_log.push(input.to_vec());
 
         self.write_to_pty(input);
+    }
+
+    /// When something was last typed or pasted into the terminal.
+    pub fn last_input_at(&self) -> Option<Instant> {
+        self.last_input_at
+    }
+
+    /// Whether the last thing typed may still be sitting at the program's
+    /// prompt, not sent.
+    pub fn has_unsent_input(&self) -> bool {
+        self.unsent_input != UnsentInput::Characters(0)
+    }
+
+    /// Whether the program takes a paste as one, which a TUI turns on once its
+    /// input is there. As it is now, and not as of the last frame: a terminal
+    /// that is not shown draws none.
+    pub fn takes_bracketed_paste(&self) -> bool {
+        self.term
+            .lock_unfair()
+            .mode()
+            .contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// The program began to work on what was typed. If Enter was the last key,
+    /// it sent all there was.
+    pub fn enter_has_sent(&mut self) {
+        if self.last_enter_at.is_some() && self.last_enter_at == self.last_input_at {
+            self.unsent_input = UnsentInput::default();
+        }
+    }
+
+    /// What was typed answered a question of the program's.
+    pub fn forget_unsent_input(&mut self) {
+        self.unsent_input = UnsentInput::default();
+    }
+
+    pub fn unsent_input(&self) -> UnsentInput {
+        self.unsent_input
+    }
+
+    /// A menu or dialog is gone that took the keys since `before`, which was at
+    /// the prompt when it came up and is there again. More than the one key that
+    /// answers it, or the Enter that does, may have been typed after it, and is
+    /// kept.
+    pub fn restore_unsent_input(&mut self, before: UnsentInput) {
+        if matches!(
+            self.unsent_input,
+            UnsentInput::Characters(0 | 1)
+                | UnsentInput::Unknown {
+                    last: LastKeys::Enter,
+                    ..
+                }
+        ) {
+            self.unsent_input = before;
+        }
+    }
+
+    /// When Enter last went to the program.
+    pub fn last_enter_at(&self) -> Option<Instant> {
+        self.last_enter_at
     }
 
     /// What the program last copied (OSC 52), unless the user has sent input
@@ -1916,7 +2268,7 @@ impl Terminal {
     /// surface something else draws on. Only a process produces output worth
     /// mirroring or accepts input worth forwarding.
     pub fn is_pty_backed(&self) -> bool {
-        matches!(self.terminal_type, TerminalType::Pty { .. })
+        matches!(self.terminal_type, TerminalType::Pty { .. }) || self.local_process.is_some()
     }
 
     /// Starts handing out this terminal's raw pty output, replacing any
@@ -2132,7 +2484,7 @@ impl Terminal {
 
     ///Paste text into the terminal
     pub fn paste(&mut self, text: &str) {
-        let paste_text = if self.last_content.mode.contains(TermMode::BRACKETED_PASTE) {
+        let paste_text = if self.takes_bracketed_paste() {
             format!("{}{}{}", "\x1b[200~", text.replace('\x1b', ""), "\x1b[201~")
         } else {
             text.replace("\r\n", "\r").replace('\n', "\r")
@@ -2695,7 +3047,10 @@ impl Terminal {
                 .read()
                 .as_ref()
                 .map(|process| process.cwd.clone()),
-            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => None,
+            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => self
+                .local_process
+                .as_ref()
+                .and_then(|process| process.working_directory.clone()),
         }
     }
 
@@ -2776,7 +3131,10 @@ impl Terminal {
     pub fn pid(&self) -> Option<sysinfo::Pid> {
         match &self.terminal_type {
             TerminalType::Pty { info, .. } => info.pid(),
-            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => None,
+            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => self
+                .local_process
+                .as_ref()
+                .map(|process| sysinfo::Pid::from_u32(process.pid)),
         }
     }
 
@@ -4257,6 +4615,7 @@ mod tests {
                     task: None,
                     completion_tx: Some(completion_tx),
                     title_override: Some("host".into()),
+                    local_process: None,
                 },
                 CursorShape::default(),
                 AlternateScroll::On,

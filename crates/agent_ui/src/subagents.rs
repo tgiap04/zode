@@ -159,6 +159,7 @@ impl TurnInput {
 /// The subagents of one session, and which of them are still running.
 #[derive(Default)]
 pub struct SubagentTracker {
+    process_lives: bool,
     /// Resolved once and kept. Finding a session means walking the store's
     /// project directories, and the answer does not change while the CLI keeps
     /// writing the transcript it opened: the id was fixed when the tab opened. It
@@ -225,6 +226,12 @@ impl SubagentTracker {
             session: Some(session),
             ..Self::default()
         }
+    }
+
+    /// The process that wrote the transcript so far is still running, and so
+    /// may be the subagents in it.
+    pub(crate) fn process_lives(&mut self) {
+        self.process_lives = true;
     }
 
     /// Whether a look for the session the CLI moved to is due this pass.
@@ -533,7 +540,7 @@ impl SubagentTracker {
                 ids.contains(id.as_ref())
             });
         }
-        if !live {
+        if !live && !self.process_lives {
             self.settle_running();
         }
         self.scanned_to = pass.scanned_to;
@@ -641,7 +648,7 @@ impl SubagentTracker {
     /// For the stretch of transcript that predates this tab: it was written by
     /// a CLI process that is gone, and a run it left open will never see its
     /// ending. A later live resume revives one.
-    fn settle_running(&mut self) {
+    pub(crate) fn settle_running(&mut self) {
         let orphans: Vec<SubagentSummary> = self.running().cloned().collect();
         for subagent in orphans {
             self.resumed.remove(&subagent.id);

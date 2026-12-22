@@ -120,9 +120,16 @@ pub struct TurnTracker {
     idle_passes: u32,
     entered_this_pass: bool,
     awaiting_approval: bool,
+    /// The process the past was written by is still running.
+    process_lives: bool,
 }
 
 impl TurnTracker {
+    /// The turn the past stops in may still get its end.
+    pub(crate) fn process_lives(&mut self) {
+        self.process_lives = true;
+    }
+
     /// Folds one pass over the transcript.
     pub fn apply(&mut self, pass: TurnPass<'_>) -> Vec<TurnEvent> {
         let mut events = Vec::new();
@@ -179,7 +186,7 @@ impl TurnTracker {
             // left waiting on a closing line or on background agents will never
             // get either. Leaving it open would end it, loudly, a few passes
             // after the tab opened.
-            if matches!(self.phase, Phase::Answered | Phase::Held) {
+            if !self.process_lives && matches!(self.phase, Phase::Answered | Phase::Held) {
                 self.phase = Phase::Ended;
                 self.ended_on_reply = false;
             }
@@ -1271,5 +1278,28 @@ mod tests {
             "1. Yes",
             "Do you want to continue?",
         ])));
+    }
+
+    #[test]
+    fn a_turn_held_when_a_running_agent_was_found_is_still_held() {
+        let marks = [
+            TurnMark::Prompt,
+            TurnMark::TurnDuration {
+                background_pending: true,
+            },
+        ];
+        let past = || TurnPass {
+            marks: &marks,
+            finished: &[],
+            live: false,
+            background_quiet_for: None,
+        };
+        let mut found = TurnTracker::default();
+        found.process_lives();
+        assert!(found.apply(past()).is_empty());
+        assert!(found.is_held());
+        let mut resumed = TurnTracker::default();
+        resumed.apply(past());
+        assert!(!resumed.is_held());
     }
 }

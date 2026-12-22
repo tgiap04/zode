@@ -644,6 +644,12 @@ pub mod agent {
             /// Shows every open agent, in every window, grouped by what it
             /// needs from you.
             OpenDashboard,
+            /// Opens the window for accounts, agents to install, MCP servers,
+            /// skills, token costs, automations and agents left running.
+            ManageAgents,
+            /// Opens that window on the tasks agents gave each other and the
+            /// questions they have for you.
+            ReviewAgentTasks,
         ]
     );
 }

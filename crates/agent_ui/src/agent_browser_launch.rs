@@ -1,7 +1,10 @@
-//! Starting an agent's browser tools and handing them to its launch, for an
+//! Starting an agent's MCP servers and handing them to its launch, for an
 //! agent on this machine or inside WSL.
 
-use crate::agent_browser_mcp::{McpLaunch, mcp_launch, takes_session_mcp_server};
+use crate::agent_browser_mcp::{
+    CommandLine, McpLaunch, mcp_launch, takes_session_mcp_server, zode_server,
+};
+use agent_toolkit::mcp_servers::McpServer;
 use gpui::{App, BackgroundExecutor, Task, WeakEntity, Window};
 use project::{Project, agent_server_store::AgentId};
 use remote::{RemoteConnectionOptions, WslConnectionOptions};
@@ -85,63 +88,177 @@ pub(crate) fn start_browser_tools(
     Some(tools.start(window.window_handle(), workspace, cx))
 }
 
-/// Waits for the server and writes the config the agent reads it from. A
-/// failure leaves the agent without browser tools rather than without a
-/// launch.
-pub(crate) async fn connect_browser_tools(
+/// The MCP servers an agent about to launch gets.
+#[derive(Default)]
+pub(crate) struct McpServers {
+    pub(crate) browser: Option<Task<anyhow::Result<AgentBrowserToolsServer>>>,
+    /// The tools an agent starts and talks to other agents with.
+    pub(crate) agents: Option<Task<anyhow::Result<AgentBrowserToolsServer>>>,
+    /// The user's own list.
+    pub(crate) user: Vec<McpServer>,
+}
+
+/// What has to live as long as the agent: Zode's servers, and the directory
+/// its config was written to.
+pub(crate) struct McpKeepAlive {
+    _servers: Vec<AgentBrowserToolsServer>,
+    _config_dir: tempfile::TempDir,
+}
+
+/// Waits for Zode's servers and writes the config the agent reads them and the
+/// user's from. A failure leaves the agent without the server that failed
+/// rather than without a launch.
+pub(crate) async fn connect_mcp_servers(
     agent: &AgentId,
-    start: Task<anyhow::Result<AgentBrowserToolsServer>>,
+    servers: McpServers,
     host: Option<&BrowserToolsHost>,
     executor: BackgroundExecutor,
     opencode_standalone: bool,
-) -> Option<(McpLaunch, AgentBrowserToolsServer)> {
-    let connect = async {
-        let host = host.ok_or_else(|| anyhow::anyhow!("the agent cannot reach this machine"))?;
-        let server = start.await?;
-        let exe = std::env::current_exe()?;
-        let (zode, agent_config_dir) = match host {
-            BrowserToolsHost::Local => (host.agent_path(&exe).await?, None),
-            BrowserToolsHost::Wsl(_) => {
-                let (zode, config_dir) =
-                    futures::try_join!(host.agent_path(&exe), host.agent_path(&server.config_dir))?;
-                (zode, Some(config_dir))
-            }
+    through_cmd: bool,
+) -> Option<(McpLaunch, McpKeepAlive)> {
+    let host = host?;
+    let start = async |name: &'static str, task: Option<Task<_>>| {
+        within(CONNECT_TIMEOUT, &executor, task?)
+            .await
+            .inspect_err(|error| log::warn!("starting {name} for {agent} failed: {error:#}"))
+            .ok()
+            .map(|server: AgentBrowserToolsServer| (name, server))
+    };
+    let (browser, agents) = futures::join!(
+        start(workspace::AGENT_BROWSER_MCP_SERVER_NAME, servers.browser),
+        start(crate::orchestration::SERVER_NAME, servers.agents),
+    );
+    let own: Vec<_> = browser.into_iter().chain(agents).collect();
+    if own.is_empty() && servers.user.is_empty() {
+        return None;
+    }
+
+    let write = async {
+        let config_dir = private_directory()?;
+        let agent_config_dir = match host {
+            BrowserToolsHost::Local => None,
+            BrowserToolsHost::Wsl(_) => Some(host.agent_path(config_dir.path()).await?),
         };
+        let mut all = Vec::new();
+        let zode = host.agent_path(&std::env::current_exe()?).await?;
+        all.extend(
+            own.iter()
+                .map(|(name, server)| zode_server(name, &zode, &server.socket_path)),
+        );
+        all.extend(servers.user);
         let launch = mcp_launch(
             agent,
-            &zode,
-            &server.socket_path,
-            &server.config_dir,
+            &all,
+            config_dir.path(),
             agent_config_dir.as_deref(),
             opencode_standalone,
+            CommandLine {
+                zode: matches!(host, BrowserToolsHost::Local).then_some(zode.as_str()),
+                through_cmd,
+            },
         )
-        .ok_or_else(|| anyhow::anyhow!("{agent} takes no per-session MCP server"))?;
+        .ok_or_else(|| anyhow::anyhow!("{agent} takes none of them"))?;
         for (path, contents) in &launch.files {
-            std::fs::write(path, contents)?;
+            write_private(path, contents)?;
         }
-        anyhow::Ok((launch, server))
+        anyhow::Ok((launch, config_dir))
     };
     // Asking WSL for its paths starts `wsl.exe`, which a restarting distro can
-    // hold up for good; the agent starts without tools rather than not at all.
+    // hold up for good; the agent starts without servers rather than not at all.
+    let (launch, config_dir) = within(CONNECT_TIMEOUT, &executor, write)
+        .await
+        .inspect_err(|error| log::warn!("handing MCP servers to {agent} failed: {error:#}"))
+        .ok()?;
+    Some((
+        launch,
+        McpKeepAlive {
+            _servers: own.into_iter().map(|(_, server)| server).collect(),
+            _config_dir: config_dir,
+        },
+    ))
+}
+
+/// A temporary directory of this user's only: their servers come with keys.
+/// Windows and macOS keep each user's temporary files apart. Linux has one
+/// `/tmp` for all, and `tempfile` leaves the mode to the umask unless told.
+fn private_directory() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("zode-mcp-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
+
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    std::io::Write::write_all(&mut options.open(path)?, contents.as_bytes())
+}
+
+async fn within<T>(
+    limit: Duration,
+    executor: &BackgroundExecutor,
+    work: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
     let timeout = async {
-        executor.timer(CONNECT_TIMEOUT).await;
-        Err(anyhow::anyhow!(
-            "gave up after {} seconds",
-            CONNECT_TIMEOUT.as_secs()
-        ))
+        executor.timer(limit).await;
+        Err(anyhow::anyhow!("gave up after {} seconds", limit.as_secs()))
     };
-    futures::future::select(Box::pin(connect), Box::pin(timeout))
+    futures::future::select(Box::pin(work), Box::pin(timeout))
         .await
         .factor_first()
         .0
-        .inspect_err(|error| log::warn!("starting browser tools for {agent} failed: {error:#}"))
-        .ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use project::agent_server_store::CLAUDE_CODE_AGENT_ID;
+
+    fn browser(start: Task<anyhow::Result<AgentBrowserToolsServer>>) -> McpServers {
+        McpServers {
+            browser: Some(start),
+            ..McpServers::default()
+        }
+    }
+
+    #[gpui::test]
+    async fn the_users_servers_are_attached_though_the_browser_tools_failed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let executor = cx.background_executor.clone();
+        let servers = McpServers {
+            browser: Some(Task::ready(Err(anyhow::anyhow!("no socket")))),
+            user: agent_toolkit::mcp_servers::parse("https://mcp.example.com").unwrap(),
+            ..McpServers::default()
+        };
+        let (launch, keep_alive) = connect_mcp_servers(
+            &claude(),
+            servers,
+            Some(&BrowserToolsHost::Local),
+            executor,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        let path = launch.files[0].0.clone();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("mcp.example.com")
+        );
+        drop(keep_alive);
+        assert!(!path.exists(), "the keys in it go with the tab");
+    }
 
     fn claude() -> AgentId {
         AgentId(CLAUDE_CODE_AGENT_ID.into())
@@ -176,11 +293,12 @@ mod tests {
     async fn an_agent_launches_without_tools_when_they_cannot_start(cx: &mut gpui::TestAppContext) {
         let executor = cx.background_executor.clone();
         let failed = Task::ready(Err(anyhow::anyhow!("no socket")));
-        let connected = connect_browser_tools(
+        let connected = connect_mcp_servers(
             &claude(),
-            failed,
+            browser(failed),
             Some(&BrowserToolsHost::Local),
             executor,
+            false,
             false,
         )
         .await;
@@ -192,7 +310,7 @@ mod tests {
         let executor = cx.background_executor.clone();
         let never = cx.foreground_executor.spawn(futures::future::pending());
         assert!(
-            connect_browser_tools(&claude(), never, None, executor, false)
+            connect_mcp_servers(&claude(), browser(never), None, executor, false, false)
                 .await
                 .is_none()
         );
@@ -207,11 +325,12 @@ mod tests {
         let launch = cx.foreground_executor.spawn({
             let executor = executor.clone();
             async move {
-                connect_browser_tools(
+                connect_mcp_servers(
                     &claude(),
-                    never,
+                    browser(never),
                     Some(&BrowserToolsHost::Local),
                     executor,
+                    false,
                     false,
                 )
                 .await
@@ -222,5 +341,17 @@ mod tests {
         executor.advance_clock(CONNECT_TIMEOUT + Duration::from_secs(1));
         cx.run_until_parked();
         assert!(launch.await, "the agent starts, without tools");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_read_the_config() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let directory = private_directory().unwrap();
+        assert_eq!(mode(directory.path()), 0o700);
+        let file = directory.path().join("claude-mcp.json");
+        write_private(&file, "{}").unwrap();
+        assert_eq!(mode(&file), 0o600);
     }
 }

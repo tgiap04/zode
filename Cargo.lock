@@ -102,6 +102,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent_host"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "libc",
+ "log",
+ "net",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "smol",
+ "tempfile",
+]
+
+[[package]]
 name = "agent_notify"
 version = "0.1.0"
 dependencies = [
@@ -123,6 +139,7 @@ name = "agent_sessions"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "log",
  "rusqlite",
  "serde",
@@ -133,16 +150,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent_toolkit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "iana-time-zone",
+ "log",
+ "paths",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "shlex",
+ "tempfile",
+ "toml_edit 0.22.27",
+ "util",
+ "uuid",
+ "walkdir",
+ "which 6.0.3",
+]
+
+[[package]]
 name = "agent_ui"
 version = "0.1.0"
 dependencies = [
+ "agent_host",
  "agent_sessions",
+ "agent_toolkit",
+ "agent_usage",
  "anyhow",
+ "chrono",
  "collections",
+ "context_server",
  "db",
+ "dunce",
  "editor",
  "fs",
  "futures 0.3.32",
+ "git",
  "gpui",
  "log",
  "menu",
@@ -153,6 +199,7 @@ dependencies = [
  "remote",
  "remote_connection",
  "rpc",
+ "schemars",
  "semver",
  "serde",
  "serde_json",
@@ -167,8 +214,11 @@ dependencies = [
  "time",
  "time_format",
  "ui",
+ "ui_input",
+ "url",
  "util",
  "uuid",
+ "which 6.0.3",
  "workspace",
  "zode_actions",
 ]
@@ -177,6 +227,7 @@ dependencies = [
 name = "agent_usage"
 version = "0.1.0"
 dependencies = [
+ "agent_toolkit",
  "anyhow",
  "base64 0.22.1",
  "chrono",
@@ -12101,6 +12152,7 @@ dependencies = [
 name = "project"
 version = "0.1.0"
 dependencies = [
+ "agent_host",
  "agent_sessions",
  "aho-corasick",
  "anyhow",
@@ -20872,7 +20924,9 @@ name = "zode"
 version = "1.0.0"
 dependencies = [
  "activity_indicator",
+ "agent_host",
  "agent_notify",
+ "agent_toolkit",
  "agent_ui",
  "agent_usage",
  "anyhow",

@@ -52,8 +52,12 @@ impl Job {
             }),
             rollback: Box::new(move |app_dir| {
                 let dir = app_dir.join(name);
-                std::fs::remove_dir_all(&dir)
-                    .context(format!("Failed to remove directory {}", dir.display()))
+                // Only once it is empty: what is left in it may be the last copy
+                // of a file that could not be moved back, or still be running.
+                if let Err(error) = std::fs::remove_dir(&dir) {
+                    log::warn!("Leaving directory {}: {error}", dir.display());
+                }
+                Ok(())
             }),
         }
     }
@@ -83,6 +87,16 @@ impl Job {
         }
     }
 
+    /// Clears a directory of files an earlier update left there. A program that
+    /// still runs from one, as the agent host does, cannot be deleted or have
+    /// another moved onto it, but it can be given another name.
+    pub fn make_way(directory: &'static Path) -> Self {
+        Job {
+            apply: Box::new(move |app_dir| clear_or_rename_files(&app_dir.join(directory))),
+            rollback: Box::new(|_| Ok(())),
+        }
+    }
+
     pub fn move_file(filename: &'static Path, new_filename: &'static Path) -> Self {
         Job {
             apply: Box::new(move |app_dir| {
@@ -106,6 +120,7 @@ impl Job {
                     new_file.display()
                 );
 
+                make_folder_of(&old_file)?;
                 std::fs::rename(&new_file, &old_file).context(format!(
                     "Failed to rollback file move {}->{}",
                     new_file.display(),
@@ -166,6 +181,7 @@ impl Job {
                         new_file.display()
                     );
 
+                    make_folder_of(&old_file)?;
                     std::fs::rename(&new_file, &old_file).context(format!(
                         "Failed to rollback file move {}->{}",
                         new_file.display(),
@@ -200,7 +216,51 @@ impl Job {
     }
 }
 
-pub(crate) static JOBS: LazyLock<[Job; 26]> = LazyLock::new(|| {
+/// An earlier step of the rollback may have removed it.
+fn make_folder_of(file: &Path) -> Result<()> {
+    let Some(folder) = file.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(folder)
+        .with_context(|| format!("Failed to create directory {}", folder.display()))
+}
+
+fn clear_or_rename_files(directory: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(directory)
+        .with_context(|| format!("Failed to read directory {}", directory.display()))?
+    {
+        let path = entry?.path();
+        if path.is_dir() {
+            clear_or_rename_files(&path)?;
+            continue;
+        }
+        let Err(in_use) = std::fs::remove_file(&path) else {
+            continue;
+        };
+        let is_out_of_the_way = path
+            .extension()
+            .is_some_and(|extension| extension == IN_USE_EXTENSION);
+        if is_out_of_the_way {
+            continue;
+        }
+        log::info!("{} is in use ({in_use}), renaming it", path.display());
+        let free = (1..)
+            .map(|number| {
+                let mut name = path.clone().into_os_string();
+                name.push(format!(".{number}.{IN_USE_EXTENSION}"));
+                PathBuf::from(name)
+            })
+            .find(|name| !name.exists())
+            .context("no name is free")?;
+        std::fs::rename(&path, free)
+            .with_context(|| format!("Failed to rename {}", path.display()))?;
+    }
+    Ok(())
+}
+
+const IN_USE_EXTENSION: &str = "in-use";
+
+pub(crate) static JOBS: LazyLock<[Job; 27]> = LazyLock::new(|| {
     fn p(value: &str) -> &Path {
         Path::new(value)
     }
@@ -211,6 +271,7 @@ pub(crate) static JOBS: LazyLock<[Job; 26]> = LazyLock::new(|| {
         // Move old files
         // Not deleting because installing new files can fail
         Job::mkdir(p("old")),
+        Job::make_way(p("old")),
         Job::move_file(p("Zode.exe"), p("old\\Zode.exe")),
         Job::mkdir(p("old\\bin")),
         Job::move_if_exists_unless(
@@ -427,14 +488,20 @@ fn run_jobs(jobs: &[Job], app_dir: &Path, hwnd: Option<isize>, launch: bool) -> 
             anyhow::bail!("Autoupdate failed, nothing to rollback");
         };
 
+        // Every step, whatever became of another: each puts back a file of its
+        // own, and the app is one of the last.
+        let mut failures = Vec::new();
         for job in jobs.iter().take(last_successful_job + 1).rev() {
-            if let Err(e) = (job.rollback)(app_dir) {
-                anyhow::bail!(
-                    "Job rollback failed, the app might be left in an inconsistent state: ({:?})",
-                    e
-                );
+            if let Err(error) = (job.rollback)(app_dir) {
+                log::error!("Rolling back: {error:#}");
+                failures.push(format!("{error:#}"));
             }
         }
+        anyhow::ensure!(
+            failures.is_empty(),
+            "Job rollback failed, the app might be left in an inconsistent state: ({})",
+            failures.join("; ")
+        );
 
         anyhow::bail!("Autoupdate failed, rollback successful");
     }
@@ -594,6 +661,96 @@ mod test {
         assert_eq!(read(app_dir, "conpty.dll"), "new conpty");
         for gone in ["bin\\zed.exe", "bin\\zed", "old", "install", "updates"] {
             assert!(!app_dir.join(gone).exists(), "{gone} should be gone");
+        }
+    }
+
+    /// The agent host goes on running from where the first update moved it.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "a test may block")]
+    fn an_update_goes_through_while_a_program_runs_from_an_older_one() {
+        let app_dir = tempfile::tempdir().unwrap();
+        let app_dir = app_dir.path();
+        stage_update_over_0_1_5_install(app_dir);
+        let system = std::env::var("SystemRoot").unwrap();
+        std::fs::create_dir_all(app_dir.join("old")).unwrap();
+        let host = app_dir.join("old\\Zode.exe");
+        std::fs::copy(Path::new(&system).join("System32\\PING.EXE"), &host).unwrap();
+        let mut running = std::process::Command::new(&host)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let first = run_jobs(&*JOBS, app_dir, None, false);
+        let after_first = std::fs::read_to_string(app_dir.join("Zode.exe"));
+        stage_update_over_0_1_5_install(app_dir);
+        let second = run_jobs(&*JOBS, app_dir, None, false);
+        let still_running = running.try_wait().unwrap().is_none();
+        running.kill().unwrap();
+        running.wait().unwrap();
+
+        first.unwrap();
+        second.unwrap();
+        assert!(still_running);
+        assert_eq!(after_first.unwrap(), "new app");
+        assert_eq!(read(app_dir, "Zode.exe"), "new app");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_put_back_is_kept() {
+        let app_dir = tempfile::tempdir().unwrap();
+        let app_dir = app_dir.path();
+        write(app_dir, "app", "the only copy");
+        let in_the_way = Job {
+            apply: Box::new(|app_dir| {
+                write(app_dir, "app\\file", "");
+                anyhow::Ok(())
+            }),
+            rollback: Box::new(|_| Ok(())),
+        };
+        let jobs = [
+            Job::mkdir(Path::new("old")),
+            Job::move_file(Path::new("app"), Path::new("old\\app")),
+            in_the_way,
+            Job::move_file(Path::new("missing"), Path::new("old\\missing")),
+        ];
+        let error = run_jobs(&jobs, app_dir, None, false).unwrap_err();
+        assert!(error.to_string().contains("inconsistent"), "{error}");
+        assert_eq!(read(app_dir, "old\\app"), "the only copy");
+    }
+
+    /// The console of an agent in the background runs from there.
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "a test may block")]
+    fn a_failed_update_is_undone_while_a_program_runs_from_an_older_one() {
+        let app_dir = tempfile::tempdir().unwrap();
+        let app_dir = app_dir.path();
+        stage_update_over_0_1_5_install(app_dir);
+        let system = std::env::var("SystemRoot").unwrap();
+        std::fs::create_dir_all(app_dir.join("old\\x64")).unwrap();
+        let console = app_dir.join("old\\x64\\OpenConsole.exe");
+        std::fs::copy(Path::new(&system).join("System32\\PING.EXE"), &console).unwrap();
+        let mut running = std::process::Command::new(&console)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::fs::remove_file(app_dir.join("install\\conpty.dll")).unwrap();
+
+        let updated = run_jobs(&*JOBS, app_dir, None, false);
+        running.kill().unwrap();
+        running.wait().unwrap();
+
+        let error = updated.unwrap_err().to_string();
+        assert!(error.contains("rollback successful"), "{error}");
+        for (file, contents) in [
+            ("Zode.exe", "old app"),
+            ("bin\\zed.exe", "old cli"),
+            ("bin\\remote_server.exe", "old server"),
+            ("x64\\OpenConsole.exe", "old console"),
+            ("conpty.dll", "old conpty"),
+        ] {
+            assert_eq!(read(app_dir, file), contents, "{file}");
         }
     }
 

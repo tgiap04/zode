@@ -260,10 +260,7 @@ mod tests {
                 .expect("a display-only terminal")
                 .subscribe(cx);
                 if bracketed {
-                    terminal
-                        .last_content
-                        .mode
-                        .insert(terminal::alacritty_terminal::term::TermMode::BRACKETED_PASTE);
+                    terminal.write_output(b"\x1b[?2004h", cx);
                 }
                 terminal
             });

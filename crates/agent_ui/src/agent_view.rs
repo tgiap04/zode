@@ -13,6 +13,8 @@ use project::agent_server_store::AgentServerStore;
 use project::agent_session_host::AgentSessionHost;
 use project::{AgentBinary, AgentBinaryMissing, AgentId, Project, builtin_agent};
 
+use crate::hibernation::{Facts, IdleWatch};
+use crate::hosted::{HostedTab, LeftRunning};
 use crate::permission_bypass::{BypassHost, PermissionBypassStore};
 use crate::subagents::{
     ScanRequest, SubagentPass, SubagentTracker, SuccessorSearch, agent_reports_turns,
@@ -22,6 +24,8 @@ use crate::turn_tracker::{
     screen_asks_for_approval,
 };
 use agent_sessions::{SessionSummary, SubagentSummary};
+use futures::{FutureExt as _, future::Shared};
+use project::hosted_terminals::HostedAs;
 use task::{HideStrategy, RevealStrategy, SpawnInTerminal, TaskId};
 use terminal::Terminal;
 use terminal_view::TerminalView;
@@ -35,6 +39,18 @@ use util::ResultExt as _;
 
 mod tab_glyph;
 mod terminal_tab;
+mod usage_limit;
+pub(crate) use usage_limit::is_menu;
+
+/// Which launch of a tab's CLI is running and how many turns have ended in the
+/// tab: the same as before for as long as nothing began anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LaunchAndTurns {
+    pub(crate) launch: u64,
+    pub(crate) ended: u64,
+    /// How many of them the user broke off.
+    pub(crate) interrupted: u64,
+}
 
 /// Whether that many writes inside [`RESPONDING_WINDOW`] means an answer is
 /// being produced. Split out so the threshold can be held against the two
@@ -156,6 +172,9 @@ pub struct AgentView {
     /// Bumped with every launch, so a mode read for one launch is not written
     /// down for the next.
     launch_generation: u64,
+    /// Counted over every launch.
+    turns_ended: u64,
+    turns_interrupted: u64,
     /// Set while this launch runs in a mode other than the one its session was
     /// left in -- a bypass that could not be restored -- to the transcript
     /// offset that fallback is counted from. While it is, a `default` the CLI
@@ -180,9 +199,8 @@ pub struct AgentView {
     focus_handle: FocusHandle,
     self_handle: WeakEntity<Self>,
     _startup: Option<Task<()>>,
-    /// The MCP server whose browser tools the running agent was pointed at,
-    /// kept alive for as long as that agent may call it.
-    _browser_tools: Option<workspace::AgentBrowserToolsServer>,
+    /// The MCP servers the running agent was pointed at, kept alive for as long as that agent may call it.
+    _mcp_servers: Option<crate::agent_browser_launch::McpKeepAlive>,
     /// The agent's own word on its permission dialog, for an agent on this
     /// machine. Read before the screen, which is the fallback. For an agent
     /// with no transcript to follow, its hooks also say when turns start and
@@ -248,6 +266,37 @@ pub struct AgentView {
     /// change and not on every pass that re-derives the same answer.
     attention_shown: bool,
     _attention_watch: Vec<Subscription>,
+    idle: IdleWatch,
+    /// Typing the prompt this tab was opened to run, until it is sent.
+    _first_prompt: Option<Task<()>>,
+    /// The usage limit the agent stopped at, while it stands there.
+    limit: Option<usage_limit::StoppedAtLimit>,
+    limit_memory: usage_limit::LimitMemory,
+    /// The window the tab was last started or drawn in.
+    window: Option<gpui::AnyWindowHandle>,
+    /// The config home this launch was pointed at, when the user's chosen
+    /// account is not the CLI's own sign-in.
+    /// Set while the agent host runs this tab's agent.
+    hosted: Option<HostedTab>,
+    /// The tab was closed, rather than dropped with its window.
+    pub(crate) closed_by_user: std::cell::Cell<bool>,
+    account_home: Option<std::path::PathBuf>,
+    /// The background agent this tab ran before, on its way out. The next one
+    /// may take up the same session, and waits for it.
+    ending: Option<Shared<Task<()>>>,
+    /// Why the task the tab was opened for never reached its agent.
+    undelivered: Option<SharedString>,
+    /// The CLI asks the user something before it takes that task.
+    held_at_start: bool,
+    /// The session this tab ran last, as [`crate::hosted::session_key`] names it.
+    ran_session: Option<String>,
+    /// When its CLI ended by itself: another may have gone on with it since.
+    ran_until: Option<std::time::SystemTime>,
+    /// When something was last typed as this agent reported to another, and when
+    /// Zode itself last typed. Anything else is the user's.
+    input_when_reported: Option<std::time::Instant>,
+    own_input_at: Option<std::time::Instant>,
+    used_before_approval: bool,
 }
 
 enum State {
@@ -282,6 +331,9 @@ enum State {
     /// off the same source, since the branch the CLI minted was never recorded.
     /// The only thing that changed is what the pty holds.
     Shell(Entity<TerminalView>),
+    /// The agent sat idle and its CLI was ended to free what it held. Looking
+    /// at the tab starts it again on the same session.
+    Hibernated,
 }
 
 pub enum AgentViewEvent {
@@ -643,6 +695,8 @@ impl AgentView {
             launch_mode: None,
             recorded_mode: None,
             launch_generation: 0,
+            turns_ended: 0,
+            turns_interrupted: 0,
             fell_back_since: None,
             transcript: None,
             rename_editor: None,
@@ -656,7 +710,7 @@ impl AgentView {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
-            _browser_tools: None,
+            _mcp_servers: None,
             agent_hooks: None,
             _exit_watch: None,
             failed_exit: None,
@@ -675,8 +729,25 @@ impl AgentView {
             cli_alive_for_tests: false,
             attention_shown: false,
             _attention_watch: Vec::new(),
+            idle: IdleWatch::default(),
+            _first_prompt: None,
+            limit: None,
+            limit_memory: Default::default(),
+            window: None,
+            hosted: None,
+            closed_by_user: Default::default(),
+            account_home: None,
+            ending: None,
+            undelivered: None,
+            held_at_start: false,
+            ran_session: None,
+            ran_until: None,
+            input_when_reported: None,
+            own_input_at: None,
+            used_before_approval: false,
         };
         agent_tabs::register(cx);
+        crate::hosted::end_when_closed(cx);
         view.watch_attention(window, cx);
         view.start(false, window, cx);
         view
@@ -859,6 +930,8 @@ impl AgentView {
             launch_mode: None,
             recorded_mode: None,
             launch_generation: 0,
+            turns_ended: 0,
+            turns_interrupted: 0,
             fell_back_since: None,
             transcript: None,
             rename_editor: None,
@@ -872,7 +945,7 @@ impl AgentView {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
-            _browser_tools: None,
+            _mcp_servers: None,
             agent_hooks: None,
             _exit_watch: None,
             failed_exit: None,
@@ -891,6 +964,22 @@ impl AgentView {
             cli_alive_for_tests: false,
             attention_shown: false,
             _attention_watch: Vec::new(),
+            idle: IdleWatch::default(),
+            _first_prompt: None,
+            limit: None,
+            limit_memory: Default::default(),
+            window: None,
+            hosted: None,
+            closed_by_user: Default::default(),
+            account_home: None,
+            ending: None,
+            undelivered: None,
+            held_at_start: false,
+            ran_session: None,
+            ran_until: None,
+            input_when_reported: None,
+            own_input_at: None,
+            used_before_approval: false,
         }
     }
 
@@ -914,10 +1003,7 @@ impl AgentView {
         }
         let terminal = terminal_view.read(cx).terminal().clone();
         terminal.update(cx, |terminal, _| {
-            let bracketed = terminal
-                .last_content
-                .mode
-                .contains(terminal::alacritty_terminal::term::TermMode::BRACKETED_PASTE);
+            let bracketed = terminal.takes_bracketed_paste();
             terminal.paste(&prompt_as_pasted(prompt, bracketed));
         });
         true
@@ -935,9 +1021,7 @@ impl AgentView {
                     .read(cx)
                     .terminal()
                     .read(cx)
-                    .last_content
-                    .mode
-                    .contains(terminal::alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+                    .takes_bracketed_paste()
             })
     }
 
@@ -955,6 +1039,7 @@ impl AgentView {
             // that -- `keep_awake` reading its absent task status as "working"
             // would hold the display awake for a bare prompt.
             State::Shell(_)
+            | State::Hibernated
             | State::Starting
             | State::MissingBinary(_)
             | State::SessionGone
@@ -1029,6 +1114,24 @@ impl AgentView {
         Some(terminal)
     }
 
+    /// Ends the agent, or its start when it is not running yet; the tab stays.
+    /// False when no process is left to report its own end.
+    pub(crate) fn stop_agent(&mut self, cx: &mut Context<Self>) -> bool {
+        self._first_prompt = None;
+        self.held_at_start = false;
+        if self.stop_cli_for_delete(cx).is_some() {
+            return true;
+        }
+        if matches!(self.state, State::Starting) {
+            self._startup = None;
+            self.end_hosted(cx).detach();
+            self.state = State::Failed("It was stopped before it started".into());
+            cx.emit(AgentViewEvent::UpdateTab);
+            cx.notify();
+        }
+        false
+    }
+
     /// Whether the agent is producing a response right now.
     ///
     /// Distinct from [`Self::is_working`], which only says the CLI is alive: an
@@ -1097,7 +1200,12 @@ impl AgentView {
                         // A CLI quit at its dialog fires no hook saying so.
                         this.set_approval(false, cx);
                     }
-                    working
+                    if working {
+                        this.follow_limit_menu(cx);
+                        this.look_for_limit_on_screen(cx);
+                        this.hear_news(cx);
+                    }
+                    working && !this.hibernate_if_idle(cx)
                 }) else {
                     return;
                 };
@@ -1110,6 +1218,20 @@ impl AgentView {
                 }
             }
         }));
+    }
+
+    /// Has the agent told of news about its tasks once it is free. Looked at on
+    /// every tick: it is not yet when its turn ends, with the screen still being
+    /// drawn, nor while the user has something typed.
+    fn hear_news(&mut self, cx: &mut Context<Self>) {
+        let tab = cx.entity_id();
+        if crate::orchestration::has_news(tab, cx) && self.can_be_spoken_to(cx) {
+            // Its limit may be on the screen and not have been read yet.
+            self.look_for_limit_before_news(cx);
+            if self.can_be_spoken_to(cx) {
+                crate::orchestration::tell_news(tab, cx);
+            }
+        }
     }
 
     /// Whether a permission dialog is on screen, reported on the change.
@@ -1189,6 +1311,22 @@ impl AgentView {
     /// change.
     fn set_approval(&mut self, asking: bool, cx: &mut Context<Self>) {
         if let Some(event) = self.turns.set_awaiting_approval(asking) {
+            if asking {
+                self.idle.draft_before_approval = self.typed_since_turn_began(cx);
+                self.idle.unsent_before_approval = self.unsent_input(cx);
+                self.used_before_approval = self.typed_by_user_since_report(cx);
+            } else if !self.idle.draft_before_approval {
+                // What was typed since answered the question.
+                self.idle.turn_began = Some(cx.background_executor().now());
+            }
+            if !asking {
+                let before = self.idle.unsent_before_approval.take();
+                self.restore_unsent_input(before, cx);
+                // An answer is no going on in the tab.
+                if !self.used_before_approval {
+                    self.own_input_at = self.last_input_at(cx);
+                }
+            }
             cx.emit(AgentViewEvent::Turn(event));
             self.refresh_attention(cx);
         }
@@ -1201,6 +1339,24 @@ impl AgentView {
         if events.contains(&TurnEvent::Ended) {
             self.sync_permission_mode(cx);
         }
+        let ended = events.contains(&TurnEvent::Ended);
+        let interrupted = events.contains(&TurnEvent::Interrupted);
+        if ended || interrupted {
+            self.turns_ended += 1;
+            self.turns_interrupted += u64::from(interrupted);
+            self.idle.found_running = false;
+            crate::orchestration::on_turn_over(cx.entity_id(), interrupted, cx);
+        }
+        if events.contains(&TurnEvent::Started) {
+            // And with it every turn before, whose end may have been too close
+            // to the news it was given to count.
+            crate::orchestration::on_turn_over(cx.entity_id(), false, cx);
+            self.limit = None;
+            if let Some(terminal) = self.terminal() {
+                let terminal = terminal.read(cx).terminal().clone();
+                terminal.update(cx, |terminal, _| terminal.enter_has_sent());
+            }
+        }
         for event in events {
             if !self.cli_gone {
                 self.attention.on_turn(event, self.in_view);
@@ -1208,6 +1364,9 @@ impl AgentView {
             cx.emit(AgentViewEvent::Turn(event));
         }
         self.refresh_attention(cx);
+        if ended {
+            self.look_for_limit(false, cx);
+        }
     }
 
     /// The transcript began again from its start, so the turns folded so far
@@ -1222,6 +1381,7 @@ impl AgentView {
     /// The tick found the agent's CLI no longer running.
     fn on_cli_exited(&mut self, cx: &mut Context<Self>) {
         self.cli_gone = true;
+        crate::orchestration::on_agent_gone(cx.entity_id(), cx);
         // A mode switched to after the last turn ended -- then `/exit` -- is
         // in the transcript and nowhere else.
         self.sync_permission_mode(cx);
@@ -1233,6 +1393,9 @@ impl AgentView {
     fn on_cli_ended(&mut self, cx: &mut Context<Self>) {
         self.attention.clear();
         self.refresh_attention(cx);
+        self.idle = IdleWatch::default();
+        self.limit = None;
+        self.hosted = None;
     }
 
     /// Whether a permission dialog is on this tab's screen right now.
@@ -1288,6 +1451,7 @@ impl AgentView {
             cx.on_focus_in(&handle, window, |this, window, cx| {
                 this.in_view = window.is_window_active();
                 this.look_if_in_view(cx);
+                this.wake(window, cx);
             }),
             cx.on_focus_out(&handle, window, |this, _, _, _| {
                 this.in_view = false;
@@ -1296,6 +1460,9 @@ impl AgentView {
                 this.in_view =
                     window.is_window_active() && this.focus_handle.contains_focused(window, cx);
                 this.look_if_in_view(cx);
+                if this.in_view {
+                    this.wake(window, cx);
+                }
             }),
         ];
     }
@@ -1501,6 +1668,11 @@ impl AgentView {
         // Fresh for every start: what a previous process left in the tracker
         // describes a transcript this one has not read.
         self.subagents = self.origin.subagent_tracker();
+        if self.idle.found_running {
+            // It may be in the middle of a turn, and its past is still going on.
+            self.subagents.process_lives();
+            self.turns.process_lives();
+        }
 
         self._subagent_tick = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -1591,6 +1763,15 @@ impl AgentView {
             });
             self.publish_turn_events(events, cx);
         }
+        // Left by an earlier process: nothing outlives a turn that closed with
+        // nothing pending.
+        if self.idle.found_running
+            && !turn_input.live
+            && self.turns.is_closed()
+            && !self.turns.is_held()
+        {
+            self.subagents.settle_running();
+        }
         // The panel draws a row per subagent off this, and the tab's own mark
         // follows `any_running` on its next tick.
         cx.notify();
@@ -1667,6 +1848,7 @@ impl AgentView {
             self.transcript = session.log_path.clone();
         }
         self.origin.follow(session);
+        self.note_hosted_session(cx);
         // A fallback is its launch's session's: the one moved to was not
         // started in anything this editor fell back to.
         self.fell_back_since = None;
@@ -1698,6 +1880,21 @@ impl AgentView {
             self.custom_name = stored_session_name(&self.origin, cx);
         }
         cx.emit(AgentViewEvent::UpdateTab);
+    }
+
+    /// Has the host know which session its agent is on now: whoever opens or
+    /// deletes one has only the host to ask about an agent without a tab.
+    fn note_hosted_session(&mut self, cx: &App) {
+        let key = self
+            .session_id()
+            .map(|id| crate::hosted::session_key(&self.agent, id));
+        if let Some(hosted) = &mut self.hosted
+            && key.is_some()
+            && hosted.session != key
+        {
+            hosted.session = key;
+            crate::hosted::note(hosted, cx);
+        }
     }
 
     /// The subagents running right now, newest first.
@@ -2022,6 +2219,294 @@ impl AgentView {
         cx.notify();
     }
 
+    /// Starts a sleeping agent again, on the session it was put to sleep in.
+    pub(crate) fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_hibernated() {
+            return;
+        }
+        let had_focus = self.focus_handle(cx).contains_focused(window, cx);
+        self.stay_under_account();
+        let attention = (!self.in_view).then(|| std::mem::take(&mut self.attention));
+        self.restart(window, cx);
+        self.attention = attention.unwrap_or_default();
+        self.refresh_attention(cx);
+        if had_focus {
+            let handle = self.focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+    }
+
+    /// Has the next launch use the account of the last, and not the one in use
+    /// by now: only a restart by the user moves an agent.
+    fn stay_under_account(&mut self) {
+        self.origin.account_home = Some(self.account_home.clone());
+    }
+
+    /// Has a sleeping agent run again, for a message to be read by it.
+    pub(crate) fn wake_for_message(view: &Entity<Self>, cx: &mut App) -> anyhow::Result<()> {
+        if !view.read(cx).is_hibernated() {
+            return Ok(());
+        }
+        let window = view
+            .read(cx)
+            .window
+            .ok_or_else(|| anyhow::anyhow!("It is asleep and its tab is in no window"))?;
+        window.update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| view.wake(window, cx))
+        })
+    }
+
+    pub fn is_hibernated(&self) -> bool {
+        matches!(self.state, State::Hibernated)
+    }
+
+    /// Ends the agent's CLI if it has been idle for as long as the user set.
+    /// True once it has.
+    fn hibernate_if_idle(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = cx.background_executor().now();
+        self.idle.saw_turn(!self.turns.is_closed(), now);
+        let Some(after) = crate::agents_settings::AgentsSettings::current(cx).hibernate_after
+        else {
+            return false;
+        };
+        let facts = Facts {
+            resumable: self.idle.had_turn && self.follows_transcript() && self.reports_turns(),
+            turn_over: self.turns.is_closed() && !self.turns.is_held(),
+            answering: self.responding,
+            awaiting_approval: self.turns.awaiting_approval(),
+            subagent_running: self.subagents.any_running(),
+            engaged: self.waits_for_reset() || crate::orchestration::is_engaged(cx.entity_id(), cx),
+            // What was typed before this tab found it running is not known.
+            draft: self._first_prompt.is_some()
+                || self.idle.found_running
+                || self.has_unsent_input(cx)
+                || self.typed_since_turn_began(cx),
+            visible: self.in_view || self.on_screen(cx),
+        };
+        if !self.idle.is_due(facts, after, now) {
+            return false;
+        }
+        self.hibernate(cx);
+        true
+    }
+
+    fn hibernate(&mut self, cx: &mut Context<Self>) {
+        log::info!("putting an idle {} to sleep", self.display_name);
+        self.sync_permission_mode(cx);
+        // A result not looked at yet is still there to be.
+        let attention = std::mem::take(&mut self.attention);
+        self.end_previous_mode(cx);
+        self.attention = attention;
+        self.refresh_attention(cx);
+        self._mcp_servers = None;
+        self.agent_hooks = None;
+        self.state = State::Hibernated;
+        cx.emit(AgentViewEvent::Activity);
+        cx.notify();
+    }
+
+    pub(crate) fn last_input_at(&self, cx: &App) -> Option<std::time::Instant> {
+        self.terminal()?
+            .read(cx)
+            .terminal()
+            .read(cx)
+            .last_input_at()
+    }
+
+    /// Whether something was typed after the turn last run had begun. Before
+    /// that it was the prompt that began it.
+    fn typed_since_turn_began(&self, cx: &App) -> bool {
+        let Some(typed) = self.last_input_at(cx) else {
+            return false;
+        };
+        self.idle.turn_began.is_none_or(|began| typed > began)
+    }
+
+    /// Whether the tab is the one shown in its pane, focused or not.
+    fn on_screen(&self, cx: &Context<Self>) -> bool {
+        self.workspace.upgrade().is_some_and(|workspace| {
+            workspace.read(cx).panes().iter().any(|pane| {
+                pane.read(cx)
+                    .active_item()
+                    .is_some_and(|item| item.item_id() == cx.entity_id())
+            })
+        })
+    }
+
+    /// The folder the agent runs in.
+    pub(crate) fn working_directory(&self, cx: &App) -> Option<std::path::PathBuf> {
+        self.terminal()?
+            .read(cx)
+            .terminal()
+            .read(cx)
+            .working_directory()
+    }
+
+    /// The rows on the agent's screen now.
+    pub(crate) fn visible_text(&self, cx: &App) -> Option<String> {
+        let terminal = self.terminal()?.read(cx).terminal().read(cx);
+        Some(terminal.visible_content())
+    }
+
+    /// Sends what is at the agent's prompt.
+    pub(crate) fn press_enter(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let terminal = self
+            .terminal()
+            .filter(|_| self.is_working(cx))
+            .ok_or_else(|| anyhow::anyhow!("The agent is no longer running"))?
+            .read(cx)
+            .terminal()
+            .clone();
+        self.own_input_at = terminal.update(cx, |terminal, _| {
+            terminal.input("\r".as_bytes());
+            // Only ever pressed on what Zode pasted itself, to be sent.
+            terminal.forget_unsent_input();
+            terminal.last_input_at()
+        });
+        // What was typed has been sent, whether or not a turn is seen to begin.
+        self.idle.turn_began = Some(cx.background_executor().now());
+        Ok(())
+    }
+
+    /// Whether the agent is at its prompt with nothing going on and nothing
+    /// typed, so that a line sent now is a turn of its own.
+    ///
+    /// Never one that does not say when it asks for permission: the Enter could
+    /// give it.
+    pub(crate) fn can_be_spoken_to(&self, cx: &App) -> bool {
+        self.ready_for_prompt(cx)
+            && self.reports_turns()
+            && !self.idle.found_running
+            && !self.responding
+            && self.turns.is_closed()
+            && !self.has_unsent_input(cx)
+            && self._first_prompt.is_none()
+            && !self.may_be_at_limit()
+            && !self.shows_menu(cx)
+    }
+
+    pub(crate) fn launch_and_turns(&self) -> LaunchAndTurns {
+        LaunchAndTurns {
+            launch: self.launch_generation,
+            ended: self.turns_ended,
+            interrupted: self.turns_interrupted,
+        }
+    }
+
+    /// Whether the agent runs under the account whose home is `home`, or may:
+    /// one that is starting does not say yet.
+    pub(crate) fn runs_under(&self, home: &std::path::Path, cx: &App) -> bool {
+        match self.state {
+            State::Starting => crate::account_launch::provider(&self.agent).is_some(),
+            _ => self.is_working(cx) && self.account_home.as_deref() == Some(home),
+        }
+    }
+
+    /// Whether the agent was started by another agent or an automation, and is
+    /// running or about to.
+    pub(crate) fn runs_unattended(&self, cx: &App) -> bool {
+        self.origin.keeps_prompts && (self.is_working(cx) || matches!(self.state, State::Starting))
+    }
+
+    /// Why the agent will never get to what it was started for.
+    pub(crate) fn failed_to_start(&self) -> Option<SharedString> {
+        match &self.state {
+            State::Failed(reason) => Some(reason.clone()),
+            State::MissingBinary(_) => Some("its command is not installed".into()),
+            State::SessionGone => Some("its session is gone".into()),
+            _ => self.undelivered.clone(),
+        }
+    }
+
+    pub(crate) fn project(&self) -> &Entity<Project> {
+        &self.project
+    }
+
+    /// The folder this tab was opened to work in, when it was given one.
+    pub(crate) fn started_in(&self) -> Option<std::path::PathBuf> {
+        self.origin.start_in.clone()
+    }
+
+    /// What was typed was the answer to a question of the CLI's.
+    pub(crate) fn forget_unsent_input(&self, cx: &mut App) {
+        if let Some(terminal) = self.terminal() {
+            let terminal = terminal.read(cx).terminal().clone();
+            terminal.update(cx, |terminal, _| terminal.forget_unsent_input());
+        }
+    }
+
+    pub(crate) fn note_reported(&mut self, cx: &App) {
+        self.input_when_reported = self.last_input_at(cx);
+    }
+
+    fn typed_by_user_since_report(&self, cx: &App) -> bool {
+        let last = self.last_input_at(cx);
+        last != self.input_when_reported && last != self.own_input_at
+    }
+
+    /// Whether this agent, which has reported, can be ended for the one that
+    /// started it: it does nothing, and the user has not gone on in its tab.
+    pub(crate) fn is_left_alone(&self, cx: &App) -> bool {
+        self.is_hibernated()
+            || (!self.responding
+                && !self.awaiting_approval()
+                && !self.shows_menu(cx)
+                && !self.has_unsent_input(cx)
+                && !self.idle.found_running
+                && (!self.reports_turns() || self.turns.is_closed())
+                && !self.typed_by_user_since_report(cx))
+    }
+
+    /// Tells the user when this agent does not hear of their answer by itself.
+    pub(crate) fn note_answer_not_told(&self, cx: &mut App) {
+        // One at work may be waiting for it, and gets it then.
+        if self.reports_turns() || self.responding || !self.is_working(cx) {
+            return;
+        }
+        let name = self.tab_label();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.show_error(
+                    &anyhow::anyhow!(
+                        "{name} is not told of your answer by itself: ask it to read its messages"
+                    ),
+                    cx,
+                )
+            })
+            .log_err();
+    }
+
+    pub(crate) fn is_held_at_start(&self) -> bool {
+        self.held_at_start
+    }
+
+    /// Notes that the CLI asks something before it takes the task the tab was
+    /// opened for. Nobody may be looking at the tab, so the user is told.
+    pub(crate) fn set_held_at_start(&mut self, held: bool, cx: &mut Context<Self>) {
+        self.held_at_start = held;
+        cx.notify();
+        if held {
+            let name = self.tab_label();
+            self.workspace
+                .update(cx, |workspace, cx| {
+                    workspace.show_error(
+                        &anyhow::anyhow!(
+                            "{name} waits for you in its tab before it can begin its task"
+                        ),
+                        cx,
+                    )
+                })
+                .log_err();
+        }
+    }
+
+    pub(crate) fn set_name(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        self.custom_name = Some(name);
+        self.remember_session_name(cx);
+        cx.emit(AgentViewEvent::UpdateTab);
+        cx.notify();
+    }
+
     /// Drops the terminal the view was showing, and with it the process behind it.
     ///
     /// Separate from `restart` so a test can reach the teardown without also
@@ -2039,6 +2524,22 @@ impl AgentView {
         self._activity_tick = None;
         self._subagent_tick = None;
         self.responding = false;
+        let before = self.ending.take();
+        let ended = self.end_hosted(cx);
+        let ending = cx
+            .background_spawn(async move {
+                if let Some(before) = before {
+                    before.await;
+                }
+                ended.await;
+            })
+            .shared();
+        // Goes on if the tab closes meanwhile.
+        cx.background_spawn(ending.clone()).detach();
+        self.ending = Some(ending);
+        self.undelivered = None;
+        self._first_prompt = None;
+        self.held_at_start = false;
         self.reset_turn_state(cx);
         let previous = std::mem::replace(&mut self.state, State::Starting);
         Self::warn_if_retained(&previous, cx);
@@ -2062,6 +2563,28 @@ impl AgentView {
         self.ticks_since_screen_read = 0;
         self.cli_gone = false;
         self.on_cli_ended(cx);
+    }
+
+    /// Ends an agent that would otherwise outlive its terminal.
+    ///
+    /// By its id and not only by way of the terminal, which is not there yet
+    /// while the agent starts.
+    pub(crate) fn end_hosted(&mut self, cx: &mut App) -> Task<()> {
+        let Some(hosted) = self.hosted.take() else {
+            return Task::ready(());
+        };
+        if let State::Terminal(terminal) = &self.state {
+            let terminal = terminal.read(cx).terminal().clone();
+            terminal.update(cx, |terminal, _| terminal.kill_active_task());
+        }
+        crate::hosted::end(hosted.id, cx)
+    }
+
+    /// Ends the agent this tab knew of and could not reach.
+    pub(crate) fn end_unreached(&mut self, cx: &mut App) {
+        if let Some(hosted) = self.origin.hosted.take() {
+            crate::hosted::end(hosted.id, cx).detach();
+        }
     }
 
     /// Reports a terminal that outlived the restart that replaced it.
@@ -2095,7 +2618,11 @@ impl AgentView {
         match previous {
             State::Terminal(view) => watch("terminal", view, cx),
             State::Shell(view) => watch("shell", view, cx),
-            State::Starting | State::MissingBinary(_) | State::SessionGone | State::Failed(_) => {}
+            State::Starting
+            | State::Hibernated
+            | State::MissingBinary(_)
+            | State::SessionGone
+            | State::Failed(_) => {}
         }
     }
 
@@ -2177,6 +2704,10 @@ impl AgentView {
     ) {
         self._exit_watch = Some(cx.spawn_in(window, async move |this, cx| {
             let status = completed.await;
+            this.update(cx, |this, _| {
+                this.ran_until = Some(std::time::SystemTime::now());
+            })
+            .ok();
             if !ends_at_a_prompt(status) {
                 if let Some(code) = status.and_then(|status| status.code()) {
                     this.update(cx, |this, cx| {
@@ -2259,6 +2790,7 @@ impl AgentView {
 
     fn start(&mut self, recheck_binary: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.failed_exit = None;
+        self.window = Some(window.window_handle());
         self.forget_launch_mode();
         let agent = self.agent.clone();
         let intent = self.origin.intent.clone();
@@ -2289,9 +2821,37 @@ impl AgentView {
         );
         let browser_tools_host =
             crate::agent_browser_launch::BrowserToolsHost::of(project.read(cx), cx);
-        let browser_tools = browser_tools_host.as_ref().and_then(|_| {
-            crate::agent_browser_launch::start_browser_tools(&agent, workspace.clone(), window, cx)
-        });
+        let mut mcp_servers = crate::agent_browser_launch::McpServers::default();
+        if browser_tools_host.is_some() {
+            mcp_servers.browser = crate::agent_browser_launch::start_browser_tools(
+                &agent,
+                workspace.clone(),
+                window,
+                cx,
+            );
+            mcp_servers.agents = crate::orchestration::start_tools(&agent, window, cx);
+        }
+        let first_prompt = self.origin.first_prompt.clone();
+        let chosen_home = self.origin.account_home.take();
+        // Only a session that is carried on under another account names one.
+        let carries_on = chosen_home.is_some();
+        let is_local = project.read(cx).is_local();
+        let left_running = self.origin.hosted.take();
+        let host_id = crate::hosted::id_for_launch(is_local, cx);
+        let ending = self.ending.clone();
+        // Known from here on, so that closing the tab ends it.
+        self.hosted = left_running.clone();
+        let session_key = match &intent {
+            SessionIntent::Tracked(id) => Some(crate::hosted::session_key(&agent, id)),
+            SessionIntent::Untracked | SessionIntent::Fork(_) => None,
+        };
+        let remembered_session = left_running.as_ref().and_then(|tab| tab.session.as_ref());
+        let ran_it_last = session_key.is_some()
+            && [self.ran_session.as_ref(), remembered_session].contains(&session_key.as_ref());
+        let ran_until = self.ran_until.take();
+        // Nobody watched this one start, and what it read since may be a
+        // stranger's: it goes on asking until the user says otherwise.
+        let keeps_prompts = self.origin.keeps_prompts && prompts == PermissionPrompts::AsConfigured;
         // Read here for the same reason as `default_cwd`. A fork starts in the
         // mode of the session it branches off, which is the id it carries.
         let stored_mode = match &intent {
@@ -2309,6 +2869,113 @@ impl AgentView {
         self._startup = Some(cx.spawn_in(window, async move |this, cx| {
             // `store` and `project` are strong handles owned by this task, so the
             // updates cannot fail — only `this` is weak, and it is checked.
+            if let Some(ending) = ending {
+                ending.await;
+            }
+            let left_running = if is_local && (left_running.is_some() || session_key.is_some()) {
+                // Another agent may be on it without having said so.
+                let session = match (&intent, &session_host) {
+                    (SessionIntent::Tracked(id), Some(host))
+                        if !ran_it_last || ran_until.is_some() =>
+                    {
+                        // As it is now: the anchor is as old as this tab.
+                        find_session(&agent, id, anchor.clone(), host, cx)
+                            .await
+                            .log_err()
+                            .flatten()
+                            .or_else(|| anchor.clone())
+                            .filter(|session| {
+                                !ran_it_last || was_written_after(session.updated_at, ran_until)
+                            })
+                    }
+                    _ => None,
+                };
+                let wanted = crate::hosted::Wanted {
+                    remembered: left_running,
+                    session: session_key.clone(),
+                    agent: agent.to_string(),
+                    resumes: session.map(|session| (session.cwd, session.updated_at)),
+                };
+                cx.background_spawn(async move { crate::hosted::left_running(wanted) })
+                    .await
+            } else {
+                Ok(LeftRunning::Nothing)
+            };
+            let left_running = match left_running {
+                Ok(LeftRunning::Nothing) => {
+                    this.update(cx, |this, _| this.hosted = None).ok();
+                    None
+                }
+                Ok(LeftRunning::Found(hosted)) => {
+                    this.update(cx, |this, _| this.hosted = Some(hosted.clone()))
+                        .ok();
+                    Some(hosted)
+                }
+                // Another tab's, which closing this one must not end.
+                Ok(LeftRunning::Taken(reason)) => {
+                    this.update(cx, |this, cx| {
+                        this.hosted = None;
+                        this.state = State::Failed(reason.into());
+                        cx.emit(AgentViewEvent::UpdateTab);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                Err(error) => {
+                    this.update(cx, |this, cx| this.fail_to_find_agent(error, cx))
+                        .ok();
+                    return;
+                }
+            };
+            if let Some(hosted) = left_running {
+                let task = agent_task(
+                    &agent,
+                    agent.to_string().into(),
+                    None,
+                    Vec::new(),
+                    default_cwd.clone(),
+                    Default::default(),
+                );
+                let attached = project
+                    .update(cx, |project, cx| {
+                        project.attach_hosted_terminal(task, hosted.id.clone(), cx)
+                    })
+                    .await;
+                let attached = match attached {
+                    Ok(attached) => attached,
+                    // It may well be running. A second one would write to the
+                    // same session.
+                    Err(error) => {
+                        this.update(cx, |this, cx| this.fail_to_find_agent(error, cx))
+                            .ok();
+                        return;
+                    }
+                };
+                if attached.is_none() {
+                    this.update(cx, |this, _| this.hosted = None).ok();
+                }
+                if let Some(terminal) = attached {
+                    let (_, transcript) =
+                        resolve_session(&agent, &intent, anchor, default_cwd, session_host, cx)
+                            .await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.bypassed = hosted.bypassed;
+                        this.origin.keeps_prompts |= hosted.keeps_prompts;
+                        this.account_home = hosted.account_home.clone();
+                        this.ran_session = session_key.or_else(|| hosted.session.clone());
+                        this.hosted = Some(hosted);
+                        this.note_hosted_session(cx);
+                        this.transcript = transcript;
+                        this.idle.found_running = true;
+                        this.show_agent(terminal, true, false, window, cx);
+                        cx.emit(AgentViewEvent::UpdateTab);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            }
             let resolve = store.update(cx, |store, cx| {
                 if recheck_binary {
                     store.recheck_agent_binary(&agent, cx)
@@ -2405,20 +3072,25 @@ impl AgentView {
                 None => None,
             };
             let transcript_len = scan.as_ref().map_or(0, |scan| scan.transcript_len);
+            let session_was_resumed = transcript_len > 0;
             let previous_mode = previous_mode(stored_mode.as_ref(), scan);
             let restored = prompts_after_previous_mode(prompts, previous_mode.as_deref());
 
-            let resolved = resolve_bypass(
-                &agent,
-                &binary,
-                bypass_host.as_ref(),
-                cwd.as_deref(),
-                restored,
-                restored != prompts,
-                &store,
-                cx,
-            )
-            .await;
+            let resolved = if keeps_prompts {
+                Ok(Vec::new())
+            } else {
+                resolve_bypass(
+                    &agent,
+                    &binary,
+                    bypass_host.as_ref(),
+                    cwd.as_deref(),
+                    restored,
+                    restored != prompts,
+                    &store,
+                    cx,
+                )
+                .await
+            };
             // Nobody asked for this bypass; it was read off the transcript. If
             // the flag is gone, the session still opens, the way it is
             // configured, rather than failing over a request never made.
@@ -2470,20 +3142,84 @@ impl AgentView {
                     .log_err();
             }
             let mut browser_env = browser_env;
-            let browser_tools = match browser_tools {
-                Some(start) => {
-                    crate::agent_browser_launch::connect_browser_tools(
-                        &agent,
-                        start,
-                        browser_tools_host.as_ref(),
-                        cx.background_executor().clone(),
-                        opencode_standalone,
-                    )
-                    .await
-                }
-                None => None,
+            let account = if is_local {
+                cx.background_spawn({
+                    let agent = agent.clone();
+                    async move {
+                        match chosen_home {
+                            Some(home) => crate::account_launch::prepare_home(&agent, home),
+                            None => crate::account_launch::prepare(&agent),
+                        }
+                    }
+                })
+                .await
+            } else {
+                Ok(None)
             };
-            if let Some((launch, _)) = &browser_tools {
+            let account_home = match account {
+                Ok(account) => account.map(|account| {
+                    browser_env.extend(account.env);
+                    account.home
+                }),
+                // Starting under the CLI's own sign-in instead would spend
+                // another account than the one the user chose.
+                Err(error) => {
+                    log::error!("preparing the account for {agent} failed: {error:#}");
+                    this.update(cx, |this, cx| {
+                        this.state = State::Failed(
+                            format!("The chosen account could not be used: {error:#}").into(),
+                        );
+                        cx.emit(AgentViewEvent::UpdateTab);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            if browser_tools_host.is_some()
+                && crate::agent_browser_mcp::takes_session_mcp_server(&agent)
+            {
+                let known: anyhow::Result<Vec<agent_toolkit::mcp_servers::McpServer>> = cx
+                    .background_spawn(async {
+                        agent_toolkit::store::load(&agent_toolkit::mcp_servers::file())
+                    })
+                    .await;
+                match known {
+                    Ok(known) => {
+                        mcp_servers.user = known
+                            .into_iter()
+                            .filter(|server| server.serves(agent.as_ref()))
+                            .collect();
+                    }
+                    // The agent is of use without them, so it starts.
+                    Err(error) => {
+                        log::error!("the list of MCP servers: {error:#}");
+                        workspace
+                            .update(cx, |workspace, cx| workspace.show_error(&error, cx))
+                            .ok();
+                    }
+                }
+            }
+            let mcp_servers = crate::agent_browser_launch::connect_mcp_servers(
+                &agent,
+                mcp_servers,
+                browser_tools_host.as_ref(),
+                cx.background_executor().clone(),
+                opencode_standalone,
+                crate::first_prompt::runs_through_cmd(&binary),
+            )
+            .await;
+            if let Some((launch, _)) = &mcp_servers {
+                if !launch.left_out.is_empty() {
+                    let names = launch.left_out.join(", ");
+                    let error = anyhow::anyhow!(
+                        "{agent} was started without these MCP servers, which it cannot be given \
+                         safely on a command line: {names}. See Managing Agents in the docs."
+                    );
+                    workspace
+                        .update(cx, |workspace, cx| workspace.show_error(&error, cx))
+                        .ok();
+                }
                 extra_args.extend(launch.args.iter().cloned());
                 browser_env.extend(launch.env.iter().cloned());
             }
@@ -2509,6 +3245,22 @@ impl AgentView {
                 browser_env.extend(launch.env);
                 hooks
             });
+            // Last: for some CLIs it is a bare argument.
+            let typed_prompt = match &first_prompt {
+                Some(prompt) => {
+                    let args = is_local
+                        .then(|| crate::first_prompt::prompt_args(&agent, &binary, prompt))
+                        .flatten();
+                    match args {
+                        Some(args) => {
+                            extra_args.extend(args);
+                            None
+                        }
+                        None => Some(prompt.clone()),
+                    }
+                }
+                None => None,
+            };
             let launch_record = launch_record(
                 previous_mode.as_deref(),
                 bypassed,
@@ -2519,19 +3271,49 @@ impl AgentView {
                 .as_ref()
                 .filter(|record| record.fell_back)
                 .map(|record| record.transcript_len);
+            let hosted = host_id.map(|id| HostedTab {
+                id,
+                bypassed,
+                account_home: account_home.clone(),
+                session: session_key.clone(),
+                agent: agent.to_string(),
+                keeps_prompts,
+                started_at: Some(std::time::SystemTime::now()),
+            });
+            // Before it starts: a tab closed meanwhile has to know what to end,
+            // and one that is quit meanwhile where to find it.
+            let told = this.update(cx, |this, cx| {
+                this.account_home = account_home;
+                this.ran_session = session_key;
+                this.ran_until = None;
+                this.hosted = hosted.clone();
+                if this.hosted.is_some() {
+                    cx.emit(AgentViewEvent::UpdateTab);
+                }
+            });
+            if told.is_err() {
+                return;
+            }
             let terminal = project
                 .update(cx, |project, cx| {
-                    project.create_terminal_task(
-                        agent_task(
-                            &agent,
-                            binary,
-                            session.as_ref(),
-                            extra_args,
-                            cwd,
-                            browser_env,
-                        ),
-                        cx,
-                    )
+                    let task = agent_task(
+                        &agent,
+                        binary,
+                        session.as_ref(),
+                        extra_args,
+                        cwd,
+                        browser_env,
+                    );
+                    match hosted {
+                        Some(hosted) => {
+                            let hosted_as = HostedAs {
+                                note: hosted.to_stored().unwrap_or_default(),
+                                id: hosted.id,
+                            };
+                            project.create_hosted_terminal_task(task, hosted_as, cx)
+                        }
+                        None => project.create_terminal_task(task, cx),
+                    }
                 })
                 .await;
 
@@ -2540,7 +3322,7 @@ impl AgentView {
                 // and the argv are decided in one place and cannot drift.
                 this.bypassed = bypassed;
                 this.fell_back_since = fell_back_since;
-                this._browser_tools = browser_tools.map(|(_, server)| server);
+                this._mcp_servers = mcp_servers.map(|(_, servers)| servers);
                 this.agent_hooks = agent_hooks;
                 this.transcript = transcript;
                 if let Some(record) = launch_record {
@@ -2548,27 +3330,106 @@ impl AgentView {
                 }
                 match terminal {
                     Ok(terminal) => {
-                        // Taken before the handle is given away, and from the
-                        // `Terminal` rather than the view: this is the only
-                        // place both are in hand.
-                        let completed = terminal.read(cx).wait_for_completed_task(cx);
-                        let view = cx.new(|cx| {
-                            terminal_tab::agent_terminal_view(
-                                terminal,
-                                workspace.clone(),
-                                project.downgrade(),
-                                window,
-                                cx,
-                            )
-                        });
-                        this.state = State::Terminal(view);
-                        this.watch_for_exit(completed, window, cx);
-                        this.track_responding(cx);
-                        this.track_subagents(cx);
+                        this.show_agent(
+                            terminal,
+                            session_was_resumed,
+                            first_prompt.is_some(),
+                            window,
+                            cx,
+                        );
+                        // Sent once: a restart carries the conversation on. One
+                        // yet to be typed is kept until it was.
+                        if typed_prompt.is_none() {
+                            this.origin.first_prompt = None;
+                        }
+                        if let Some(prompt) = typed_prompt {
+                            this.type_first_prompt(prompt, session_was_resumed || carries_on, cx);
+                        }
                     }
-                    Err(error) => this.state = State::Failed(SharedString::from(error.to_string())),
+                    Err(error) => {
+                        // It may have started, and only the answer been lost.
+                        this.end_hosted(cx).detach();
+                        this.state = State::Failed(SharedString::from(error.to_string()));
+                    }
                 }
                 cx.notify();
+            })
+            .ok();
+        }));
+    }
+}
+
+impl AgentView {
+    /// The agent may be running in the background and could not be asked. The
+    /// tab goes on knowing about it without holding it, so that a restart looks
+    /// for it again rather than ending it.
+    fn fail_to_find_agent(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        log::error!(
+            "looking for {} in the background: {error:#}",
+            self.display_name
+        );
+        if let Some(hosted) = self.hosted.take() {
+            self.origin.hosted = Some(hosted);
+        }
+        self.state = State::Failed(
+            format!("Its agent could not be reached in the background: {error:#}").into(),
+        );
+        cx.emit(AgentViewEvent::UpdateTab);
+        cx.notify();
+    }
+
+    fn show_agent(
+        &mut self,
+        terminal: Entity<::terminal::Terminal>,
+        had_turn: bool,
+        sends_prompt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Taken before the handle is given away, and from the `Terminal` rather
+        // than the view: this is the only place both are in hand.
+        let completed = terminal.read(cx).wait_for_completed_task(cx);
+        let workspace = self.workspace.clone();
+        let project = self.project.downgrade();
+        let view = cx
+            .new(|cx| terminal_tab::agent_terminal_view(terminal, workspace, project, window, cx));
+        self.state = State::Terminal(view);
+        self.watch_for_exit(completed, window, cx);
+        crate::orchestration::on_agent_started(cx.entity_id(), cx);
+        self.track_responding(cx);
+        self.track_subagents(cx);
+        self.idle.had_turn = had_turn;
+        self.limit_memory.begin_launch(sends_prompt);
+        // With a prompt on its way it is about to go on.
+        if had_turn && !sends_prompt {
+            self.look_for_limit(true, cx);
+        }
+    }
+
+    /// Types the prompt the tab was opened on, for a CLI that takes none on its
+    /// command line.
+    fn type_first_prompt(&mut self, prompt: SharedString, resumed: bool, cx: &mut Context<Self>) {
+        self._first_prompt = Some(cx.spawn(async move |this, cx| {
+            let sent = crate::first_prompt::submit_when_ready(&this, &prompt, resumed, cx).await;
+            this.update(cx, |this, cx| {
+                this._first_prompt = None;
+                this.held_at_start = false;
+                let Err(error) = sent else {
+                    this.origin.first_prompt = None;
+                    return;
+                };
+                log::warn!("starting an agent on its prompt failed: {error:#}");
+                this.undelivered = Some(format!("{error:#}").into());
+                cx.notify();
+                let name = this.display_name.clone();
+                this.workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.show_error(
+                            &error.context(format!("{name} was not given its task")),
+                            cx,
+                        )
+                    })
+                    .log_err();
             })
             .ok();
         }));
@@ -2704,6 +3565,19 @@ pub struct SessionOrigin {
     /// Where a session that has no directory of its own starts, in place of the
     /// project's first folder. A resumed session still runs where it ran.
     start_in: Option<std::path::PathBuf>,
+    /// What the agent is to do as soon as it runs, for a session started by
+    /// another agent or an automation rather than by a person.
+    first_prompt: Option<SharedString>,
+    /// The account the next launch is under, by its config home, in place of
+    /// the one in use. The inner `None` is the CLI's own sign-in.
+    account_home: Option<Option<std::path::PathBuf>>,
+    /// Whether the agent keeps its permission prompts though its checkout is
+    /// set to skip them. So for the life of a tab nobody started by hand,
+    /// restarts of it and of the app included, until the user has it skip them.
+    keeps_prompts: bool,
+    /// The agent this tab was showing when the app was last quit, if that one
+    /// was to go on. Looked for once.
+    hosted: Option<HostedTab>,
 }
 
 impl SessionOrigin {
@@ -2729,7 +3603,25 @@ impl SessionOrigin {
             title,
             anchor: None,
             start_in: None,
+            first_prompt: None,
+            account_home: None,
+            keeps_prompts: false,
+            hosted: None,
         }
+    }
+
+    /// The origin of a new conversation with `agent`.
+    pub(crate) fn for_new_tab(agent: &AgentId) -> Self {
+        Self::new(intent_for_new_tab(agent), None)
+    }
+
+    /// Has the agent start on `prompt`, sent without anyone reading it over.
+    /// Its launch keeps the CLI's permission prompts whatever the checkout is
+    /// set to.
+    pub(crate) fn starting_on(mut self, prompt: String) -> Self {
+        self.first_prompt = Some(prompt.into());
+        self.keeps_prompts = true;
+        self
     }
 
     /// Starts a session that has no directory of its own in `directory`, one
@@ -2863,9 +3755,7 @@ async fn resolve_session(
         // business guessing at a fifth's.
         return (SessionStart::Fresh, None);
     };
-    let lookup = cx
-        .update(|cx| host.find_pinned(kind, &id, anchor, cx))
-        .await;
+    let lookup = find_session(agent, &id, anchor, &host, cx).await;
     // Only a transcript on this machine can be read here: a remote host's
     // `log_path` names a file on that host.
     let transcript = match (&host, &lookup) {
@@ -2879,6 +3769,35 @@ async fn resolve_session(
     let commands = agent_sessions::provider_for(kind);
     let start = start_after_lookup(commands.as_ref(), intent, default_cwd, &id, lookup);
     (start, transcript)
+}
+
+/// Whether a session was written by another than the CLI that ended at `ended`,
+/// whose own last words can be a moment late.
+fn was_written_after(written: std::time::SystemTime, ended: Option<std::time::SystemTime>) -> bool {
+    ended.is_some_and(|ended| written > ended + std::time::Duration::from_secs(5))
+}
+
+/// The session `id` of `agent`, where its host keeps it. For Codex the home of
+/// every account is looked in as well.
+async fn find_session(
+    agent: &AgentId,
+    id: &str,
+    anchor: Option<SessionSummary>,
+    host: &AgentSessionHost,
+    cx: &mut gpui::AsyncApp,
+) -> anyhow::Result<Option<SessionSummary>> {
+    let Some(kind) = AgentKind::from_builtin_agent_id(agent.as_ref()) else {
+        return Ok(None);
+    };
+    let found = cx.update(|cx| host.find_pinned(kind, id, anchor, cx)).await;
+    match (host, found) {
+        (AgentSessionHost::Local(_), Ok(None)) if kind == AgentKind::Codex => {
+            let id = id.to_string();
+            cx.background_spawn(async move { crate::account_launch::find_codex_session(&id) })
+                .await
+        }
+        (_, found) => found,
+    }
 }
 
 /// What a tab with no host to ask starts as: a collaboration guest's, whose
@@ -3071,6 +3990,7 @@ impl AgentView {
             return false;
         }
         self.requested_prompts = PermissionPrompts::SkipOnce;
+        self.origin.keeps_prompts = false;
         true
     }
 
@@ -3450,6 +4370,20 @@ const AGENT_TAB_MARK_SIZE: IconSize = IconSize::Small;
 impl workspace::item::Item for AgentView {
     type Event = AgentViewEvent;
 
+    // A tab dragged to another pane is removed from one and added to the other.
+    fn on_removed(&self, _cx: &mut Context<Self>) {
+        self.closed_by_user.set(true);
+    }
+
+    fn added_to_workspace(
+        &mut self,
+        _workspace: &mut Workspace,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.closed_by_user.set(false);
+    }
+
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(workspace::item::ItemEvent)) {
         match event {
             // The same outward event: `UpdateTab` is how an item asks its pane
@@ -3700,10 +4634,12 @@ impl workspace::item::SerializableItem for AgentView {
         window.spawn(cx, async move |cx| {
             let row = db.get_agent(item_id, workspace_id)?;
             let mode = mode_from_name(&row.mode);
-            let origin = SessionOrigin::new(
+            let mut origin = SessionOrigin::new(
                 intent_from_stored(row.session_id.as_deref()),
                 row.session_title.as_deref(),
             );
+            origin.hosted = row.hosted.as_deref().and_then(HostedTab::from_stored);
+            origin.keeps_prompts = row.keeps_prompts;
 
             cx.update(|window, cx| {
                 Ok(cx.new(|cx| {
@@ -3758,6 +4694,13 @@ impl workspace::item::SerializableItem for AgentView {
                 SessionIntent::Tracked(id) => Some(id.to_string()),
             },
             session_title: self.origin.title.as_ref().map(|title| title.to_string()),
+            // Not looked for yet, it is still what the tab is about.
+            hosted: self
+                .hosted
+                .as_ref()
+                .or(self.origin.hosted.as_ref())
+                .and_then(HostedTab::to_stored),
+            keeps_prompts: self.origin.keeps_prompts,
         };
 
         let db = persistence::AgentViewDb::global(cx);
@@ -3781,18 +4724,39 @@ impl workspace::item::SerializableItem for AgentView {
 }
 
 impl Render for AgentView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window = Some(window.window_handle());
         // Built before the theme is borrowed: this needs `cx` mutably, and that
         // borrow lives to the end of the element tree below.
         let body = match &self.state {
-            State::Terminal(terminal) => match self.failed_exit {
-                Some(code) => v_flex()
-                    .size_full()
-                    .child(self.render_failed_exit(code, terminal, cx))
-                    .child(div().flex_1().min_h_0().child(terminal.clone()))
-                    .into_any_element(),
-                None => terminal.clone().into_any_element(),
-            },
+            State::Terminal(terminal) => {
+                let bars: Vec<AnyElement> = self
+                    .failed_exit
+                    .map(|code| {
+                        self.render_failed_exit(code, terminal, cx)
+                            .into_any_element()
+                    })
+                    .into_iter()
+                    .chain(
+                        self.limit
+                            .as_ref()
+                            .map(|limit| self.render_limit(limit, cx).into_any_element()),
+                    )
+                    .chain(
+                        crate::orchestration::question_bar(cx.entity_id(), cx)
+                            .map(IntoElement::into_any_element),
+                    )
+                    .collect();
+                if bars.is_empty() {
+                    terminal.clone().into_any_element()
+                } else {
+                    v_flex()
+                        .size_full()
+                        .children(bars)
+                        .child(div().flex_1().min_h_0().child(terminal.clone()))
+                        .into_any_element()
+                }
+            }
             State::Shell(terminal) => terminal.clone().into_any_element(),
             State::Starting => pane_state(
                 Icon::new(IconName::LoadCircle)
@@ -3803,6 +4767,23 @@ impl Render for AgentView {
                     .with_keyed_rotate_animation(("agent-starting-spinner", cx.entity_id()), 2),
                 format!("Starting {}…", self.display_name),
                 Color::Muted,
+            )
+            .into_any_element(),
+            State::Hibernated => pane_state(
+                Icon::new(IconName::Clock)
+                    .size(IconSize::Medium)
+                    .color(Color::Muted),
+                format!("{} is asleep", self.display_name),
+                Color::Muted,
+            )
+            .child(
+                Label::new("It was idle, so its process was ended. The conversation is kept.")
+                    .color(Color::Muted),
+            )
+            .child(
+                Button::new("wake-agent", "Wake")
+                    .style(ButtonStyle::Filled)
+                    .on_click(cx.listener(|this, _, window, cx| this.wake(window, cx))),
             )
             .into_any_element(),
             State::MissingBinary(missing) => {
@@ -3875,6 +4856,11 @@ impl Render for AgentView {
                 Color::Muted,
             )
             .child(Label::new(error.clone()).color(Color::Muted))
+            .child(
+                Button::new("try-again", "Try Again")
+                    .style(ButtonStyle::Filled)
+                    .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
+            )
             .into_any_element(),
         };
         let colors = cx.theme().colors();
@@ -5446,11 +6432,6 @@ mod tests {
     /// is never rendered is not in the dispatch tree, so focus placed on it does
     /// not survive the next frame -- which is the whole subject of one of these
     /// tests.
-    ///
-    /// Gated with the tests it serves. All three build an `ExitStatus` from a raw
-    /// wait status, which only Unix has; without the gate this is dead code on
-    /// Windows, and `script/clippy` runs with `--deny warnings`.
-    #[cfg(unix)]
     async fn an_agent_showing_a_terminal(
         cx: &mut TestAppContext,
     ) -> (Entity<AgentView>, &mut gpui::VisualTestContext) {
@@ -5477,6 +6458,8 @@ mod tests {
             launch_mode: None,
             recorded_mode: None,
             launch_generation: 0,
+            turns_ended: 0,
+            turns_interrupted: 0,
             fell_back_since: None,
             transcript: None,
             rename_editor: None,
@@ -5490,7 +6473,7 @@ mod tests {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
-            _browser_tools: None,
+            _mcp_servers: None,
             agent_hooks: None,
             _exit_watch: None,
             failed_exit: None,
@@ -5509,6 +6492,22 @@ mod tests {
             cli_alive_for_tests: false,
             attention_shown: false,
             _attention_watch: Vec::new(),
+            idle: IdleWatch::default(),
+            _first_prompt: None,
+            limit: None,
+            limit_memory: Default::default(),
+            window: None,
+            hosted: None,
+            closed_by_user: Default::default(),
+            account_home: None,
+            ending: None,
+            undelivered: None,
+            held_at_start: false,
+            ran_session: None,
+            ran_until: None,
+            input_when_reported: None,
+            own_input_at: None,
+            used_before_approval: false,
         });
 
         let terminal_view = cx.new_window_entity(|window, cx| {
@@ -6016,6 +7015,8 @@ mod tests {
             name: name.map(str::to_string),
             session_id: session_id.map(str::to_string),
             session_title: session_title.map(str::to_string),
+            hosted: None,
+            keeps_prompts: false,
         }
     }
 
@@ -6086,6 +7087,8 @@ mod tests {
             launch_mode: None,
             recorded_mode: None,
             launch_generation: 0,
+            turns_ended: 0,
+            turns_interrupted: 0,
             fell_back_since: None,
             transcript: None,
             rename_editor: None,
@@ -6098,7 +7101,7 @@ mod tests {
             focus_handle: cx.focus_handle(),
             self_handle: cx.entity().downgrade(),
             _startup: None,
-            _browser_tools: None,
+            _mcp_servers: None,
             agent_hooks: None,
             _exit_watch: None,
             failed_exit: None,
@@ -6117,6 +7120,22 @@ mod tests {
             cli_alive_for_tests: false,
             attention_shown: false,
             _attention_watch: Vec::new(),
+            idle: IdleWatch::default(),
+            _first_prompt: None,
+            limit: None,
+            limit_memory: Default::default(),
+            window: None,
+            hosted: None,
+            closed_by_user: Default::default(),
+            account_home: None,
+            ending: None,
+            undelivered: None,
+            held_at_start: false,
+            ran_session: None,
+            ran_until: None,
+            input_when_reported: None,
+            own_input_at: None,
+            used_before_approval: false,
         });
 
         let left_behind = terminal_view.downgrade();
@@ -6129,6 +7148,457 @@ mod tests {
             left_behind.upgrade().is_none(),
             "the terminal outlived its teardown, so its child process is still running"
         );
+    }
+
+    #[gpui::test]
+    async fn a_sleeping_agent_keeps_its_session_and_wakes_on_it(cx: &mut TestAppContext) {
+        let (agent_view, cx) = an_agent_showing_a_terminal(cx).await;
+        let session = SessionIntent::Tracked("11111111-2222-3333-4444-555555555555".into());
+        let terminal = agent_view.update(cx, |view, _| {
+            view.origin.intent = session.clone();
+            view.terminal().expect("it has a terminal").downgrade()
+        });
+        agent_view.update(cx, |view, cx| view.hibernate(cx));
+        cx.run_until_parked();
+        assert!(terminal.upgrade().is_none(), "its process is let go of");
+        agent_view.read_with(cx, |view, cx| {
+            assert!(view.is_hibernated());
+            assert!(!view.is_working(cx));
+            assert_eq!(view.origin.intent, session);
+        });
+        agent_view.update_in(cx, |view, window, cx| view.wake(window, cx));
+        agent_view.read_with(cx, |view, _| {
+            assert!(!view.is_hibernated());
+            assert_eq!(view.origin.intent, session);
+        });
+    }
+
+    /// Answering a permission dialog is typing too, and must not count as a
+    /// draft that keeps the agent from ever sleeping.
+    #[gpui::test]
+    async fn an_answered_question_is_no_draft_and_a_draft_before_it_stays_one(
+        cx: &mut TestAppContext,
+    ) {
+        let (agent_view, cx) = an_agent_showing_a_terminal(cx).await;
+        let type_something = |cx: &mut gpui::VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            agent_view.update(cx, |view, cx| {
+                let terminal = view
+                    .terminal()
+                    .expect("it has one")
+                    .read(cx)
+                    .terminal()
+                    .clone();
+                terminal.update(cx, |terminal, _| terminal.input(b"y".to_vec()));
+            });
+        };
+        let ask_and_answer = |cx: &mut gpui::VisualTestContext| {
+            agent_view.update(cx, |view, cx| view.set_approval(true, cx));
+            type_something(cx);
+            agent_view.update(cx, |view, cx| view.set_approval(false, cx));
+        };
+        agent_view.update(cx, |view, cx| {
+            view.idle.turn_began = Some(cx.background_executor().now());
+        });
+        ask_and_answer(cx);
+        assert!(!agent_view.read_with(cx, |view, cx| view.typed_since_turn_began(cx)));
+
+        type_something(cx);
+        ask_and_answer(cx);
+        assert!(agent_view.read_with(cx, |view, cx| view.typed_since_turn_began(cx)));
+    }
+
+    /// A Claude tab at its prompt, stopped at a limit that reset `ago`.
+    async fn stopped_at_a_limit<'a>(
+        ago: chrono::Duration,
+        screen: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<AgentView>, &'a mut gpui::VisualTestContext) {
+        let (view, cx) = an_agent_showing_a_terminal(cx).await;
+        view.update(cx, |view, cx| {
+            view.simulate_cli_alive(true, cx);
+            let terminal = view.terminal().unwrap().read(cx).terminal().clone();
+            terminal.update(cx, |terminal, cx| {
+                terminal.write_output(format!("\x1b[2J\x1b[H\x1b[?2004h{screen}").as_bytes(), cx);
+                // Not from the last frame: a tab behind another draws none.
+                assert!(terminal.takes_bracketed_paste());
+                assert!(
+                    !terminal
+                        .last_content
+                        .mode
+                        .contains(::terminal::alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+                );
+                terminal.take_input_log();
+            });
+            view.stop_at_limit_for_tests(Some(chrono::Utc::now() - ago), cx);
+        });
+        (view, cx)
+    }
+
+    fn typed(view: &Entity<AgentView>, cx: &mut gpui::VisualTestContext) -> String {
+        let terminal = view.read_with(cx, |view, cx| {
+            view.terminal().unwrap().read(cx).terminal().clone()
+        });
+        let typed = terminal.update(cx, |terminal, _| terminal.take_input_log());
+        String::from_utf8(typed.concat()).unwrap()
+    }
+
+    #[gpui::test]
+    async fn a_stopped_agent_goes_on_once_its_limit_has_reset(cx: &mut TestAppContext) {
+        let (view, cx) = stopped_at_a_limit(chrono::Duration::minutes(5), "", cx).await;
+        assert!(!view.read_with(cx, |view, cx| view.can_be_spoken_to(cx)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(35));
+        cx.run_until_parked();
+        let typed_first = typed(&view, cx);
+        assert!(
+            typed_first.contains("Continue where you left off") && typed_first.ends_with('\r'),
+            "{typed_first:?}"
+        );
+        assert!(view.read_with(cx, |view, _| view.limit.is_none()));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(120));
+        cx.run_until_parked();
+        assert_eq!(typed(&view, cx), "", "it is told once");
+    }
+
+    #[gpui::test]
+    async fn a_stopped_agent_waits_for_the_reset_and_for_what_the_user_is_typing(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = stopped_at_a_limit(-chrono::Duration::hours(2), "", cx).await;
+        let pass = |cx: &mut gpui::VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(65));
+            cx.run_until_parked();
+        };
+        pass(cx);
+        assert_eq!(typed(&view, cx), "", "it has not reset yet");
+        assert!(view.read_with(cx, |view, _| view.waits_for_reset()));
+
+        view.update(cx, |view, cx| {
+            view.stop_at_limit_for_tests(
+                Some(chrono::Utc::now() - chrono::Duration::minutes(5)),
+                cx,
+            );
+            let terminal = view.terminal().unwrap().read(cx).terminal().clone();
+            terminal.update(cx, |terminal, _| terminal.input(b"my dra".to_vec()));
+        });
+        pass(cx);
+        assert_eq!(typed(&view, cx), "my dra", "a draft is not sent along");
+
+        view.update(cx, |view, cx| {
+            view.simulate_turn_events(&[TurnEvent::Started], cx)
+        });
+        assert!(view.read_with(cx, |view, _| view.limit.is_none()));
+    }
+
+    /// The Enter that answers a menu or dialog does not send what is under it.
+    #[gpui::test]
+    async fn a_draft_under_a_menu_is_not_taken_for_sent(cx: &mut TestAppContext) {
+        let menu = "\u{276f} 1. Stop and wait for limit to reset\n  2. Buy";
+        let (view, cx) = stopped_at_a_limit(-chrono::Duration::hours(2), menu, cx).await;
+        view.update(cx, |view, cx| {
+            let terminal = view.terminal().unwrap().read(cx).terminal().clone();
+            let input = |keys: &'static str, cx: &mut App| {
+                terminal.update(cx, |terminal, _| terminal.input(keys.as_bytes()))
+            };
+            input("draft", cx);
+            view.follow_limit_menu(cx);
+            input("\r", cx);
+            terminal.update(cx, |terminal, cx| {
+                terminal.write_output(b"\x1b[2J\x1b[H", cx)
+            });
+            view.follow_limit_menu(cx);
+            assert!(view.has_unsent_input(cx));
+
+            input("\r", cx);
+            assert!(!view.has_unsent_input(cx));
+            view.set_approval(true, cx);
+            input("1", cx);
+            view.set_approval(false, cx);
+            assert!(!view.has_unsent_input(cx), "that was the answer");
+        });
+    }
+
+    #[gpui::test]
+    async fn nothing_is_said_to_an_agent_showing_a_menu(cx: &mut TestAppContext) {
+        let menu = "\u{276f} 1. Stop and wait for limit to reset\n  2. Buy";
+        let (view, cx) = stopped_at_a_limit(chrono::Duration::zero(), menu, cx).await;
+        view.update(cx, |view, cx| {
+            view.origin.intent = SessionIntent::Tracked("0b1c".into());
+            view.idle.turn_began = Some(cx.background_executor().now());
+            // Dismissed, with the menu still up.
+            view.limit = None;
+            assert!(!view.can_be_spoken_to(cx));
+            let terminal = view.terminal().unwrap().read(cx).terminal().clone();
+            terminal.update(cx, |terminal, cx| {
+                terminal.write_output(b"\x1b[2J\x1b[H\x1b[?2004h", cx)
+            });
+            assert!(view.can_be_spoken_to(cx));
+        });
+    }
+
+    /// Enter on this menu could choose to pay for more.
+    #[gpui::test]
+    async fn a_menu_is_closed_or_left_alone_and_never_entered(cx: &mut TestAppContext) {
+        let menu =
+            "What do you want to do?\n\u{276f} 1. Stop and wait for limit to reset\n  2. Buy";
+        let (view, cx) = stopped_at_a_limit(chrono::Duration::minutes(5), menu, cx).await;
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(33));
+        cx.run_until_parked();
+        // The menu of this terminal does not close, so nothing else is typed.
+        assert_eq!(typed(&view, cx), "\u{1b}");
+        assert!(view.read_with(cx, |view, _| view.limit.is_some()));
+    }
+
+    #[gpui::test]
+    async fn a_tab_nobody_started_asks_until_the_user_says_otherwise(cx: &mut TestAppContext) {
+        let origin = SessionOrigin::new(SessionIntent::Tracked("0b1c".into()), None);
+        assert!(!origin.keeps_prompts);
+        let (view, cx) = tab_with_origin(origin.starting_on("fix it".into()), cx).await;
+        view.update(cx, |view, _| {
+            assert!(view.origin.keeps_prompts);
+            assert!(view.request_skipping_prompts());
+            assert!(!view.origin.keeps_prompts, "the user chose");
+        });
+    }
+
+    #[gpui::test]
+    async fn an_agent_is_stopped_while_it_is_still_starting(cx: &mut TestAppContext) {
+        let origin = SessionOrigin::new(SessionIntent::Tracked("0b1c".into()), None);
+        let (view, cx) = tab_with_origin(origin, cx).await;
+        view.update(cx, |view, cx| {
+            view.state = State::Starting;
+            view._startup = Some(cx.spawn(async |this, cx| {
+                this.update(cx, |this, _| this.bypassed = true).ok();
+            }));
+            assert!(!view.stop_agent(cx), "nothing runs that would say it ended");
+            assert!(view.failed_to_start().is_some());
+        });
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |view, _| view.bypassed), "it went on");
+    }
+
+    #[gpui::test]
+    async fn an_agent_goes_to_sleep_with_its_result_unread_and_wakes_under_its_account(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = an_agent_showing_a_terminal(cx).await;
+        let home = Some(std::path::PathBuf::from("/accounts/work"));
+        view.update(cx, |view, cx| {
+            view.origin.intent = SessionIntent::Tracked("0b1c".into());
+            view.in_view = false;
+            view.account_home = home.clone();
+            view.simulate_turn_events(&[TurnEvent::Ended], cx);
+            assert!(view.has_unread_turn());
+            view.hibernate(cx);
+            assert!(view.has_unread_turn());
+        });
+        view.update_in(cx, |view, window, cx| {
+            view.stay_under_account();
+            assert_eq!(view.origin.account_home, Some(home));
+            view.wake(window, cx);
+            assert!(!view.is_hibernated());
+            // Taken by the launch it was meant for.
+            assert_eq!(view.origin.account_home, None);
+            assert!(view.has_unread_turn(), "nobody has looked yet");
+        });
+    }
+
+    /// A tracked agent whose CLI is alive and takes a paste.
+    fn at_its_prompt(view: &mut AgentView, cx: &mut Context<AgentView>) {
+        view.origin.intent = SessionIntent::Tracked("0b1c".into());
+        view.simulate_cli_alive(true, cx);
+        let terminal = view.terminal().unwrap().read(cx).terminal().clone();
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(b"\x1b[2J\x1b[H\x1b[?2004h", cx)
+        });
+    }
+
+    #[gpui::test]
+    async fn a_first_prompt_waits_for_what_the_user_is_typing(cx: &mut TestAppContext) {
+        let (view, cx) = an_agent_showing_a_terminal(cx).await;
+        let input = |keys: &'static str, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |view, cx| {
+                let terminal = view.terminal().unwrap().read(cx).terminal().clone();
+                terminal.update(cx, |terminal, _| terminal.input(keys.as_bytes()));
+            });
+        };
+        let show = |screen: &str, cx: &mut gpui::VisualTestContext| {
+            let screen = format!("\x1b[2J\x1b[H\x1b[?2004h{screen}");
+            view.update(cx, |view, cx| {
+                let terminal = view.terminal().unwrap().read(cx).terminal().clone();
+                terminal.update(cx, |terminal, cx| {
+                    terminal.write_output(screen.as_bytes(), cx)
+                });
+            });
+        };
+        let pass = |cx: &mut gpui::VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            cx.run_until_parked();
+        };
+        view.update(cx, |view, cx| at_its_prompt(view, cx));
+        show("Do you trust the files in this folder?", cx);
+        let weak = view.downgrade();
+        let sending = cx.spawn(async move |cx| {
+            crate::first_prompt::submit_when_ready(&weak, "the task", false, &mut cx.clone()).await
+        });
+        pass(cx);
+        input("y", cx);
+        pass(cx);
+        assert!(!typed(&view, cx).contains("the task"));
+
+        // Its "y" was an answer and is no draft; "hello" is one.
+        show("Starting\x1b[?2004l", cx);
+        pass(cx);
+        input("hello", cx);
+        show("", cx);
+        pass(cx);
+        assert!(!typed(&view, cx).contains("the task"));
+        input("\x03", cx);
+        pass(cx);
+        assert!(typed(&view, cx).contains("the task"));
+        sending.await.unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_prompt_that_looks_like_a_menu_is_not_typed_at_one(cx: &mut TestAppContext) {
+        let menu = "\u{276f} 1. Use this MCP server\n  2. Continue without it";
+        let (view, cx) = stopped_at_a_limit(chrono::Duration::zero(), menu, cx).await;
+        let weak = view.downgrade();
+        let sent = cx
+            .spawn(async move |cx| {
+                crate::first_prompt::submit_now(&weak, "> 1. a\n2. b", &mut cx.clone()).await
+            })
+            .await;
+        assert!(sent.is_err());
+        assert_eq!(typed(&view, cx), "");
+    }
+
+    #[gpui::test]
+    async fn answering_a_dialog_is_not_going_on_in_the_tab(cx: &mut TestAppContext) {
+        let (view, cx) = an_agent_showing_a_terminal(cx).await;
+        let input = |keys: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(10));
+            view.update(cx, |view, cx| {
+                let terminal = view.terminal().unwrap().read(cx).terminal().clone();
+                terminal.update(cx, |terminal, _| terminal.input(keys.as_bytes()));
+            });
+        };
+        view.update(cx, |view, cx| {
+            at_its_prompt(view, cx);
+            view.note_reported(cx);
+            view.set_approval(true, cx);
+        });
+        input("\x1b[B", cx);
+        input("\r", cx);
+        view.update(cx, |view, cx| {
+            assert!(!view.is_left_alone(cx));
+            view.set_approval(false, cx);
+            assert!(!view.has_unsent_input(cx));
+            assert!(view.is_left_alone(cx));
+        });
+        input("more", cx);
+        input("\r", cx);
+        assert!(
+            !view.read_with(cx, |view, cx| view.is_left_alone(cx)),
+            "the user went on"
+        );
+    }
+
+    #[test]
+    fn a_session_written_after_its_cli_ended_is_another_ones_by_now() {
+        let at = |seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        assert!(!was_written_after(at(100), None));
+        assert!(!was_written_after(at(101), Some(at(100))));
+        assert!(was_written_after(at(200), Some(at(100))));
+    }
+
+    #[gpui::test]
+    async fn an_agent_found_running_is_let_be_until_it_ends_a_turn(cx: &mut TestAppContext) {
+        let (view, cx) = an_agent_showing_a_terminal(cx).await;
+        view.update(cx, |view, cx| {
+            at_its_prompt(view, cx);
+            assert!(view.can_be_spoken_to(cx));
+            view.idle.found_running = true;
+            assert!(!view.can_be_spoken_to(cx));
+            view.publish_turn_events(vec![TurnEvent::Ended], cx);
+            assert!(!view.idle.found_running);
+        });
+    }
+
+    #[gpui::test]
+    async fn an_agent_that_does_not_say_when_it_asks_is_not_typed_at(cx: &mut TestAppContext) {
+        let (view, cx) = an_agent_showing_a_terminal(cx).await;
+        view.update(cx, |view, cx| {
+            at_its_prompt(view, cx);
+            assert!(view.can_be_spoken_to(cx));
+            view.origin.intent = SessionIntent::Untracked;
+            assert!(!view.can_be_spoken_to(cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn a_task_that_never_reached_its_agent_is_known_to_have_failed(cx: &mut TestAppContext) {
+        let (view, cx) = an_agent_showing_a_terminal(cx).await;
+        view.update(cx, |view, _| {
+            assert_eq!(view.failed_to_start(), None);
+            view.undelivered = Some("it asks for a sign-in".into());
+            assert_eq!(view.failed_to_start(), Some("it asks for a sign-in".into()));
+            view.undelivered = None;
+            view.state = State::Failed("no such program".into());
+            assert_eq!(view.failed_to_start(), Some("no such program".into()));
+        });
+    }
+
+    /// A tab moved to another pane is removed from one and added to the other,
+    /// and its background agent must not be ended for that.
+    #[gpui::test]
+    async fn only_a_tab_that_stays_removed_counts_as_closed(cx: &mut TestAppContext) {
+        use workspace::item::Item as _;
+        let (agent_view, cx) = an_agent_showing_a_terminal(cx).await;
+        agent_view.update(cx, |view, cx| view.on_removed(cx));
+        assert!(agent_view.read_with(cx, |view, _| view.closed_by_user.get()));
+        let workspace = agent_view.read_with(cx, |view, _| view.workspace.clone());
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                agent_view.update(cx, |view, cx| {
+                    view.added_to_workspace(workspace, window, cx)
+                })
+            })
+            .unwrap();
+        assert!(!agent_view.read_with(cx, |view, _| view.closed_by_user.get()));
+    }
+
+    #[gpui::test]
+    async fn a_tab_remembers_the_agent_it_left_running_and_that_it_must_ask(
+        cx: &mut TestAppContext,
+    ) {
+        let (_workspace, _project, cx) = workspace_with_agents(cx).await;
+        let workspaces = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+        let workspace_id = workspaces.next_id().await.unwrap();
+        let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+        let left = persistence::AgentViewRow {
+            hosted: HostedTab {
+                id: "a".into(),
+                bypassed: true,
+                account_home: None,
+                session: None,
+                agent: String::new(),
+                keeps_prompts: false,
+                started_at: None,
+            }
+            .to_stored(),
+            keeps_prompts: true,
+            ..row("claude-acp", "terminal", None, None, None)
+        };
+        db.save_agent(1, workspace_id, left.clone()).await.unwrap();
+        assert_eq!(db.get_agent(1, workspace_id).unwrap(), left);
     }
 
     /// Each agent remembers its own mode, so the rail's plain click can reopen the
@@ -9348,6 +10818,12 @@ pub(crate) mod persistence {
         /// tab with no session identity, for a session that had no title yet, and
         /// for every row written before the column existed.
         pub session_title: Option<String>,
+        /// The agent left running for this tab, as `hosted` writes it. `None`
+        /// for one that ends with the app.
+        pub hosted: Option<String>,
+        /// Whether it was started by nobody, and so asks whatever its checkout
+        /// is set to.
+        pub keeps_prompts: bool,
     }
 
     pub struct AgentViewDb(ThreadSafeConnection);
@@ -9466,6 +10942,15 @@ pub(crate) mod persistence {
                 ALTER TABLE agent_session_modes ADD COLUMN transcript_len INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE agent_session_modes ADD COLUMN fell_back INTEGER NOT NULL DEFAULT 0;
             ),
+            // How to find the tab's agent again when it went on running after
+            // the app was quit. JSON, because it is only ever read whole.
+            sql!(
+                ALTER TABLE agent_views ADD COLUMN hosted TEXT;
+            ),
+            // Said of tabs started by another agent or an automation.
+            sql!(
+                ALTER TABLE agent_views ADD COLUMN keeps_prompts INTEGER NOT NULL DEFAULT 0;
+            ),
         ];
     }
 
@@ -9530,8 +11015,8 @@ pub(crate) mod persistence {
         ) -> anyhow::Result<()> {
             self.write(move |connection| {
                 let sql_stmt = sql!(
-                    INSERT OR REPLACE INTO agent_views(item_id, workspace_id, agent, mode, name, session_id, session_title)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT OR REPLACE INTO agent_views(item_id, workspace_id, agent, mode, name, session_id, session_title, hosted, keeps_prompts)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 );
                 let mut query = connection.exec_bound::<(
                     ItemId,
@@ -9541,6 +11026,8 @@ pub(crate) mod persistence {
                     Option<String>,
                     Option<String>,
                     Option<String>,
+                    Option<String>,
+                    bool,
                 )>(sql_stmt)?;
                 query((
                     item_id,
@@ -9550,6 +11037,8 @@ pub(crate) mod persistence {
                     row.name,
                     row.session_id,
                     row.session_title,
+                    row.hosted,
+                    row.keeps_prompts,
                 ))
                 .context(format!(
                     "exec_bound failed to execute or parse for: {}",
@@ -9566,7 +11055,7 @@ pub(crate) mod persistence {
             workspace_id: WorkspaceId,
         ) -> anyhow::Result<AgentViewRow> {
             let sql_stmt = sql!(
-                SELECT agent, mode, name, session_id, session_title FROM agent_views WHERE item_id = ? AND workspace_id = ?
+                SELECT agent, mode, name, session_id, session_title, hosted, keeps_prompts FROM agent_views WHERE item_id = ? AND workspace_id = ?
             );
             let row = self.select_row_bound::<(ItemId, WorkspaceId), (
                 String,
@@ -9574,6 +11063,8 @@ pub(crate) mod persistence {
                 Option<String>,
                 Option<String>,
                 Option<String>,
+                Option<String>,
+                bool,
             )>(sql_stmt)?((item_id, workspace_id))?
             .context("no agent tab was recorded under that item")?;
             Ok(AgentViewRow {
@@ -9582,6 +11073,8 @@ pub(crate) mod persistence {
                 name: row.2,
                 session_id: row.3,
                 session_title: row.4,
+                hosted: row.5,
+                keeps_prompts: row.6,
             })
         }
 

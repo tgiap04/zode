@@ -386,7 +386,7 @@ fn render_menu(
                     let handoff_panel = panel.clone();
                     let handoff_session = session.clone();
                     menu = menu.submenu("Continue in Another Agent", move |mut menu, _, _| {
-                        for agent in project::BUILTIN_AGENTS {
+                        for agent in project::offered_agents() {
                             let panel = handoff_panel.clone();
                             let session = handoff_session.clone();
                             let id = agent.id;

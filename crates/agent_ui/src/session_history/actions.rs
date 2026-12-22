@@ -288,7 +288,7 @@ pub fn close_session_tabs_and_wait<'a>(
     sessions: impl IntoIterator<Item = (AgentKind, &'a Arc<str>)>,
     cx: &mut App,
 ) -> Task<bool> {
-    let sessions = sessions
+    let sessions: collections::HashSet<_> = sessions
         .into_iter()
         .map(|(agent, id)| {
             (
@@ -297,10 +297,24 @@ pub fn close_session_tabs_and_wait<'a>(
             )
         })
         .collect();
+    // One may also run in the background with no tab to show it.
+    let keys: Vec<_> = sessions
+        .iter()
+        .map(|(agent, id)| (agent.clone(), crate::hosted::session_key(agent, id)))
+        .collect();
     let views = crate::agent_tabs::tabs_with(&sessions, cx);
     let exited = stop_agent_tabs_and_wait(&views, cx);
     crate::agent_tabs::close_tabs(&sessions, cx);
-    exited
+    cx.background_spawn(async move {
+        let exited = exited.await;
+        match crate::hosted::end_sessions(&keys) {
+            Ok(ended) => exited && ended,
+            Err(error) => {
+                log::error!("looking for the sessions' background agents: {error:#}");
+                false
+            }
+        }
+    })
 }
 
 /// Ends the agent CLI of each of `views` and waits for every one to exit:

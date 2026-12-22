@@ -24,7 +24,10 @@ use util::{
     rel_path::RelPath,
 };
 
-use crate::{Project, ProjectPath};
+use crate::{
+    Project, ProjectPath,
+    hosted_terminals::{HostedAs, HostedLook},
+};
 
 pub struct Terminals {
     pub(crate) local_handles: Vec<WeakEntity<terminal::Terminal>>,
@@ -107,6 +110,17 @@ impl Project {
         spawn_task: SpawnInTerminal,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
+        self.create_terminal_task_in(spawn_task, None, cx)
+    }
+
+    /// `hosted_as` has the agent host run a local task, under that id, so that
+    /// it outlives the app.
+    pub(crate) fn create_terminal_task_in(
+        &mut self,
+        spawn_task: SpawnInTerminal,
+        hosted_as: Option<HostedAs>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
         let is_via_remote = self.remote_client.is_some();
 
         let path: Option<Arc<Path>> = if let Some(cwd) = &spawn_task.cwd {
@@ -179,7 +193,7 @@ impl Project {
         let footprint_marker = self.footprint_marker_for(remote_client.as_ref());
         cx.spawn(async move |project, cx| {
             let mut env = env_task.await.unwrap_or_default();
-            env.extend(settings.env);
+            env.extend(settings.env.clone());
             if let Some(marker) = &footprint_marker {
                 env.insert(
                     process_footprint::MARKER_VARIABLE.to_string(),
@@ -243,6 +257,7 @@ impl Project {
                                 task: task_state,
                                 completion_tx: Some(completion_tx),
                                 title_override: None,
+                                local_process: None,
                             },
                             RpcLook {
                                 cursor_shape: settings.cursor_shape,
@@ -255,7 +270,7 @@ impl Project {
                     .await;
             }
 
-            let builder = project
+            let (builder, hosted) = project
                 .update(cx, move |_, cx| {
                     let format_to_run = || {
                         if let Some(command) = &spawn_task.command {
@@ -274,6 +289,10 @@ impl Project {
                     };
 
                     let (shell, env) = {
+                        let account = (!activation_script.is_empty() && remote_client.is_none())
+                            .then(|| account_again(shell_kind, &spawn_task.env))
+                            .unwrap_or_default();
+                        env.extend(account.env);
                         env.extend(spawn_task.env);
                         match remote_client {
                             Some(remote_client) => match activation_script.clone() {
@@ -312,8 +331,10 @@ impl Project {
                             None => match activation_script.clone() {
                                 activation_script if !activation_script.is_empty() => {
                                     let separator = shell_kind.sequential_commands_separator();
-                                    let activation_script =
-                                        activation_script.join(&format!("{separator} "));
+                                    let activation_script = activation_script
+                                        .into_iter()
+                                        .chain(account.script)
+                                        .join(&format!("{separator} "));
                                     let to_run = format_to_run();
 
                                     let arg = format!("{activation_script}{separator} {to_run}");
@@ -343,7 +364,24 @@ impl Project {
                             },
                         }
                     };
-                    anyhow::Ok(TerminalBuilder::new(
+                    if let Some(hosted_as) = hosted_as {
+                        return Ok(crate::hosted_terminals::start(
+                            hosted_as,
+                            shell,
+                            shell_kind,
+                            env,
+                            local_path.map(|path| path.to_path_buf()),
+                            HostedLook {
+                                settings,
+                                task: task_state,
+                                completion_tx,
+                                path_style,
+                                window_id: cx.entity_id().as_u64(),
+                            },
+                            cx,
+                        ));
+                    }
+                    let builder = TerminalBuilder::new(
                         local_path.map(|path| path.to_path_buf()),
                         task_state,
                         shell,
@@ -359,33 +397,46 @@ impl Project {
                         cx,
                         activation_script,
                         path_style,
-                    ))
+                    );
+                    anyhow::Ok(cx.background_spawn(async move { Ok((builder.await?, None)) }))
                 })??
                 .await?;
             project.update(cx, move |this, cx| {
-                let terminal_handle = cx.new(|cx| builder.subscribe(cx));
-
-                this.terminals
-                    .local_handles
-                    .push(terminal_handle.downgrade());
-
-                let id = terminal_handle.entity_id();
-                cx.observe_release(&terminal_handle, move |project, _terminal, cx| {
-                    let handles = &mut project.terminals.local_handles;
-
-                    if let Some(index) = handles
-                        .iter()
-                        .position(|terminal| terminal.entity_id() == id)
-                    {
-                        handles.remove(index);
-                        cx.notify();
-                    }
-                })
-                .detach();
-
-                terminal_handle
+                let terminal = this.add_local_terminal(builder, cx);
+                if let Some(hosted) = hosted {
+                    hosted.connect(&terminal, cx);
+                }
+                terminal
             })
         })
+    }
+
+    pub(crate) fn add_local_terminal(
+        &mut self,
+        builder: TerminalBuilder,
+        cx: &mut Context<Self>,
+    ) -> Entity<Terminal> {
+        let terminal_handle = cx.new(|cx| builder.subscribe(cx));
+
+        self.terminals
+            .local_handles
+            .push(terminal_handle.downgrade());
+
+        let id = terminal_handle.entity_id();
+        cx.observe_release(&terminal_handle, move |project, _terminal, cx| {
+            let handles = &mut project.terminals.local_handles;
+
+            if let Some(index) = handles
+                .iter()
+                .position(|terminal| terminal.entity_id() == id)
+            {
+                handles.remove(index);
+                cx.notify();
+            }
+        })
+        .detach();
+
+        terminal_handle
     }
 
     pub fn create_terminal_shell(
@@ -1060,4 +1111,111 @@ fn create_remote_shell(
         },
         command.env,
     ))
+}
+
+/// See [`account_again`].
+#[derive(Default)]
+struct AccountAgain {
+    script: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+/// Sets the account an agent runs under once more, for a shell that read the
+/// user's profile before it runs the agent: one that exports a config folder or
+/// a key would put it under another account. Everything else in `env` is left as
+/// the profile and the environment's activation have it.
+///
+/// The folder goes by way of another variable, so that nothing has to be quoted.
+fn account_again(shell: ShellKind, env: &HashMap<String, String>) -> AccountAgain {
+    const FOLDERS: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
+    let mut again = AccountAgain::default();
+    if !FOLDERS.iter().any(|folder| env.contains_key(*folder)) {
+        return again;
+    }
+    let is_plain = |name: &str| {
+        name.chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    };
+    // One that is empty was cleared for this account.
+    let names = env
+        .iter()
+        .filter(|(name, value)| {
+            is_plain(name) && (value.is_empty() || FOLDERS.contains(&name.as_str()))
+        })
+        .sorted();
+    for (name, value) in names {
+        let copy = format!("ZODE_ACCOUNT_{name}");
+        let line = match shell {
+            ShellKind::Posix => format!("export {name}=\"${copy}\""),
+            ShellKind::Fish => format!("set -gx {name} \"${copy}\""),
+            ShellKind::Csh | ShellKind::Tcsh => format!("setenv {name} \"${copy}\""),
+            ShellKind::PowerShell | ShellKind::Pwsh => format!("$env:{name} = $env:{copy}"),
+            ShellKind::Nushell => format!("$env.{name} = $env.{copy}"),
+            // They read no profile here, or none that is known to matter.
+            ShellKind::Cmd | ShellKind::Rc | ShellKind::Xonsh | ShellKind::Elvish => continue,
+        };
+        again.script.push(line);
+        again.env.push((copy, value.clone()));
+    }
+    again
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_does_not_put_an_agent_under_another_account() {
+        let env: HashMap<String, String> = [
+            ("CODEX_HOME", "/a b/$x"),
+            ("OPENAI_API_KEY", ""),
+            ("PATH", "/bin"),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .into_iter()
+        .collect();
+        let again = account_again(ShellKind::Posix, &env);
+        assert_eq!(
+            again.script,
+            [
+                "export CODEX_HOME=\"$ZODE_ACCOUNT_CODEX_HOME\"",
+                "export OPENAI_API_KEY=\"$ZODE_ACCOUNT_OPENAI_API_KEY\"",
+            ]
+        );
+        assert!(
+            again
+                .env
+                .contains(&("ZODE_ACCOUNT_CODEX_HOME".into(), "/a b/$x".into()))
+        );
+        let without: HashMap<String, String> =
+            [("FOO".to_string(), String::new())].into_iter().collect();
+        assert!(account_again(ShellKind::Posix, &without).script.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "a test may block")]
+    fn powershell_takes_the_account_back_from_a_profile() {
+        let env: HashMap<String, String> = [
+            ("CODEX_HOME".to_string(), "C:\\a b\\$x".to_string()),
+            ("OPENAI_API_KEY".to_string(), String::new()),
+        ]
+        .into_iter()
+        .collect();
+        let again = account_again(ShellKind::PowerShell, &env);
+        let line = format!(
+            "$env:CODEX_HOME='profile'; $env:OPENAI_API_KEY='profile'; {}; \
+             \"$env:CODEX_HOME|$env:OPENAI_API_KEY|\"",
+            again.script.join("; ")
+        );
+        let said = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &line])
+            .envs(again.env)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&said.stdout).trim(),
+            "C:\\a b\\$x||"
+        );
+    }
 }

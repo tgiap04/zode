@@ -128,8 +128,8 @@ pub struct BuiltinAgent {
     pub binary: &'static str,
     pub docs_url: &'static str,
     /// Install line for macOS/Linux and for Windows, taken from each vendor's docs.
-    install_unix: &'static str,
-    install_windows: &'static str,
+    pub(crate) install_unix: &'static str,
+    pub(crate) install_windows: &'static str,
     /// The flag this CLI takes to stop asking before it acts, or `None` if it
     /// has none.
     ///
@@ -368,7 +368,7 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
 ];
 
 pub fn builtin_agent(id: &str) -> Option<&'static BuiltinAgent> {
-    BUILTIN_AGENTS.iter().find(|agent| agent.id == id)
+    crate::more_agents::known_agents().find(|agent| agent.id == id)
 }
 
 /// A remote server's answer to `LocateAgentCli`, as the launch path wants it.
@@ -500,7 +500,7 @@ async fn remote_agent_request<T>(
 /// The process `PATH` is only a fallback for when the shell environment could not
 /// be loaded at all: reporting "not installed" because a login shell failed is a
 /// worse answer than searching a narrower `PATH`.
-fn locate_binary(
+pub(crate) fn locate_binary(
     binary: &str,
     search_path: Option<String>,
     skip_windows_drives: bool,

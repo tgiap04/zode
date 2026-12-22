@@ -35,6 +35,8 @@ path = "src/main.rs"
 
 [dependencies]
 activity_indicator.workspace = true
+agent_host.workspace = true
+agent_toolkit.workspace = true
 agent_notify.workspace = true
 agent_ui.workspace = true
 agent_usage.workspace = true

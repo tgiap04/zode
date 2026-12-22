@@ -59,6 +59,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         search_and_files_page(),
         window_and_layout_page(),
         panels_page(cx),
+        agents_page(),
         debugger_page(),
         terminal_page(),
         version_control_page(),
@@ -6315,7 +6316,166 @@ fn panels_page(cx: &App) -> SettingsPage {
             debugger_panel_section(),
             devices_panel_section(),
             github_panel_section(github::sign_in_with_github_available(cx)),
+        ],
+    }
+}
+
+fn agents_page() -> SettingsPage {
+    fn background_section() -> [SettingsPageItem; 7] {
+        [
+            SettingsPageItem::SectionHeader("Running Agents"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Keep Agents Running",
+                description: "Keep agents working after Zode is quit, and pick them up again when it is next opened. Closing an agent's tab still ends it. Local projects. Applies to agents started afterwards.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents.keep_running"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agents
+                            .as_ref()
+                            .and_then(|agents| agents.keep_running.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content.agents.get_or_insert_default().keep_running = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Continue After Usage Limit",
+                description: "When an agent stops at its usage limit, have it go on by itself once the limit has reset. Claude Code and Codex in local projects, while Zode is open.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents.continue_after_limit"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agents
+                            .as_ref()
+                            .and_then(|agents| agents.continue_after_limit.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agents
+                            .get_or_insert_default()
+                            .continue_after_limit = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Put Idle Agents To Sleep",
+                description: "End the process of an agent nobody has used for a while, and start it again on the same session when its tab is opened. Claude Code tabs.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents.hibernate_idle"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agents
+                            .as_ref()
+                            .and_then(|agents| agents.hibernate_idle.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agents
+                            .get_or_insert_default()
+                            .hibernate_idle = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Sleep After (Minutes)",
+                description: "How long an agent has to be idle before it is put to sleep, from 1 to 1440.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents.hibernate_after_minutes"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agents
+                            .as_ref()
+                            .and_then(|agents| agents.hibernate_after_minutes.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agents
+                            .get_or_insert_default()
+                            .hibernate_after_minutes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Agents Can Start Agents",
+                description: "Let an agent start other agents in tabs of their own, give them tasks and wait for the results. Each one spends tokens of its own and keeps asking for permission. Claude Code, Codex, Copilot and OpenCode. Applies to agents started afterwards.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents.orchestration"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agents
+                            .as_ref()
+                            .and_then(|agents| agents.orchestration.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agents
+                            .get_or_insert_default()
+                            .orchestration = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "A Worktree For Each Started Agent",
+                description: "Give an agent started by another one a Git worktree of its own, on a new branch, unless the agent starting it says otherwise. Zode does not delete it afterwards.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents.own_worktree"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agents
+                            .as_ref()
+                            .and_then(|agents| agents.own_worktree.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content.agents.get_or_insert_default().own_worktree = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    fn manage_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Shared By All Agents"),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "Manage Agents".into(),
+                description: Some(
+                    "Accounts, more agents, MCP servers, skills, costs and automations.".into(),
+                ),
+                json_path: Some("agents"),
+                status: None,
+                button_text: "Manage…".into(),
+                on_click: Arc::new(|settings_window, _window, cx| {
+                    open_in_workspace_window(
+                        settings_window,
+                        &zode_actions::agent::ManageAgents,
+                        cx,
+                    );
+                }),
+                files: USER,
+            }),
+        ]
+    }
+
+    SettingsPage {
+        title: "Agents",
+        items: concat_sections![
             rail_agents_section(),
+            background_section(),
+            manage_section(),
         ],
     }
 }
@@ -9813,6 +9973,28 @@ fn write_helix_mode(settings: &mut SettingsContent, value: Option<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agents_page_has_a_row_for_every_agents_setting() {
+        let page = agents_page();
+        for path in [
+            "rail_agents.default_agent",
+            "agents.keep_running",
+            "agents.hibernate_idle",
+            "agents.hibernate_after_minutes",
+            "agents.orchestration",
+            "agents.own_worktree",
+            "agents.continue_after_limit",
+        ] {
+            let row = page.items.iter().any(|item| {
+                matches!(item, SettingsPageItem::SettingItem(row) if row.field.json_path() == Some(path))
+            });
+            assert!(row, "{path}");
+        }
+        assert!(page.items.iter().any(|item| {
+            matches!(item, SettingsPageItem::ActionLink(link) if link.title == "Manage Agents")
+        }));
+    }
 
     /// The Agents button rows show their default while nothing is set, so they
     /// never read as settings with no default, and write under `rail_agents`.

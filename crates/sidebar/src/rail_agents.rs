@@ -883,6 +883,12 @@ mod tests {
             workspace.register_action(move |_, action: &zode_actions::OpenSettingsAt, _, _| {
                 settings.borrow_mut().push(Box::new(action.clone()));
             });
+            let manage = seen.clone();
+            workspace.register_action(
+                move |_, action: &zode_actions::agent::ManageAgents, _, _| {
+                    manage.borrow_mut().push(Box::new(action.clone()));
+                },
+            );
             let dashboard = seen.clone();
             workspace.register_action(
                 move |_, action: &zode_actions::agent::OpenDashboard, _, _| {
@@ -1064,6 +1070,30 @@ mod tests {
             cx.debug_bounds(tile_selector(project::CLAUDE_CODE_AGENT_ID))
                 .is_none(),
             "and the grid closes"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_grid_opens_the_agent_manager(cx: &mut TestAppContext) {
+        let (
+            crate::rail_test_support::TwoProjects {
+                multi_workspace, ..
+            },
+            cx,
+        ) = crate::rail_test_support::two_projects(cx).await;
+        let seen = record_agent_actions(&multi_workspace, cx);
+        open_grid(cx);
+        let manage = cx
+            .debug_bounds(crate::rail_agents_grid::MANAGE_SELECTOR)
+            .expect("the grid draws its manage button");
+        cx.simulate_click(manage.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            seen.borrow()
+                .iter()
+                .any(|action| action.partial_eq(&zode_actions::agent::ManageAgents)),
+            "{:?}",
+            seen.borrow()
         );
     }
 

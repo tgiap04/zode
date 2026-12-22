@@ -5,6 +5,10 @@ agents, in the same panes, named the same way. What this page is about is the
 part underneath — whether a tab comes back on the **conversation** it was in,
 or on an empty one.
 
+This page is about agents that end with Zode, which is the default. With
+[`agents.keep_running`](./managing-agents.md#agents-that-keep-running) on, they
+go on in the background and their tabs find them again as they are.
+
 ## What is remembered
 
 Per tab, per project:

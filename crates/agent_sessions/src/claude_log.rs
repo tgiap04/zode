@@ -335,6 +335,8 @@ struct Line<'a> {
     #[serde(rename = "isApiErrorMessage", default)]
     is_api_error_message: Lenient<bool>,
     #[serde(default)]
+    timestamp: Lenient<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
     subtype: Lenient<String>,
     #[serde(rename = "pendingBackgroundAgentCount", default)]
     pending_background_agents: Lenient<u64>,
@@ -504,6 +506,60 @@ pub(crate) fn scan_chunk(chunk: &str) -> ChunkScan {
         }
     }
     scan
+}
+
+/// An error Claude Code wrote in place of a reply, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyError {
+    pub text: String,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The error the conversation in `tail` stands at: the last thing said in it,
+/// when that is the CLI reporting that a request failed. `None` once anything
+/// was said after it.
+pub(crate) fn error_at_the_end(tail: &str) -> Option<ReplyError> {
+    for line in tail.lines().rev() {
+        if !is_scan_candidate(line) {
+            continue;
+        }
+        let Some(parsed) = parse_object::<Line>(line.trim()) else {
+            continue;
+        };
+        if parsed.is_sidechain.0.unwrap_or(false) {
+            continue;
+        }
+        let content = parsed
+            .message
+            .0
+            .as_ref()
+            .and_then(|message| message.content.0.as_ref());
+        match parsed.kind.0.as_deref() {
+            Some("assistant") => {
+                if !parsed.is_api_error_message.0.unwrap_or(false) {
+                    return None;
+                }
+                let text = match content? {
+                    Content::Text(text) => text.clone(),
+                    Content::Blocks(_) => blocks_of(content)
+                        .filter_map(|block| block.text.0.as_deref())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                };
+                return Some(ReplyError {
+                    text,
+                    at: parsed.timestamp.0?,
+                });
+            }
+            // A command typed at the prompt, such as `/usage`, asks the model
+            // nothing.
+            Some("user") if user_mark(parsed.is_meta.0 == Some(true), content, false).is_some() => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The blocks of a list-shaped `content`, skipping any that could not be read.
@@ -1619,5 +1675,20 @@ not json at all
         let scan = scan_chunk(&line);
         assert_eq!(scan.subagent_events, vec![resumed("a254ef155e0d05a00")]);
         assert!(scan.turn_marks.is_empty());
+    }
+
+    #[test]
+    fn the_error_a_conversation_stands_at_is_the_last_thing_in_it() {
+        let limit = r#"{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","timestamp":"2026-12-22T07:00:00.000Z","message":{"id":"e","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","content":[{"type":"text","text":"You've hit your session limit"}]}}"#;
+        let after = r#"{"type":"system","subtype":"turn_duration"}"#;
+        let prompt = r#"{"type":"user","message":{"role":"user","content":"go on"}}"#;
+        let sidechain = r#"{"type":"assistant","isSidechain":true,"message":{"stop_reason":"end_turn","content":[]}}"#;
+        let found = error_at_the_end(&[prompt, limit, after, sidechain].join("\n")).unwrap();
+        assert_eq!(found.text, "You've hit your session limit");
+        assert_eq!(found.at.to_rfc3339(), "2026-12-22T07:00:00+00:00");
+        assert_eq!(error_at_the_end(&[limit, prompt].join("\n")), None);
+        let reply = r#"{"type":"assistant","timestamp":"2026-12-22T07:00:00Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"You've hit your session limit"}]}}"#;
+        assert_eq!(error_at_the_end(reply), None, "the model said it");
+        assert_eq!(error_at_the_end(""), None);
     }
 }

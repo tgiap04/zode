@@ -489,7 +489,7 @@ impl BranchPanel {
             })
             .when(can_hand_over, |menu| {
                 menu.submenu("Continue in Another Agent", move |mut menu, _, _| {
-                    for agent in project::BUILTIN_AGENTS {
+                    for agent in project::offered_agents() {
                         let panel = handoff.clone();
                         let entry = handoff_entry.clone();
                         let id = agent.id;

@@ -1,3 +1,4 @@
+pub use crate::claude_log::ReplyError;
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
     SessionSummary, SubagentSummary, TranscriptHit, TranscriptProgress, TranscriptSearch,
@@ -544,6 +545,23 @@ pub struct PermissionModeScan {
 pub struct PermissionModeLine {
     pub mode: String,
     pub line_start: u64,
+}
+
+/// How much of a transcript's end is read for the error it stands at. Such an
+/// error is a short line, with at most bookkeeping after it.
+const ERROR_TAIL: u64 = 256 * 1024;
+
+/// The error the conversation in `log_path` stands at, if it does.
+pub fn error_at_end(log_path: &Path) -> Result<Option<ReplyError>> {
+    let mut file = File::open(log_path)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(ERROR_TAIL)))?;
+    let mut tail = Vec::new();
+    // Bounded: the CLI may be writing on.
+    file.take(ERROR_TAIL).read_to_end(&mut tail)?;
+    Ok(claude_log::error_at_the_end(&String::from_utf8_lossy(
+        &tail,
+    )))
 }
 
 /// The permission mode the session at `log_path` was last in, as Claude

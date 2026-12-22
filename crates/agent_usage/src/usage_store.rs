@@ -1,7 +1,9 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agent_toolkit::accounts::Provider;
 use chrono::{DateTime, Utc};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityId, Global, SharedString, Subscription, Task,
@@ -36,6 +38,38 @@ const ACTIVATION_MIN_INTERVAL: Duration = Duration::from_secs(30);
 /// Longest Claude's reads are put off after the endpoint refused for tempo,
 /// whatever the server asked for.
 const RATE_LIMIT_WAIT_CAP: Duration = Duration::from_secs(30 * 60);
+
+/// How long between looks for an account with room, while the one in use has
+/// none.
+const SWITCH_INTERVAL: chrono::Duration = chrono::Duration::minutes(15);
+
+/// A running session that has not reached its limit keeps its account.
+fn announce_switch(switched: &crate::account_switch::Switched, cx: &mut App) {
+    struct AccountSwitched;
+    let agent = match switched.provider {
+        Provider::Claude => "Claude Code",
+        Provider::Codex => "Codex",
+    };
+    let account = match &switched.to {
+        Some(label) => format!("the account \"{label}\""),
+        None => "its own sign-in".to_string(),
+    };
+    let message = format!(
+        "{agent} reached its limit. New sessions, and running ones that reach it, now use {account}."
+    );
+    workspace::notifications::show_app_notification(
+        workspace::notifications::NotificationId::unique::<AccountSwitched>(),
+        cx,
+        move |cx| {
+            let message = message.clone();
+            cx.new(|cx| {
+                workspace::notifications::simple_message_notification::MessageNotification::new(
+                    message, cx,
+                )
+            })
+        },
+    );
+}
 
 /// Whether an ask came from a person, a window regaining focus or the poll
 /// loop, which decides whether it may be skipped.
@@ -242,6 +276,9 @@ struct Answers {
     /// The raw answer, when one was asked for, to set the pace from.
     claude_answer: Option<Result<Vec<UsageWindow>, claude::Unavailable>>,
     codex: Outcome,
+    /// Whose numbers these are, in the order of [`Provider::ALL`]: the config
+    /// home that was read, or `None` where none was.
+    homes: [Option<Option<PathBuf>>; 2],
     /// One answer per [`LocalAgent`], in [`LocalAgent::ALL`]'s order.
     local: Vec<(LocalAgent, Outcome)>,
 }
@@ -341,6 +378,12 @@ pub(crate) struct AgentUsageStore {
     /// The interval loop, held so it stops when no window is active.
     _poll: Option<Task<()>>,
     _fetch: Option<Task<()>>,
+    /// When each provider's other accounts were last looked at, in the order
+    /// of [`Provider::ALL`].
+    last_switch_attempts: [Option<DateTime<Utc>>; 2],
+    /// The home of the account each provider's numbers are of, in that order.
+    read_homes: [Option<PathBuf>; 2],
+    _switch: Option<Task<()>>,
 }
 
 impl AgentUsageStore {
@@ -568,6 +611,9 @@ impl AgentUsageStore {
             claude_polling: ClaudePolling::Reading,
             _poll: None,
             _fetch: None,
+            last_switch_attempts: Default::default(),
+            read_homes: Default::default(),
+            _switch: None,
         }
     }
 
@@ -757,13 +803,103 @@ impl AgentUsageStore {
             let answers = reading.await;
             this.update(cx, |this, cx| {
                 this.apply_answers(answers, Utc::now(), jitter());
+                this.switch_spent_accounts(cx);
                 cx.notify();
             })
             .ok();
         }));
     }
 
+    /// Moves off an account that has run out. Asks the other accounts only when
+    /// one has, and then not at every tick: a spent account stays so for hours.
+    fn switch_spent_accounts(&mut self, cx: &mut Context<Self>) {
+        let now = Utc::now();
+        if !matches!(self.host, UsageHost::ThisMachine) {
+            return;
+        }
+        let spent: Vec<_> = [(Provider::Claude, 0), (Provider::Codex, 1)]
+            .into_iter()
+            .filter(|(_, index)| {
+                self.last_switch_attempts[*index].is_none_or(|at| now - at >= SWITCH_INTERVAL)
+            })
+            .filter_map(|(provider, index)| {
+                let source = &self.sources[index];
+                let spent = source.reason.is_none()
+                    && crate::account_switch::quota(&source.windows)
+                        .is_some_and(|quota| quota.exhausted(now));
+                spent.then(|| {
+                    let home = self.read_homes[index].clone();
+                    (provider, index, home, source.windows.clone())
+                })
+            })
+            .collect();
+        if spent.is_empty() {
+            return;
+        }
+        let http_client = cx.http_client();
+        let executor = cx.background_executor().clone();
+        self._switch = Some(cx.spawn(async move |this, cx| {
+            for (provider, index, home, windows) in spent {
+                match crate::account_switch::may_switch(provider, &executor).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        log::warn!("switching accounts failed: {error:#}");
+                        continue;
+                    }
+                }
+                let noted = this.update(cx, |this, _| {
+                    this.last_switch_attempts[index] = Some(now);
+                });
+                if noted.is_err() {
+                    return;
+                }
+                let switched = crate::account_switch::switch_if_spent(
+                    provider,
+                    home,
+                    windows,
+                    http_client.clone(),
+                    executor.clone(),
+                    now,
+                )
+                .await;
+                match switched {
+                    Ok(Some(switched)) => {
+                        cx.update(|cx| announce_switch(&switched, cx));
+                        this.update(cx, |this, cx| this.read_new_account(cx)).ok();
+                    }
+                    Ok(None) => {}
+                    Err(error) => log::warn!("switching accounts failed: {error:#}"),
+                }
+            }
+        }));
+    }
+
+    /// Reads afresh after another account was chosen: how long to leave the one
+    /// before alone says nothing about this one.
+    fn read_new_account(&mut self, cx: &mut Context<Self>) {
+        self.claude_polling = ClaudePolling::Reading;
+        self.last_switch_attempts = Default::default();
+        // One under way is about the account before.
+        self._fetch = None;
+        self.fetching = false;
+        self.refresh_now(cx);
+    }
+
+    /// Drops the numbers of an account that is no longer the one read, so that
+    /// a read that then fails does not leave them standing for the new one.
+    fn note_homes(&mut self, homes: [Option<Option<PathBuf>>; 2], now: DateTime<Utc>) {
+        for (index, home) in homes.into_iter().enumerate() {
+            let Some(home) = home.filter(|home| *home != self.read_homes[index]) else {
+                continue;
+            };
+            self.read_homes[index] = home;
+            self.sources[index].apply(Outcome::Clear("another account is in use now".into()), now);
+        }
+    }
+
     fn apply_answers(&mut self, answers: Answers, now: DateTime<Utc>, jitter: f64) {
+        self.note_homes(answers.homes, now);
         match answers.claude_outcome {
             Some(claude) => self.apply(claude, answers.codex, now),
             // Skipped: Claude's source stays exactly as it was.
@@ -827,6 +963,59 @@ impl AgentUsageStore {
     }
 }
 
+/// Reads this machine's quota afresh after the user chose another account. Does
+/// nothing when no usage is shown.
+pub fn account_changed(cx: &mut App) {
+    let Some(store) = cx.try_global::<GlobalAgentUsageStore>() else {
+        return;
+    };
+    let store = store.0.clone();
+    store.update(cx, |store, cx| store.read_new_account(cx));
+}
+
+/// Finds an account a session that ran out under the one at `spent_home` can
+/// go on under. See [`crate::account_switch::account_with_room`].
+pub fn account_with_room(
+    provider: Provider,
+    spent_home: Option<std::path::PathBuf>,
+    cx: &App,
+) -> gpui::Task<anyhow::Result<Option<crate::AccountWithRoom>>> {
+    let http_client = cx.http_client();
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let (found, switched) = crate::account_switch::account_with_room(
+            provider,
+            spent_home,
+            http_client,
+            executor,
+            Utc::now(),
+        )
+        .await?;
+        if let Some(switched) = switched {
+            cx.update(|cx| {
+                announce_switch(&switched, cx);
+                account_changed(cx);
+            });
+        }
+        Ok(found)
+    })
+}
+
+/// Which account's quota to read. A list that cannot be read is an error, not
+/// the CLI's own sign-in: those would be another account's numbers.
+async fn selected_home(
+    provider: Provider,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<Option<std::path::PathBuf>, SharedString> {
+    executor
+        .spawn(async move { crate::account_switch::selected_home(provider) })
+        .await
+        .map_err(|error| {
+            log::warn!("agent usage: the list of accounts could not be read: {error:#}");
+            "the list of accounts could not be read".into()
+        })
+}
+
 /// Reads every agent's quota once, concurrently, from wherever `target` says.
 ///
 /// Concurrently, and none waits on another: one agent being absent must not
@@ -859,6 +1048,7 @@ async fn read_all(
         },
         claude_answer: None,
         codex: Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
+        homes: Default::default(),
         local: absent_locally(),
     };
     let (host, label) = match target {
@@ -895,39 +1085,56 @@ async fn read_all(
             let host = host.clone();
             let label = label.clone();
             Either::Left(async move {
+                let mut read = None;
                 let answer = match host {
                     Some(host) => claude::fetch_on_host(http_client, executor, host, refused).await,
-                    None => claude::fetch(http_client, executor, refused).await,
+                    None => match selected_home(Provider::Claude, &executor).await {
+                        Ok(home) => {
+                            let home = read.insert(home).as_deref();
+                            claude::fetch(http_client, executor, home, refused).await
+                        }
+                        Err(reason) => Err(claude::Unavailable::Request(reason)),
+                    },
                 };
                 let outcome =
                     Outcome::from_claude(answer.clone(), label.as_ref().map(SharedString::as_str));
-                (Some(outcome), Some(answer))
+                (Some(outcome), Some(answer), read)
             })
         }
-        Some(ClaudeAsk::Skip) => Either::Right(std::future::ready((None, None))),
+        Some(ClaudeAsk::Skip) => Either::Right(std::future::ready((None, None, None))),
         None => Either::Right(std::future::ready((
             Some(AgentUsageStore::disabled_outcome()),
+            None,
             None,
         ))),
     };
     let codex_future = if codex_on {
         Either::Left(async move {
+            let mut read = None;
             let result = match host {
                 Some(host) => codex::fetch_on_host(executor, host).await,
-                None => codex::fetch(executor).await,
+                None => match selected_home(Provider::Codex, &executor).await {
+                    Ok(home) => codex::fetch(executor, read.insert(home).as_deref()).await,
+                    Err(reason) => Err(codex::Unavailable::Failed(reason)),
+                },
             };
-            Outcome::from_codex(result, label.as_ref().map(SharedString::as_str))
+            let outcome = Outcome::from_codex(result, label.as_ref().map(SharedString::as_str));
+            (outcome, read)
         })
     } else {
-        Either::Right(std::future::ready(AgentUsageStore::disabled_outcome()))
+        Either::Right(std::future::ready((
+            AgentUsageStore::disabled_outcome(),
+            None,
+        )))
     };
 
-    let ((claude_outcome, claude_answer), codex, local) =
+    let ((claude_outcome, claude_answer, claude_home), (codex, codex_home), local) =
         futures::future::join3(claude_future, codex_future, local_future).await;
     Answers {
         claude_outcome,
         claude_answer,
         codex,
+        homes: [claude_home, codex_home],
         local,
     }
 }
@@ -1284,6 +1491,28 @@ mod tests {
         let gone = copilot(&store);
         assert!(gone.absent && gone.windows.is_empty() && gone.reason.is_none());
         assert!(!store.source_at(0).absent && !store.source_at(1).absent);
+    }
+
+    #[test]
+    fn numbers_do_not_outlive_the_account_they_are_of() {
+        let now = Utc::now();
+        let mut store = AgentUsageStore::test_new();
+        let full = || Outcome::Windows(vec![a_window(100)]);
+        let work = Some(PathBuf::from("/accounts/work"));
+
+        store.note_homes([Some(None), Some(None)], now);
+        store.apply(full(), full(), now);
+        store.note_homes([None, Some(None)], now);
+        assert_eq!(
+            store.source_at(0).windows.len(),
+            1,
+            "not read is not changed"
+        );
+
+        store.note_homes([Some(work.clone()), Some(None)], now);
+        assert!(store.source_at(0).windows.is_empty());
+        assert_eq!(store.read_homes[0], work);
+        assert_eq!(store.source_at(1).windows.len(), 1);
     }
 
     struct RemoteRig {

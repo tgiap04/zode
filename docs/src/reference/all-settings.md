@@ -2425,6 +2425,36 @@ Example:
 - `enabled`: `boolean`
 - `quiet_period_ms`: positive `integer` milliseconds, floored at `2000`
 
+## Agents
+
+- Description: What agents may do beyond answering in their tab. What spends tokens of its own, ends a process or outlives Zode is off until you turn it on. See [Managing Agents](../managing-agents.md).
+- Setting: `agents`
+- Default:
+
+```json [settings]
+{
+  "agents": {
+    "orchestration": false,
+    "own_worktree": false,
+    "continue_after_limit": true,
+    "hibernate_idle": false,
+    "hibernate_after_minutes": 30,
+    "keep_running": false
+  }
+}
+```
+
+**Options**
+
+- `orchestration`: `boolean`, whether an agent may start other agents in tabs of their own, give them tasks and wait for the results. Claude Code, Codex, GitHub Copilot and OpenCode
+- `own_worktree`: `boolean`, whether an agent started that way gets a Git worktree of its own, on a new branch, unless the agent starting it says otherwise
+- `continue_after_limit`: `boolean`, whether a Claude Code or Codex agent in a local project that stopped at its usage limit goes on by itself once the limit has reset
+- `hibernate_idle`: `boolean`, whether to end the process of an agent that has been idle and out of sight, and start it again on the same session when its tab is opened. Claude Code
+- `hibernate_after_minutes`: `integer` from `1` to `1440`
+- `keep_running`: `boolean`, whether agents in local projects keep running when Zode is quit
+
+`orchestration` and `keep_running` apply to agents started afterwards.
+
 ## Remote Control
 
 - Description: Whether another of your devices, signed in to the same account, may watch and type into the agents and terminals running in this Zode. Off means Zode opens no connection for it and watches no terminal. Turning it on also needs you to be signed in, and every device that may connect has to be approved once by comparing a six-digit code. While a device is connected the status bar says so and offers a way to disconnect it, and the status bar is shown for as long as one is connected even if `status_bar.show` hides it; a toast announces each device that takes control (in the window you are looking at, or the most recently used one if Zode is in the background); at most four devices may be connected at once; the actions `remote_control::DisconnectAll`, `remote_control::Disable` and `remote_control::ManageDevices` are in the command palette. While a device is connected, Zode holds the display awake on the same terms as `keep_display_awake`. Everything sent between the devices is end-to-end encrypted; the wire format is described in [Remote control protocol](../remote-control-protocol.md).

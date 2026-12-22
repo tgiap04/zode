@@ -166,6 +166,7 @@
 - [Roles](./roles.md)
 - [Worktree Trust](./worktree-trust.md)
 - [Telemetry](./telemetry.md)
+- [Managing Agents](./managing-agents.md)
 - [Agent Usage Indicator](./agent-usage.md)
 - [Agent Sessions Across Restarts](./agent-sessions.md)
 - [Keeping the Display Awake](./keep-display-awake.md)

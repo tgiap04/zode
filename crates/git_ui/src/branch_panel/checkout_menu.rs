@@ -62,7 +62,7 @@ impl BranchPanel {
             // is picking a worktree and putting something to work in it, and
             // that should be one click from the card.
             let mut menu = menu;
-            for builtin in project::BUILTIN_AGENTS {
+            for builtin in project::offered_agents() {
                 let start = panel.clone();
                 let worktree = worktree.clone();
                 menu = menu.item(

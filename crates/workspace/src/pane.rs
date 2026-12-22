@@ -5136,22 +5136,20 @@ pub fn new_item_menu_with_terminal(menu: ContextMenu, terminal: Box<dyn Action>)
     // Named actions rather than a call into the agent crate,
     // so `workspace` gains no dependency on it: the terminal
     // above is dispatched the same way. Built from
-    // `BUILTIN_AGENTS`, so a third agent appears here the day
+    // `offered_agents`, so a new agent appears here the day
     // it is added rather than the day someone remembers this
     // list.
-    project::BUILTIN_AGENTS
-        .iter()
-        .fold(menu.separator(), |menu, agent| {
-            menu.action(
-                format!("New {}", agent.display_name),
-                zode_actions::agent::NewAgent {
-                    agent: agent.id.to_string(),
-                    mode: None,
-                    permission_prompts: Default::default(),
-                }
-                .boxed_clone(),
-            )
-        })
+    project::offered_agents().fold(menu.separator(), |menu, agent| {
+        menu.action(
+            format!("New {}", agent.display_name),
+            zode_actions::agent::NewAgent {
+                agent: agent.id.to_string(),
+                mode: None,
+                permission_prompts: Default::default(),
+            }
+            .boxed_clone(),
+        )
+    })
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@
 //! that host, read through the project's [`CommandHost`]: the agents there
 //! spend that account, so this machine's would be the wrong one to show.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -325,17 +326,19 @@ pub fn parse_windows(body: &str) -> Result<Vec<UsageWindow>, Unavailable> {
 /// server URL, a different keychain class. So this shells out to `security`, the
 /// same way Claude Code's own tooling does. Every other platform, and macOS when
 /// the keychain has nothing, falls back to the file.
-async fn read_credentials(executor: &BackgroundExecutor) -> Option<Credentials> {
+async fn read_credentials(
+    executor: &BackgroundExecutor,
+    home: Option<&Path>,
+) -> Option<Credentials> {
     let from_keychain = if cfg!(target_os = "macos") {
+        let moved = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|home| !home.is_empty())
+            .map(std::path::PathBuf::from);
+        let service = agent_toolkit::accounts::claude_keychain_service(home.or(moved.as_deref()));
         executor
-            .spawn(async {
+            .spawn(async move {
                 let output = util::command::new_command("security")
-                    .args([
-                        "find-generic-password",
-                        "-s",
-                        "Claude Code-credentials",
-                        "-w",
-                    ])
+                    .args(["find-generic-password", "-s", &service, "-w"])
                     .output()
                     .await
                     .ok()?;
@@ -354,8 +357,11 @@ async fn read_credentials(executor: &BackgroundExecutor) -> Option<Credentials> 
         return from_keychain;
     }
 
-    let path = util::paths::home_dir()
-        .join(".claude")
+    let path = home
+        .map_or_else(
+            || agent_toolkit::accounts::Provider::Claude.default_home(),
+            Path::to_path_buf,
+        )
         .join(".credentials.json");
     executor
         .spawn(async move {
@@ -367,6 +373,10 @@ async fn read_credentials(executor: &BackgroundExecutor) -> Option<Credentials> 
 
 /// The whole path: eligibility, credentials, request, parse.
 ///
+/// `home` is the config home of an account kept by Zode, or `None` for the one
+/// Claude Code uses by itself. Overrides in this process's environment are
+/// cleared for a session run under such an account, so they do not count.
+///
 /// Ordered so the cheapest disqualification runs first — an override means the
 /// credentials are never read at all, which is the right outcome for a user who
 /// has pointed their CLI somewhere else.
@@ -376,13 +386,14 @@ async fn read_credentials(executor: &BackgroundExecutor) -> Option<Credentials> 
 pub async fn fetch(
     http_client: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
+    home: Option<&Path>,
     refused: Option<TokenFingerprint>,
 ) -> Result<Vec<UsageWindow>, Unavailable> {
-    if runtime_override_present(|key| std::env::var(key).ok()) {
+    if home.is_none() && runtime_override_present(|key| std::env::var(key).ok()) {
         return Err(Unavailable::RuntimeOverride);
     }
 
-    let credentials = read_credentials(&executor)
+    let credentials = read_credentials(&executor, home)
         .await
         .ok_or(Unavailable::NoCredentials)?;
     let token = access_token(credentials)?;
@@ -688,6 +699,46 @@ fn retry_after<T>(response: &http_client::Response<T>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_account_of_its_own_has_a_keychain_item_of_its_own() {
+        assert_eq!(
+            agent_toolkit::accounts::claude_keychain_service(None),
+            "Claude Code-credentials"
+        );
+        // printf %s /tmp/claude-work | shasum -a 256
+        assert_eq!(
+            agent_toolkit::accounts::claude_keychain_service(Some(Path::new("/tmp/claude-work"))),
+            "Claude Code-credentials-bfc1769a"
+        );
+    }
+
+    #[gpui::test]
+    async fn an_accounts_credentials_come_from_its_own_home(cx: &mut gpui::TestAppContext) {
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        cx.executor().allow_parking();
+        assert!(
+            read_credentials(&cx.executor(), Some(home.path()))
+                .await
+                .is_none(),
+            "an account that is signed out never reads as another"
+        );
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"of-the-account","subscriptionType":"max"}}"#,
+        )
+        .unwrap();
+        let credentials = read_credentials(&cx.executor(), Some(home.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            credentials.oauth.unwrap().access_token.unwrap().as_str(),
+            "of-the-account"
+        );
+    }
 
     use http_client::{FakeHttpClient, Response};
     use std::sync::atomic::{AtomicUsize, Ordering};

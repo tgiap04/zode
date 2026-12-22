@@ -1,0 +1,400 @@
+//! A tab whose agent the agent host runs, so that it goes on after the app is
+//! quit. Off unless the user turned it on.
+
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
+};
+
+use agent_host::Hosted;
+use anyhow::Result;
+use gpui::{App, AppContext as _, Context, Task};
+use project::{AgentId, hosted_terminals::agent_host_directory};
+use serde::{Deserialize, Serialize};
+
+use crate::agent_view::AgentView;
+
+/// What a tab has to know to find its agent again, and what it cannot learn
+/// from the agent once it has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HostedTab {
+    pub(crate) id: String,
+    /// A tab that comes back must still say its agent asks for nothing.
+    pub(crate) bypassed: bool,
+    #[serde(default)]
+    pub(crate) account_home: Option<PathBuf>,
+    /// The session it runs, as [`session_key`] names it.
+    #[serde(default)]
+    pub(crate) session: Option<String>,
+    #[serde(default)]
+    pub(crate) agent: String,
+    /// Whether its permission prompts are to stay, as [`AgentView`] keeps it.
+    #[serde(default)]
+    pub(crate) keeps_prompts: bool,
+    /// When it was started. A session last written before that is not its own.
+    #[serde(default)]
+    pub(crate) started_at: Option<SystemTime>,
+}
+
+pub(crate) fn session_key(agent: &AgentId, session: &str) -> String {
+    format!("{agent}:{session}")
+}
+
+/// How long an agent that was told to end may take before it is given up on.
+const END_WITHIN: Duration = Duration::from_secs(5);
+
+/// The agents the host runs, with what their tabs left with it. Blocking.
+fn running() -> Result<Vec<(Hosted, Option<HostedTab>)>> {
+    Ok(agent_host::list(&agent_host_directory())?
+        .into_iter()
+        .map(|agent| {
+            let tab = HostedTab::from_stored(&agent.note);
+            (agent, tab)
+        })
+        .collect())
+}
+
+/// What a tab that starts is about.
+pub(crate) struct Wanted {
+    /// The agent it showed when the app was last quit.
+    pub(crate) remembered: Option<HostedTab>,
+    pub(crate) session: Option<String>,
+    pub(crate) agent: String,
+    /// The folder of the session it is to go on with, and when that was last
+    /// written. `None` when this tab ran it last: it knows who wrote it.
+    pub(crate) resumes: Option<(PathBuf, SystemTime)>,
+}
+
+pub(crate) enum LeftRunning {
+    Nothing,
+    /// It runs and no tab shows it.
+    Found(HostedTab),
+    /// Starting another could have two CLIs write one transcript, and this one
+    /// is not to be had. Says why.
+    Taken(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Match {
+    Nothing,
+    Free(usize),
+    InATab,
+    Ending(usize),
+    /// One that never said which session it runs, in a tab or not.
+    MayBe {
+        in_a_tab: bool,
+    },
+}
+
+fn find(agents: &[(Hosted, Option<HostedTab>)], wanted: &Wanted) -> Match {
+    for (index, (agent, tab)) in agents.iter().enumerate() {
+        let remembered = wanted.remembered.as_ref().map(|tab| &tab.id) == Some(&agent.id);
+        let session = tab.as_ref().and_then(|tab| tab.session.as_ref());
+        if !remembered && (session.is_none() || session != wanted.session.as_ref()) {
+            continue;
+        }
+        return if agent.ending {
+            Match::Ending(index)
+        } else if agent.attached {
+            Match::InATab
+        } else {
+            Match::Free(index)
+        };
+    }
+    let may_be = |(agent, tab): &(Hosted, Option<HostedTab>)| {
+        let (Some((folder, written)), Some(tab)) = (&wanted.resumes, tab) else {
+            return false;
+        };
+        let runs_in = agent.working_directory.as_deref().map(dunce::simplified);
+        !agent.ending
+            && tab.session.is_none()
+            && tab.agent == wanted.agent
+            && runs_in == Some(dunce::simplified(folder))
+            && tab.started_at.is_none_or(|started| *written >= started)
+    };
+    match agents.iter().find(|agent| may_be(agent)) {
+        Some((agent, _)) => Match::MayBe {
+            in_a_tab: agent.attached,
+        },
+        None => Match::Nothing,
+    }
+}
+
+/// How long a tab that was just closed may take to let go of its agent.
+const LET_GO_WITHIN: Duration = Duration::from_secs(2);
+
+/// The agent that already runs what a tab is about, as when its project was not
+/// reopened. Blocking.
+pub(crate) fn left_running(wanted: Wanted) -> Result<LeftRunning> {
+    let asked = Instant::now();
+    loop {
+        let mut agents = running()?;
+        match find(&agents, &wanted) {
+            Match::Nothing => return Ok(LeftRunning::Nothing),
+            Match::Free(index) => {
+                let (_, tab) = agents.swap_remove(index);
+                return Ok(tab
+                    .or(wanted.remembered)
+                    .map_or(LeftRunning::Nothing, LeftRunning::Found));
+            }
+            Match::Ending(index) => {
+                anyhow::ensure!(
+                    end_and_wait(&agents[index].0.id)?,
+                    "the agent that had this session was stopped and has not ended yet"
+                );
+                return Ok(LeftRunning::Nothing);
+            }
+            Match::InATab if asked.elapsed() < LET_GO_WITHIN => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Match::InATab => {
+                return Ok(LeftRunning::Taken(
+                    "Another tab is showing the agent of this session. Go on there, or close \
+                     that tab and try again."
+                        .to_string(),
+                ));
+            }
+            Match::MayBe { in_a_tab: true } => {
+                return Ok(LeftRunning::Taken(
+                    "An agent in another tab may be on this session: it runs in the same folder, \
+                     and has been running since before the session was last written. Go on there, \
+                     or close that tab and try again."
+                        .to_string(),
+                ));
+            }
+            Match::MayBe { in_a_tab: false } => {
+                return Ok(LeftRunning::Taken(
+                    "An agent running in the background in this folder may be on this session. \
+                     Look at the Background page under Manage Agents, and stop it there first."
+                        .to_string(),
+                ));
+            }
+        }
+    }
+}
+
+/// Whether any agent, in a tab or not, runs under the account at `home`.
+/// Blocking.
+pub(crate) fn any_under_account(home: &Path) -> Result<bool> {
+    Ok(running()?
+        .iter()
+        .filter_map(|(_, tab)| tab.as_ref())
+        .any(|tab| tab.account_home.as_deref() == Some(home)))
+}
+
+/// Ends an agent and waits until it has: true once it is gone. Blocking.
+pub(crate) fn end_and_wait(id: &str) -> Result<bool> {
+    agent_host::kill(&agent_host_directory(), id.to_string())?;
+    let asked = Instant::now();
+    loop {
+        if running()?.iter().all(|(agent, _)| agent.id != id) {
+            return Ok(true);
+        }
+        if asked.elapsed() > END_WITHIN {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// What running agents mean for the deletion of a session.
+#[derive(Debug, PartialEq, Eq)]
+enum Hold {
+    None,
+    /// It runs the session, and has to end first.
+    Runs,
+    /// It has no tab and never said which session it runs. It may be this one.
+    MayRun,
+}
+
+fn hold_on(sessions: &[(AgentId, String)], attached: bool, tab: Option<&HostedTab>) -> Hold {
+    let Some(tab) = tab else {
+        return Hold::None;
+    };
+    match &tab.session {
+        Some(session) if sessions.iter().any(|(_, key)| key == session) => Hold::Runs,
+        None if !attached
+            && sessions
+                .iter()
+                .any(|(agent, _)| agent.as_ref() == tab.agent) =>
+        {
+            Hold::MayRun
+        }
+        _ => Hold::None,
+    }
+}
+
+/// Ends the agents that run any of `sessions`: true once none can be. Blocking.
+pub(crate) fn end_sessions(sessions: &[(AgentId, String)]) -> Result<bool> {
+    let mut ended = true;
+    for (agent, tab) in running()? {
+        match hold_on(sessions, agent.attached, tab.as_ref()) {
+            Hold::None => {}
+            Hold::Runs => ended &= end_and_wait(&agent.id)?,
+            Hold::MayRun => ended = false,
+        }
+    }
+    Ok(ended)
+}
+
+/// Tells the host what a tab's agent is about now.
+pub(crate) fn note(tab: &HostedTab, cx: &App) {
+    let Some(note) = tab.to_stored() else { return };
+    let id = tab.id.clone();
+    cx.background_spawn(async move { agent_host::set_note(&agent_host_directory(), id, note) })
+        .detach_and_log_err(cx);
+}
+
+impl HostedTab {
+    pub(crate) fn from_stored(stored: &str) -> Option<Self> {
+        serde_json::from_str(stored)
+            .inspect_err(|error| log::warn!("a tab's background agent: {error}"))
+            .ok()
+    }
+
+    pub(crate) fn to_stored(&self) -> Option<String> {
+        serde_json::to_string(self)
+            .inspect_err(|error| log::error!("a tab's background agent: {error}"))
+            .ok()
+    }
+}
+
+/// The id to run a new agent under, when it is to outlive the app.
+pub(crate) fn id_for_launch(is_local: bool, cx: &App) -> Option<String> {
+    (is_local && crate::agents_settings::AgentsSettings::current(cx).keep_running)
+        .then(|| uuid::Uuid::new_v4().to_string())
+}
+
+/// [`end_and_wait`] off the main thread. What fails is only logged: the agent
+/// is still listed on the manager's Background page.
+pub(crate) fn end(id: String, cx: &App) -> Task<()> {
+    cx.background_spawn(async move {
+        match end_and_wait(&id) {
+            Ok(true) => {}
+            Ok(false) => log::warn!("the background agent {id} has not ended"),
+            Err(error) => log::warn!("ending the background agent {id}: {error:#}"),
+        }
+    })
+}
+
+/// Ends the agent of a tab the user closed. A window that closes, or an app
+/// that quits, drops its tabs without closing them, and their agents go on.
+pub(crate) fn end_when_closed(cx: &mut Context<AgentView>) {
+    cx.on_release(|view, cx| {
+        if view.closed_by_user.get() {
+            view.end_hosted(cx).detach();
+            view.end_unreached(cx);
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_tab_reads_back_and_a_broken_one_is_none() {
+        let tab = HostedTab {
+            id: "a".into(),
+            bypassed: true,
+            account_home: Some("/accounts/work".into()),
+            session: Some("claude-acp:1".into()),
+            agent: "claude-acp".into(),
+            keeps_prompts: true,
+            started_at: Some(SystemTime::now()),
+        };
+        assert_eq!(HostedTab::from_stored(&tab.to_stored().unwrap()), Some(tab));
+        assert_eq!(HostedTab::from_stored("{}"), None);
+        assert_eq!(HostedTab::from_stored(""), None);
+    }
+
+    #[test]
+    fn a_session_an_agent_has_is_never_started_a_second_time() {
+        let at = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        let agent = |id: &str, attached, ending| Hosted {
+            id: id.into(),
+            label: String::new(),
+            working_directory: Some("/work".into()),
+            pid: 1,
+            attached,
+            ending,
+            note: String::new(),
+        };
+        let tab = |id: &str, session: Option<&str>| {
+            Some(HostedTab {
+                id: id.into(),
+                bypassed: false,
+                account_home: None,
+                session: session.map(str::to_string),
+                agent: "codex-acp".into(),
+                keeps_prompts: false,
+                started_at: Some(at(10)),
+            })
+        };
+        let wanted = |remembered: Option<&str>, session: &str, folder: Option<&str>| Wanted {
+            remembered: remembered.and_then(|id| tab(id, None)),
+            session: Some(session.into()),
+            agent: "codex-acp".into(),
+            resumes: folder.map(|folder| (PathBuf::from(folder), at(20))),
+        };
+        let one = |attached, ending| [(agent("a", attached, ending), tab("a", Some("s")))];
+        let s = wanted(None, "s", None);
+        assert_eq!(find(&one(false, false), &s), Match::Free(0));
+        assert_eq!(find(&one(true, false), &s), Match::InATab);
+        assert_eq!(find(&one(true, true), &s), Match::Ending(0));
+        assert_eq!(
+            find(&one(false, false), &wanted(None, "t", Some("/work"))),
+            Match::Nothing
+        );
+        assert_eq!(
+            find(&one(true, false), &wanted(Some("a"), "t", None)),
+            Match::InATab,
+            "a restored tab does not take it from another"
+        );
+
+        let silent = |attached| [(agent("a", attached, false), tab("a", None))];
+        let resumed = wanted(None, "s", Some("/work"));
+        for in_a_tab in [true, false] {
+            assert_eq!(find(&silent(in_a_tab), &resumed), Match::MayBe { in_a_tab });
+            let older = Wanted {
+                resumes: Some(("/work".into(), at(5))),
+                ..wanted(None, "s", None)
+            };
+            assert_eq!(
+                find(&silent(in_a_tab), &older),
+                Match::Nothing,
+                "not written since that agent started"
+            );
+        }
+        for other in [wanted(None, "s", None), wanted(None, "s", Some("/else"))] {
+            assert_eq!(find(&silent(false), &other), Match::Nothing);
+        }
+        assert_eq!(
+            find(&silent(false), &wanted(Some("a"), "s", None)),
+            Match::Free(0)
+        );
+    }
+
+    #[test]
+    fn a_session_is_held_by_its_agent_and_by_one_that_may_be_its() {
+        let claude = AgentId::new("claude-acp");
+        let deleted = [(claude.clone(), session_key(&claude, "1"))];
+        let tab = |agent: &str, session: Option<&str>| HostedTab {
+            id: "a".into(),
+            bypassed: false,
+            account_home: None,
+            session: session.map(|id| session_key(&AgentId::new(agent.to_string()), id)),
+            agent: agent.into(),
+            keeps_prompts: false,
+            started_at: None,
+        };
+        let hold = |attached, tab: HostedTab| hold_on(&deleted, attached, Some(&tab));
+        assert_eq!(hold(true, tab("claude-acp", Some("1"))), Hold::Runs);
+        assert_eq!(hold(false, tab("claude-acp", Some("2"))), Hold::None);
+        assert_eq!(hold(false, tab("codex-acp", Some("1"))), Hold::None);
+        assert_eq!(hold(false, tab("claude-acp", None)), Hold::MayRun);
+        assert_eq!(hold(true, tab("claude-acp", None)), Hold::None);
+        assert_eq!(hold(false, tab("codex-acp", None)), Hold::None);
+    }
+}

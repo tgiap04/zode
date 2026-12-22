@@ -23,6 +23,7 @@
 //! the JSON *key names* it could not make sense of — never their values, since
 //! this payload comes from a process holding an authenticated session.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -288,7 +289,13 @@ pub fn parse_windows(line: &str) -> Result<Vec<UsageWindow>, Unavailable> {
 /// already starts, and OpenAI's own issue tracker warns that two processes can
 /// race on refreshing `auth.json`. A process per minute is the cheaper mistake to
 /// have made.
-pub async fn fetch(executor: BackgroundExecutor) -> Result<Vec<UsageWindow>, Unavailable> {
+///
+/// `home` is the config home of an account kept by Zode, or `None` for the one
+/// Codex uses by itself.
+pub async fn fetch(
+    executor: BackgroundExecutor,
+    home: Option<&Path>,
+) -> Result<Vec<UsageWindow>, Unavailable> {
     let binary = executor
         .spawn(async { which::which("codex").ok() })
         .await
@@ -296,6 +303,12 @@ pub async fn fetch(executor: BackgroundExecutor) -> Result<Vec<UsageWindow>, Una
 
     let mut command = new_command(&binary);
     command.arg("app-server");
+    if let Some(home) = home {
+        command.env("CODEX_HOME", home);
+        for variable in ["OPENAI_API_KEY", "CODEX_API_KEY"] {
+            command.env_remove(variable);
+        }
+    }
     within_deadline(&executor, read_windows(command, Launched::Directly)).await
 }
 

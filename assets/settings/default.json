@@ -204,6 +204,30 @@
     "enabled": true,
     "quiet_period_ms": 12000,
   },
+  // What agents may do beyond answering in their tab. What spends tokens of its
+  // own, ends a process or outlives Zode is off until you turn it on.
+  "agents": {
+    // Let an agent start other agents in tabs of their own, give them tasks and
+    // wait for the results. Each keeps its permission prompts. Claude Code,
+    // Codex, Copilot and OpenCode; applies to agents started afterwards.
+    "orchestration": false,
+    // Give an agent started that way a Git worktree of its own, on a new
+    // branch, unless the agent starting it says otherwise.
+    "own_worktree": false,
+    // Have an agent that stopped at its usage limit go on by itself once the
+    // limit has reset. Claude Code and Codex in local projects, while Zode is
+    // open.
+    "continue_after_limit": true,
+    // End the process of an agent that has been idle for
+    // `hibernate_after_minutes` (1 to 1440), and start it again on the same
+    // session when its tab is opened. Claude Code tabs.
+    "hibernate_idle": false,
+    "hibernate_after_minutes": 30,
+    // Keep agents running when Zode is closed, and pick them up again when it
+    // is next opened. Closing an agent's tab still ends it. Local projects;
+    // applies to agents started afterwards.
+    "keep_running": false,
+  },
   // Reminders to drink water, rest your eyes (20-20-20) and stand up, and a
   // focus timer (Pomodoro). Off by default. Every interval is in minutes,
   // 1 to 480. `style` is "bubble" (under the tray icon, falling back to an OS

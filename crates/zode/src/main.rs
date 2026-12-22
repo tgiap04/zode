@@ -218,6 +218,42 @@ fn main() {
         }
     }
 
+    // `zode --run-mcp <file>` is how an agent starts an MCP server whose
+    // description must not be on a command line.
+    if let Some(file) = &args.run_mcp {
+        match agent_toolkit::mcp_servers::run(file) {
+            Ok(code) => process::exit(code),
+            Err(error) => {
+                eprintln!("Error: {error:#}");
+                process::exit(1);
+            }
+        }
+    }
+
+    // `zode --agent-host <directory>` runs agents that outlive the app.
+    if let Some(directory) = &args.agent_host {
+        zlog::init();
+        // The log keeps the path for as long as the process lives.
+        let log: &'static PathBuf = Box::leak(Box::new(directory.join("agent-host.log")));
+        if let Err(error) = std::fs::create_dir_all(directory)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| Ok(zlog::init_output_file(log, None)?))
+        {
+            eprintln!("Could not open {}: {error:#}", log.display());
+        }
+        // Its standard error goes nowhere.
+        std::panic::set_hook(Box::new(|panic| {
+            log::error!("the agent host panicked: {panic}");
+            zlog::flush();
+        }));
+        if let Err(error) = agent_host::serve(directory) {
+            log::error!("the agent host failed: {error:#}");
+            zlog::flush();
+            process::exit(1);
+        }
+        return;
+    }
+
     #[cfg(all(not(debug_assertions), target_os = "windows"))]
     unsafe {
         use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
@@ -397,10 +433,14 @@ fn main() {
                 #[cfg(unix)]
                 util::load_login_shell_environment().await.log_err();
                 shell_env_loaded_tx.send(()).ok();
+                project::refresh_installed_agents();
             })
             .detach()
     } else {
-        drop(shell_env_loaded_tx)
+        drop(shell_env_loaded_tx);
+        app.background_executor()
+            .spawn(async { project::refresh_installed_agents() })
+            .detach();
     }
 
     app.on_open_urls({
@@ -670,6 +710,7 @@ fn main() {
         git_ui::init(cx);
         git_graph::init(cx);
         agent_ui::init(cx);
+        agent_ui::start_automations(cx);
         database_ui::init(cx);
         browser_ui::init(cx);
         execution_host::init(cx);
@@ -1430,6 +1471,15 @@ struct Args {
     /// by having Zode act like netcat communicating over a Unix socket.
     #[arg(long, hide = true)]
     nc: Option<String>,
+
+    /// Runs the agents that go on after the app is quit, with its socket in
+    /// this directory. Started by Zode itself.
+    #[arg(long, hide = true, value_name = "DIR")]
+    agent_host: Option<PathBuf>,
+
+    /// Runs the MCP server described in this file. Started by an agent.
+    #[arg(long, hide = true, value_name = "FILE")]
+    run_mcp: Option<PathBuf>,
 
     /// Run zed in the foreground, only used on Windows, to match the behavior on macOS.
     #[arg(long)]

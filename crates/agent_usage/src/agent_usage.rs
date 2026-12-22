@@ -12,6 +12,7 @@
 //! holds its own credentials -- so they meet at [`UsageWindow`], a shape this
 //! crate owns rather than either vendor's.
 
+mod account_switch;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
@@ -29,7 +30,9 @@ use chrono::{DateTime, Utc};
 use gpui::{Anchor, App, Context, Entity, Hsla, IntoElement, Render, Subscription, Window, div};
 use project::AgentId;
 
+pub use crate::account_switch::AccountWithRoom;
 use crate::usage_store::AgentUsageStore;
+pub use crate::usage_store::{account_changed, account_with_room};
 use settings::AgentUsageDisplay;
 use ui::design_metrics::overlay;
 use ui::prelude::*;

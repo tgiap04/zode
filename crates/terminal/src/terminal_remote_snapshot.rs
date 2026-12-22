@@ -133,7 +133,7 @@ impl RemoteTapSlot {
 
     /// Runs on the pty reader thread with the emulator lock held, so it must
     /// not block and must not touch the emulator.
-    fn observe(&self, bytes: &[u8]) {
+    pub(crate) fn observe(&self, bytes: &[u8]) {
         if !self.active.load(Ordering::Relaxed) {
             return;
         }

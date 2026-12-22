@@ -287,6 +287,26 @@ pub(crate) fn running_untracked_tabs(agent: &AgentId, cx: &App) -> Vec<Untracked
         .collect()
 }
 
+/// The tabs running `agent` in `folder`, or in one that is not known.
+pub(crate) fn running_tabs_in(
+    agent: &AgentId,
+    folder: &std::path::Path,
+    cx: &App,
+) -> Vec<gpui::EntityId> {
+    live(cx)
+        .into_iter()
+        .filter(|tab| {
+            let view = tab.read(cx);
+            view.is_agent(agent)
+                && view.is_working(cx)
+                && view
+                    .working_directory(cx)
+                    .is_none_or(|other| other == folder)
+        })
+        .map(|tab| tab.entity_id())
+        .collect()
+}
+
 fn close_tab(view: &Entity<AgentView>, cx: &mut App) {
     let Some(workspace) = view.read(cx).workspace().upgrade() else {
         return;
