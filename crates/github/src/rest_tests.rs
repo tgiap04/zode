@@ -159,6 +159,22 @@ fn statuses_map_to_readable_errors() {
         }
     );
     assert_eq!(
+        error_for_response(
+            422,
+            &none,
+            r#"{"message":"Validation Failed","errors":[
+                {"resource":"PullRequest","code":"custom","message":"No commits between main and fix"},
+                {"resource":"PullRequest","code":"missing_field","field":"title"},
+                "and a plain one"
+            ]}"#
+        ),
+        GithubError::Rejected {
+            message: "Validation Failed: No commits between main and fix; title is missing field; and a plain one"
+                .to_string()
+        },
+        "the reason is only in the errors under the message"
+    );
+    assert_eq!(
         error_for_response(403, &none, r#"{"message":"Resource not accessible"}"#),
         GithubError::Forbidden {
             message: "Resource not accessible".to_string()

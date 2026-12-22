@@ -1,7 +1,7 @@
 use crate::Sidebar;
 use crate::rail::rail_button;
 use crate::rail_agents_grid::{AgentTile, AgentsGrid};
-use agent_ui::AgentView;
+use agent_ui::{AgentView, configured_agent_id};
 use gpui::{Action, Anchor, AnyElement, App, AppContext as _, Context, Entity, WeakEntity, Window};
 use settings::{RailAgentMode, RailDefaultAgent, RegisterSetting, Settings};
 use ui::design_metrics::overlay;
@@ -27,25 +27,6 @@ impl Settings for RailAgentsSettings {
             default_agent: rail_agents.default_agent.unwrap_or_default(),
             default_mode: rail_agents.default_mode.unwrap_or_default(),
         }
-    }
-}
-
-/// The agent id a setting value names, or `None` for "the one used last".
-fn configured_agent_id(choice: RailDefaultAgent) -> Option<&'static str> {
-    match choice {
-        RailDefaultAgent::LastUsed => None,
-        RailDefaultAgent::Claude => Some(project::CLAUDE_CODE_AGENT_ID),
-        RailDefaultAgent::Codex => Some(project::CODEX_AGENT_ID),
-        RailDefaultAgent::Antigravity => Some(project::ANTIGRAVITY_AGENT_ID),
-        RailDefaultAgent::Copilot => Some(project::COPILOT_AGENT_ID),
-        RailDefaultAgent::Opencode => Some(project::OPENCODE_AGENT_ID),
-        RailDefaultAgent::Droid => Some(project::DROID_AGENT_ID),
-        RailDefaultAgent::Pi => Some(project::PI_AGENT_ID),
-        RailDefaultAgent::Gemini => Some(project::GEMINI_AGENT_ID),
-        RailDefaultAgent::Cursor => Some(project::CURSOR_AGENT_ID),
-        RailDefaultAgent::Amp => Some(project::AMP_AGENT_ID),
-        RailDefaultAgent::Goose => Some(project::GOOSE_AGENT_ID),
-        RailDefaultAgent::QwenCode => Some(project::QWEN_CODE_AGENT_ID),
     }
 }
 

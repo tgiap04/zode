@@ -78,6 +78,15 @@ pub struct ProjectSettingsContent {
     /// Configuration for how direnv configuration should be loaded
     pub load_direnv: Option<DirenvSettings>,
 
+    /// Directories Git ignores that every new worktree shares with the main
+    /// checkout, by a link instead of a copy. Paths are relative to the root of
+    /// the repository.
+    ///
+    /// Example: `["node_modules", "target"]`
+    ///
+    /// Default: []
+    pub git_worktree_shared_directories: Option<Vec<String>>,
+
     /// The list of custom Git hosting providers.
     pub git_hosting_providers: Option<ExtendingVec<GitHostingProviderConfig>>,
 

@@ -18,7 +18,7 @@ use crate::model::{
     RepositoryVisibility, SubIssuePosition, SubIssuesSummary,
 };
 use crate::projects::ProjectFieldInput;
-use crate::pull_requests::MergeMethod;
+use crate::pull_requests::{MergeMethod, NewPullRequest, PullRequestLink};
 use crate::token::{GithubToken, TokenSource};
 use crate::write_queue::{MIN_WRITE_INTERVAL, RATE_LIMITED_PAUSE};
 
@@ -2682,4 +2682,176 @@ async fn each_listed_issue_names_its_parent(cx: &mut TestAppContext) {
             None,
         ]
     );
+}
+
+fn pull_json(number: u64, owner: Option<&str>, branch: &str) -> Value {
+    json!({
+        "number": number, "title": "Fix", "state": "open",
+        "html_url": format!("https://github.com/octo/repo/pull/{number}"),
+        "head": {
+            "ref": branch,
+            "repo": owner.map(|owner| json!({"full_name": format!("{owner}/repo")}))
+        },
+        "base": {"ref": "main", "repo": {"full_name": "octo/repo"}}
+    })
+}
+
+#[gpui::test]
+async fn a_pull_request_is_opened_from_a_forks_branch(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![answer(
+            201,
+            &[],
+            pull_json(12, Some("someone"), "fix").to_string(),
+        )],
+        cx,
+    );
+    let created = harness
+        .backend
+        .create_pull_request(
+            &repository(),
+            NewPullRequest {
+                title: "Fix".to_string(),
+                body: "Closes #3".to_string(),
+                head: "someone:fix".to_string(),
+                head_repository: None,
+                base: "main".to_string(),
+                draft: true,
+            },
+        )
+        .await
+        .expect("created");
+    assert_eq!(
+        created,
+        PullRequestLink {
+            number: 12,
+            url: "https://github.com/octo/repo/pull/12".to_string(),
+            title: "Fix".to_string(),
+            base: "main".to_string(),
+        }
+    );
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].method, "POST");
+    assert_eq!(sent[0].uri, "https://api.github.com/repos/octo/repo/pulls");
+    assert_eq!(
+        sent[0].body,
+        json!({
+            "title": "Fix", "body": "Closes #3", "head": "someone:fix", "base": "main",
+            "draft": true
+        })
+    );
+}
+
+#[gpui::test]
+async fn a_refused_pull_request_says_why(cx: &mut TestAppContext) {
+    let refusal = json!({
+        "message": "Validation Failed",
+        "errors": [{
+            "resource": "PullRequest", "code": "custom",
+            "message": "A pull request already exists for octo:fix."
+        }, {"resource": "PullRequest", "field": "base", "code": "invalid"}]
+    });
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![answer(422, &[], refusal.to_string())],
+        cx,
+    );
+    let refused = harness
+        .backend
+        .create_pull_request(
+            &repository(),
+            NewPullRequest {
+                title: "Fix".to_string(),
+                body: String::new(),
+                head: "octo:fix".to_string(),
+                head_repository: Some("repo-fork".to_string()),
+                base: "main".to_string(),
+                draft: false,
+            },
+        )
+        .await;
+    assert_eq!(
+        refused,
+        Err(GithubError::Rejected {
+            message: "Validation Failed: A pull request already exists for octo:fix.; base is \
+                      invalid"
+                .to_string()
+        })
+    );
+    assert_eq!(harness.sent()[0].body["head_repo"], json!("repo-fork"));
+}
+
+/// GitHub answers with every open pull request when it does not take the
+/// `head` it was given.
+#[gpui::test]
+async fn only_a_pull_request_from_that_very_head_is_found(cx: &mut TestAppContext) {
+    let head = |owner: &str| RepositoryId::new(owner, "repo").expect("a valid repository");
+    let everything = json!([
+        pull_json(5, Some("octo"), "other"),
+        pull_json(4, Some("stranger"), "fix"),
+        pull_json(3, None, "fix"),
+        pull_json(2, Some("SomeOne"), "fix"),
+        json!({
+            "number": 1, "title": "Fix", "html_url": "https://github.com/octo/repo/pull/1",
+            "head": {"ref": "fix", "repo": {"full_name": "someone/another-fork"}},
+            "base": {"ref": "main"}
+        }),
+    ]);
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(200, &[], everything.to_string()),
+            answer(200, &[], "[]"),
+        ],
+        cx,
+    );
+    let found = harness
+        .backend
+        .open_pull_requests_for(&repository(), &head("someone"), "fix")
+        .await
+        .expect("read");
+    assert_eq!(
+        found.iter().map(|found| found.number).collect::<Vec<_>>(),
+        [2]
+    );
+    let missing = harness
+        .backend
+        .open_pull_requests_for(&repository(), &repository(), "feature/a&b")
+        .await
+        .expect("read");
+    assert_eq!(missing, []);
+    let sent = harness.sent();
+    assert_eq!(sent[0].method, "GET");
+    assert!(
+        sent[0].uri.contains("state=open") && sent[0].uri.contains("head=someone%3Afix"),
+        "{}",
+        sent[0].uri
+    );
+    assert!(
+        sent[1].uri.contains("head=octo%3Afeature%2Fa%26b"),
+        "{}",
+        sent[1].uri
+    );
+}
+
+#[gpui::test]
+async fn the_default_branch_is_read_from_the_repository(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(200, &[], r#"{"private":false,"default_branch":"trunk"}"#),
+            answer(200, &[], r#"{"private":false}"#),
+        ],
+        cx,
+    );
+    assert_eq!(
+        harness.backend.default_branch(&repository()).await,
+        Ok("trunk".to_string())
+    );
+    assert!(matches!(
+        harness.backend.default_branch(&repository()).await,
+        Err(GithubError::UnexpectedResponse { .. })
+    ));
 }

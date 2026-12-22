@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use futures::future::BoxFuture;
 
 use crate::error::GithubResult;
@@ -8,7 +10,8 @@ use crate::model::{
     Viewer,
 };
 use crate::projects::{ProjectDetails, ProjectFieldInput, ProjectOwners};
-use crate::pull_requests::{MergeMethod, PullRequestDetails};
+use crate::pull_requests::{MergeMethod, NewPullRequest, PullRequestDetails, PullRequestLink};
+use crate::reviews::{ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
 
 /// A future that owns everything it needs, so it can run on any executor.
 pub type GithubFuture<T> = BoxFuture<'static, GithubResult<T>>;
@@ -39,6 +42,9 @@ pub trait GithubBackend: Send + Sync {
         &self,
         repository: &RepositoryId,
     ) -> GithubFuture<Option<RepositoryPermission>>;
+
+    /// The branch a new pull request merges into unless told otherwise.
+    fn default_branch(&self, repository: &RepositoryId) -> GithubFuture<String>;
 
     /// Issues only: GitHub's issue list also holds pull requests, which are
     /// left out here.
@@ -276,6 +282,25 @@ pub trait GithubBackend: Send + Sync {
 
     fn pull_request(&self, repository: &RepositoryId, number: u64) -> GithubFuture<PullRequest>;
 
+    /// Opens a pull request in `repository`. GitHub refuses it when the head
+    /// has nothing the base lacks, and when an open one already goes from
+    /// that head to that base.
+    fn create_pull_request(
+        &self,
+        repository: &RepositoryId,
+        pull_request: NewPullRequest,
+    ) -> GithubFuture<PullRequestLink>;
+
+    /// The open pull requests in `repository` that come from `branch` of
+    /// `head`, which is the repository itself or a fork of it, each into
+    /// another base.
+    fn open_pull_requests_for(
+        &self,
+        repository: &RepositoryId,
+        head: &RepositoryId,
+        branch: &str,
+    ) -> GithubFuture<Vec<PullRequestLink>>;
+
     /// The pull request with its checks, reviews, first page of changed
     /// files, and what its repository lets a merge do.
     fn pull_request_details(
@@ -300,6 +325,37 @@ pub trait GithubBackend: Send + Sync {
     /// Opens a closed pull request again. A merged one cannot be reopened:
     /// GitHub refuses.
     fn reopen_pull_request(&self, pull_request_id: String) -> GithubFuture<()>;
+
+    /// The review threads of a pull request, in the order they were started.
+    /// Each holds its oldest comments only; [`ReviewThread::comments_total`]
+    /// tells when some are left out.
+    fn list_review_threads(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> GithubFuture<Page<ReviewThread>>;
+
+    /// Adds a comment to the end of a review thread and returns it.
+    fn reply_to_review_thread(
+        &self,
+        thread_id: String,
+        body: String,
+    ) -> GithubFuture<ReviewThreadComment>;
+
+    fn set_review_thread_resolved(&self, thread_id: String, resolved: bool) -> GithubFuture<()>;
+
+    /// The reactions on each of `subject_ids`, by that id: node ids of
+    /// comments, issues or pull requests, at most 100. One that is gone, or
+    /// that the token cannot see, is left out.
+    fn reactions(&self, subject_ids: Vec<String>) -> GithubFuture<HashMap<String, Reactions>>;
+
+    /// Leaves the signed-in account's reaction on a comment, an issue or a
+    /// pull request. `subject_id` is its node id.
+    fn add_reaction(&self, subject_id: String, content: ReactionContent) -> GithubFuture<()>;
+
+    /// Takes back the signed-in account's own reaction.
+    fn remove_reaction(&self, subject_id: String, content: ReactionContent) -> GithubFuture<()>;
 
     /// The end of an Actions job's log, trimmed for reading
     /// ([`crate::check_log_tail::failure_tail`]).

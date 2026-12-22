@@ -6,6 +6,7 @@
 //! pure reader on top of that -- which is why a closed panel costs nothing at
 //! all, and why two panels open at once do not double the git work.
 
+use collections::HashSet;
 use gpui::{App, Context, Entity, EntityId, SharedString, Subscription};
 use project::git_store::{GitStore, GitStoreEvent, RepositoryEvent};
 
@@ -233,10 +234,35 @@ impl BranchPanel {
             })
             .collect();
 
+        self.leave_out_repeated(&mut repos, cx);
         // Stable order, or the tree reshuffles itself on every rebuild: the
         // store hands back a HashMap, whose iteration order is arbitrary.
         repos.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.0.cmp(&b.id.0)));
         repos
+    }
+
+    /// Each repository lists all of its checkouts, so another checkout of one
+    /// that is there adds nothing but the same cards again. That is what the
+    /// worktrees in a folder of the project are, unless they are open as
+    /// folders of their own.
+    fn leave_out_repeated(&self, repos: &mut Vec<RepoData>, cx: &App) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let folders = workspace.read(cx).root_paths(cx);
+        let has_folder = |repo: &RepoData| {
+            let mut folders = folders.iter();
+            folders.any(|folder| folder.starts_with(&repo.path))
+        };
+        repos.sort_by_key(|repo| {
+            (
+                !has_folder(repo),
+                repo.path != repo.anchor,
+                repo.path.clone(),
+            )
+        });
+        let mut listed = HashSet::default();
+        repos.retain(|repo| listed.insert(repo.anchor.clone()) || has_folder(repo));
     }
 }
 

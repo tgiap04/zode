@@ -1,6 +1,7 @@
 use crate::commit::parse_git_diff_name_status;
 use crate::stash::GitStash;
 use crate::status::{DiffTreeType, GitStatus, StatusCode, TreeDiff};
+use crate::worktree_files::{self, CarriedFiles};
 use crate::{Oid, RunHook, SHORT_SHA_LENGTH};
 use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
@@ -1079,6 +1080,19 @@ pub trait GitRepository: Send + Sync {
         path: PathBuf,
     ) -> BoxFuture<'_, Result<()>>;
 
+    /// Brings into `worktree`, just made, the ignored files that the checkout
+    /// at `main` lists in its `.worktreeinclude`, and links the ignored
+    /// directories in `shared`. A backend without files of its own can keep
+    /// this default.
+    fn carry_ignored_files(
+        &self,
+        _main: PathBuf,
+        _worktree: PathBuf,
+        _shared: Vec<String>,
+    ) -> BoxFuture<'_, Result<CarriedFiles>> {
+        async { Ok(CarriedFiles::default()) }.boxed()
+    }
+
     fn checkout_branch_in_worktree(
         &self,
         branch_name: String,
@@ -1238,6 +1252,9 @@ pub trait GitRepository: Send + Sync {
 
     fn get_branch_remote(&self, branch: String) -> BoxFuture<'_, Result<Option<Remote>>>;
 
+    /// What the configuration says of a push of `branch` to `remote`.
+    fn push_settings(&self, branch: String, remote: String) -> BoxFuture<'_, Result<PushSettings>>;
+
     fn get_all_remotes(&self) -> BoxFuture<'_, Result<Vec<Remote>>>;
 
     fn remove_remote(&self, name: String) -> BoxFuture<'_, Result<()>>;
@@ -1344,7 +1361,19 @@ pub trait GitRepository: Send + Sync {
 pub enum DiffType {
     HeadToIndex,
     HeadToWorktree,
-    MergeBase { base_ref: SharedString },
+    /// What is committed since the branch left `base_ref`.
+    MergeBase {
+        base_ref: SharedString,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PushSettings {
+    /// Where the branch is to be pushed, whatever it tracks:
+    /// `branch.<name>.pushRemote`, or `remote.pushDefault`.
+    pub remote: Option<String>,
+    /// Every address a push to the remote goes to.
+    pub urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -2325,6 +2354,32 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    fn carry_ignored_files(
+        &self,
+        main: PathBuf,
+        worktree: PathBuf,
+        shared: Vec<String>,
+    ) -> BoxFuture<'_, Result<CarriedFiles>> {
+        let git_in = |directory| {
+            GitBinary::new(
+                self.any_git_binary_path.clone(),
+                directory,
+                self.path(),
+                self.executor.clone(),
+                self.is_trusted(),
+            )
+        };
+        let (main, worktree) = (git_in(main), git_in(worktree));
+        self.executor
+            .spawn(worktree_files::carry(
+                main,
+                worktree,
+                shared,
+                Default::default(),
+            ))
+            .boxed()
+    }
+
     fn remove_worktree(&self, path: PathBuf, force: bool) -> BoxFuture<'_, Result<()>> {
         let git_binary = self.git_binary();
 
@@ -2336,7 +2391,18 @@ impl GitRepository for RealGitRepository {
                 }
                 args.push("--".into());
                 args.push(path.as_os_str().into());
-                git_binary?.run(&args).await?;
+                let git_binary = git_binary?;
+                #[cfg(windows)]
+                let removed = remove_without_junctions(&git_binary, &args, &path, force).await;
+                #[cfg(not(windows))]
+                let removed = git_binary.run(&args).await.map(drop);
+                removed?;
+                if path.is_dir() {
+                    smol::unblock(move || worktree_files::remove_left_links(&path))
+                        .await
+                        .context("clearing up after git worktree remove")
+                        .log_err();
+                }
                 anyhow::Ok(())
             })
             .boxed()
@@ -2468,7 +2534,14 @@ impl GitRepository for RealGitRepository {
     }
 
     fn delete_branch(&self, is_remote: bool, name: String) -> BoxFuture<'_, Result<()>> {
-        let git_binary = self.git_binary();
+        let git_binary = self.git_binary().map(|mut git| {
+            // Its own checkout may be what was just removed. Git cannot run in
+            // there any more, or takes the repository around it.
+            if !git.working_directory.join(".git").exists() {
+                git.working_directory = self.main_repository_path();
+            }
+            git
+        });
 
         self.executor
             .spawn(async move {
@@ -2611,7 +2684,7 @@ impl GitRepository for RealGitRepository {
                     }
                     DiffType::HeadToWorktree => git.build_command(&["diff"]).output().await?,
                     DiffType::MergeBase { base_ref } => {
-                        git.build_command(&["diff", "--merge-base", base_ref.as_ref()])
+                        git.build_command(&["diff", "--merge-base", base_ref.as_ref(), "HEAD"])
                             .output()
                             .await?
                     }
@@ -3128,6 +3201,41 @@ impl GitRepository for RealGitRepository {
                     });
 
                 Ok(remote_name)
+            })
+            .boxed()
+    }
+
+    fn push_settings(&self, branch: String, remote: String) -> BoxFuture<'_, Result<PushSettings>> {
+        let git_binary = self.git_binary();
+        self.executor
+            .spawn(async move {
+                let git = git_binary?;
+                let read = async |key: String| {
+                    let output = git
+                        .build_command(&["config", "--get", &key])
+                        .output()
+                        .await?;
+                    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    anyhow::Ok(Some(value).filter(|value| !value.is_empty()))
+                };
+                let mut remote_setting = read(format!("branch.{branch}.pushRemote")).await?;
+                if remote_setting.is_none() {
+                    remote_setting = read("remote.pushDefault".to_string()).await?;
+                }
+                // With `pushInsteadOf` worked in, which the configuration has
+                // elsewhere.
+                let urls = git
+                    .build_command(&["remote", "get-url", "--push", "--all", &remote])
+                    .output()
+                    .await?;
+                let settings = PushSettings {
+                    remote: remote_setting,
+                    urls: String::from_utf8_lossy(&urls.stdout)
+                        .lines()
+                        .map(str::to_string)
+                        .collect(),
+                };
+                Ok(settings)
             })
             .boxed()
     }
@@ -3909,6 +4017,56 @@ async fn exclude_files(git: &GitBinary) -> Result<GitExcludeOverride> {
     Ok(excludes)
 }
 
+/// Removes the worktree at `path` with the junctions that lead out of it taken
+/// off: a Git that takes one for a directory would delete what is in there.
+#[cfg(windows)]
+async fn remove_without_junctions(
+    git: &GitBinary,
+    remove: &[OsString],
+    path: &Path,
+    force: bool,
+) -> Result<()> {
+    let mut status: Vec<OsString> = vec!["-C".into(), path.as_os_str().into()];
+    status.extend(["status", "--porcelain", "--ignore-submodules=none"].map(OsString::from));
+    // Git refuses one with changes, and what runs in there would be without its
+    // directories meanwhile.
+    let refuses = !force
+        && git
+            .run(&status)
+            .await
+            .is_ok_and(|status| !status.is_empty());
+    if refuses || !path.is_dir() {
+        return git.run(remove).await.map(drop);
+    }
+    let had_checkout = path.join(".git").exists();
+    let detached = smol::unblock({
+        let path = path.to_path_buf();
+        move || worktree_files::detach_junctions(&path)
+    })
+    .await
+    .context("taking the worktree's shared directories off it")?;
+    let Err(error) = git.run(remove).await else {
+        return Ok(());
+    };
+    // Git has dropped its record by then, and stopped at what a program still
+    // has open: often the `git status` that these very changes had run.
+    if !path.join(".git").exists() {
+        let path = path.to_path_buf();
+        let is_emptied =
+            had_checkout && smol::unblock(move || worktree_files::clear_emptied(&path)).await;
+        return if is_emptied { Ok(()) } else { Err(error) };
+    }
+    let lost = smol::unblock(move || worktree_files::attach_junctions(&detached)).await;
+    if lost.is_empty() {
+        return Err(error);
+    }
+    let lost = lost.iter().map(|path| path.display().to_string());
+    Err(error.context(format!(
+        "The worktree was not removed, and these shared directories could not be linked again: {}",
+        lost.collect::<Vec<_>>().join(", ")
+    )))
+}
+
 pub(crate) struct GitBinary {
     git_binary_path: PathBuf,
     working_directory: PathBuf,
@@ -3936,6 +4094,14 @@ impl GitBinary {
             envs: HashMap::default(),
             is_trusted,
         }
+    }
+
+    pub(crate) fn working_directory(&self) -> &Path {
+        &self.working_directory
+    }
+
+    pub(crate) fn executor(&self) -> &BackgroundExecutor {
+        &self.executor
     }
 
     async fn list_untracked_files(&self) -> Result<Vec<PathBuf>> {
@@ -4695,6 +4861,40 @@ mod tests {
             .await
             .expect_err("an option is not a branch");
         assert!(error.to_string().contains("reads as an option"), "{error}");
+    }
+
+    /// What is left of the worktree's directory is no checkout: Git would take
+    /// the repository around it instead.
+    #[gpui::test]
+    async fn test_delete_branch_of_the_worktree_that_was_removed(cx: &mut TestAppContext) {
+        let (around, around_repo, _) = repository_with_one_commit(cx).await;
+        let (_main, repo, _) = repository_with_one_commit(cx).await;
+        around_repo.create_branch("fix".into(), None).await.unwrap();
+        let worktree = around.path().join("made");
+        repo.create_worktree(
+            CreateWorktreeTarget::NewBranch {
+                branch_name: "fix".into(),
+                base_sha: None,
+            },
+            worktree.clone(),
+        )
+        .await
+        .unwrap();
+        let own = RealGitRepository::new(
+            &worktree.join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+        own.remove_worktree(worktree.clone(), false).await.unwrap();
+        smol::fs::create_dir_all(&worktree).await.unwrap();
+
+        own.delete_branch(false, "fix".into()).await.unwrap();
+
+        let has_fix = |branches: Vec<Branch>| branches.iter().any(|branch| branch.name() == "fix");
+        assert!(!has_fix(repo.branches().await.unwrap()));
+        assert!(has_fix(around_repo.branches().await.unwrap()));
     }
 
     fn disable_git_global_config() {
@@ -6094,6 +6294,69 @@ mod tests {
             worktrees_dir.join("other").is_dir(),
             "a folder this creation did not make must survive it"
         );
+    }
+
+    #[gpui::test]
+    #[allow(clippy::disallowed_methods, reason = "a test may block")]
+    async fn test_push_settings_and_the_committed_diff(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let git = |args: &[&str]| {
+            let status = util::command::new_std_command("git")
+                .current_dir(directory.path())
+                .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?}");
+        };
+        let write = |text: &str| {
+            std::fs::write(directory.path().join("file"), text).expect("it is written")
+        };
+        git(&["init", "-q", "-b", "main"]);
+        write("first\n");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        git(&["checkout", "-q", "-b", "fix"]);
+        write("committed\n");
+        git(&["commit", "-q", "-a", "-m", "second"]);
+        write("not committed\n");
+
+        let repository = RealGitRepository::new(
+            &directory.path().join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .expect("a repository");
+        let diff = repository
+            .diff(DiffType::MergeBase {
+                base_ref: "main".into(),
+            })
+            .await
+            .expect("a diff");
+        assert!(diff.contains("+committed") && !diff.contains("not committed"));
+
+        let settings = async || {
+            repository
+                .push_settings("fix".to_string(), "origin".to_string())
+                .await
+                .expect("they are read")
+        };
+        assert_eq!(settings().await, PushSettings::default());
+        git(&["config", "remote.pushDefault", "fork"]);
+        git(&["remote", "add", "origin", "https://github.com/octo/repo"]);
+        git(&["config", "remote.origin.pushurl", "git@github.com:me/repo"]);
+        assert_eq!(
+            settings().await,
+            PushSettings {
+                remote: Some("fork".to_string()),
+                urls: vec!["git@github.com:me/repo".to_string()],
+            }
+        );
+        git(&["config", "branch.fix.pushRemote", "mine"]);
+        assert_eq!(settings().await.remote.as_deref(), Some("mine"));
     }
 
     #[gpui::test]

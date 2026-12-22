@@ -17,6 +17,7 @@ use crate::issues::issue_actions::{
 };
 use crate::issues::issue_editor::{CreateIssueDialog, CreateIssueOptions, CreateIssueOwner};
 use crate::issues::issue_list::IssueList;
+use crate::issues::issue_worktree::create_worktree;
 
 pub(crate) const SIGNED_OUT_WRITE: &str =
     "Signed out or account changed. Nothing was sent; reconnect in the GitHub tab, then try again.";
@@ -205,6 +206,15 @@ impl IssueList {
             IssueMenuEntry::OpenInTab => self.open_issue(number, window, cx),
             IssueMenuEntry::OpenOnGithub => cx.open_url(&page()),
             IssueMenuEntry::CopyLink => cx.write_to_clipboard(ClipboardItem::new_string(page())),
+            IssueMenuEntry::CreateWorktree => {
+                if let Some(issue) = self.rows.iter().find(|row| row.number == number) {
+                    let key = DetailKey {
+                        repository: self.context.repository.clone(),
+                        number,
+                    };
+                    create_worktree(&key, issue, window, cx);
+                }
+            }
             IssueMenuEntry::Close(reason) => {
                 self.set_issue_state(number, IssueState::Closed, Some(reason), cx)
             }
@@ -229,12 +239,15 @@ impl IssueList {
                     IssueMenuEntry::OpenInTab => "Open in tab",
                     IssueMenuEntry::OpenOnGithub => "Open on GitHub",
                     IssueMenuEntry::CopyLink => "Copy link",
+                    IssueMenuEntry::CreateWorktree => "New worktree\u{2026}",
                     IssueMenuEntry::Close(reason) => close_reason_label(*reason),
                     IssueMenuEntry::Reopen => "Reopen",
                 };
                 if matches!(
                     entry,
-                    IssueMenuEntry::Close(StateReason::Completed) | IssueMenuEntry::Reopen
+                    IssueMenuEntry::CreateWorktree
+                        | IssueMenuEntry::Close(StateReason::Completed)
+                        | IssueMenuEntry::Reopen
                 ) {
                     menu = menu.separator();
                 }

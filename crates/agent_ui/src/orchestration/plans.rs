@@ -16,7 +16,10 @@ use settings::Settings as _;
 use workspace::Workspace;
 
 use super::{Orchestration, change, ledger, settle_failed_start, tab_id};
-use crate::agents_settings::AgentsSettings;
+use crate::{
+    agents_settings::AgentsSettings, checkout_notes::CheckoutNotesStore,
+    permission_bypass::BypassHost,
+};
 
 /// How many names are tried for a new branch before giving up.
 const MAX_BRANCH_NAMES: usize = 100;
@@ -42,7 +45,7 @@ pub(super) struct Plan {
 #[derive(Clone)]
 pub(super) struct Checkout {
     pub(super) worktree: Worktree,
-    repository: WeakEntity<Repository>,
+    pub(super) repository: WeakEntity<Repository>,
 }
 
 /// Starts `task`'s agent. The task fails when that does.
@@ -214,8 +217,8 @@ async fn make_worktree(task: u64, plan: &Plan, cx: &mut AsyncApp) -> Result<(Wor
         base_sha: from,
     };
     let mut made = repository
-        .update(cx, |repository, _| {
-            repository.create_worktree(target, path.clone())
+        .update(cx, |repository, cx| {
+            repository.create_worktree(target, path.clone(), cx)
         })
         .fuse();
     let mut late = cx.background_executor().timer(CHECKOUT_WITHIN).fuse();
@@ -230,6 +233,23 @@ async fn make_worktree(task: u64, plan: &Plan, cx: &mut AsyncApp) -> Result<(Wor
             path.display()
         )
     })?;
+    let host = plan.workspace.read_with(cx, |workspace, cx| {
+        BypassHost::for_project(workspace.project().read(cx), cx)
+    });
+    if let Ok(Some(host)) = host {
+        cx.update(|cx| {
+            let anchor = repository.read(cx).original_repo_abs_path.clone();
+            CheckoutNotesStore::global(cx).update(cx, |notes, cx| {
+                notes.start(
+                    &host,
+                    &path,
+                    &anchor,
+                    |notes| notes.set_note(&plan.title),
+                    cx,
+                )
+            });
+        });
+    }
     let inside = plan
         .directory
         .as_deref()
@@ -273,7 +293,7 @@ pub(super) fn checkout_of(tab: TabId, cx: &App) -> Option<Checkout> {
 
 /// The innermost repository of the project around `directory`, and its root.
 /// The first one when no folder is known.
-fn repository_around(
+pub(super) fn repository_around(
     workspace: &Workspace,
     directory: Option<&Path>,
     cx: &App,

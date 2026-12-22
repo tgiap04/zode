@@ -1,8 +1,14 @@
+mod reactions;
+mod review_threads;
+mod review_threads_render;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use editor::Editor;
-use github::{Comment, GithubBackend, GithubError, PullRequestDetails, RepositoryVisibility};
+use github::{
+    Comment, GithubBackend, GithubError, PullRequestDetails, Reactions, RepositoryVisibility,
+};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Task, WeakEntity, Window,
@@ -26,6 +32,9 @@ use crate::markdown_composer::{MarkdownComposer, PreviewSource};
 use crate::pull_requests::merge_modal::{MergeAvailability, MergeDialog, merge_availability};
 use crate::pull_requests::pr_labels::StateAction;
 use crate::untrusted_text::reveal_hidden_characters;
+
+use reactions::ReactionBoard;
+use review_threads::ReviewThreads;
 
 /// The page of the pull request a tab strip shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,6 +75,8 @@ pub struct PullRequestDetailView {
     pub(crate) next_comment_cursor: Option<String>,
     pub(crate) comments_error: Option<GithubError>,
     pub(crate) loading_comments: bool,
+    pub(crate) reactions: ReactionBoard,
+    pub(crate) review_threads: ReviewThreads,
     load_counter: u64,
     awaited_details: u64,
     awaited_comments: u64,
@@ -202,6 +213,8 @@ impl PullRequestDetailView {
             next_comment_cursor: None,
             comments_error: None,
             loading_comments: false,
+            reactions: Default::default(),
+            review_threads: Default::default(),
             load_counter: 0,
             awaited_details: 0,
             awaited_comments: 0,
@@ -318,10 +331,12 @@ impl PullRequestDetailView {
         self.details.as_ref().map(merge_availability)
     }
 
-    /// The pull request, its first page of comments, and who is signed in.
+    /// The pull request, its first page of comments, its review threads, and
+    /// who is signed in.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.reload_details(cx);
         self.fetch_comments(None, cx);
+        self.reload_review_threads(cx);
         if self.visibility.is_none() {
             self.read_visibility(cx);
         }
@@ -353,6 +368,7 @@ impl PullRequestDetailView {
     fn reload_details(&mut self, cx: &mut Context<Self>) {
         let load = self.next_load();
         self.awaited_details = load;
+        let since = self.reactions.now();
         let backend = self.backend.clone();
         let key = self.key.clone();
         self.details_task = Some(cx.spawn(async move |this, cx| {
@@ -374,6 +390,11 @@ impl PullRequestDetailView {
                         if !unchanged_body {
                             this.body = Some(this.body_markdown(&details.body, cx));
                         }
+                        this.reactions.merge(
+                            &details.pull_request.id,
+                            details.reactions.clone(),
+                            since,
+                        );
                         this.details = Some(details);
                         this.error = None;
                     }
@@ -458,6 +479,7 @@ impl PullRequestDetailView {
                         }
                         this.next_comment_cursor = page.next_cursor;
                         this.comments_error = None;
+                        this.read_comment_reactions(cx);
                     }
                     Err(error) => {
                         this.note_error(&error, cx);
@@ -522,6 +544,14 @@ impl PullRequestDetailView {
                             composer.update(cx, |composer, cx| composer.back_to_write(cx));
                         }
                         let body = this.markdown(&comment.body, cx);
+                        // Nobody has reacted to it yet, and whoever may write
+                        // a comment may react to it.
+                        let reactions = Reactions {
+                            viewer_can_react: true,
+                            counts: Vec::new(),
+                        };
+                        let since = this.reactions.now();
+                        this.reactions.merge(&comment.node_id, reactions, since);
                         this.comments.push(PullRequestComment { comment, body });
                     }
                     Err(error) => {
@@ -622,3 +652,6 @@ impl PullRequestDetailView {
         });
     }
 }
+
+#[cfg(test)]
+mod review_tests;

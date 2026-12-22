@@ -1177,7 +1177,7 @@ mod git_traversal {
 
 mod git_worktrees {
     use fs::{FakeFs, Fs};
-    use gpui::TestAppContext;
+    use gpui::{BorrowAppContext as _, TestAppContext};
     use project::worktrees_directory_for_repo;
     use serde_json::json;
     use settings::SettingsStore;
@@ -1242,6 +1242,68 @@ mod git_worktrees {
     }
 
     #[gpui::test]
+    async fn a_new_worktree_is_brought_the_ignored_files_the_settings_ask_for(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.project.git_worktree_shared_directories =
+                        Some(vec!["target".to_string()]);
+                })
+            })
+        });
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/root"), json!({ ".git": {}, "file.txt": "" }))
+            .await;
+        let dot_git = std::path::Path::new(path!("/root/.git"));
+        fs.with_git_state(dot_git, false, |state| {
+            state.simulated_ignored_files_left_out = vec!["node_modules".to_string()];
+        })
+        .unwrap();
+        let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project.repositories(cx).values().next().unwrap().clone()
+        });
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let git_store = project.read_with(cx, |project, _| project.git_store().clone());
+        let _subscription = cx.update(|cx| {
+            let told = told.clone();
+            cx.subscribe(&git_store, move |_, event, _| {
+                if let project::git_store::GitStoreEvent::WorktreeFilesMissing(problem) = event {
+                    told.borrow_mut().push(problem.to_string());
+                }
+            })
+        });
+
+        let worktree = PathBuf::from(path!("/root/made"));
+        repository
+            .update(cx, |repository, cx| {
+                repository.create_worktree(
+                    git::repository::CreateWorktreeTarget::NewBranch {
+                        branch_name: "made".to_string(),
+                        base_sha: None,
+                    },
+                    worktree.clone(),
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        cx.executor().run_until_parked();
+
+        let carried = fs
+            .with_git_state(dot_git, false, |state| state.carried_ignored_files.clone())
+            .unwrap();
+        assert_eq!(carried, [(worktree, vec!["target".to_string()])]);
+        assert_eq!(told.borrow().len(), 1);
+        assert!(told.borrow()[0].contains("node_modules"));
+    }
+
+    #[gpui::test]
     async fn test_git_worktrees_list_and_create(cx: &mut TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.background_executor.clone());
@@ -1272,13 +1334,14 @@ mod git_worktrees {
         let worktrees_directory = PathBuf::from(path!("/root"));
         let worktree_1_directory = worktrees_directory.join("feature-branch");
         cx.update(|cx| {
-            repository.update(cx, |repository, _| {
+            repository.update(cx, |repository, cx| {
                 repository.create_worktree(
                     git::repository::CreateWorktreeTarget::NewBranch {
                         branch_name: "feature-branch".to_string(),
                         base_sha: Some("abc123".to_string()),
                     },
                     worktree_1_directory.clone(),
+                    cx,
                 )
             })
         })
@@ -1304,13 +1367,14 @@ mod git_worktrees {
 
         let worktree_2_directory = worktrees_directory.join("bugfix-branch");
         cx.update(|cx| {
-            repository.update(cx, |repository, _| {
+            repository.update(cx, |repository, cx| {
                 repository.create_worktree(
                     git::repository::CreateWorktreeTarget::NewBranch {
                         branch_name: "bugfix-branch".to_string(),
                         base_sha: None,
                     },
                     worktree_2_directory.clone(),
+                    cx,
                 )
             })
         })
@@ -1364,13 +1428,14 @@ mod git_worktrees {
 
         let result = cx
             .update(|cx| {
-                repository.update(cx, |repository, _| {
+                repository.update(cx, |repository, cx| {
                     repository.create_worktree(
                         git::repository::CreateWorktreeTarget::NewBranch {
                             branch_name: String::new(),
                             base_sha: None,
                         },
                         PathBuf::from(path!("/root/empty-name")),
+                        cx,
                     )
                 })
             })
@@ -1410,13 +1475,14 @@ mod git_worktrees {
         let worktree_base = PathBuf::from(path!("/worktrees/root"));
 
         cx.update(|cx| {
-            repository.update(cx, |repository, _| {
+            repository.update(cx, |repository, cx| {
                 repository.create_worktree(
                     git::repository::CreateWorktreeTarget::NewBranch {
                         branch_name: "feature/nested".to_string(),
                         base_sha: Some("abc123".to_string()),
                     },
                     worktree_path.clone(),
+                    cx,
                 )
             })
         })
@@ -1468,13 +1534,14 @@ mod git_worktrees {
         let worktree_path = PathBuf::from(path!("/worktrees/root/feature/root"));
 
         cx.update(|cx| {
-            repository.update(cx, |repository, _| {
+            repository.update(cx, |repository, cx| {
                 repository.create_worktree(
                     git::repository::CreateWorktreeTarget::NewBranch {
                         branch_name: "feature".to_string(),
                         base_sha: Some("abc123".to_string()),
                     },
                     worktree_path.clone(),
+                    cx,
                 )
             })
         })

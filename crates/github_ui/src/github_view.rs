@@ -577,7 +577,7 @@ impl GithubView {
         if let Some(page) = revoke_page(cx) {
             cx.open_url(&page);
         }
-        disconnect_everywhere(cx.entity_id(), cx);
+        disconnect_everywhere(cx.entity_id(), self.scope, cx);
         self.forget_account();
         self.signed_out_with(
             "Disconnected. Revoke Zode's access on GitHub to end the token for good.".to_string(),

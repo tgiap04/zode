@@ -108,7 +108,7 @@ pub(crate) fn render_target(line: String, error: Option<String>) -> impl IntoEle
 }
 
 /// `@login → owner/repo` and a badge saying who can see the repository.
-fn render_target_badge(
+pub(crate) fn render_target_badge(
     login: &str,
     repository: &RepositoryId,
     visibility: Option<RepositoryVisibility>,

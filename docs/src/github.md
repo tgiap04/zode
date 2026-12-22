@@ -81,6 +81,10 @@ Every change comes from a button you press; nothing is written in the background
 
 To change several issues at once, tick them in the list and choose **Close…** or **Add label…**. A dialog lists every issue first and asks you to confirm; then a progress bar runs, **Cancel** stops before the next issue, and each issue reports whether it worked.
 
+### Work on an issue in a worktree
+
+**New worktree** in the issue tab, or **New worktree…** in the row's menu, opens the worktree form for an open issue, when the project has a checkout of its repository. The branch is named after the issue. If you choose an agent, it starts in the new worktree with the issue's title and text at its input; you read it and send it. The text is marked as written by someone else, not by you. The worktree's card in the **Branches** panel links back to the issue.
+
 ## Epics: sub-issues and issue types
 
 An issue with sub-issues shows its progress, such as _2/5 done_, and opens into its children in the list. In the issue tab, the **Sub-issues** part lists them and lets you add an existing issue, create a new one as a child, move one up or down, or remove one after confirming. **Parent** changes or clears the issue's parent.
@@ -115,7 +119,28 @@ The Pull requests section lists pull requests with their checks (passed, failed 
 
 A pull request opens in its own tab. The header shows who wants to merge how many commits, from which branch into which, and how many checks passed. Below it are four tabs: **Conversation** (description and comments, where you can comment), **Commits**, **Checks** (with how long each took and links to their runs) and **Files changed** (lines added and removed). The side column holds the merge card, the checks, reviewers, labels and the issues the pull request closes.
 
-**Close pull request** (or **Reopen** on a closed one) sits next to **Comment**. A merged pull request can be neither. **New pull request** in the list opens GitHub's compare page in your browser.
+**Close pull request** (or **Reopen** on a closed one) sits next to **Comment**. A merged pull request can be neither. **New pull request** in the list opens the [form](#new-pull-request) for the project's checkout of the repository, or GitHub's compare page in your browser when the project has none.
+
+### Review threads and reactions
+
+**Conversation** lists the comments left on lines of the diff, thread by thread: the open ones first, then by the newest reply. Each says which file and line it is about, and whether the line has changed since (**Outdated**).
+
+- **Reply** answers in the thread. When a reply cannot be sent, its text stays in the box.
+- **Resolve** closes a thread and folds it; **Unresolve** opens it again. Both are there only when GitHub lets you.
+- Add a reaction to the description, a comment or a review comment, or click one that is there to join in or take yours back.
+
+Starting a review, approving and requesting changes are done on GitHub.
+
+### New pull request
+
+{#action git::CreatePullRequest} opens a form for the branch you have checked out:
+
+- **Into** starts as the default branch. For a fork, choose between the repository it came from and the fork itself.
+- **Title** starts as the linked issue's title or the last commit's, and **Description** as the repository's pull request template. **Write with Agent** has the commit box's agent write both from the branch's changes.
+- When the worktree was made for an issue, **Close issue #… when it is merged** adds a `Fixes` line, unless the description closes the issue already. GitHub closes issues only once the change is in the default branch.
+- **Open as a draft** opens it as a draft.
+
+A branch that is not pushed is pushed first, under its own name and never forced. A repository's default branch is never pushed for this: make a branch for the change. Changes that are not committed are not in it, and the form says how many there are. If the branch already has an open pull request into the same base, the form offers that one. When something fails, what you typed and chose stays, also when you close the form and open it again before Zode restarts. What an agent wrote is written anew.
 
 ### Checking out a pull request
 
@@ -149,7 +174,7 @@ Zode does not poll. It reads when you open the tab or a section, and again when 
 ## Limitations
 
 - Only `github.com`; GitHub Enterprise Server is not supported.
-- No code review inside the editor: read the changed files in the pull request tab and review on GitHub.
+- You can answer review threads, but not start a review, comment on a line, approve or request changes: do that on GitHub.
 - Issue templates are not offered yet; **New issue** starts from an empty form.
 - Created by me and Review requested on pull requests filter only the pages loaded so far.
 - No notifications and no GitHub Actions.

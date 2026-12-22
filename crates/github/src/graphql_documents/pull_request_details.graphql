@@ -11,6 +11,14 @@ query PullRequestDetails($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       ...PullRequestSummary
       body
+      viewerCanReact
+      reactionGroups {
+        content
+        viewerHasReacted
+        reactors {
+          totalCount
+        }
+      }
       createdAt
       author {
         avatarUrl

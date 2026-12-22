@@ -62,6 +62,8 @@ impl BranchPanel {
             // other window's card unmarked until something unrelated redraws it.
             let bypass = agent_ui::PermissionBypassStore::global(cx);
             subscriptions.push(cx.observe(&bypass, |panel: &mut Self, _, cx| panel.mark_stale(cx)));
+            let notes = agent_ui::CheckoutNotesStore::global(cx);
+            subscriptions.push(cx.observe(&notes, |panel: &mut Self, _, cx| panel.mark_stale(cx)));
 
             let mut panel = Self {
                 workspace: workspace_handle,
@@ -132,9 +134,12 @@ impl BranchPanel {
         // does its own load -- went on appending the flag.
         let bypass = cx.update(|_, cx| agent_ui::PermissionBypassStore::global(cx))?;
         let bypass_load = bypass.update(&mut cx, |store, cx| store.load(cx));
+        let notes = cx.update(|_, cx| agent_ui::CheckoutNotesStore::global(cx))?;
+        let notes_load = notes.update(&mut cx, |store, cx| store.load(cx));
         let legacy = SerializedBranchPanel::load(&workspace, &mut cx).await;
         shared_load.await;
         bypass_load.await;
+        notes_load.await;
 
         // Offered only after the shared read landed: `seed_from_legacy` itself
         // no-ops once a shared record was found, but that flag is only correct
@@ -468,6 +473,8 @@ impl BranchPanel {
             if let Some(host) = &host {
                 agent_ui::PermissionBypassStore::global(cx)
                     .update(cx, |store, cx| store.prune(host, &anchor, &live, cx));
+                agent_ui::CheckoutNotesStore::global(cx)
+                    .update(cx, |store, cx| store.prune(host, &anchor, &live, cx));
             }
         }
     }
@@ -742,4 +749,4 @@ impl BranchPanel {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::branch_panel) mod tests;

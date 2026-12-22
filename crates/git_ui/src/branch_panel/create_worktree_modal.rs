@@ -2,9 +2,10 @@
 //!
 //! Every field here is wired to something. A form is a row of promises, and a
 //! control that looks live but does nothing is worse than an absent one -- so
-//! the reference design's "Smart" tab (parse a Jira or GitLab URL) and "GitHub"
-//! tab (list issues) are deliberately not here: this editor has no integration
-//! behind either, and drawing them would be drawing a lie.
+//! the reference design's "Smart" tab (parse a Jira or GitLab URL) is
+//! deliberately not here: this editor has no integration behind it, and drawing
+//! it would be drawing a lie. A GitHub issue comes the other way: it is chosen
+//! in the Issues view, which opens this form for it.
 //!
 //! "Run on" is shown and not chosen: `handle_create_worktree` reads the
 //! connection from the project itself, so the field reports where the checkout
@@ -16,18 +17,21 @@ use gpui::{
     DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Render, Window,
     prelude::*,
 };
-use project::git_store::RepositoryId;
+use project::git_store::{Repository, RepositoryId};
 use settings::Settings as _;
 use ui::{
-    FieldColors, KeyBinding, Modal, ModalFooter, ModalHeader, Section, SwitchField,
+    Checkbox, FieldColors, KeyBinding, Modal, ModalFooter, ModalHeader, Section, SwitchField,
     ToggleButtonGroup, ToggleButtonWithIcon, ToggleState, Tooltip, brand_text_secondary,
     design_metrics::input as input_metrics, prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use workspace::{ModalView, Workspace};
-use zode_actions::NewWorktreeBranchTarget;
+use zode_actions::{NewWorktreeBranchTarget, WorktreeIssue};
 
 use crate::branch_panel::panel::BranchPanel;
+use crate::worktree_service::{
+    ask_to_open_by_itself, classify_worktrees, is_same_repository, repositories_inside,
+};
 
 /// Which way the new checkout is named.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,6 +148,14 @@ pub(crate) fn default_location(
     }
 }
 
+/// One of the project's repositories, and whether it gets a worktree.
+#[derive(Clone)]
+pub(crate) struct RepositoryChoice {
+    name: SharedString,
+    directory: PathBuf,
+    chosen: bool,
+}
+
 pub(crate) struct CreateWorktreeModal {
     focus_handle: FocusHandle,
     workspace: gpui::WeakEntity<Workspace>,
@@ -169,6 +181,10 @@ pub(crate) struct CreateWorktreeModal {
     /// Keep the form open after a create, for someone laying out several
     /// features at once.
     create_more: bool,
+    /// The issue the worktree is for: noted on its card and given to the agent.
+    issue: Option<WorktreeIssue>,
+    /// Empty when the project has one repository, and there is no choice.
+    repositories: Vec<RepositoryChoice>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -220,8 +236,37 @@ impl CreateWorktreeModal {
             selected_branch: None,
             agent: None,
             create_more: false,
+            issue: None,
+            repositories: Vec::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn with_repositories(mut self, repositories: Vec<RepositoryChoice>) -> Self {
+        if repositories.len() > 1 {
+            self.repositories = repositories;
+        }
+        self
+    }
+
+    /// Fills the form in for work on `issue`, to be done by `agent`.
+    pub(crate) fn with_issue(
+        mut self,
+        issue: WorktreeIssue,
+        agent: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let name = crate::worktree_service::branch_name_for_issue(issue.number, &issue.title);
+        let name = std::iter::once(name.clone())
+            .chain((2..100).map(|number| format!("{name}-{number}")))
+            .find(|name| !self.branches.iter().any(|branch| branch.as_ref() == name))
+            .unwrap_or(name);
+        self.name_input
+            .update(cx, |input, cx| input.set_text(&name, window, cx));
+        self.issue = Some(issue);
+        self.agent = agent;
+        self
     }
 
     /// The same form, shown again after the remote folder chooser took its
@@ -245,6 +290,8 @@ impl CreateWorktreeModal {
         let selected_branch = previous.selected_branch.clone();
         let agent = previous.agent;
         let create_more = previous.create_more;
+        let issue = previous.issue.clone();
+        let repositories = previous.repositories.clone();
         let subscriptions = Self::redraw_on_edit(&name_input, &worktree_name_input, window, cx);
 
         Self {
@@ -261,6 +308,8 @@ impl CreateWorktreeModal {
             selected_branch,
             agent,
             create_more,
+            issue,
+            repositories,
             _subscriptions: subscriptions,
         }
     }
@@ -295,11 +344,28 @@ impl CreateWorktreeModal {
     /// yet. The button reads this rather than deciding for itself, so what is
     /// disabled and what would happen can never disagree.
     fn target(&self, cx: &App) -> Option<NewWorktreeBranchTarget> {
+        if self
+            .chosen_repositories()
+            .is_some_and(|chosen| chosen.is_empty())
+        {
+            return None;
+        }
         chosen_target(
             self.mode,
             &self.name_input.read(cx).text(cx),
             self.selected_branch.as_ref().map(|name| name.as_ref()),
         )
+    }
+
+    /// The repositories to make a worktree of; `None` when there is no choice.
+    fn chosen_repositories(&self) -> Option<Vec<PathBuf>> {
+        (!self.repositories.is_empty()).then(|| {
+            self.repositories
+                .iter()
+                .filter(|repository| repository.chosen)
+                .map(|repository| repository.directory.clone())
+                .collect()
+        })
     }
 
     /// The worktree name the Create button would send, or why it cannot.
@@ -469,6 +535,8 @@ impl CreateWorktreeModal {
                         agent: self.agent.map(|agent| agent.to_string()),
                         terminal: false,
                         location: Some(location),
+                        issue: self.issue.clone(),
+                        repositories: self.chosen_repositories(),
                     },
                     window,
                     None,
@@ -483,6 +551,8 @@ impl CreateWorktreeModal {
             let worktree_name_editor = self.worktree_name_input.read(cx).editor().clone();
             worktree_name_editor.clear(window, cx);
             self.selected_branch = None;
+            // The next worktree is for something else.
+            self.issue = None;
             // The click that turned "Create more" on left focus on the modal's
             // root, where typed text goes nowhere.
             window.focus(&self.name_input.focus_handle(cx), cx);
@@ -542,6 +612,12 @@ impl Render for CreateWorktreeModal {
                                     Some(self.run_on_path.clone()),
                                     cx,
                                 ))
+                                .when_some(self.issue.clone(), |this, issue| {
+                                    this.child(self.render_issue_section(issue, cx))
+                                })
+                                .when(!self.repositories.is_empty(), |this| {
+                                    this.child(self.render_repositories_section(cx))
+                                })
                                 .child(self.render_location_section(cx))
                                 .child(self.render_name_section(cx))
                                 .child(self.render_agent_section(cx)),
@@ -663,6 +739,76 @@ impl CreateWorktreeModal {
                     )
                 }),
         )
+    }
+
+    fn render_issue_section(
+        &self,
+        issue: WorktreeIssue,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hint = if self.agent.is_some() {
+            "The issue is put at the agent's input for you to read over and send"
+        } else {
+            "The issue is shown on the worktree's card. Choose an agent below to hand it over"
+        };
+        v_flex()
+            .w_full()
+            .gap_1p5()
+            .child(field_label("Issue"))
+            .child(
+                field_box(cx)
+                    .debug_selector(|| "create-worktree-field-Issue".into())
+                    .child(Label::new(format!("#{}", issue.number)).weight(FontWeight::MEDIUM))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new(issue.title).truncate()),
+                    )
+                    .child(
+                        IconButton::new("remove-issue", IconName::Close)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Not for This Issue"))
+                            .on_click(cx.listener(|modal, _, _, cx| {
+                                modal.issue = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(field_hint(hint))
+    }
+
+    /// Which repositories take part, for one task done across several.
+    fn render_repositories_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w_full()
+            .gap_1p5()
+            .child(field_label("Repositories"))
+            .child(h_flex().w_full().gap_x_4().gap_y_1().flex_wrap().children(
+                self.repositories.iter().enumerate().map(|(index, choice)| {
+                    div()
+                        .debug_selector(move || format!("create-worktree-repository-{index}"))
+                        .child(
+                            Checkbox::new(
+                                ("create-worktree-repository", index),
+                                choice.chosen.into(),
+                            )
+                            .label(choice.name.clone())
+                            .on_click(cx.listener(
+                                move |modal, state: &ToggleState, _, cx| {
+                                    if let Some(choice) = modal.repositories.get_mut(index) {
+                                        choice.chosen = *state == ToggleState::Selected;
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                }),
+            ))
+            .child(field_hint(
+                "Each gets a worktree on a branch of the same name. The others are left out of \
+                 the new window",
+            ))
     }
 
     /// The Location field: where it goes, and a button to change it.
@@ -918,60 +1064,111 @@ impl BranchPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
-        let Some(repo) = self.repos.iter().find(|repo| repo.id == id) else {
-            return;
-        };
-
-        let project_name = repo.name.clone();
-        let repo_path = repo.path.to_path_buf();
-        let run_on_path: SharedString = repo.path.display().to_string().into();
-        // The setting is the starting point, not a floor: the field is free to
-        // be changed, and what it is changed to applies to this creation only.
-        // The repository may live on a remote host whose separators differ
-        // from this machine's.
-        let path_style = workspace.read(cx).project().read(cx).path_style(cx);
-        let location = default_location(
-            &repo_path,
-            &project::project_settings::ProjectSettings::get_global(cx)
-                .git
-                .worktree_directory,
-            path_style,
-        );
-        // Read from the project rather than offered as a choice, because
-        // `handle_create_worktree` reads it from the project too.
-        let run_on: SharedString = workspace
-            .read(cx)
-            .project()
-            .read(cx)
-            .remote_connection_options(cx)
-            .map(|_| "Remote".into())
-            .unwrap_or_else(|| "This machine".into());
-        let branches: Vec<SharedString> = repo
-            .branches
-            .iter()
-            .filter(|branch| !branch.is_remote())
-            .map(|branch| SharedString::from(branch.name().to_string()))
-            .collect();
-
-        let weak_workspace = self.workspace.clone();
-        workspace.update(cx, |workspace, cx| {
-            workspace.toggle_modal(window, cx, |window, cx| {
-                CreateWorktreeModal::new(
-                    weak_workspace,
-                    project_name,
-                    run_on,
-                    run_on_path,
-                    location,
-                    branches,
-                    window,
-                    cx,
-                )
-            });
-        });
+        self.workspace
+            .update(cx, |workspace, cx| {
+                let git_store = workspace.project().read(cx).git_store().read(cx);
+                if let Some(repository) = git_store.repositories().get(&id).cloned() {
+                    open_form(workspace, &repository, None, window, cx);
+                }
+            })
+            .ok();
     }
+}
+
+/// Opens the form for a worktree of `repository` to work on `issue` in, with
+/// the agent that is to do it chosen.
+pub fn create_worktree_for_issue(
+    workspace: &mut Workspace,
+    repository: &Entity<Repository>,
+    issue: WorktreeIssue,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    open_form(workspace, repository, Some(issue), window, cx);
+}
+
+fn open_form(
+    workspace: &mut Workspace,
+    repository: &Entity<Repository>,
+    issue: Option<WorktreeIssue>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().read(cx);
+    let snapshot = repository.read(cx);
+    let repo_path = snapshot.work_directory_abs_path.to_path_buf();
+    // The setting is the starting point, not a floor: the field is free to be
+    // changed, and what it is changed to applies to this creation only. The
+    // repository may live on a remote host whose separators differ from this
+    // machine's.
+    let location = default_location(
+        &repo_path,
+        &project::project_settings::ProjectSettings::get_global(cx)
+            .git
+            .worktree_directory,
+        project.path_style(cx),
+    );
+    // Read from the project rather than offered as a choice, because
+    // `handle_create_worktree` reads it from the project too.
+    let run_on: SharedString = project
+        .remote_connection_options(cx)
+        .map_or("This machine".into(), |_| "Remote".into());
+    let branches: Vec<SharedString> = snapshot
+        .branch_list
+        .iter()
+        .filter(|branch| !branch.is_remote())
+        .map(|branch| SharedString::from(branch.name().to_string()))
+        .collect();
+    let project_name = snapshot.display_name();
+    let (roots, folders) = classify_worktrees(project, cx);
+    let inside = repositories_inside(&folders, &roots, project, cx);
+    let is_root = roots.contains(repository);
+    let is_there = roots
+        .iter()
+        .chain(&inside)
+        .any(|other| is_same_repository(other, repository, cx));
+    if !is_there {
+        // It is inside another repository, and the form would make a worktree
+        // of that one instead.
+        ask_to_open_by_itself(repository, workspace, cx);
+        return;
+    }
+    let mut repositories: Vec<RepositoryChoice> = roots
+        .iter()
+        .chain(&inside)
+        .map(|other| RepositoryChoice {
+            name: other.read(cx).display_name(),
+            directory: other.read(cx).work_directory_abs_path.to_path_buf(),
+            // An issue is about the one repository it was opened in, whatever
+            // else is open beside it. A folder that checkouts are kept in says
+            // nothing about which of them belong together either.
+            chosen: if is_root {
+                other == repository || (issue.is_none() && roots.contains(other))
+            } else {
+                is_same_repository(other, repository, cx)
+            },
+        })
+        .collect();
+    repositories.sort_by(|a, b| a.name.cmp(&b.name).then(a.directory.cmp(&b.directory)));
+    let agent = agent_ui::agent_to_start(workspace, cx);
+    let weak_workspace = workspace.weak_handle();
+    workspace.toggle_modal(window, cx, |window, cx| {
+        let form = CreateWorktreeModal::new(
+            weak_workspace,
+            project_name,
+            run_on,
+            repo_path.display().to_string().into(),
+            location,
+            branches,
+            window,
+            cx,
+        )
+        .with_repositories(repositories);
+        match issue {
+            Some(issue) => form.with_issue(issue, agent, window, cx),
+            None => form,
+        }
+    });
 }
 
 /// The existing branch a typed name would collide with, if any.
@@ -1298,6 +1495,120 @@ mod form {
                 "what the modal layer focuses is the name field itself"
             );
         });
+    }
+
+    fn issue() -> WorktreeIssue {
+        WorktreeIssue {
+            repository: "o/zode".to_string(),
+            number: 12,
+            title: "Login fails on Safari".to_string(),
+            url: "https://github.com/o/zode/issues/12".to_string(),
+            body: String::new(),
+        }
+    }
+
+    #[gpui::test]
+    async fn an_issue_fills_the_form_in_and_can_be_taken_off(cx: &mut TestAppContext) {
+        let (modal, cx) = open_with(vec!["12-login-fails-on-safari".into()], cx);
+        modal.update_in(cx, |modal, window, cx| {
+            let form = CreateWorktreeModal::new(
+                gpui::WeakEntity::new_invalid(),
+                "zode".into(),
+                "This machine".into(),
+                "/repos/zode".into(),
+                PathBuf::from("/repos/worktrees/zode"),
+                modal.branches.clone(),
+                window,
+                cx,
+            );
+            *modal = form.with_issue(issue(), Some("codex-acp"), window, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            typed(&modal, cx),
+            "12-login-fails-on-safari-2",
+            "a branch of the first name is there already"
+        );
+        assert!(modal.read_with(cx, |modal, cx| modal.target(cx).is_some()));
+        assert!(cx.debug_bounds("create-worktree-field-Issue").is_some());
+
+        click_along("create-worktree-field-Issue", 0.97, cx);
+        assert!(modal.read_with(cx, |modal, _| modal.issue.is_none()));
+        assert!(cx.debug_bounds("create-worktree-field-Issue").is_none());
+    }
+
+    #[gpui::test]
+    async fn a_worktree_is_made_of_the_ticked_repositories(cx: &mut TestAppContext) {
+        let (modal, cx) = open(cx);
+        assert_eq!(
+            modal.read_with(cx, |modal, _| modal.chosen_repositories()),
+            None,
+            "one repository leaves nothing to choose"
+        );
+        modal.update(cx, |modal, cx| {
+            modal.repositories = ["app", "server"]
+                .map(|name| RepositoryChoice {
+                    name: name.into(),
+                    directory: PathBuf::from(format!("/repos/{name}")),
+                    chosen: true,
+                })
+                .into();
+            cx.notify();
+        });
+        type_name(&modal, "feat.parser", cx);
+        click_along("create-worktree-repository-0", 0.1, cx);
+        modal.read_with(cx, |modal, cx| {
+            assert_eq!(
+                modal.chosen_repositories(),
+                Some(vec![PathBuf::from("/repos/server")])
+            );
+            assert!(modal.target(cx).is_some());
+        });
+
+        click_along("create-worktree-repository-1", 0.1, cx);
+        assert!(
+            modal.read_with(cx, |modal, cx| modal.target(cx).is_none()),
+            "nothing to make a worktree of"
+        );
+    }
+
+    /// The one asked for is ticked, also when asked for by another checkout of
+    /// it. One inside another cannot be had this way.
+    #[gpui::test]
+    async fn a_folder_of_checkouts_offers_each_repository_once(cx: &mut TestAppContext) {
+        use crate::worktree_service::folder_of_checkouts::{directory, open, repository};
+        let (_fs, window, cx) = open(cx).await;
+        let workspace = window.read_with(cx, |window, _| window.workspace().clone());
+        for (asked, ticked) in [
+            ("api-fix", Some("api")),
+            ("web", Some("web")),
+            ("api/vendor", None),
+        ] {
+            let asked = repository(asked, &window, cx);
+            workspace.update_in(cx, |workspace, window, cx| {
+                open_form(workspace, &asked, None, window, cx)
+            });
+            cx.run_until_parked();
+            let form = workspace.read_with(cx, |workspace, cx| {
+                workspace.active_modal::<CreateWorktreeModal>(cx)
+            });
+            let Some(ticked) = ticked else {
+                assert!(form.is_none());
+                continue;
+            };
+            let form = form.expect("the form is open");
+            form.update(cx, |form, cx| {
+                let offered = form.repositories.iter().map(|choice| &choice.directory);
+                assert_eq!(
+                    offered.collect::<Vec<_>>(),
+                    [&directory("api"), &directory("web")]
+                );
+                assert_eq!(form.chosen_repositories(), Some(vec![directory(ticked)]));
+                cx.emit(DismissEvent);
+            });
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

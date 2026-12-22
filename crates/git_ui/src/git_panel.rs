@@ -4,6 +4,7 @@ use crate::commit_tooltip::CommitTooltip;
 use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{self, BranchDiff, Diff, ProjectDiff};
+use crate::pull_request_host::{pull_request_host, write_pull_request_description};
 use crate::remote_output::{self, RemoteAction};
 use crate::{branch_picker, picker_prompt, render_remote_button};
 use crate::{file_history_view::FileHistoryView, git_panel_settings::GitPanelSettings};
@@ -70,9 +71,13 @@ use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     ToggleZoom, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
-    notifications::{DetachAndPromptErr, NotifyResultExt},
+    notifications::{
+        DetachAndPromptErr, NotificationId, NotifyResultExt, show_app_notification,
+        simple_message_notification::MessageNotification,
+    },
 };
 
+mod agent_fixes;
 mod commit_message_agent;
 mod commits_section;
 mod graph_section;
@@ -736,6 +741,7 @@ pub struct GitPanel {
     changes_count: usize,
     new_staged_count: usize,
     pending_commit: Option<Task<()>>,
+    failed_commit: Option<agent_fixes::FailedCommit>,
     /// An agent writing a commit message; dropping it stops the agent.
     generating_commit_message: Option<Task<()>>,
     generating_pull_request: Option<Task<()>>,
@@ -1043,6 +1049,20 @@ impl GitPanel {
                             })
                             .ok();
                     }
+                    GitStoreEvent::WorktreeFilesMissing(problem) => {
+                        struct WorktreeFilesMissing;
+                        let problem = problem.clone();
+                        // In every window: the new worktree opens in place of
+                        // the workspace this panel is in.
+                        show_app_notification(
+                            NotificationId::unique::<WorktreeFilesMissing>(),
+                            cx,
+                            move |cx| {
+                                let problem = problem.clone();
+                                cx.new(|cx| MessageNotification::new(problem, cx))
+                            },
+                        );
+                    }
                     GitStoreEvent::JobsUpdated | GitStoreEvent::ConflictsUpdated => {}
                 },
             )
@@ -1062,6 +1082,7 @@ impl GitPanel {
                 new_staged_count: 0,
                 changes_count: 0,
                 pending_commit: None,
+                failed_commit: None,
                 generating_commit_message: None,
                 generating_pull_request: None,
                 choosing_commit_message_agent: None,
@@ -2795,6 +2816,7 @@ impl GitPanel {
             return;
         };
 
+        let committed_in = active_repository.clone();
         let task = if self.has_staged_changes() {
             // Repository serializes all git operations, so we can just send a commit immediately
             let commit_task = active_repository.update(cx, |repo, cx| {
@@ -2840,12 +2862,16 @@ impl GitPanel {
                             this.original_commit_message = None;
                         }
                     }
-                    Err(e) => this.show_error_toast("commit", e, cx),
+                    Err(e) => {
+                        this.note_failed_commit(&committed_in, &e, cx);
+                        this.show_error_toast("commit", e, cx)
+                    }
                 }
             })
             .ok();
         });
 
+        self.failed_commit = None;
         self.pending_commit = Some(task);
     }
 
@@ -3393,7 +3419,52 @@ impl GitPanel {
         .detach_and_log_err(cx);
     }
 
-    pub fn create_pull_request(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the form when the branch's host has one here and someone is
+    /// signed in to it, and the host's own page otherwise.
+    pub fn create_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open_pull_request_form(false, window, cx) {
+            self.open_pull_request_page(window, cx);
+        }
+    }
+
+    fn open_pull_request_form(
+        &mut self,
+        write_with_agent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.project.read(cx).is_via_collab() {
+            return false;
+        }
+        let Some((workspace, repository)) =
+            self.workspace.upgrade().zip(self.active_repository.clone())
+        else {
+            return false;
+        };
+        let Some(host) = pull_request_host(repository.read(cx), cx) else {
+            return false;
+        };
+        let issue = crate::branch_panel::linked_issue(&self.project, &repository, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let form = cx.update(|window, cx| {
+                host.open_form(workspace, repository, issue, write_with_agent, window, cx)
+            })?;
+            if !form.await {
+                this.update_in(cx, |this, window, cx| {
+                    if write_with_agent {
+                        this.fill_pull_request_page(window, cx);
+                    } else {
+                        this.open_pull_request_page(window, cx);
+                    }
+                })?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+        true
+    }
+
+    fn open_pull_request_page(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.pull_request_url(cx) {
             Ok((url, _)) => cx.open_url(url.as_str()),
             Err(err) => self.report_pull_request_error(err, window, cx),
@@ -3465,9 +3536,9 @@ impl GitPanel {
         Ok((url, provider.name() == "GitHub"))
     }
 
-    /// Has the commit box's agent write a title and description from the
-    /// branch's changes, then opens the host's pull request page with them
-    /// filled in. Run again while it writes to stop it.
+    /// The same, with a title and description the commit box's agent writes
+    /// from the branch's changes. Run again while it writes for the host's
+    /// page to stop it.
     pub fn create_pull_request_with_description(
         &mut self,
         window: &mut Window,
@@ -3476,6 +3547,12 @@ impl GitPanel {
         if self.generating_pull_request.take().is_some() {
             return;
         }
+        if !self.open_pull_request_form(true, window, cx) {
+            self.fill_pull_request_page(window, cx);
+        }
+    }
+
+    fn fill_pull_request_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (url, is_github) = match self.pull_request_url(cx) {
             Ok(found) => found,
             Err(err) => return self.report_pull_request_error(err, window, cx),
@@ -3487,9 +3564,11 @@ impl GitPanel {
                 cx,
             );
         }
-        let settings = GitPanelSettings::get_global(cx).commit_message.clone();
-        let Some(agent) =
-            project::commit_message_generation::commit_message_agent_id(settings.agent)
+        let Some(repository) = self.active_repository.clone() else {
+            return;
+        };
+        let Some(writing) =
+            write_pull_request_description(&self.project.downgrade(), repository, cx)
         else {
             return self.report_pull_request_error(
                 anyhow::anyhow!(
@@ -3498,16 +3577,6 @@ impl GitPanel {
                 window,
                 cx,
             );
-        };
-        let Some(repository) = self.active_repository.clone() else {
-            return;
-        };
-        let store = self.project.read(cx).agent_server_store().clone();
-        let request = project::commit_message_generation::CommitMessageRequest {
-            agent: project::agent_server_store::AgentId::new(agent),
-            model: settings.model,
-            instructions: None,
-            include_recent_commits: false,
         };
         struct WritingPullRequest;
         if let Some(workspace) = self.workspace.upgrade() {
@@ -3523,10 +3592,7 @@ impl GitPanel {
             });
         }
         self.generating_pull_request = Some(cx.spawn_in(window, async move |this, cx| {
-            let draft = project::commit_message_generation::generate_pull_request_description(
-                repository, store, request, cx,
-            )
-            .await;
+            let draft = writing.await;
             this.update_in(cx, |this, window, cx| {
                 this.generating_pull_request = None;
                 match draft {
@@ -4666,8 +4732,10 @@ impl Render for GitPanel {
                             // Building this while the section is folded would only feed the
                             // section elements it then throws away.
                             .when(changes_expanded, |section| {
-                                section.children(self.render_commit_box(window, cx)).map(
-                                    |section| match self.active_repository.clone() {
+                                section
+                                    .children(self.render_agent_fixes(cx))
+                                    .children(self.render_commit_box(window, cx))
+                                    .map(|section| match self.active_repository.clone() {
                                         Some(repo) if has_entries => section.child(
                                             self.render_entries(has_write_access, repo, window, cx)
                                                 .into_any_element(),
@@ -4678,8 +4746,7 @@ impl Render for GitPanel {
                                         // already says so; adding "No changes to commit" below it
                                         // would only contradict that.
                                         None => section,
-                                    },
-                                )
+                                    })
                             }),
                     )
                     // The Graph and Commits handles sit on those sections' top edges and assume
@@ -5536,7 +5603,7 @@ fn rpc_error_raw_message_from_chain(error: &anyhow::Error) -> Option<&str> {
         .find_map(|cause| cause.downcast_ref::<RpcError>().map(RpcError::raw_message))
 }
 
-fn format_git_error_toast_message(error: &anyhow::Error) -> String {
+pub fn format_git_error_toast_message(error: &anyhow::Error) -> String {
     if let Some(message) = rpc_error_raw_message_from_chain(error) {
         message.trim().to_string()
     } else {

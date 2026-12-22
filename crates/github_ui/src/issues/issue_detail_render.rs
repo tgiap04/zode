@@ -15,6 +15,7 @@ use crate::issues::issue_editor_render::render_target;
 use crate::issues::issue_list_render::updated_label;
 use crate::issues::issue_row_render::{render_assignee_faces, render_plain_label_chip, state_icon};
 use crate::issues::issue_type_picker::render_type_chip;
+use crate::issues::issue_worktree::create_worktree;
 use crate::untrusted_text::reveal_hidden_characters;
 
 fn error_callout(error: &GithubError) -> AnyElement {
@@ -65,8 +66,27 @@ pub(crate) fn opened_summary(created_at: &str, comment_count: u64, now: OffsetDa
 
 impl IssueDetailView {
     fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_open = self
+            .issue
+            .as_ref()
+            .is_some_and(|issue| issue.state == IssueState::Open);
         h_flex()
             .gap_1()
+            .when(is_open, |row| {
+                row.child(
+                    Button::new("github-issue-worktree", "New worktree")
+                        .label_size(LabelSize::Small)
+                        .start_icon(Icon::new(IconName::GitWorktree).size(IconSize::Small))
+                        .tooltip(Tooltip::text(
+                            "Work on this issue in a worktree of its own, with an agent if you like",
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(issue) = &this.issue {
+                                create_worktree(&this.key, issue, window, cx);
+                            }
+                        })),
+                )
+            })
             .child(
                 Button::new("github-issue-copy-link", "Copy link")
                     .label_size(LabelSize::Small)

@@ -490,6 +490,18 @@ message GetRemotesResponse {
   }
 }
 
+message GetPushSettings {
+  uint64 project_id = 1;
+  uint64 repository_id = 2;
+  string branch_name = 3;
+  string remote_name = 4;
+}
+
+message GetPushSettingsResponse {
+  optional string remote = 1;
+  repeated string urls = 2;
+}
+
 message Pull {
   uint64 project_id = 1;
   reserved 2;

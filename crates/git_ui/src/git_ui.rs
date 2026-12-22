@@ -47,10 +47,12 @@ pub mod git_picker;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
+pub mod pull_request_host;
 pub(crate) mod remote_output;
 pub mod repository_selector;
 mod review_to_agent;
 pub use review_to_agent::{has_running_agent, send_prompt_to_agent};
+mod several_repositories_modal;
 pub mod stash_picker;
 pub mod text_diff_view;
 pub mod worktree_names;
@@ -156,6 +158,27 @@ pub fn init(cx: &mut App) {
                     }
                 },
             );
+            workspace.register_action(
+                |workspace, _: &git::CommitSeveralRepositories, window, cx| {
+                    several_repositories_modal::open(workspace, window, cx)
+                },
+            );
+            workspace.register_action(|workspace, _: &git::FixConflictsWithAgent, window, cx| {
+                if let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) {
+                    // Past this update, which holds the workspace the agent is
+                    // looked for in.
+                    window.defer(cx, move |window, cx| {
+                        panel.update(cx, |panel, cx| panel.fix_conflicts_with_agent(window, cx))
+                    });
+                }
+            });
+            workspace.register_action(|workspace, _: &git::FixCommitWithAgent, window, cx| {
+                if let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) {
+                    window.defer(cx, move |window, cx| {
+                        panel.update(cx, |panel, cx| panel.fix_commit_with_agent(window, cx))
+                    });
+                }
+            });
             workspace.register_action(|workspace, _: &git::Fetch, window, cx| {
                 let Some(panel) = workspace.panel::<git_panel::GitPanel>(cx) else {
                     return;
@@ -963,10 +986,20 @@ mod remote_button {
             .destructive_entry()
             .separator()
             .action(
+                "Create Pull Request…",
+                zode_actions::git::CreatePullRequest.boxed_clone(),
+            )
+            .entry_icon(IconName::PullRequest)
+            .action(
                 "Create Pull Request with Description",
                 zode_actions::git::CreatePullRequestWithDescription.boxed_clone(),
             )
             .entry_icon(IconName::Sparkle)
+            .action(
+                "Commit in Several Repositories…",
+                git::CommitSeveralRepositories.boxed_clone(),
+            )
+            .entry_icon(IconName::GitCommit)
     }
 
     /// How far the branch is from its remote, as the design's tag: an accent arrow and a
@@ -1036,7 +1069,9 @@ mod remote_button {
                         "Push",
                         "Push To…",
                         "Force Push",
-                        "Create Pull Request with Description"
+                        "Create Pull Request…",
+                        "Create Pull Request with Description",
+                        "Commit in Several Repositories…"
                     ]
                 );
                 assert_eq!(menu.entry_destructive("Force Push"), Some(true));
@@ -1054,8 +1089,8 @@ mod remote_button {
                 });
                 cx.on_action({
                     let dispatched = dispatched.clone();
-                    move |_: &zode_actions::git::CreatePullRequestWithDescription, _| {
-                        dispatched.borrow_mut().push("pull request")
+                    move |_: &git::CommitSeveralRepositories, _| {
+                        dispatched.borrow_mut().push("several repositories")
                     }
                 });
             });
@@ -1077,7 +1112,7 @@ mod remote_button {
                 menu.select_last(window, cx);
                 menu.confirm(&menu::Confirm, window, cx);
             });
-            assert_eq!(*dispatched.borrow(), ["fetch", "pull request"]);
+            assert_eq!(*dispatched.borrow(), ["fetch", "several repositories"]);
         }
 
         #[test]

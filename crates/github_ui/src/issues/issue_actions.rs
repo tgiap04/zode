@@ -14,6 +14,7 @@ pub enum IssueMenuEntry {
     OpenInTab,
     OpenOnGithub,
     CopyLink,
+    CreateWorktree,
     Close(StateReason),
     Reopen,
 }
@@ -66,6 +67,9 @@ pub fn row_menu_entries(
         IssueMenuEntry::OpenOnGithub,
         IssueMenuEntry::CopyLink,
     ];
+    if issue.state == IssueState::Open {
+        entries.push(IssueMenuEntry::CreateWorktree);
+    }
     if may_change_state(issue, permission, login) {
         match issue.state {
             IssueState::Open => entries.extend(CLOSE_REASONS.map(IssueMenuEntry::Close)),

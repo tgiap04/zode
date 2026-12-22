@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result, bail};
 use collections::{HashMap, HashSet};
 use futures::future::{self, BoxFuture, join_all};
 use git::repository::GitCommitTemplate;
+use git::worktree_files::{CarriedFiles, SkipReason, SkippedPath};
 use git::{
     Oid, RunHook,
     blame::Blame,
@@ -12,7 +13,8 @@ use git::{
         AskPassDelegate, Branch, CommitDataReader, CommitDetails, CommitOptions,
         CreateWorktreeTarget, FetchOptions, GRAPH_CHUNK_SIZE, GitRepository,
         GitRepositoryCheckpoint, GraphCommitData, InitialGraphCommitData, LogOrder, LogSource,
-        PushOptions, RefEdit, Remote, RepoPath, ResetMode, SearchCommitArgs, Worktree,
+        PushOptions, PushSettings, RefEdit, Remote, RepoPath, ResetMode, SearchCommitArgs,
+        Worktree,
     },
     stash::GitStash,
     status::{
@@ -67,6 +69,14 @@ pub struct FakeGitRepositoryState {
     pub remote_refs: HashMap<String, HashMap<String, String>>,
     pub simulated_index_write_error_message: Option<String>,
     pub simulated_create_worktree_error: Option<String>,
+    pub simulated_push_error: Option<String>,
+    pub simulated_commit_error: Option<String>,
+    pub push_settings: PushSettings,
+    /// Which worktrees ignored files were asked to be brought to, and with
+    /// what shared directories.
+    pub carried_ignored_files: Vec<(PathBuf, Vec<String>)>,
+    /// What bringing them there leaves out, as too large.
+    pub simulated_ignored_files_left_out: Vec<String>,
     /// Fails the graph's log after it has streamed `graph_commits`, as a log that dies partway does.
     pub simulated_graph_error: Option<String>,
     /// Fails opening a commit data reader, as a repository git cannot read does.
@@ -113,6 +123,11 @@ impl FakeGitRepositoryState {
             branches: Default::default(),
             simulated_index_write_error_message: Default::default(),
             simulated_create_worktree_error: Default::default(),
+            simulated_push_error: None,
+            simulated_commit_error: None,
+            push_settings: PushSettings::default(),
+            carried_ignored_files: Vec::new(),
+            simulated_ignored_files_left_out: Vec::new(),
             simulated_graph_error: None,
             simulated_commit_data_error: None,
             graph_fetch_count: 0,
@@ -754,6 +769,27 @@ impl GitRepository for FakeGitRepository {
             Ok(all)
         }
         .boxed()
+    }
+
+    fn carry_ignored_files(
+        &self,
+        _main: PathBuf,
+        worktree: PathBuf,
+        shared: Vec<String>,
+    ) -> BoxFuture<'_, Result<CarriedFiles>> {
+        self.with_state_async(false, move |state| {
+            state.carried_ignored_files.push((worktree, shared));
+            let skipped = state.simulated_ignored_files_left_out.iter();
+            Ok(CarriedFiles {
+                skipped: skipped
+                    .map(|path| SkippedPath {
+                        path: path.clone(),
+                        reason: SkipReason::TooLarge,
+                    })
+                    .collect(),
+                ..CarriedFiles::default()
+            })
+        })
     }
 
     fn create_worktree(
@@ -1419,6 +1455,9 @@ impl GitRepository for FakeGitRepository {
         _env: Arc<HashMap<String, String>>,
     ) -> BoxFuture<'_, Result<()>> {
         self.with_state_async(true, move |state| {
+            if let Some(message) = &state.simulated_commit_error {
+                anyhow::bail!("{message}");
+            }
             if !options.allow_empty && !options.amend && state.index_contents == state.head_contents
             {
                 anyhow::bail!("nothing to commit (use allow_empty to create an empty commit)");
@@ -1450,15 +1489,41 @@ impl GitRepository for FakeGitRepository {
 
     fn push(
         &self,
-        _branch: String,
-        _remote_branch: String,
-        _remote: String,
-        _options: Option<PushOptions>,
+        branch: String,
+        remote_branch: String,
+        remote: String,
+        options: Option<PushOptions>,
         _askpass: AskPassDelegate,
         _env: Arc<HashMap<String, String>>,
         _cx: AsyncApp,
     ) -> BoxFuture<'_, Result<git::repository::RemoteCommandOutput>> {
-        unimplemented!()
+        self.with_state_async(true, move |state| {
+            if let Some(message) = &state.simulated_push_error {
+                bail!("{message}");
+            }
+            if !state.remotes.contains_key(&remote) {
+                bail!("'{remote}' does not appear to be a git repository");
+            }
+            let commit = state.refs.get("HEAD").cloned().unwrap_or_default();
+            state
+                .remote_refs
+                .entry(remote.clone())
+                .or_default()
+                .insert(format!("refs/heads/{remote_branch}"), commit);
+            let tracked = format!("refs/remotes/{remote}/{remote_branch}");
+            let in_step = git::repository::UpstreamTrackingStatus {
+                ahead: 0,
+                behind: 0,
+            };
+            if matches!(options, Some(PushOptions::SetUpstream)) {
+                state.upstreams.insert(branch, (tracked, in_step));
+            } else if let Some((name, status)) = state.upstreams.get_mut(&branch)
+                && *name == tracked
+            {
+                *status = in_step;
+            }
+            Ok(git::repository::RemoteCommandOutput::default())
+        })
     }
 
     fn pull(
@@ -1525,6 +1590,14 @@ impl GitRepository for FakeGitRepository {
 
     fn get_push_remote(&self, _branch: String) -> BoxFuture<'_, Result<Option<Remote>>> {
         unimplemented!()
+    }
+
+    fn push_settings(
+        &self,
+        _branch: String,
+        _remote: String,
+    ) -> BoxFuture<'_, Result<PushSettings>> {
+        self.with_state_async(false, |state| Ok(state.push_settings.clone()))
     }
 
     fn get_branch_remote(&self, _branch: String) -> BoxFuture<'_, Result<Option<Remote>>> {

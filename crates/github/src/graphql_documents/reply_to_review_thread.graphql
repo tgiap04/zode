@@ -1,0 +1,25 @@
+mutation ReplyToReviewThread($threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(
+    input: { pullRequestReviewThreadId: $threadId, body: $body }
+  ) {
+    comment {
+      id
+      author {
+        __typename
+        login
+        avatarUrl
+      }
+      body
+      createdAt
+      state
+      viewerCanReact
+      reactionGroups {
+        content
+        viewerHasReacted
+        reactors {
+          totalCount
+        }
+      }
+    }
+  }
+}

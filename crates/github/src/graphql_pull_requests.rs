@@ -5,6 +5,7 @@ use serde_json::Value;
 use crate::error::{GithubResult, unexpected};
 use crate::graphql::{bool_at, nodes, number_at, optional_string_at, string_at};
 use crate::graphql_projects::parse_labels;
+use crate::graphql_reviews::parse_reactions;
 use crate::model::{PullRequest, PullRequestState};
 use crate::pull_requests::{
     ChangedFile, CheckState, ChecksState, FileChange, HeadBranch, LinkedIssue, MergeSettings,
@@ -100,6 +101,7 @@ pub(crate) fn parse_pull_request_details(repository: &Value) -> GithubResult<Pul
     let commits = present(node, "commits");
     Ok(PullRequestDetails {
         body: optional_string_at(node, "body").unwrap_or_default(),
+        reactions: parse_reactions(node),
         mergeable,
         merge_state_status,
         is_in_merge_queue: bool_at(node, "isInMergeQueue"),

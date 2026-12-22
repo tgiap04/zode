@@ -19,6 +19,7 @@ mod branch_remote;
 mod branch_switch;
 pub(crate) mod checkout_deletion;
 mod checkout_menu;
+mod checkout_notes;
 pub(crate) mod checkout_state;
 mod context_menu;
 mod create_remote_repo;
@@ -36,6 +37,8 @@ mod stale_worktrees;
 mod state;
 mod tree;
 
+pub use checkout_notes::linked_issue;
+pub use create_worktree_modal::create_worktree_for_issue;
 pub use panel::{BranchPanel, Toggle, ToggleFocus, register};
 pub use settings::BranchPanelSettings;
 pub(crate) use tree::{AgentActivity, tab_activity};

@@ -2474,6 +2474,41 @@ async fn test_remote_git_branches(cx: &mut TestAppContext, server_cx: &mut TestA
 /// A fork's pull request is fetched by refspec on the server, and the branch
 /// made from it starts at the fetched commit rather than at HEAD.
 #[gpui::test]
+async fn test_remote_git_push_settings_are_the_hosts(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    fs.insert_tree(path!("/code/project1"), json!({ ".git": {} }))
+        .await;
+    let settings = git::repository::PushSettings {
+        remote: Some("fork".to_string()),
+        urls: vec!["git@github.com:me/repo.git".to_string()],
+    };
+    fs.with_git_state(Path::new(path!("/code/project1/.git")), false, |state| {
+        state.push_settings = settings.clone();
+    })
+    .unwrap();
+    let (project, _headless_project) = init_test(&fs, cx, server_cx).await;
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/code/project1"), true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let repository = project.update(cx, |project, cx| project.active_repository(cx).unwrap());
+    let read = repository
+        .update(cx, |repository, _| {
+            repository.push_settings("fix".to_string(), "origin".to_string())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read, settings);
+}
+
+#[gpui::test]
 async fn test_remote_git_fetches_a_refspec_and_branches_from_a_base(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,

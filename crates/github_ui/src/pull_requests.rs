@@ -4,6 +4,9 @@
 
 mod branch_name;
 mod check_link;
+mod create_modal;
+mod create_modal_render;
+mod create_pull_request;
 mod fix_checks_with_agent;
 mod fork_checkout;
 mod merge_modal;
@@ -20,12 +23,13 @@ mod pr_list;
 mod pr_list_render;
 
 pub use branch_name::{BranchNameError, default_branch_name, validate_branch_name};
+pub(crate) use create_pull_request::{GithubPullRequests, open_form_for_checkout};
 pub use merge_modal::{
     MergeAvailability, MergeDialog, MergeOptions, MergePhase, merge_availability,
 };
 pub use pr_checkout::{
     CheckoutBlocker, CheckoutGit, CheckoutOutcome, CheckoutRequest, checkout_blocker,
-    matching_remote, run_checkout,
+    find_checkout_target, matching_remote, run_checkout,
 };
 pub use pr_detail_checkout::CheckoutState;
 pub use pr_detail_view::{PullRequestDetailView, open_pull_request_detail};

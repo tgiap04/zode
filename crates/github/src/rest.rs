@@ -216,12 +216,38 @@ fn missing_scope(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-/// The human part of an error body (`message`), or the body itself.
+/// The human part of an error body, or the body itself: `message`, and what
+/// `errors[]` says under it, since a refused write often has the bare
+/// "Validation Failed" for a message and its reason only there.
 fn service_message(body: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|value| value.get("message")?.as_str().map(str::to_string))
-        .unwrap_or_else(|| body.to_string())
+    let answer = serde_json::from_str::<serde_json::Value>(body).ok();
+    let Some((message, answer)) = answer
+        .as_ref()
+        .and_then(|answer| Some((answer.get("message")?.as_str()?, answer)))
+    else {
+        return body.to_string();
+    };
+    let reasons = answer
+        .get("errors")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|error| {
+            let text = |key| error.get(key).and_then(serde_json::Value::as_str);
+            let reason = text("message").or_else(|| error.as_str());
+            // `{"field": "base", "code": "invalid"}` is all it says of a
+            // branch that is not there.
+            reason.map(str::to_string).or_else(|| {
+                let (field, code) = (text("field")?, text("code")?);
+                Some(format!("{field} is {}", code.replace('_', " ")))
+            })
+        })
+        .collect::<Vec<_>>();
+    if reasons.is_empty() {
+        message.to_string()
+    } else {
+        format!("{message}: {}", reasons.join("; "))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

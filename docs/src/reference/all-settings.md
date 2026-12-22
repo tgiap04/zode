@@ -5217,6 +5217,20 @@ See the [debugger page](../debugger.md) for more information about debugging sup
 - `scrollbar`: When to show the scrollbar in the git panel
 - `starts_open`: Whether the git panel should open on startup, when the workspace has no saved dock state of its own yet. Once a dock has restored a record — including one that has the panel closed — that record wins and `starts_open` no longer applies.
 
+## Git Worktree Shared Directories
+
+- Description: Directories Git ignores that every new worktree shares with the main checkout, by a link instead of a copy.
+- Setting: `git_worktree_shared_directories`
+- Default: `[]`
+
+Paths are relative to the root of the repository. A project can set its own list in `.zode/settings.json`. What is changed or deleted inside a shared directory is changed for every checkout that shares it. On Windows, a directory that some commit has files in is not shared, since checking that commit out in the worktree would change the main checkout's files; do not check out such a commit that was fetched later either. To copy files instead, see [Files Git ignores in a new worktree](../git.md#files-git-ignores-in-a-new-worktree).
+
+```json [settings]
+{
+  "git_worktree_shared_directories": ["node_modules"]
+}
+```
+
 ## Git Worktree Directory
 
 - Description: Directory where git worktrees are created, relative to the repository working directory.

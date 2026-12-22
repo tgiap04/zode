@@ -40,6 +40,10 @@ impl SessionStamp {
     pub(crate) fn new(scope: EntityId, account: SessionAccount) -> Self {
         Self { scope, account }
     }
+
+    pub(crate) fn login(&self) -> &SharedString {
+        &self.account.login
+    }
 }
 
 /// Why an account's sessions ended in every tab that holds it.
@@ -127,14 +131,21 @@ pub(crate) fn is_disconnected(stamp: &SessionStamp, cx: &App) -> bool {
 /// The user disconnected the account `holder` holds. The token is gone for
 /// good, so every other tab holding the same account ends with this one:
 /// they would otherwise keep writing with a token the user just let go.
-pub(crate) fn disconnect_everywhere(holder: EntityId, cx: &mut App) {
-    let Some(stamp) = held_session(holder, cx) else {
+///
+/// A tab still looking for its sign-in holds none, while a pull request being
+/// opened in the same workspace, `scope`, may.
+pub(crate) fn disconnect_everywhere(holder: EntityId, scope: EntityId, cx: &mut App) {
+    if cx.try_global::<HeldSessions>().is_none() {
         return;
-    };
-    cx.global_mut::<HeldSessions>()
-        .ended
-        .entry(stamp.account)
-        .or_insert(Ended::Disconnected);
+    }
+    let HeldSessions { held, ended } = cx.global_mut::<HeldSessions>();
+    for (id, stamp) in held.iter() {
+        if *id == holder || stamp.scope == scope {
+            ended
+                .entry(stamp.account.clone())
+                .or_insert(Ended::Disconnected);
+        }
+    }
 }
 
 /// Tells the GitHub tabs that GitHub refused the token behind `stamp`, from

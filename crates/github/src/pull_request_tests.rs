@@ -176,7 +176,7 @@ fn a_refused_mutation_reads_as_rejected() {
 }
 
 /// Each request's JSON body, answered in turn with `answers`.
-fn recording_backend(
+pub(crate) fn recording_backend(
     answers: Vec<Value>,
     cx: &mut TestAppContext,
 ) -> (HttpBackend, Arc<Mutex<Vec<Value>>>) {

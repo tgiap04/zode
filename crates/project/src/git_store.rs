@@ -36,9 +36,9 @@ use git::{
     repository::{
         Branch, CommitDetails, CommitDiff, CommitFile, CommitOptions, CreateWorktreeTarget,
         DiffType, FetchOptions, GitCommitTemplate, GitRepository, GitRepositoryCheckpoint,
-        GraphCommitData, InitialGraphCommitData, LogOrder, LogSource, PushOptions, Remote,
-        RemoteCommandOutput, RepoPath, ResetMode, SearchCommitArgs, Tag, UpstreamTrackingStatus,
-        Worktree as GitWorktree,
+        GraphCommitData, InitialGraphCommitData, LogOrder, LogSource, PushOptions, PushSettings,
+        Remote, RemoteCommandOutput, RepoPath, ResetMode, SearchCommitArgs, Tag,
+        UpstreamTrackingStatus, Worktree as GitWorktree,
     },
     stash::{GitStash, StashEntry},
     status::{
@@ -554,6 +554,8 @@ pub enum GitStoreEvent {
     RepositoryAdded,
     RepositoryRemoved(RepositoryId),
     IndexWriteError(anyhow::Error),
+    /// A new worktree was made without some of the files it should have had.
+    WorktreeFilesMissing(SharedString),
     JobsUpdated,
     ConflictsUpdated,
 }
@@ -646,6 +648,7 @@ impl GitStore {
 
     pub fn init(client: &AnyProtoClient) {
         client.add_entity_request_handler(Self::handle_get_remotes);
+        client.add_entity_request_handler(Self::handle_get_push_settings);
         client.add_entity_request_handler(Self::handle_get_branches);
         client.add_entity_request_handler(Self::handle_get_tags);
         client.add_entity_request_handler(Self::handle_checkout_tag);
@@ -2630,6 +2633,25 @@ impl GitStore {
         })
     }
 
+    async fn handle_get_push_settings(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::GetPushSettings>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::GetPushSettingsResponse> {
+        let request = envelope.payload;
+        let repository_id = RepositoryId::from_proto(request.repository_id);
+        let repository = Self::repository_for_request(&this, repository_id, &mut cx)?;
+        let settings = repository
+            .update(&mut cx, |repository, _| {
+                repository.push_settings(request.branch_name, request.remote_name)
+            })
+            .await??;
+        Ok(proto::GetPushSettingsResponse {
+            remote: settings.remote,
+            urls: settings.urls,
+        })
+    }
+
     async fn handle_get_worktrees(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::GitGetWorktrees>,
@@ -2675,8 +2697,8 @@ impl GitStore {
         };
 
         repository_handle
-            .update(&mut cx, |repository_handle, _| {
-                repository_handle.create_worktree(target, directory)
+            .update(&mut cx, |repository_handle, cx| {
+                repository_handle.create_worktree(target, directory, cx)
             })
             .await??;
 
@@ -6499,6 +6521,36 @@ impl Repository {
         )
     }
 
+    /// What the configuration says of a push of `branch` to `remote`.
+    pub fn push_settings(
+        &mut self,
+        branch: String,
+        remote: String,
+    ) -> oneshot::Receiver<Result<PushSettings>> {
+        let id = self.id;
+        self.send_job(None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.push_settings(branch, remote).await
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    let settings = client
+                        .request(proto::GetPushSettings {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            branch_name: branch,
+                            remote_name: remote,
+                        })
+                        .await?;
+                    Ok(PushSettings {
+                        remote: settings.remote,
+                        urls: settings.urls,
+                    })
+                }
+            }
+        })
+    }
+
     pub fn get_remotes(
         &mut self,
         branch_name: Option<String>,
@@ -6695,7 +6747,96 @@ impl Repository {
         })
     }
 
+    /// Makes a worktree at `path`, with the ignored files it is to have from the
+    /// main checkout.
     pub fn create_worktree(
+        &mut self,
+        target: CreateWorktreeTarget,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<()>> {
+        let checked_out = self.add_worktree(target, path.clone());
+        // Outside the queue of jobs: copying can take a while, and the
+        // repository's other operations need not wait for it.
+        let (sender, receiver) = oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            let result = match checked_out.await {
+                Ok(Ok(())) => {
+                    Self::carry_ignored_files(&this, path, cx).await;
+                    Ok(())
+                }
+                Ok(Err(error)) => Err(error),
+                Err(canceled) => Err(canceled.into()),
+            };
+            // Whoever asked may have stopped waiting.
+            sender.send(result).ok();
+        })
+        .detach();
+        receiver
+    }
+
+    /// A worktree without them is still one, so a failure is told and no more.
+    async fn carry_ignored_files(this: &WeakEntity<Self>, worktree: PathBuf, cx: &mut AsyncApp) {
+        let carried = async {
+            let (state, main, shared) = this.update(cx, |this, cx| {
+                (
+                    this.repository_state.clone(),
+                    this.snapshot.original_repo_abs_path.to_path_buf(),
+                    this.shared_directories(cx),
+                )
+            })?;
+            let RepositoryState::Local(LocalRepositoryState { backend, .. }) =
+                state.await.map_err(|error| anyhow!(error))?
+            else {
+                // The host that made the worktree has seen to it.
+                return Ok(Default::default());
+            };
+            backend.carry_ignored_files(main, worktree, shared).await
+        }
+        .await;
+        let problem = match carried {
+            Ok(carried) => {
+                log::info!(
+                    "a new worktree got {} copied and {} linked paths",
+                    carried.copied.len(),
+                    carried.linked.len()
+                );
+                carried.problem()
+            }
+            Err(error) => Some(format!(
+                "The new worktree was made without the ignored files: {error:#}"
+            )),
+        };
+        if let Some(problem) = problem {
+            log::warn!("{problem}");
+            this.update(cx, |this, cx| {
+                this.git_store
+                    .update(cx, |_, cx| {
+                        cx.emit(GitStoreEvent::WorktreeFilesMissing(problem.into()))
+                    })
+                    .ok();
+            })
+            .ok();
+        }
+    }
+
+    /// The setting as the project has it, or else the user's.
+    fn shared_directories(&self, cx: &App) -> Vec<String> {
+        let worktree_id = self.git_store.upgrade().and_then(|git_store| {
+            let ids = git_store.read(cx).worktree_ids.get(&self.id)?;
+            ids.iter().min().copied()
+        });
+        let location = worktree_id.map(|worktree_id| settings::SettingsLocation {
+            worktree_id,
+            path: RelPath::empty(),
+        });
+        ProjectSettings::get(location, cx)
+            .git
+            .worktree_shared_directories
+            .clone()
+    }
+
+    fn add_worktree(
         &mut self,
         target: CreateWorktreeTarget,
         path: PathBuf,
@@ -6757,12 +6898,14 @@ impl Repository {
         &mut self,
         path: PathBuf,
         commit: String,
+        cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<()>> {
         self.create_worktree(
             CreateWorktreeTarget::Detached {
                 base_sha: Some(commit),
             },
             path,
+            cx,
         )
     }
 

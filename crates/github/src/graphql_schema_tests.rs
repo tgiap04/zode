@@ -59,6 +59,13 @@ fn compiled_documents() -> Vec<&'static str> {
         documents::CLOSE_PULL_REQUEST,
         documents::REOPEN_PULL_REQUEST,
         documents::DELETE_BRANCH_AT,
+        documents::PULL_REQUEST_REVIEW_THREADS,
+        documents::REPLY_TO_REVIEW_THREAD,
+        documents::RESOLVE_REVIEW_THREAD,
+        documents::UNRESOLVE_REVIEW_THREAD,
+        documents::SUBJECT_REACTIONS,
+        documents::ADD_REACTION,
+        documents::REMOVE_REACTION,
         documents::REPOSITORY_ASSIGNABLE_USERS,
     ]
 }

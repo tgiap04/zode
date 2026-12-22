@@ -1,0 +1,53 @@
+query PullRequestReviewThreads($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 50, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          id
+          path
+          line
+          isOutdated
+          isResolved
+          viewerCanReply
+          viewerCanResolve
+          viewerCanUnresolve
+          comments(first: 30) {
+            totalCount
+            nodes {
+              ...ReviewThreadComment
+            }
+          }
+          latestComment: comments(last: 1) {
+            nodes {
+              createdAt
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fragment ReviewThreadComment on PullRequestReviewComment {
+  id
+  author {
+    __typename
+    login
+    avatarUrl
+  }
+  body
+  createdAt
+  state
+  viewerCanReact
+  reactionGroups {
+    content
+    viewerHasReacted
+    reactors {
+      totalCount
+    }
+  }
+}

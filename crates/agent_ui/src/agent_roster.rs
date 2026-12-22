@@ -8,8 +8,67 @@
 //! the label is not here -- every consumer reads it from
 //! `project::builtin_agent`, which is the one place it is written down.
 
-use gpui::Hsla;
+use gpui::{App, Hsla};
+use settings::{RailDefaultAgent, RegisterSetting, Settings};
 use ui::{Color, IconName};
+use workspace::Workspace;
+
+use crate::AgentView;
+
+#[derive(Clone, Copy, Debug, RegisterSetting)]
+struct DefaultAgent(RailDefaultAgent);
+
+impl Settings for DefaultAgent {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        let rail_agents = content.workspace.rail_agents.as_ref();
+        Self(
+            rail_agents
+                .and_then(|rail_agents| rail_agents.default_agent)
+                .unwrap_or_default(),
+        )
+    }
+}
+
+/// The agent id a setting value names, or `None` for "the one used last".
+pub fn configured_agent_id(choice: RailDefaultAgent) -> Option<&'static str> {
+    match choice {
+        RailDefaultAgent::LastUsed => None,
+        RailDefaultAgent::Claude => Some(project::CLAUDE_CODE_AGENT_ID),
+        RailDefaultAgent::Codex => Some(project::CODEX_AGENT_ID),
+        RailDefaultAgent::Antigravity => Some(project::ANTIGRAVITY_AGENT_ID),
+        RailDefaultAgent::Copilot => Some(project::COPILOT_AGENT_ID),
+        RailDefaultAgent::Opencode => Some(project::OPENCODE_AGENT_ID),
+        RailDefaultAgent::Droid => Some(project::DROID_AGENT_ID),
+        RailDefaultAgent::Pi => Some(project::PI_AGENT_ID),
+        RailDefaultAgent::Gemini => Some(project::GEMINI_AGENT_ID),
+        RailDefaultAgent::Cursor => Some(project::CURSOR_AGENT_ID),
+        RailDefaultAgent::Amp => Some(project::AMP_AGENT_ID),
+        RailDefaultAgent::Goose => Some(project::GOOSE_AGENT_ID),
+        RailDefaultAgent::QwenCode => Some(project::QWEN_CODE_AGENT_ID),
+    }
+}
+
+/// The agent to start in `workspace` for a user who asked for one without
+/// saying which: the one the settings name, else one that has a tab here, else
+/// the first there is.
+pub fn agent_to_start(workspace: &Workspace, cx: &App) -> Option<&'static str> {
+    let configured = DefaultAgent::try_get(cx).and_then(|choice| configured_agent_id(choice.0));
+    let offered = |id: &str| {
+        project::offered_agents()
+            .map(|builtin| builtin.id)
+            .find(|offered| *offered == id)
+    };
+    configured
+        .and_then(offered)
+        .or_else(|| {
+            let active = workspace.active_item_as::<AgentView>(cx);
+            active
+                .into_iter()
+                .chain(workspace.items_of_type::<AgentView>(cx))
+                .find_map(|view| offered(view.read(cx).agent_id().0.as_ref()))
+        })
+        .or_else(|| project::offered_agents().next().map(|builtin| builtin.id))
+}
 
 /// The mark one built-in agent is drawn with.
 ///

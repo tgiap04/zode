@@ -11,6 +11,7 @@ use util::ResultExt as _;
 use crate::branch_panel::branch_switch::StartOnBranch;
 use crate::branch_panel::panel::BranchPanel;
 use crate::branch_panel::remote::RemoteOp;
+use crate::worktree_service::{ask_to_open_by_itself, repositories_to_name};
 
 /// The key a pinned branch is kept under, in the same pinned list the checkouts
 /// use.
@@ -114,6 +115,7 @@ impl BranchPanel {
                         .handler(move |window, cx| {
                             open.update(cx, |panel, cx| {
                                 panel.open_branch_in_new_worktree(
+                                    id,
                                     branch_for_worktree.to_string(),
                                     None,
                                     window,
@@ -194,12 +196,12 @@ impl BranchPanel {
         })
     }
 
-    /// Creates a worktree that checks out `branch` and switches the window to
-    /// it -- the same path the create-worktree form takes for an existing
-    /// branch, so the worktree lands where the setting says. `start` happens in
-    /// the new worktree once it is open.
+    /// Creates a worktree that is on `branch`, where the setting says, and
+    /// switches the window to it. `start` happens in the new worktree once it
+    /// is open.
     pub(crate) fn open_branch_in_new_worktree(
         &mut self,
+        id: RepositoryId,
         branch: String,
         start: Option<StartOnBranch>,
         window: &mut Window,
@@ -210,18 +212,28 @@ impl BranchPanel {
             Some(StartOnBranch::Terminal) => (None, true),
             None => (None, false),
         };
+        let Some(repository) = self.repository(id, cx) else {
+            return;
+        };
         self.workspace
             .update(cx, |workspace, cx| {
+                let project = workspace.project().read(cx);
+                let Ok(repositories) = repositories_to_name(&repository, project, cx) else {
+                    ask_to_open_by_itself(&repository, workspace, cx);
+                    return;
+                };
                 crate::worktree_service::handle_create_worktree(
                     workspace,
                     &zode_actions::CreateWorktree {
                         worktree_name: None,
-                        branch_target: zode_actions::NewWorktreeBranchTarget::ExistingBranch {
+                        branch_target: zode_actions::NewWorktreeBranchTarget::CheckOutBranch {
                             name: branch,
                         },
                         agent,
                         terminal,
                         location: None,
+                        issue: None,
+                        repositories,
                     },
                     window,
                     None,

@@ -1,10 +1,13 @@
 //! The pieces an issue's tab and a pull request's tab draw the same way: the
 //! title, the state pill, cards, comment headers and the composer's frame.
 
+use std::rc::Rc;
+
+use github::{ReactionContent, Reactions};
 use gpui::{AnyElement, Entity, FontWeight, Hsla, Pixels, px};
 use ui::{
-    ButtonLike, FieldColors, brand_sunken, brand_text_secondary, design_metrics::github as metrics,
-    prelude::*,
+    ButtonLike, ContextMenu, FieldColors, PopoverMenu, TintColor, Tooltip, brand_sunken,
+    brand_text_secondary, design_metrics::github as metrics, prelude::*,
 };
 
 use crate::markdown_composer::MarkdownComposer;
@@ -334,6 +337,91 @@ pub(crate) fn render_comment_card(
                 .child(body),
         )
         .into_any_element()
+}
+
+/// The reactions under a text, each with its count and lit when the viewer
+/// left it, then a menu of all eight. `may_react` is `false` when the tab
+/// cannot write; `None` when there is nothing to show.
+pub(crate) fn render_reaction_bar(
+    subject_id: &str,
+    reactions: &Reactions,
+    may_react: bool,
+    on_toggle: impl Fn(ReactionContent, &mut Window, &mut App) + 'static,
+) -> Option<AnyElement> {
+    let may_react = may_react && reactions.viewer_can_react;
+    if reactions.counts.is_empty() && !may_react {
+        return None;
+    }
+    let on_toggle: Rc<dyn Fn(ReactionContent, &mut Window, &mut App)> = Rc::new(on_toggle);
+    let present = reactions.counts.iter().map(|count| {
+        let content = count.content;
+        let on_toggle = on_toggle.clone();
+        let id = format!("github-reaction-{subject_id}-{}", content.graphql_name());
+        let selector = id.clone();
+        div().debug_selector(move || selector).child(
+            Button::new(
+                SharedString::from(id),
+                format!("{} {}", content.emoji(), count.count),
+            )
+            .style(ButtonStyle::Outlined)
+            .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+            .toggle_state(count.viewer_reacted)
+            .size(ButtonSize::Compact)
+            .label_size(LabelSize::Small)
+            .disabled(!may_react)
+            .tooltip(Tooltip::text(content.label()))
+            .on_click(move |_, window, cx| on_toggle(content, window, cx)),
+        )
+    });
+    let present = present.collect::<Vec<_>>();
+    let picker = may_react.then(|| {
+        let reactions = reactions.clone();
+        let on_toggle = on_toggle.clone();
+        PopoverMenu::new(SharedString::from(format!(
+            "github-reaction-menu-{subject_id}"
+        )))
+        .trigger_with_tooltip(
+            Button::new(
+                SharedString::from(format!("github-react-{subject_id}")),
+                "React",
+            )
+            .start_icon(
+                Icon::new(IconName::Plus)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .size(ButtonSize::Compact)
+            .label_size(LabelSize::Small)
+            .color(Color::Muted),
+            Tooltip::text("Add a reaction"),
+        )
+        .menu(move |window, cx| {
+            let reactions = reactions.clone();
+            let on_toggle = on_toggle.clone();
+            Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                ReactionContent::ALL
+                    .into_iter()
+                    .fold(menu, |menu, content| {
+                        let on_toggle = on_toggle.clone();
+                        menu.toggleable_entry(
+                            format!("{} {}", content.emoji(), content.label()),
+                            reactions.viewer_reacted(content),
+                            IconPosition::End,
+                            None,
+                            move |window, cx| on_toggle(content, window, cx),
+                        )
+                    })
+            }))
+        })
+    });
+    Some(
+        h_flex()
+            .flex_wrap()
+            .gap_1()
+            .children(present)
+            .children(picker)
+            .into_any_element(),
+    )
 }
 
 /// A comment as the issue tab draws it: the picture beside the card.

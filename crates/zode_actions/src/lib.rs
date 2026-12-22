@@ -285,8 +285,8 @@ pub mod workspace {
 
 /// Describes what a new git worktree checks out.
 ///
-/// The first two variants create a detached worktree; `NewBranch` gives it a
-/// branch of its own. Detached is right for a quick look at a ref, and wrong
+/// `CurrentBranch` and `ExistingBranch` create a detached worktree; the others
+/// have it on a branch. Detached is right for a quick look at a ref, and wrong
 /// for the case this panel exists to serve -- work on a feature -- because a
 /// detached checkout has nowhere to commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -297,6 +297,9 @@ pub enum NewWorktreeBranchTarget {
     CurrentBranch,
     /// Create a detached worktree at the tip of an existing branch.
     ExistingBranch { name: String },
+    /// Check out an existing branch. Git lets one checkout at a time be on a
+    /// branch, so one that is checked out already is `ExistingBranch` instead.
+    CheckOutBranch { name: String },
     /// Create a new branch and check it out.
     ///
     /// `base` is the commit or ref it starts from; `None` means the current
@@ -342,6 +345,28 @@ pub struct CreateWorktree {
     /// the spot.
     #[serde(default)]
     pub location: Option<PathBuf>,
+    /// The issue the worktree is made for: shown on its card, and put at the
+    /// input of `agent`.
+    #[serde(default)]
+    pub issue: Option<WorktreeIssue>,
+    /// The project's repositories to make a worktree of, by their directories.
+    /// The others are left out of the new window. `None` is every one that is
+    /// a folder of the project, or else the active one inside a folder.
+    #[serde(default)]
+    pub repositories: Option<Vec<PathBuf>>,
+}
+
+/// A GitHub issue, as much of it as a worktree made for it needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeIssue {
+    /// `owner/name`.
+    pub repository: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub body: String,
 }
 
 /// Switches the workspace to an existing linked worktree.

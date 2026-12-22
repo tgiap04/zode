@@ -12,9 +12,12 @@ mod error;
 mod fake_backend;
 #[cfg(any(test, feature = "test-support"))]
 mod fake_pull_requests;
+#[cfg(any(test, feature = "test-support"))]
+mod fake_reviews;
 mod graphql;
 mod graphql_projects;
 mod graphql_pull_requests;
+mod graphql_reviews;
 mod http_backend;
 mod http_transport;
 mod model;
@@ -23,6 +26,7 @@ mod pull_requests;
 mod repo_detection;
 mod rest;
 mod rest_payloads;
+mod reviews;
 mod sign_in_status;
 mod token;
 mod write_queue;
@@ -33,6 +37,8 @@ pub use error::{GithubError, GithubResult};
 pub use fake_backend::{
     FakeGithubBackend, FakeWrite, fake_issue, fake_pull_request, fake_pull_request_details,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use fake_reviews::{fake_review_thread, fake_review_thread_comment};
 pub use http_backend::HttpBackend;
 pub use http_transport::{MAX_RESPONSE_BYTES, REQUEST_TIMEOUT};
 pub use model::{
@@ -50,12 +56,14 @@ pub use projects::{
 };
 pub use pull_requests::{
     ChangedFile, CheckState, ChecksState, FileChange, HeadBranch, LinkedIssue, MergeMethod,
-    MergeSettings, MergeStateStatus, Mergeable, PullRequestCheck, PullRequestCommit,
-    PullRequestDetails, PullRequestReview, ReviewDecision, ReviewState,
+    MergeSettings, MergeStateStatus, Mergeable, NewPullRequest, PullRequestCheck,
+    PullRequestCommit, PullRequestDetails, PullRequestLink, PullRequestReview, ReviewDecision,
+    ReviewState,
 };
 pub use repo_detection::{
     DetectedRepository, RemoteName, RepositoryRemotes, detect_repositories, parse_github_remote,
 };
+pub use reviews::{ReactionContent, ReactionCount, Reactions, ReviewThread, ReviewThreadComment};
 pub use sign_in_status::{
     BUILT_IN_CLIENT_ID, CLIENT_ID_VARIABLE, GithubClientId, GithubSignInStatus, SignInStatus,
     client_id, client_id_for_build, configured_client_id, publish_sign_in_status, revoke_page,
@@ -90,6 +98,8 @@ mod pull_request_tests;
 mod repo_detection_tests;
 #[cfg(test)]
 mod rest_tests;
+#[cfg(test)]
+mod review_tests;
 #[cfg(test)]
 mod token_tests;
 #[cfg(test)]

@@ -305,7 +305,7 @@ impl BranchPanel {
             panel
                 .update_in(cx, |panel, window, cx| {
                     if Some(answer) == worktree_answer {
-                        panel.open_branch_in_new_worktree(branch, None, window, cx);
+                        panel.open_branch_in_new_worktree(id, branch, None, window, cx);
                     } else if let Some(Some(carry)) = carries.get(answer) {
                         panel.run_switch(id, repo, branch, *carry, None, window, cx);
                     }
@@ -336,7 +336,7 @@ impl BranchPanel {
         };
         let busy = self.live_agents_in_this_checkout(id, cx) > 0 || has_tracked_changes(&repo, cx);
         if busy {
-            self.open_branch_in_new_worktree(branch, Some(start), window, cx);
+            self.open_branch_in_new_worktree(id, branch, Some(start), window, cx);
         } else {
             self.run_switch(id, repo, branch, Carry::Git, Some(start), window, cx);
         }

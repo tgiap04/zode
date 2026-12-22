@@ -5,20 +5,19 @@
 //! The transcript is pointed at rather than pasted in: it can run to
 //! megabytes, and the new agent reads files better than a prompt holds them.
 
-use std::time::Duration;
+use std::path::PathBuf;
 
 use agent_sessions::SessionSummary;
-use gpui::{App, AsyncApp, ClipboardItem, Entity, WeakEntity, Window};
+use gpui::{App, AsyncApp, ClipboardItem, Context, Entity, WeakEntity, Window};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use util::ResultExt as _;
 use zode_actions::agent::PermissionPrompts;
 
-use crate::agent_view::{AgentView, SessionIntent, SessionOrigin};
-
-/// How long a new tab's CLI gets to start before the prompt is given up on.
-const READY_WITHIN: Duration = Duration::from_secs(60);
-const POLL: Duration = Duration::from_millis(250);
+use crate::{
+    agent_view::{AgentView, SessionIntent, SessionOrigin},
+    first_prompt,
+};
 
 const PREVIEW_CHARACTERS: usize = 600;
 
@@ -86,50 +85,62 @@ pub fn continue_in_agent(
     cx: &mut App,
 ) {
     let prompt = handoff_prompt(session);
-    let origin =
-        SessionOrigin::new(SessionIntent::Untracked, None).starting_in(session.cwd.clone());
-    let opened = workspace.update(cx, |workspace, cx| {
-        AgentView::open_tracked_view(
-            workspace,
-            agent,
-            origin,
-            PermissionPrompts::AsConfigured,
-            true,
-            window,
-            cx,
-        )
+    let directory = session.cwd.clone();
+    workspace.update(cx, |workspace, cx| {
+        open_with_draft(workspace, agent, Some(directory), prompt, window, cx)
     });
-    let workspace = workspace.downgrade();
-    window
-        .spawn(cx, async move |cx| {
-            // Weak, so a tab the user closes while it starts is not kept alive
-            // by the wait for it.
-            let Some(view) = opened.await.map(|view| view.downgrade()) else {
-                return;
-            };
-            if hand_over(&view, &prompt, cx).await != Handover::GaveUp {
-                return;
-            }
-            log::warn!("handing a session over: the new agent's prompt never took the paste");
-            cx.update(|_, cx| {
+}
+
+/// Opens `agent` on a conversation of its own, in `directory` or else the
+/// project's, and once its CLI is up puts `prompt` at its input for the user to
+/// read over and send.
+pub fn open_with_draft(
+    workspace: &mut Workspace,
+    agent: &str,
+    directory: Option<PathBuf>,
+    prompt: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let mut origin = SessionOrigin::new(SessionIntent::Untracked, None);
+    if let Some(directory) = directory {
+        origin = origin.starting_in(directory);
+    }
+    let opened = AgentView::open_tracked_view(
+        workspace,
+        agent,
+        origin,
+        PermissionPrompts::AsConfigured,
+        true,
+        window,
+        cx,
+    );
+    cx.spawn_in(window, async move |workspace, cx| {
+        // Weak, so a tab the user closes while it starts is not kept alive
+        // by the wait for it.
+        let Some(view) = opened.await.map(|view| view.downgrade()) else {
+            return;
+        };
+        if hand_over(&view, &prompt, cx).await != Handover::GaveUp {
+            return;
+        }
+        log::warn!("the new agent's prompt never took the paste");
+        workspace
+            .update(cx, |workspace, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(prompt));
                 struct HandoffFailed;
-                workspace
-                    .update(cx, |workspace, cx| {
-                        workspace.show_toast(
-                            Toast::new(
-                                NotificationId::unique::<HandoffFailed>(),
-                                "The new agent did not take the hand-over prompt. \
-                                 It is on the clipboard to paste yourself.",
-                            ),
-                            cx,
-                        );
-                    })
-                    .log_err();
+                workspace.show_toast(
+                    Toast::new(
+                        NotificationId::unique::<HandoffFailed>(),
+                        "The new agent did not take its prompt. \
+                         It is on the clipboard to paste yourself.",
+                    ),
+                    cx,
+                );
             })
             .log_err();
-        })
-        .detach();
+    })
+    .detach();
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -139,29 +150,24 @@ enum Handover {
     GaveUp,
 }
 
-/// Waits for `view`'s CLI to take input, within [`READY_WITHIN`], and pastes
-/// `prompt` there.
+/// Waits for `view`'s CLI to take input and pastes `prompt` there.
 ///
 /// Running is not enough: a TUI still drawing its first frame drops what is
-/// typed into it, and a permission dialog would take the paste as its answer.
+/// typed into it, and a question it opens with, such as whether to trust a new
+/// folder, would take the paste as its answer.
 async fn hand_over(view: &WeakEntity<AgentView>, prompt: &str, cx: &mut AsyncApp) -> Handover {
-    let executor = cx.background_executor().clone();
-    let mut waited = Duration::ZERO;
-    while waited < READY_WITHIN {
-        executor.timer(POLL).await;
-        waited += POLL;
-        let Ok(ready) = view.read_with(cx, |view, cx| view.ready_for_prompt(cx)) else {
+    if let Err(error) = first_prompt::wait_until_ready(view, false, cx).await {
+        if view.upgrade().is_none() {
             return Handover::TabClosed;
-        };
-        if ready {
-            return match view.update(cx, |view, cx| view.paste_prompt(prompt, cx)) {
-                Ok(true) => Handover::Pasted,
-                Ok(false) => Handover::GaveUp,
-                Err(_) => Handover::TabClosed,
-            };
         }
+        log::warn!("{error:#}");
+        return Handover::GaveUp;
     }
-    Handover::GaveUp
+    match view.update(cx, |view, cx| view.paste_prompt(prompt, cx)) {
+        Ok(true) => Handover::Pasted,
+        Ok(false) => Handover::GaveUp,
+        Err(_) => Handover::TabClosed,
+    }
 }
 
 #[cfg(test)]
@@ -310,7 +316,8 @@ mod tests {
         let weak = view.downgrade();
         let handover =
             cx.spawn(|mut cx| async move { hand_over(&weak, "carry on", &mut cx).await });
-        cx.executor().advance_clock(READY_WITHIN + POLL);
+        cx.executor()
+            .advance_clock(first_prompt::READY_WITHIN + first_prompt::POLL);
         cx.run_until_parked();
         assert_eq!(handover.await, Handover::GaveUp);
         assert!(typed_into(&view, cx).is_empty());
@@ -322,7 +329,7 @@ mod tests {
         let weak = view.downgrade();
         let handover =
             cx.spawn(|mut cx| async move { hand_over(&weak, "carry on", &mut cx).await });
-        cx.executor().advance_clock(POLL);
+        cx.executor().advance_clock(first_prompt::POLL);
         cx.run_until_parked();
         assert_eq!(handover.await, Handover::Pasted);
         assert_eq!(

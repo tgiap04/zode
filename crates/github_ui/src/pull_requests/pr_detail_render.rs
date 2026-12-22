@@ -6,7 +6,7 @@ use ui::{Callout, design_metrics::github as metrics, prelude::*};
 use crate::avatar::render_avatar;
 use crate::detail_ui::{
     CardHeader, footer_primary_button, footer_secondary_button, render_comment_card,
-    render_composer_card, render_composer_footer,
+    render_composer_card, render_composer_footer, render_reaction_bar,
 };
 use crate::github_view_session::session_ended_message;
 use crate::issues::{callout, editor_field, updated_label};
@@ -38,6 +38,59 @@ fn comment_badges(comment: &Comment) -> Vec<&'static str> {
 }
 
 impl PullRequestDetailView {
+    pub(crate) fn comment_header(
+        &self,
+        author: Option<&str>,
+        avatar_url: Option<&str>,
+        written_at: &str,
+        badges: Vec<&'static str>,
+        now: OffsetDateTime,
+        cx: &App,
+    ) -> CardHeader {
+        CardHeader {
+            avatar: Some(render_avatar(
+                author.unwrap_or("?"),
+                None,
+                avatar_url,
+                px(20.),
+                cx,
+            )),
+            login: login_label(author),
+            time: updated_label(written_at, now),
+            badges,
+        }
+    }
+
+    /// A comment's card with the reactions of `subject_id` under its text.
+    /// They are left out until they were read.
+    pub(crate) fn render_reactable_card(
+        &self,
+        header: CardHeader,
+        body: AnyElement,
+        subject_id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let may_react = !self.session_ended(cx);
+        let bar = self.reactions.shown(subject_id).and_then(|reactions| {
+            let this = cx.weak_entity();
+            let subject = subject_id.to_string();
+            render_reaction_bar(subject_id, &reactions, may_react, move |content, _, cx| {
+                this.update(cx, |this, cx| this.toggle_reaction(&subject, content, cx))
+                    .ok();
+            })
+        });
+        let error = self.reactions.error(subject_id).map(str::to_string);
+        let body = v_flex()
+            .w_full()
+            .gap_2()
+            .child(body)
+            .children(bar)
+            .when_some(error, |column, error| {
+                column.child(callout(Severity::Error, error))
+            });
+        render_comment_card(header, body, cx)
+    }
+
     pub(crate) fn render_checkout(
         &mut self,
         window: &mut Window,
@@ -140,19 +193,14 @@ impl PullRequestDetailView {
         now: OffsetDateTime,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let author = pull_request.author.as_deref();
-        let header = CardHeader {
-            avatar: Some(render_avatar(
-                author.unwrap_or("?"),
-                None,
-                avatar_url,
-                px(20.),
-                cx,
-            )),
-            login: login_label(author),
-            time: updated_label(created_at.unwrap_or(&pull_request.updated_at), now),
-            badges: Vec::new(),
-        };
+        let header = self.comment_header(
+            pull_request.author.as_deref(),
+            avatar_url,
+            created_at.unwrap_or(&pull_request.updated_at),
+            Vec::new(),
+            now,
+            cx,
+        );
         let body = match &self.body {
             Some(body) => div()
                 .debug_selector(|| "github-pr-description-text".into())
@@ -162,7 +210,7 @@ impl PullRequestDetailView {
         };
         div()
             .debug_selector(|| "github-pr-description".into())
-            .child(render_comment_card(header, body, cx))
+            .child(self.render_reactable_card(header, body, &pull_request.id, cx))
             .into_any_element()
     }
 
@@ -172,20 +220,20 @@ impl PullRequestDetailView {
         now: OffsetDateTime,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let author = comment.comment.author.as_deref();
-        let header = CardHeader {
-            avatar: Some(render_avatar(
-                author.unwrap_or("?"),
-                None,
-                comment.comment.author_avatar_url.as_deref(),
-                px(20.),
-                cx,
-            )),
-            login: login_label(author),
-            time: updated_label(&comment.comment.created_at, now),
-            badges: comment_badges(&comment.comment),
-        };
-        render_comment_card(header, comment.body.clone(), cx)
+        let header = self.comment_header(
+            comment.comment.author.as_deref(),
+            comment.comment.author_avatar_url.as_deref(),
+            &comment.comment.created_at,
+            comment_badges(&comment.comment),
+            now,
+            cx,
+        );
+        self.render_reactable_card(
+            header,
+            comment.body.clone().into_any_element(),
+            &comment.comment.node_id,
+            cx,
+        )
     }
 
     fn render_comment_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -272,6 +320,7 @@ impl PullRequestDetailView {
             .iter()
             .map(|comment| self.render_comment(comment, now, cx))
             .collect::<Vec<_>>();
+        let review_threads = self.render_review_threads(now, window, cx);
         let comment_box = self.render_comment_box(window, cx);
         v_flex()
             .w_full()
@@ -280,6 +329,12 @@ impl PullRequestDetailView {
             .children(comments)
             .when_some(self.comments_error.as_ref(), |column, error| {
                 column.child(error_callout(error))
+            })
+            .when_some(self.reactions.read_error(), |column, error| {
+                column.child(callout(
+                    Severity::Warning,
+                    format!("Could not read the comments' reactions: {error}"),
+                ))
             })
             .when(self.has_more_comments(), |column| {
                 column.child(
@@ -295,6 +350,7 @@ impl PullRequestDetailView {
                     .on_click(cx.listener(|this, _, _window, cx| this.load_more_comments(cx))),
                 )
             })
+            .children(review_threads)
             .child(comment_box)
             .into_any_element()
     }

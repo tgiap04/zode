@@ -191,6 +191,19 @@ Zode offers two commit textareas:
 1. The first one is available at the top of the Git Panel, inside the **Changes** section, above the file list. Hitting {#kb git::Commit} immediately commits all of your staged changes.
 2. The second is available via the action {#action git::ExpandCommitEditor} or via hitting the {#kb git::ExpandCommitEditor} while focused in the Git Panel commit textarea.
 
+### When a Hook Refuses the Commit
+
+A commit that a hook, or Git itself, refuses leaves a bar above the commit box. **View Log** shows what was printed, and **Fix with Agent** puts a prompt with the end of it at an agent's input. The prompt tells the agent to fix the code, not to get around the hook, and not to commit.
+
+### Committing in Several Repositories
+
+When one task spans several repositories of a project, {#action git::CommitSeveralRepositories}, also in the menu next to the push button, commits them with one message. Tick the repositories, and choose whether to push them and open a pull request for each.
+
+- If anything is staged in one of them, only staged changes are committed, in all of them. Otherwise changed files are, and new files only with **Add new files too**. A repository whose changes are all left out this way is not pushed either.
+- For a pull request, each repository must be on a branch of its own. One that is on the default branch is left as it is, with nothing committed or pushed.
+- They go one after the other, a repository inside another first. One that fails does not stop the others; its row says why, and **Try Again** takes up what is left. A repository with a failed one inside it is left as it is. When a hook refuses a commit, what Zode staged for it is unstaged again.
+- A branch goes to the remote it tracks, or to `origin` under its own name. When your Git configuration sends it elsewhere (`remote.pushDefault`, `pushRemote` or `pushurl`), Zode does not push it and says so.
+
 ### Undoing a Commit
 
 As soon as you commit in Zode, the Git Panel shows the commit's subject line below the commit textarea. Click it to open the commit's details, or hover it for a quick preview.
@@ -215,6 +228,23 @@ To delete a branch, open the branch switcher with {#action git::Switch}, find th
 
 > **Note:** You cannot delete the branch you currently have checked out. Switch to a different branch first.
 
+## Worktrees
+
+Create a worktree from the **Branches** panel: a second checkout of the repository with a branch of its own, where an agent can work without touching your files. In a project with several repositories, tick the ones that get a worktree; each gets one with the same branch name. If you opened a folder that holds the repositories, only the one you asked for is ticked, and the new window shows the worktrees without that folder. **Open in New Worktree** in the menu of an existing branch opens that branch in a worktree, so what you commit there is on it. Git allows a branch in one checkout at a time: one that is open elsewhere is opened at the same commit, without the branch. To make one for a GitHub issue, use [**New worktree…**](./github.md#work-on-an-issue-in-a-worktree) on the issue.
+
+### Files Git Ignores in a New Worktree
+
+A new worktree has only what is committed, so files such as `.env` are missing from it. There are two ways to have them there:
+
+- **Copies**: list the files in a `.worktreeinclude` file at the root of the repository, with the syntax of `.gitignore`. Those Git ignores are copied from the main checkout. Commit the file so that everyone has it.
+- **Links**: list directories in [`git_worktree_shared_directories`](./reference/all-settings.md#git-worktree-shared-directories), such as `node_modules`. Each worktree shares the main checkout's directory, so nothing is copied, and a change in one shows in all. A directory that Git does not ignore in a repository is passed over there. On Windows, so is one that some commit of the repository has files in, and a notification says so: checking that commit out in the worktree would change the main checkout's files.
+
+If something could not be brought along, the worktree is still made and a notification says what is missing. In a remote project it is only in the log of the remote server. Removing a worktree removes the links and leaves what they point to.
+
+### Notes and Status
+
+Each worktree's card can carry a status (**To do**, **In progress**, **In review** or **Done**), a note, and the issue it was made for. Set them from the card's menu. An agent with the [orchestration tools](./managing-agents.md#agents-that-start-agents) can set the status and note of its own worktree. They stay on this machine and are not part of the repository.
+
 ## Merge Conflicts
 
 When you encounter merge conflicts after a merge, rebase, or pull, Zode highlights the conflicting regions in your files and displays resolution buttons above each conflict.
@@ -235,6 +265,10 @@ Each conflict shows three buttons:
 - **Use Both**: Keep both sets of changes, with your branch's changes first
 
 Click a button to resolve that conflict. The conflict markers are removed and replaced with your chosen content. After resolving all conflicts in a file, stage it and commit to complete the merge.
+
+### Resolving Conflicts with an Agent
+
+While files are in conflict, the Git Panel shows **Fix with Agent** above the commit box. It puts a prompt with the names of those files at the input of the agent running in that checkout, or of a new one, and you send it. The prompt asks for a repair only: staging, committing and continuing the merge or rebase stay with you.
 
 > **Tip:** For complex conflicts that need manual editing, you can edit the file directly. Remove the conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) and keep the content you want.
 
@@ -283,6 +317,10 @@ Zode currently supports links to the hosted versions of
 [Bitbucket](https://bitbucket.org),
 [SourceHut](https://sr.ht) and
 [Codeberg](https://codeberg.org).
+
+### Creating a Pull Request
+
+{#action git::CreatePullRequest}, also in the menu next to the push button, opens a form when the remote is on `github.com` and you are [signed in to GitHub in Zode](./github.md#signing-in). Otherwise it opens the host's page in your browser. See [New pull request](./github.md#new-pull-request).
 
 ### Self-Hosted Instances
 
@@ -343,6 +381,10 @@ When viewing files with changes, Zode displays diff hunks that can be expanded o
 | {#action git::Pull}                       | {#kb git::Pull}                       |
 | {#action git::PullRebase}                 | {#kb git::PullRebase}                 |
 | {#action git::Fetch}                      | {#kb git::Fetch}                      |
+| {#action git::CreatePullRequest}          | {#kb git::CreatePullRequest}          |
+| {#action git::CommitSeveralRepositories}  | {#kb git::CommitSeveralRepositories}  |
+| {#action git::FixConflictsWithAgent}      | {#kb git::FixConflictsWithAgent}      |
+| {#action git::FixCommitWithAgent}         | {#kb git::FixCommitWithAgent}         |
 | {#action git::Diff}                       | {#kb git::Diff}                       |
 | {#action git::Restore}                    | {#kb git::Restore}                    |
 | {#action git::RestoreFile}                | {#kb git::RestoreFile}                |

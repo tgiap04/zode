@@ -541,7 +541,9 @@ message Envelope {
     RunAgentPrintResponse run_agent_print_response = 492;
     CancelAgentPrint cancel_agent_print = 493;
     GitRecentCommitSubjects git_recent_commit_subjects = 494;
-    GitRecentCommitSubjectsResponse git_recent_commit_subjects_response = 495; // current max
+    GitRecentCommitSubjectsResponse git_recent_commit_subjects_response = 495;
+    GetPushSettings get_push_settings = 496;
+    GetPushSettingsResponse get_push_settings_response = 497; // current max
   }
 
   reserved 87 to 88;

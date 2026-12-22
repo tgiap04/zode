@@ -4,7 +4,7 @@
 //! trait from what the builder put in, applies writes to that state, and
 //! records each write so a test can prove one was, or was not, sent.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use futures::FutureExt as _;
 use futures::channel::oneshot;
@@ -12,6 +12,10 @@ use parking_lot::Mutex;
 
 use crate::backend::{GithubBackend, GithubFuture};
 use crate::error::{GithubError, GithubResult};
+use crate::fake_pull_requests::{
+    fake_pull_request_link, head_parts, open_fake_pull_request, open_fake_pull_requests_for,
+};
+use crate::fake_reviews::FakeReviews;
 use crate::model::{
     Comment, GithubUser, Issue, IssueFilter, IssueState, IssueStateFilter, IssueType, IssueUpdate,
     Label, Milestone, NewIssue, OAuthScopes, Page, ParentIssue, ProjectItemContent, ProjectV2,
@@ -23,7 +27,8 @@ use crate::projects::{
     ProjectDetails, ProjectFieldInput, ProjectFieldKind, ProjectFieldValue, ProjectOwner,
     ProjectOwners, ProjectValue,
 };
-use crate::pull_requests::{MergeMethod, PullRequestDetails};
+use crate::pull_requests::{MergeMethod, NewPullRequest, PullRequestDetails, PullRequestLink};
+use crate::reviews::{ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
 
 /// A write that reached the fake, with its values as given.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +64,15 @@ pub enum FakeWrite {
     ReopenPullRequest(String),
     /// Repository node id, branch, and the commit it had to point at.
     DeleteBranchAt(String, String, String),
+    CreatePullRequest(RepositoryId, NewPullRequest),
+    /// Thread node id and the text.
+    ReplyToReviewThread(String, String),
+    /// Thread node id, and whether it was resolved or opened again.
+    SetReviewThreadResolved(String, bool),
+    /// Node id of what was reacted to.
+    AddReaction(String, ReactionContent),
+    /// Node id of what the reaction was on.
+    RemoveReaction(String, ReactionContent),
 }
 
 #[derive(Default)]
@@ -90,6 +104,8 @@ struct FakeState {
     applied_project_field_failures: VecDeque<(GithubError, oneshot::Receiver<()>)>,
     pull_requests: Vec<(RepositoryId, PullRequest)>,
     pull_request_details: Vec<(RepositoryId, PullRequestDetails)>,
+    reviews: FakeReviews,
+    default_branches: Vec<(RepositoryId, String)>,
     visibilities: Vec<(RepositoryId, RepositoryVisibility)>,
     permissions: Vec<(RepositoryId, RepositoryPermission)>,
     writes: Vec<FakeWrite>,
@@ -338,12 +354,84 @@ impl FakeGithubBackend {
     ) -> Self {
         self.with_state(|state| {
             state
+                .reviews
+                .set_reactions(&details.pull_request.id, details.reactions.clone());
+            state
                 .pull_requests
                 .push((repository.clone(), details.pull_request.clone()));
             state
                 .pull_request_details
                 .push((repository.clone(), details));
         })
+    }
+
+    /// Repositories not given one read as `main`.
+    pub fn with_default_branch(self, repository: &RepositoryId, branch: &str) -> Self {
+        self.with_state(|state| {
+            state
+                .default_branches
+                .push((repository.clone(), branch.to_string()));
+        })
+    }
+
+    /// Adds a review thread to pull request `number`; its comments' reactions
+    /// are read and changed by their node ids from then on.
+    pub fn with_review_thread(
+        self,
+        repository: &RepositoryId,
+        number: u64,
+        thread: ReviewThread,
+    ) -> Self {
+        self.with_state(|state| state.reviews.add_thread(repository, number, thread))
+    }
+
+    /// The reactions on a comment or pull request, by its node id. What has
+    /// none given can be reacted to and has none.
+    pub fn with_reactions(self, subject_id: &str, reactions: Reactions) -> Self {
+        self.with_state(|state| state.reviews.set_reactions(subject_id, reactions))
+    }
+
+    /// Fails [`GithubBackend::reactions`] alone.
+    pub fn set_reactions_failure(&self, failure: Option<GithubError>) {
+        self.state.lock().reviews.reactions_failure = failure;
+    }
+
+    /// The next review threads page is read when asked for but answers only
+    /// once the returned sender fires.
+    pub fn hold_next_review_thread_list(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        self.state.lock().reviews.held_thread_lists.push_back(held);
+        release
+    }
+
+    /// The next new pull request, review reply, thread resolved or opened
+    /// again, or reaction reaches the fake when asked for but answers only
+    /// once the returned sender fires.
+    pub fn hold_next_review_write(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        self.state.lock().reviews.held_writes.push_back(held);
+        release
+    }
+
+    fn held_review_write<T: Send + 'static>(&self, answer: GithubFuture<T>) -> GithubFuture<T> {
+        let hold = self.state.lock().reviews.held_writes.pop_front();
+        held_until(hold, answer)
+    }
+
+    fn write_reaction(
+        &self,
+        write: FakeWrite,
+        subject_id: String,
+        content: ReactionContent,
+        reacted: bool,
+    ) -> GithubFuture<()> {
+        let answer = self.write(write, |state| {
+            if !is_reaction_subject(state, &subject_id) {
+                return Err(GithubError::NotFound);
+            }
+            state.reviews.react(&subject_id, content, reacted)
+        });
+        self.held_review_write(answer)
     }
 
     /// Someone pushing to the pull request's head: applied without being
@@ -592,6 +680,22 @@ fn held_until<T: Send + 'static>(
 /// it; the suffix only makes each such cursor new.
 fn page_offset(cursor: &str) -> &str {
     cursor.split_once('~').map_or(cursor, |(offset, _)| offset)
+}
+
+fn is_reaction_subject(state: &FakeState, node_id: &str) -> bool {
+    state.reviews.has_comment(node_id)
+        || state
+            .comments
+            .iter()
+            .any(|(_, _, comment)| comment.node_id == node_id)
+        || state
+            .pull_requests
+            .iter()
+            .any(|(_, pull_request)| pull_request.id == node_id)
+        || state
+            .issues
+            .iter()
+            .any(|(_, issue)| issue.node_id == node_id)
 }
 
 /// The value an option or iteration id stands for, as a read would show it.
@@ -871,6 +975,15 @@ impl GithubBackend for FakeGithubBackend {
         repository: &RepositoryId,
     ) -> GithubFuture<Option<RepositoryPermission>> {
         self.answer(|state| Ok(Some(permission_of(state, repository))))
+    }
+
+    fn default_branch(&self, repository: &RepositoryId) -> GithubFuture<String> {
+        self.answer(|state| {
+            Ok(of_repository(&state.default_branches, repository)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "main".to_string()))
+        })
     }
 
     fn list_issues(
@@ -1718,6 +1831,126 @@ impl GithubBackend for FakeGithubBackend {
         })
     }
 
+    fn create_pull_request(
+        &self,
+        repository: &RepositoryId,
+        pull_request: NewPullRequest,
+    ) -> GithubFuture<PullRequestLink> {
+        let write = FakeWrite::CreatePullRequest(repository.clone(), pull_request.clone());
+        let answer = self.write(write, |state| {
+            // Issues and pull requests share one run of numbers.
+            let number = of_repository(&state.pull_requests, repository)
+                .iter()
+                .map(|pull_request| pull_request.number)
+                .chain(
+                    of_repository(&state.issues, repository)
+                        .iter()
+                        .map(|issue| issue.number),
+                )
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let (owner, branch) = head_parts(repository, &pull_request.head);
+            let name = pull_request.head_repository.as_deref();
+            let existing = open_fake_pull_requests_for(
+                repository,
+                &state.pull_requests,
+                &state.pull_request_details,
+                &format!("{owner}/{}", name.unwrap_or(repository.name())),
+                branch,
+            );
+            let details = open_fake_pull_request(repository, number, pull_request, &existing)?;
+            let link = fake_pull_request_link(&details.pull_request);
+            state
+                .pull_requests
+                .push((repository.clone(), details.pull_request.clone()));
+            state
+                .pull_request_details
+                .push((repository.clone(), details));
+            Ok(link)
+        });
+        self.held_review_write(answer)
+    }
+
+    fn open_pull_requests_for(
+        &self,
+        repository: &RepositoryId,
+        head: &RepositoryId,
+        branch: &str,
+    ) -> GithubFuture<Vec<PullRequestLink>> {
+        self.answer(|state| {
+            Ok(open_fake_pull_requests_for(
+                repository,
+                &state.pull_requests,
+                &state.pull_request_details,
+                &head.full_name(),
+                branch,
+            ))
+        })
+    }
+
+    fn list_review_threads(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> GithubFuture<Page<ReviewThread>> {
+        let (threads, hold) = {
+            let mut state = self.state.lock();
+            let hold = state.reviews.held_thread_lists.pop_front();
+            (state.reviews.threads_of(repository, number), hold)
+        };
+        let page = self.page(threads, cursor);
+        held_until(hold, self.answer(|_| page))
+    }
+
+    fn reply_to_review_thread(
+        &self,
+        thread_id: String,
+        body: String,
+    ) -> GithubFuture<ReviewThreadComment> {
+        let write = FakeWrite::ReplyToReviewThread(thread_id.clone(), body.clone());
+        let answer = self.write(write, |state| {
+            let author = state.viewer.as_ref().map(|viewer| viewer.login.clone());
+            state.reviews.reply(&thread_id, body, author)
+        });
+        self.held_review_write(answer)
+    }
+
+    fn set_review_thread_resolved(&self, thread_id: String, resolved: bool) -> GithubFuture<()> {
+        let write = FakeWrite::SetReviewThreadResolved(thread_id.clone(), resolved);
+        let answer = self.write(write, |state| {
+            state.reviews.set_resolved(&thread_id, resolved)
+        });
+        self.held_review_write(answer)
+    }
+
+    fn reactions(&self, subject_ids: Vec<String>) -> GithubFuture<HashMap<String, Reactions>> {
+        self.answer(|state| {
+            if let Some(failure) = &state.reviews.reactions_failure {
+                return Err(failure.clone());
+            }
+            Ok(subject_ids
+                .into_iter()
+                .filter(|id| is_reaction_subject(state, id))
+                .map(|id| {
+                    let reactions = state.reviews.reactions_of(&id);
+                    (id, reactions)
+                })
+                .collect())
+        })
+    }
+
+    fn add_reaction(&self, subject_id: String, content: ReactionContent) -> GithubFuture<()> {
+        let write = FakeWrite::AddReaction(subject_id.clone(), content);
+        self.write_reaction(write, subject_id, content, true)
+    }
+
+    fn remove_reaction(&self, subject_id: String, content: ReactionContent) -> GithubFuture<()> {
+        let write = FakeWrite::RemoveReaction(subject_id.clone(), content);
+        self.write_reaction(write, subject_id, content, false)
+    }
+
     fn job_log_tail(&self, repository: &RepositoryId, job_id: u64) -> GithubFuture<String> {
         self.answer(|state| {
             state
@@ -1739,14 +1972,15 @@ impl GithubBackend for FakeGithubBackend {
             let details = of_repository(&state.pull_request_details, repository)
                 .into_iter()
                 .find(|details| details.pull_request.number == number);
-            if let Some(details) = details {
-                return Ok(details);
-            }
-            of_repository(&state.pull_requests, repository)
-                .into_iter()
-                .find(|pull_request| pull_request.number == number)
-                .map(fake_pull_request_details)
-                .ok_or(GithubError::NotFound)
+            let details = details.or_else(|| {
+                of_repository(&state.pull_requests, repository)
+                    .into_iter()
+                    .find(|pull_request| pull_request.number == number)
+                    .map(fake_pull_request_details)
+            });
+            let mut details = details.ok_or(GithubError::NotFound)?;
+            details.reactions = state.reviews.reactions_of(&details.pull_request.id);
+            Ok(details)
         });
         held_until(hold, answer)
     }

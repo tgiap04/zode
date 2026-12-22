@@ -6,6 +6,7 @@ mod remote;
 pub mod repository;
 pub mod stash;
 pub mod status;
+pub mod worktree_files;
 
 pub use crate::hosting_provider::*;
 pub use crate::remote::*;
@@ -99,6 +100,13 @@ actions!(
         ExpandCommitEditor,
         /// Writes a commit message with an agent CLI, or stops one being written.
         GenerateCommitMessage,
+        /// Commits the changes of several repositories at once, and can push
+        /// them and open their pull requests.
+        CommitSeveralRepositories,
+        /// Puts a prompt to resolve the conflicts at an agent's input.
+        FixConflictsWithAgent,
+        /// Puts a prompt to fix what refused the last commit at an agent's input.
+        FixCommitWithAgent,
         /// Initializes a new git repository.
         Init,
         /// Opens all modified files in the editor.

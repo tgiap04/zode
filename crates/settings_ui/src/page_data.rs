@@ -7927,10 +7927,56 @@ fn version_control_page() -> SettingsPage {
         ]
     }
 
+    fn worktrees_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader("Worktrees"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Worktree Directory",
+                description: "Where new worktrees go, relative to the repository. Outside it, a folder with the project's name is added.",
+                field: Box::new(SettingField {
+                    json_path: Some("git.worktree_directory"),
+                    pick: |settings_content| {
+                        settings_content.git.as_ref()?.worktree_directory.as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .git
+                            .get_or_insert_default()
+                            .worktree_directory = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Shared Directories",
+                description: "Directories Git ignores, such as node_modules, that a new worktree shares with the main checkout by a link.",
+                field: Box::new(
+                    SettingField {
+                        json_path: Some("git_worktree_shared_directories"),
+                        pick: |settings_content| {
+                            settings_content
+                                .project
+                                .git_worktree_shared_directories
+                                .as_ref()
+                        },
+                        write: |settings_content, value| {
+                            settings_content.project.git_worktree_shared_directories = value;
+                        },
+                    }
+                    .unimplemented(),
+                ),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+        ]
+    }
+
     SettingsPage {
         title: "Version Control",
         items: concat_sections![
             git_integration_section(),
+            worktrees_section(),
             git_gutter_section(),
             inline_git_blame_section(),
             git_blame_view_section(),

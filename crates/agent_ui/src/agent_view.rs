@@ -360,6 +360,13 @@ pub enum AgentViewEvent {
     Close,
 }
 
+/// The root of the Git checkout `directory` is in, on this machine.
+pub(crate) fn checkout_around(directory: &std::path::Path) -> Option<&std::path::Path> {
+    directory
+        .ancestors()
+        .find(|directory| directory.join(".git").exists())
+}
+
 impl AgentView {
     /// Brings this agent's tab forward — the response to accepting a
     /// notification.
@@ -2340,6 +2347,30 @@ impl AgentView {
             .terminal()
             .read(cx)
             .working_directory()
+    }
+
+    /// Whether a prompt about the checkout at `checkout` can go to its input:
+    /// it works in there, and is not waiting for a permission, which the
+    /// prompt would be typed over.
+    pub fn takes_work_in(&self, checkout: &std::path::Path, cx: &App) -> bool {
+        if self.awaiting_approval() {
+            return false;
+        }
+        let project = self.project.read(cx);
+        let directory = match project.is_local() {
+            true => self.working_directory(cx),
+            false => self.started_in(),
+        };
+        match directory {
+            // Worktrees are often kept inside the main checkout.
+            Some(directory) => match checkout_around(&directory).filter(|_| project.is_local()) {
+                Some(root) => root == checkout,
+                None => directory.starts_with(checkout),
+            },
+            // Not known: the project's folder, which is the checkout when the
+            // project has no other.
+            None => project.repositories(cx).len() < 2,
+        }
     }
 
     /// The rows on the agent's screen now.
@@ -5204,6 +5235,20 @@ mod tests {
 
     /// Only agents this editor knows a bypass flag for are offered the switch;
     /// for any other the one outcome would be `resolve_bypass`'s refusal.
+    #[test]
+    fn a_worktree_inside_the_main_checkout_is_a_checkout_of_its_own() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let inner = root.path().join("worktrees").join("fix");
+        std::fs::create_dir_all(inner.join("src")).expect("a directory");
+        std::fs::create_dir(root.path().join(".git")).expect("a directory");
+        std::fs::write(inner.join(".git"), "gitdir: elsewhere").expect("a file");
+        assert_eq!(checkout_around(&inner.join("src")), Some(inner.as_path()));
+        assert_eq!(
+            checkout_around(&root.path().join("worktrees")),
+            Some(root.path())
+        );
+    }
+
     #[test]
     fn only_an_agent_with_a_bypass_flag_can_skip_prompts() {
         assert!(agent_can_skip_prompts(project::CLAUDE_CODE_AGENT_ID));

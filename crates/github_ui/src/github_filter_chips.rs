@@ -7,7 +7,7 @@ use ui::{ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple, prelude:
 
 use crate::github_view::{GithubSection, GithubView};
 use crate::issues::IssueList;
-use crate::pull_requests::{PullRequestList, PullRequestMine};
+use crate::pull_requests::{PullRequestList, PullRequestMine, open_form_for_checkout};
 
 const ISSUE_STATES: [(IssueStateFilter, &str); 3] = [
     (IssueStateFilter::Open, "Open"),
@@ -169,8 +169,11 @@ impl GithubView {
                 let repository = self.active_repository.clone()?;
                 Some(
                     new_button("github-pull-requests-new", "New pull request")
-                        .on_click(cx.listener(move |_, _, _window, cx| {
-                            cx.open_url(&compare_page(&repository))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let project = this.project.clone();
+                            if !open_form_for_checkout(&project, &repository, window, cx) {
+                                cx.open_url(&compare_page(&repository))
+                            }
                         }))
                         .into_any_element(),
                 )

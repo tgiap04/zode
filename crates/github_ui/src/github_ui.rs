@@ -74,6 +74,10 @@ use workspace::item::Item;
 
 pub fn init(cx: &mut App) {
     sign_in::install_client_id(cx);
+    git_ui::pull_request_host::register_pull_request_host(
+        std::rc::Rc::new(pull_requests::GithubPullRequests),
+        cx,
+    );
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(|workspace, _: &zode_actions::github::Toggle, window, cx| {
             if put_away(workspace, window, cx) {

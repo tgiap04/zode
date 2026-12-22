@@ -40,7 +40,7 @@ fn key(number: u64) -> DetailKey {
     }
 }
 
-fn details(number: u64) -> PullRequestDetails {
+pub(super) fn details(number: u64) -> PullRequestDetails {
     let mut pull_request = fake_pull_request(number, "Fix the thing");
     pull_request.head_ref_name = "fix".to_string();
     fake_pull_request_details(pull_request)
@@ -718,7 +718,7 @@ async fn a_narrow_panel_puts_the_sidebar_below(cx: &mut TestAppContext) {
     );
 }
 
-fn open(
+pub(super) fn open(
     workspace: &Entity<Workspace>,
     backend: Arc<dyn GithubBackend>,
     number: u64,

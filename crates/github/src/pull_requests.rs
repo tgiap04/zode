@@ -1,7 +1,9 @@
 //! What the Pull requests section reads beyond a list row: checks, reviews,
-//! changed files, and what the repository lets a merge do.
+//! changed files, what the repository lets a merge do; and what a new pull
+//! request is made of.
 
 use crate::model::{Label, PullRequest};
+use crate::reviews::Reactions;
 
 /// The combined state of a pull request's checks and commit statuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,10 +181,38 @@ pub struct LinkedIssue {
     pub repository: String,
 }
 
+/// A pull request to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPullRequest {
+    pub title: String,
+    pub body: String,
+    /// The branch with the changes, already on GitHub: `branch` in the
+    /// repository itself, `owner:branch` in a fork of it.
+    pub head: String,
+    /// The name of the fork the head is in when its owner also has the
+    /// repository itself: `owner:branch` alone means a branch of the latter.
+    pub head_repository: Option<String>,
+    /// The branch of the repository to merge into.
+    pub base: String,
+    pub draft: bool,
+}
+
+/// A pull request by what it takes to name it and open it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestLink {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    /// The branch it merges into.
+    pub base: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequestDetails {
     pub pull_request: PullRequest,
     pub body: String,
+    /// On the pull request's own text.
+    pub reactions: Reactions,
     pub mergeable: Mergeable,
     pub merge_state_status: MergeStateStatus,
     pub is_in_merge_queue: bool,

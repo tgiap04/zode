@@ -1609,6 +1609,11 @@
     // Trailing slashes are ignored.
     "worktree_directory": "../worktrees",
   },
+  // Directories Git ignores that every new worktree shares with the main
+  // checkout, by a link instead of a copy, such as ["node_modules", "target"].
+  // Paths are relative to the root of the repository. To copy files instead,
+  // list them in a `.worktreeinclude` file at the root of the repository.
+  "git_worktree_shared_directories": [],
   // The list of custom Git hosting providers.
   "git_hosting_providers": [
     // {

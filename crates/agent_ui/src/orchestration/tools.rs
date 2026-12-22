@@ -18,8 +18,10 @@ use serde::Deserialize;
 
 use super::{change, describe_mail, find_tab, ledger, plans, tab_id};
 use crate::{
-    agent_view::{AgentView, LaunchAndTurns},
+    agent_view::{AgentView, LaunchAndTurns, checkout_around},
     agents_settings::AgentsSettings,
+    checkout_notes::{CheckoutNotesStore, WorkStatus},
+    permission_bypass::BypassHost,
 };
 
 /// Under the minute after which Codex gives a tool call up.
@@ -781,6 +783,103 @@ impl McpServerTool for Wait {
     }
 }
 
+/// Say how the work in your checkout stands, for the user to see on its card: a status, a note, or both. Call it when you start on something, when it waits for review, and when it is done.
+#[derive(Deserialize, JsonSchema)]
+pub(super) struct SetWorktreeStatusInput {
+    #[serde(default)]
+    status: Option<WorkStatus>,
+    /// One short sentence. An empty one takes the note away.
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct SetWorktreeStatus(pub(super) Caller);
+
+impl McpServerTool for SetWorktreeStatus {
+    type Input = SetWorktreeStatusInput;
+    type Output = ();
+    const NAME: &'static str = "set_worktree_status";
+
+    fn annotations(&self) -> ToolAnnotations {
+        ToolAnnotations {
+            destructive_hint: Some(false),
+            ..annotations("Set the worktree's status", false)
+        }
+    }
+
+    async fn run(
+        &self,
+        input: SetWorktreeStatusInput,
+        cx: &mut AsyncApp,
+    ) -> Result<ToolResponse<()>> {
+        self.0.ensure_on(cx)?;
+        ensure!(
+            input.status.is_some() || input.note.is_some(),
+            "Give a status, a note, or both"
+        );
+        cx.update(|cx| {
+            let view = self.0.view.upgrade().context("The tab was closed")?;
+            let view = view.read(cx);
+            let workspace = view
+                .workspace()
+                .upgrade()
+                .context("The window was closed")?;
+            let directory = if view.project().read(cx).is_local() {
+                view.working_directory(cx)
+            } else {
+                view.started_in()
+            };
+            let workspace = workspace.read(cx);
+            let host = BypassHost::for_project(workspace.project().read(cx), cx)
+                .context("This project is on someone else's machine")?;
+            // The project does not know a checkout made for the caller.
+            let made_for_it = plans::checkout_of(self.0.id(), cx)
+                .and_then(|made| Some((made.repository.upgrade()?, made.worktree.path)));
+            let (repository, checkout) = match made_for_it {
+                Some(made) => made,
+                None => {
+                    let repositories = workspace.project().read(cx).repositories(cx).len();
+                    ensure!(
+                        directory.is_some() || repositories < 2,
+                        "Zode cannot tell which of the project's repositories you work in"
+                    );
+                    let found = plans::repository_around(workspace, directory.as_deref(), cx)
+                        .context("This folder is in no Git repository")?;
+                    let own = directory
+                        .as_deref()
+                        .filter(|_| view.project().read(cx).is_local())
+                        .and_then(checkout_around);
+                    ensure!(
+                        own.is_none_or(|own| own == found.1),
+                        "The user has not opened the checkout you work in, so it has no card"
+                    );
+                    found
+                }
+            };
+            let anchor = repository.read(cx).original_repo_abs_path.clone();
+            CheckoutNotesStore::global(cx).update(cx, |notes, cx| {
+                notes.change(
+                    &host,
+                    &checkout,
+                    &anchor,
+                    |notes| {
+                        if let Some(status) = input.status {
+                            notes.status = Some(status);
+                        }
+                        if let Some(note) = &input.note {
+                            notes.set_note(note);
+                        }
+                    },
+                    cx,
+                )
+            });
+            anyhow::Ok(())
+        })?;
+        text("The user sees it on this checkout's card.")
+    }
+}
+
 /// Read what is on the screen of an agent you started, for when it stopped without reporting.
 #[derive(Deserialize, JsonSchema)]
 pub(super) struct ReadScreenInput {
@@ -1037,6 +1136,13 @@ mod tests {
         }
 
         async fn team(cx: &mut TestAppContext) -> (Team, &mut VisualTestContext) {
+            team_in(serde_json::json!({ "a": {} }), cx).await
+        }
+
+        async fn team_in(
+            files: serde_json::Value,
+            cx: &mut TestAppContext,
+        ) -> (Team, &mut VisualTestContext) {
             cx.update(|cx| {
                 let store = SettingsStore::test(cx);
                 cx.set_global(store);
@@ -1045,8 +1151,7 @@ mod tests {
                 crate::init(cx);
             });
             let fs = FakeFs::new(cx.executor());
-            fs.insert_tree(path!("/test"), serde_json::json!({ "a": {} }))
-                .await;
+            fs.insert_tree(path!("/test"), files).await;
             let project = Project::test(fs, [path!("/test").as_ref()], cx).await;
             let bin = tempfile::tempdir().unwrap();
             let program = if cfg!(windows) {
@@ -1154,6 +1259,60 @@ mod tests {
             .await
             .unwrap();
             assert!(told.contains("Git repository"), "{told}");
+        }
+
+        #[gpui::test]
+        async fn a_status_goes_on_the_card_of_the_agents_own_checkout(cx: &mut TestAppContext) {
+            let (team, cx) = team_in(serde_json::json!({ ".git": {} }), cx).await;
+            cx.run_until_parked();
+            let tool = || SetWorktreeStatus(team.caller.clone());
+            let input = |status, note: Option<&str>| SetWorktreeStatusInput {
+                status,
+                note: note.map(str::to_string),
+            };
+            assert!(call(tool(), input(None, None), cx).await.is_err());
+            let review = input(Some(WorkStatus::InReview), Some("Waits for you"));
+            call(tool(), review, cx).await.unwrap();
+            call(tool(), input(None, Some("Still waits")), cx)
+                .await
+                .unwrap();
+
+            let notes = cx.update(|_, cx| {
+                let host = BypassHost::for_project(team.project.read(cx), cx).unwrap();
+                CheckoutNotesStore::global(cx)
+                    .read(cx)
+                    .get(&host, Path::new(path!("/test")))
+                    .cloned()
+                    .unwrap()
+            });
+            assert_eq!(
+                notes.status,
+                Some(WorkStatus::InReview),
+                "it was left alone"
+            );
+            assert_eq!(notes.note, "Still waits");
+
+            turn_on(false, cx);
+            let refused = call(tool(), input(Some(WorkStatus::Done), None), cx).await;
+            assert!(refused.unwrap_err().to_string().contains("turned this off"));
+        }
+
+        #[gpui::test]
+        async fn a_status_is_refused_when_the_checkout_is_not_known(cx: &mut TestAppContext) {
+            let files = serde_json::json!({ "api": { ".git": {} }, "web": { ".git": {} } });
+            let (team, cx) = team_in(files, cx).await;
+            cx.run_until_parked();
+            let input = SetWorktreeStatusInput {
+                status: Some(WorkStatus::Done),
+                note: None,
+            };
+            let refused = call(SetWorktreeStatus(team.caller.clone()), input, cx).await;
+            assert!(
+                refused
+                    .unwrap_err()
+                    .to_string()
+                    .contains("which of the project")
+            );
         }
 
         #[gpui::test]

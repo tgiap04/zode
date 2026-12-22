@@ -44,6 +44,31 @@ pub fn askpass_delegate_for_workspace(
     })
 }
 
+/// The same, for a dialog that has to stay open while git runs: a modal of
+/// its own would take the dialog's place. `show` is given the prompt to draw.
+pub fn askpass_delegate_for_view<T: 'static>(
+    view: WeakEntity<T>,
+    window: AnyWindowHandle,
+    operation: SharedString,
+    show: fn(&mut T, Entity<AskPassModal>, &mut Window, &mut Context<T>),
+    cx: &mut App,
+) -> AskPassDelegate {
+    AskPassDelegate::new(&mut cx.to_async(), move |prompt, tx, cx| {
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    let operation = operation.clone();
+                    let prompt =
+                        cx.new(|cx| AskPassModal::new(operation, prompt.into(), tx, window, cx));
+                    window.focus(&prompt.focus_handle(cx), cx);
+                    show(view, prompt, window, cx);
+                })
+                .ok();
+            })
+            .ok();
+    })
+}
+
 impl EventEmitter<DismissEvent> for AskPassModal {}
 impl ModalView for AskPassModal {}
 impl Focusable for AskPassModal {

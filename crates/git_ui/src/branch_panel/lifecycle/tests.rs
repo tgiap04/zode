@@ -36,7 +36,7 @@ fn init_test(cx: &mut TestAppContext) -> std::sync::Arc<AppState> {
 ///
 /// The plain `panel` helper opens an empty project, which leaves the rebuild
 /// with no repositories and nothing to say about how a repository is drawn.
-async fn panel_over_a_repo(
+pub(in crate::branch_panel) async fn panel_over_a_repo(
     cx: &mut TestAppContext,
 ) -> (gpui::Entity<BranchPanel>, &mut VisualTestContext) {
     init_test(cx);

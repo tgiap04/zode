@@ -204,6 +204,7 @@ impl BranchPanel {
                             .color(Color::Muted)
                             .truncate(),
                     )
+                    .children(self.render_checkout_notes(ix, &worktree.path, cx))
                     .children(self.render_listening_ports(ix, &worktree.path, cx))
                     .children(self.render_agents(ix, agents, expanded, toggle_key, cx))
                     .when(!self.menu_is_open(), |this| {

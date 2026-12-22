@@ -7,6 +7,7 @@ use crate::model::{
     Comment, Issue, IssueState, Label, Milestone, RepositoryId, RepositoryPermission,
     RepositoryVisibility, StateReason, SubIssuesSummary,
 };
+use crate::pull_requests::PullRequestLink;
 
 #[derive(Deserialize)]
 pub(crate) struct UserPayload {
@@ -28,6 +29,8 @@ impl UserPayload {
 pub(crate) struct RepositoryPayload {
     pub private: bool,
     pub visibility: Option<String>,
+    #[serde(default)]
+    pub default_branch: Option<String>,
     /// Only sent to a signed-in account.
     #[serde(default)]
     pub permissions: Option<PermissionsPayload>,
@@ -262,6 +265,52 @@ pub(crate) fn state_reason_name(reason: StateReason) -> &'static str {
         StateReason::NotPlanned => "not_planned",
         StateReason::Duplicate => "duplicate",
         StateReason::Reopened => "reopened",
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PullRequestPayload {
+    pub number: u64,
+    pub html_url: String,
+    pub title: String,
+    pub head: BranchPayload,
+    pub base: BranchPayload,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct BranchPayload {
+    #[serde(rename = "ref")]
+    pub name: String,
+    /// `null` once the fork it was in is gone.
+    #[serde(default)]
+    pub repo: Option<BranchRepositoryPayload>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct BranchRepositoryPayload {
+    pub full_name: String,
+}
+
+impl PullRequestPayload {
+    /// Names are compared as GitHub does, without case.
+    pub(crate) fn has_head(&self, repository: &RepositoryId, branch: &str) -> bool {
+        self.head.name == branch
+            && self
+                .head
+                .repo
+                .as_ref()
+                .is_some_and(|repo| repo.full_name.eq_ignore_ascii_case(&repository.full_name()))
+    }
+}
+
+impl From<PullRequestPayload> for PullRequestLink {
+    fn from(payload: PullRequestPayload) -> Self {
+        Self {
+            number: payload.number,
+            url: payload.html_url,
+            title: payload.title,
+            base: payload.base.name,
+        }
     }
 }
 

@@ -17,6 +17,7 @@ mod agent_tabs;
 mod agent_view;
 mod agents_settings;
 mod automations;
+mod checkout_notes;
 mod first_prompt;
 mod hibernation;
 mod hosted;
@@ -33,14 +34,20 @@ pub mod subagents;
 mod turn_tracker;
 
 pub use actions::*;
-pub use agent_roster::{AgentMark, agent_color, agent_icon, agent_marks, agent_working_color};
+pub use agent_roster::{
+    AgentMark, agent_color, agent_icon, agent_marks, agent_to_start, agent_working_color,
+    configured_agent_id,
+};
 pub use agent_tabs::{agent_process_ids, all_agent_tabs, go_to_tab, observe_tabs};
 pub use agent_view::{
     AgentView, AgentViewEvent, RESPONDING_WINDOW, RESPONDING_WRITES, SessionIntent, SessionOrigin,
     agent_can_skip_prompts, responding_at,
 };
+pub use checkout_notes::{
+    CheckoutNotes, CheckoutNotesStore, LinkedIssue, MAX_NOTE_CHARACTERS, WorkStatus,
+};
 pub use permission_bypass::{BypassHost, PermissionBypassStore};
-pub use session_handoff::continue_in_agent;
+pub use session_handoff::{continue_in_agent, open_with_draft};
 pub use session_history::{
     AgentHistoryPanel, DeleteAll, DeleteTarget, PROJECT_SCOPE, ResumeRefusal,
     close_session_tabs_and_wait, delete_all_detail, delete_session, execute_session_deletion,

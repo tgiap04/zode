@@ -361,6 +361,7 @@ pub(crate) fn start_tools(
         server.add_tool(tools::ReadMessages(caller.clone()));
         server.add_tool(tools::Wait(caller.clone()));
         server.add_tool(tools::ReadScreen(caller.clone()));
+        server.add_tool(tools::SetWorktreeStatus(caller.clone()));
         server.add_tool(tools::Report(caller.clone()));
         server.add_tool(tools::StopAgent(caller));
         let socket_path = server.socket_path().to_path_buf();

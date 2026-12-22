@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use crate::backend::{GithubBackend, GithubFuture};
 use crate::error::{GithubError, GithubResult, shorten_message, unexpected};
 use crate::graphql::{self, documents};
 use crate::graphql_projects;
+use crate::graphql_reviews;
 use crate::http_transport::{RestAnswer, Transport, api_url};
 use crate::model::{
     Comment, GithubUser, Issue, IssueFilter, IssueState, IssueStateFilter, IssueType, IssueUpdate,
@@ -20,12 +22,13 @@ use crate::model::{
     SharedProjects, SubIssuePosition, Viewer,
 };
 use crate::projects::{ProjectDetails, ProjectFieldInput, ProjectOwners};
-use crate::pull_requests::{MergeMethod, PullRequestDetails};
+use crate::pull_requests::{MergeMethod, NewPullRequest, PullRequestDetails, PullRequestLink};
 use crate::rest::{self, PER_PAGE};
 use crate::rest_payloads::{
-    CommentPayload, IssuePayload, LabelPayload, MilestonePayload, RepositoryPayload,
-    SearchIssuesPayload, UserPayload, state_reason_name,
+    CommentPayload, IssuePayload, LabelPayload, MilestonePayload, PullRequestPayload,
+    RepositoryPayload, SearchIssuesPayload, UserPayload, state_reason_name,
 };
+use crate::reviews::{ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
 use crate::token::{GithubToken, TokenSource};
 use crate::write_queue::{WriteQueues, WriteTicket};
 
@@ -71,6 +74,21 @@ impl HttpBackend {
     {
         let ticket = self.transport.write_queue.ticket();
         work(self.transport.clone(), ticket).boxed()
+    }
+
+    fn write_reaction(
+        &self,
+        document: &'static str,
+        subject_id: String,
+        content: ReactionContent,
+    ) -> GithubFuture<()> {
+        let variables = json!({ "subjectId": subject_id, "content": content.graphql_name() });
+        self.run_write(move |transport, ticket| async move {
+            transport
+                .graphql_mutation(ticket, document, variables)
+                .await?;
+            Ok(())
+        })
     }
 }
 
@@ -284,6 +302,17 @@ impl GithubBackend for HttpBackend {
             let url = api_url(&repository_segments(&repository, &[]), &[])?;
             let answer = transport.get(url, true).await?;
             Ok(parse::<RepositoryPayload>(&answer.body)?.permission())
+        })
+    }
+
+    fn default_branch(&self, repository: &RepositoryId) -> GithubFuture<String> {
+        let repository = repository.clone();
+        self.run(move |transport| async move {
+            let url = api_url(&repository_segments(&repository, &[]), &[])?;
+            let answer = transport.get(url, true).await?;
+            parse::<RepositoryPayload>(&answer.body)?
+                .default_branch
+                .ok_or_else(|| unexpected("`default_branch` is missing"))
         })
     }
 
@@ -986,6 +1015,58 @@ impl GithubBackend for HttpBackend {
         })
     }
 
+    fn create_pull_request(
+        &self,
+        repository: &RepositoryId,
+        pull_request: NewPullRequest,
+    ) -> GithubFuture<PullRequestLink> {
+        let repository = repository.clone();
+        self.run_write(move |transport, ticket| async move {
+            let url = api_url(&repository_segments(&repository, &["pulls"]), &[])?;
+            let mut body = json!({
+                "title": pull_request.title,
+                "body": pull_request.body,
+                "head": pull_request.head,
+                "base": pull_request.base,
+                "draft": pull_request.draft,
+            });
+            if let Some(head_repository) = pull_request.head_repository {
+                body["head_repo"] = json!(head_repository);
+            }
+            let answer = transport
+                .write(ticket, Method::POST, url, Some(body))
+                .await?;
+            Ok(PullRequestLink::from(parse::<PullRequestPayload>(&answer)?))
+        })
+    }
+
+    fn open_pull_requests_for(
+        &self,
+        repository: &RepositoryId,
+        head: &RepositoryId,
+        branch: &str,
+    ) -> GithubFuture<Vec<PullRequestLink>> {
+        let repository = repository.clone();
+        let head = head.clone();
+        let branch = branch.to_string();
+        self.run(move |transport| async move {
+            let mut query = page_query(None)?;
+            query.push(("state", "open".to_string()));
+            query.push(("head", format!("{}:{branch}", head.owner())));
+            let url = api_url(&repository_segments(&repository, &["pulls"]), &query)?;
+            let answer = transport.get(url, true).await?;
+            let payloads: Vec<PullRequestPayload> = parse(&answer.body)?;
+            // GitHub lists every open pull request when it cannot read the
+            // `head` it was given, and one owner can have several forks, so
+            // the answer is checked rather than trusted.
+            Ok(payloads
+                .into_iter()
+                .filter(|payload| payload.has_head(&head, &branch))
+                .map(PullRequestLink::from)
+                .collect())
+        })
+    }
+
     fn pull_request_details(
         &self,
         repository: &RepositoryId,
@@ -1038,6 +1119,83 @@ impl GithubBackend for HttpBackend {
                 .await?;
             Ok(())
         })
+    }
+
+    fn list_review_threads(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> GithubFuture<Page<ReviewThread>> {
+        let mut variables = repository_variables(repository);
+        variables["number"] = json!(number);
+        variables["after"] = json!(cursor);
+        self.run(move |transport| async move {
+            let data = transport
+                .graphql(documents::PULL_REQUEST_REVIEW_THREADS, variables)
+                .await?;
+            let pull_request = repository_of(&data)?
+                .get("pullRequest")
+                .filter(|pull_request| !pull_request.is_null())
+                .ok_or(GithubError::NotFound)?;
+            graphql_page(
+                pull_request.get("reviewThreads"),
+                graphql_reviews::parse_review_thread,
+            )
+        })
+    }
+
+    fn reply_to_review_thread(
+        &self,
+        thread_id: String,
+        body: String,
+    ) -> GithubFuture<ReviewThreadComment> {
+        let variables = json!({ "threadId": thread_id, "body": body });
+        self.run_write(move |transport, ticket| async move {
+            let data = transport
+                .graphql_mutation(ticket, documents::REPLY_TO_REVIEW_THREAD, variables)
+                .await?;
+            data.get("addPullRequestReviewThreadReply")
+                .and_then(|payload| payload.get("comment"))
+                .filter(|comment| !comment.is_null())
+                .ok_or_else(|| unexpected("the new reply is missing"))
+                .and_then(graphql_reviews::parse_review_thread_comment)
+        })
+    }
+
+    fn set_review_thread_resolved(&self, thread_id: String, resolved: bool) -> GithubFuture<()> {
+        let document = if resolved {
+            documents::RESOLVE_REVIEW_THREAD
+        } else {
+            documents::UNRESOLVE_REVIEW_THREAD
+        };
+        let variables = json!({ "threadId": thread_id });
+        self.run_write(move |transport, ticket| async move {
+            transport
+                .graphql_mutation(ticket, document, variables)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn reactions(&self, subject_ids: Vec<String>) -> GithubFuture<HashMap<String, Reactions>> {
+        self.run(move |transport| async move {
+            if subject_ids.is_empty() {
+                return Ok(HashMap::new());
+            }
+            let data = transport
+                .graphql(documents::SUBJECT_REACTIONS, json!({ "ids": subject_ids }))
+                .await?;
+            Ok(graphql_reviews::parse_subject_reactions(&data))
+        })
+    }
+
+    fn add_reaction(&self, subject_id: String, content: ReactionContent) -> GithubFuture<()> {
+        self.write_reaction(documents::ADD_REACTION, subject_id, content)
+    }
+
+    fn remove_reaction(&self, subject_id: String, content: ReactionContent) -> GithubFuture<()> {
+        self.write_reaction(documents::REMOVE_REACTION, subject_id, content)
     }
 
     fn job_log_tail(&self, repository: &RepositoryId, job_id: u64) -> GithubFuture<String> {

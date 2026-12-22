@@ -48,6 +48,17 @@ pub(crate) mod documents {
     pub const REOPEN_PULL_REQUEST: &str =
         include_str!("graphql_documents/reopen_pull_request.graphql");
     pub const DELETE_BRANCH_AT: &str = include_str!("graphql_documents/delete_branch_at.graphql");
+    pub const PULL_REQUEST_REVIEW_THREADS: &str =
+        include_str!("graphql_documents/pull_request_review_threads.graphql");
+    pub const REPLY_TO_REVIEW_THREAD: &str =
+        include_str!("graphql_documents/reply_to_review_thread.graphql");
+    pub const RESOLVE_REVIEW_THREAD: &str =
+        include_str!("graphql_documents/resolve_review_thread.graphql");
+    pub const UNRESOLVE_REVIEW_THREAD: &str =
+        include_str!("graphql_documents/unresolve_review_thread.graphql");
+    pub const SUBJECT_REACTIONS: &str = include_str!("graphql_documents/subject_reactions.graphql");
+    pub const ADD_REACTION: &str = include_str!("graphql_documents/add_reaction.graphql");
+    pub const REMOVE_REACTION: &str = include_str!("graphql_documents/remove_reaction.graphql");
     pub const REPOSITORY_ASSIGNABLE_USERS: &str =
         include_str!("graphql_documents/repository_assignable_users.graphql");
 }
@@ -103,8 +114,8 @@ pub(crate) fn data_or_partial_error(body: &str, partial: Partial) -> GithubResul
 }
 
 /// An error whose `path` runs through `nodes/<index>` at least three steps
-/// deep. Scope and rate errors are never partial: they apply to the whole
-/// call.
+/// deep, or that is about one id of a `nodes(ids: …)` lookup. Scope and rate
+/// errors are never partial: they apply to the whole call.
 fn is_inside_a_list_item(error: &Value) -> bool {
     if matches!(
         error.get("type").and_then(Value::as_str),
@@ -115,10 +126,12 @@ fn is_inside_a_list_item(error: &Value) -> bool {
     let Some(path) = error.get("path").and_then(Value::as_array) else {
         return false;
     };
-    path.len() >= 3
-        && path
-            .windows(2)
-            .any(|step| step[0].as_str() == Some("nodes") && step[1].is_u64())
+    let is_list_item = |step: &[Value]| step[0].as_str() == Some("nodes") && step[1].is_u64();
+    match path.len() {
+        2 => is_list_item(path),
+        3.. => path.windows(2).any(is_list_item),
+        _ => false,
+    }
 }
 
 /// The cursor of the next page of a connection, `None` on the last page.

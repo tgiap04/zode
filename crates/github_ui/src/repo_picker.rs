@@ -55,6 +55,7 @@ pub(crate) fn can_change_repositories(event: &GitStoreEvent) -> bool {
         ),
         GitStoreEvent::ActiveRepositoryChanged(_)
         | GitStoreEvent::IndexWriteError(_)
+        | GitStoreEvent::WorktreeFilesMissing(_)
         | GitStoreEvent::ConflictsUpdated => false,
     }
 }

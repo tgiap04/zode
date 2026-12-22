@@ -1,6 +1,8 @@
 //! Hands the review comments left on a diff to an agent tab, as one prompt
 //! put at its input for the user to read over and send.
 
+use std::path::{Path, PathBuf};
+
 use agent_ui::AgentView;
 use editor::{Editor, ReviewCommentForPrompt};
 use github::check_log_tail::{clean_text, fence_for};
@@ -56,7 +58,7 @@ pub(crate) fn format_review_prompt(comments: &[ReviewCommentForPrompt]) -> Strin
 }
 
 /// `text` within `max_bytes`, cut on a character boundary, and whether it was cut.
-fn cut_to(text: &str, max_bytes: usize) -> (&str, bool) {
+pub(crate) fn cut_to(text: &str, max_bytes: usize) -> (&str, bool) {
     if text.len() <= max_bytes {
         return (text, false);
     }
@@ -67,15 +69,37 @@ fn cut_to(text: &str, max_bytes: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
+/// `text` cleaned, as one line of at most `max_characters`: a field of a prompt
+/// that must not start a paragraph of its own.
+pub(crate) fn one_line(text: &str, max_characters: usize) -> String {
+    let joined = clean_text(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if joined.chars().count() <= max_characters {
+        return joined;
+    }
+    let mut line: String = joined.chars().take(max_characters).collect();
+    line.push('\u{2026}');
+    line
+}
+
 /// The tab to hand a review to: one of this workspace's agents whose CLI is
-/// running, preferring the one a pane shows.
-fn target_tab(workspace: &Entity<Workspace>, cx: &App) -> Option<Entity<AgentView>> {
+/// running, preferring the one a pane shows. With a `checkout`, only one that
+/// works in it.
+fn target_tab(
+    workspace: &Entity<Workspace>,
+    checkout: Option<&Path>,
+    cx: &App,
+) -> Option<Entity<AgentView>> {
     let weak = workspace.downgrade();
     let running: Vec<Entity<AgentView>> = agent_ui::all_agent_tabs(cx)
         .into_iter()
         .filter(|view| {
             let view = view.read(cx);
-            view.workspace() == weak && view.is_working(cx)
+            view.workspace() == weak
+                && view.is_working(cx)
+                && checkout.is_none_or(|checkout| view.takes_work_in(checkout, cx))
         })
         .collect();
     let shown = workspace.read(cx).panes().iter().find_map(|pane| {
@@ -95,7 +119,7 @@ fn running_agent_or_toast(
     workspace: &Entity<Workspace>,
     cx: &mut App,
 ) -> Option<Entity<AgentView>> {
-    let tab = target_tab(workspace, cx);
+    let tab = target_tab(workspace, None, cx);
     if tab.is_none() {
         show_toast::<NoAgentToReview>(
             workspace,
@@ -124,6 +148,16 @@ pub fn send_prompt_to_agent(
     let Some(tab) = running_agent_or_toast(workspace, cx) else {
         return false;
     };
+    paste_into(&tab, workspace, prompt, window, cx)
+}
+
+fn paste_into(
+    tab: &Entity<AgentView>,
+    workspace: &Entity<Workspace>,
+    prompt: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     if !tab.update(cx, |tab, cx| tab.paste_prompt(prompt, cx)) {
         show_toast::<PromptNotPasted>(
             workspace,
@@ -132,8 +166,29 @@ pub fn send_prompt_to_agent(
         );
         return false;
     }
-    agent_ui::go_to_tab(&tab, window, cx);
+    agent_ui::go_to_tab(tab, window, cx);
     true
+}
+
+/// The same, but starts an agent on `prompt` in the checkout at `directory`
+/// when none that works there can take it.
+pub(crate) fn send_or_start_agent(
+    workspace: &Entity<Workspace>,
+    prompt: String,
+    directory: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(tab) = target_tab(workspace, Some(&directory), cx) {
+        paste_into(&tab, workspace, &prompt, window, cx);
+        return;
+    }
+    let Some(agent) = agent_ui::agent_to_start(workspace.read(cx), cx) else {
+        return;
+    };
+    workspace.update(cx, |workspace, cx| {
+        agent_ui::open_with_draft(workspace, agent, Some(directory), prompt, window, cx)
+    });
 }
 
 /// Puts every review comment of `editor` at an agent's input and takes them

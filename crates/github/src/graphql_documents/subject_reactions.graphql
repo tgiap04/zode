@@ -1,0 +1,15 @@
+query SubjectReactions($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on Reactable {
+      id
+      viewerCanReact
+      reactionGroups {
+        content
+        viewerHasReacted
+        reactors {
+          totalCount
+        }
+      }
+    }
+  }
+}

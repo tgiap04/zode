@@ -17,8 +17,8 @@ use zode_actions::agent::PermissionPrompts;
 use crate::agent_view::{AgentView, SessionOrigin};
 
 /// How long a new tab's CLI gets to start before its prompt is given up on.
-const READY_WITHIN: Duration = Duration::from_secs(90);
-const POLL: Duration = Duration::from_millis(250);
+pub(crate) const READY_WITHIN: Duration = Duration::from_secs(90);
+pub(crate) const POLL: Duration = Duration::from_millis(250);
 /// How long a CLI may ask something before the user is told that it does.
 const ASKING_FOR: Duration = Duration::from_secs(5);
 /// Between a paste and Enter: a TUI that takes both in one read treats Enter
@@ -86,14 +86,25 @@ fn asks_before_starting(screen: &str) -> bool {
     .any(|question| has(question))
 }
 
-/// Pastes `prompt` into `view` and sends it, once its CLI is at its prompt and
-/// asking nothing. Waits on a person for as long as it is asking.
-///
-/// The screen of a `resumed` session shows what was said in it, where the words
-/// of a question mean nothing: only a menu is one there.
+/// Pastes `prompt` into `view` and sends it, once its CLI is ready for it: see
+/// [`wait_until_ready`].
 pub(crate) async fn submit_when_ready(
     view: &WeakEntity<AgentView>,
     prompt: &str,
+    resumed: bool,
+    cx: &mut gpui::AsyncApp,
+) -> anyhow::Result<()> {
+    wait_until_ready(view, resumed, cx).await?;
+    submit_now(view, prompt, cx).await
+}
+
+/// Waits until the CLI in `view` is at its prompt and asking nothing, on a
+/// person for as long as it is asking.
+///
+/// The screen of a `resumed` session shows what was said in it, where the words
+/// of a question mean nothing: only a menu is one there.
+pub(crate) async fn wait_until_ready(
+    view: &WeakEntity<AgentView>,
     resumed: bool,
     cx: &mut gpui::AsyncApp,
 ) -> anyhow::Result<()> {
@@ -141,7 +152,7 @@ pub(crate) async fn submit_when_ready(
             READY_WITHIN.as_secs()
         );
     }
-    submit_now(view, prompt, cx).await
+    Ok(())
 }
 
 /// Pastes `prompt` and sends it. The caller has checked the CLI is ready.

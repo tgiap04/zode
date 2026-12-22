@@ -37,6 +37,7 @@ impl BranchPanel {
         // `None` is a checkout whose agents this machine cannot record a bypass
         // for, so the toggle is left out rather than shown doing nothing.
         let bypass_available = self.bypass_host(cx).is_some();
+        let notes = self.checkout_notes(&path, cx).unwrap_or_default();
         let bypass_on = self.bypass_host(cx).is_some_and(|host| {
             agent_ui::PermissionBypassStore::global(cx)
                 .read(cx)
@@ -120,8 +121,13 @@ impl BranchPanel {
                     }),
             );
 
+            let menu = menu.separator().when(bypass_available, |menu| {
+                // On the same record of hosts, so left out where that is.
+                Self::checkout_notes_entries(menu, &panel, id, &path, label.clone().into(), &notes)
+                    .separator()
+            });
+
             let menu = menu
-                .separator()
                 .item(
                     ContextMenuEntry::new(if pinned { "Unpin" } else { "Pin to Top" })
                         .icon(IconName::Pin)

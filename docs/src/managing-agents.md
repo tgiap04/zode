@@ -181,6 +181,10 @@ one unless the agent starting it says otherwise. When Git fails partway, the new
 branch or its folder can be left behind; the message names both. An agent may ask whether you
 trust the new folder.
 
+**Status.** An agent can set the status and a one-line note on the card its own
+worktree has in the **Branches** panel, so you see how far it is. See
+[Notes and Status](./git.md#notes-and-status).
+
 Every agent started this way uses tokens of its own, and always asks for
 permission. For Claude Code, Codex, GitHub Copilot and OpenCode.
 

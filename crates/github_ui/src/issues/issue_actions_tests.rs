@@ -8,10 +8,11 @@ use crate::issues::issue_actions::{
 };
 use crate::issues::issues_test_support::repository;
 
-const BASIC: [IssueMenuEntry; 3] = [
+const BASIC: [IssueMenuEntry; 4] = [
     IssueMenuEntry::OpenInTab,
     IssueMenuEntry::OpenOnGithub,
     IssueMenuEntry::CopyLink,
+    IssueMenuEntry::CreateWorktree,
 ];
 
 fn closes() -> Vec<IssueMenuEntry> {
@@ -55,8 +56,12 @@ fn the_row_menu_is_a_function_of_the_role_and_the_author() {
 
     let mut closed = fake_issue(3, "Closed");
     closed.state = IssueState::Closed;
-    let mut reopen = BASIC.to_vec();
-    reopen.push(IssueMenuEntry::Reopen);
+    let reopen = [
+        IssueMenuEntry::OpenInTab,
+        IssueMenuEntry::OpenOnGithub,
+        IssueMenuEntry::CopyLink,
+        IssueMenuEntry::Reopen,
+    ];
     assert_eq!(
         row_menu_entries(&closed, Some(RepositoryPermission::Write), "hubot"),
         reopen
