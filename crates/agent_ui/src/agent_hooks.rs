@@ -1,15 +1,15 @@
-//! Claude Code's own word on whether it is asking for permission, through
-//! hooks handed to one launch with `--settings`. Claude runs these beside the
-//! user's own hooks rather than instead of them, and the user's settings files
-//! are never written.
+//! An agent CLI's own word on what it is doing, through hooks handed to one
+//! launch: a `--settings` file for Claude, `-c` overrides for Codex, a plugin
+//! directory for Copilot and OpenCode. Each runs beside the user's own hooks
+//! rather than instead of them, and the user's configuration is never written.
 //!
 //! Each hook appends the name of its event, one per line, to a file only this
-//! tab reads, with nothing but `grep`, `head` and `sed`: no helper process of
-//! Zode's has to start, and a hook that cannot write fails quietly instead of
-//! holding the turn up. Only the name is kept because the payload carries what
-//! the tool read and wrote -- a `cat .env` included -- and would leave it in
-//! the temporary directory, growing without bound.
+//! tab reads. A hook that cannot write fails quietly instead of holding the
+//! turn up. Only the name is kept because the payload carries what the tool
+//! read and wrote -- a `cat .env` included -- and would leave it in the
+//! temporary directory, growing without bound.
 
+use crate::turn_tracker::TurnEvent;
 use std::{
     io::{Read as _, Seek as _, SeekFrom},
     path::{Path, PathBuf},
@@ -18,7 +18,7 @@ use std::{
 /// Events every Claude Code version Zode supports knows. A name Claude does
 /// not know is dropped with a warning printed into the tab, so a newer event
 /// is only worth listing once older versions are gone.
-const EVENTS: [&str; 5] = [
+const CLAUDE_EVENTS: [&str; 5] = [
     "UserPromptSubmit",
     "PermissionRequest",
     "PostToolUse",
@@ -26,18 +26,95 @@ const EVENTS: [&str; 5] = [
     "Stop",
 ];
 
-/// What a hook says about the permission dialog.
+/// The most one read takes from the events file. Lines are event names, so a
+/// read this size is thousands of events; whatever is left waits for the next.
+const MAX_READ_BYTES: u64 = 64 * 1024;
+
+/// Turn changes kept for a view that has not taken them yet.
+const MAX_PENDING_TURN_EVENTS: usize = 32;
+
+/// The agent CLIs that take hooks for one launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HookEvent {
-    /// Claude is about to show the dialog.
-    PermissionRequested,
-    /// The dialog, if there was one, is gone: a tool ran, a turn ended, or the
-    /// user typed again.
-    PermissionSettled,
+pub(crate) enum HookedAgent {
+    Claude,
+    Codex,
+    OpenCode,
+    Copilot,
 }
 
-/// The hooks of one Claude tab, and what they have said so far.
-pub(crate) struct ClaudeHooks {
+impl HookedAgent {
+    /// The hooks an `agent` launch can take. OpenCode's plugin only runs in a
+    /// private server: the shared one was started with another environment.
+    /// Codex and Copilot run their hooks in a POSIX shell, which Windows has
+    /// no fixed one of.
+    pub(crate) fn for_launch(agent: &str, opencode_standalone: bool) -> Option<Self> {
+        match agent {
+            project::agent_server_store::CLAUDE_CODE_AGENT_ID => Some(Self::Claude),
+            project::CODEX_AGENT_ID if !cfg!(windows) => Some(Self::Codex),
+            project::COPILOT_AGENT_ID if !cfg!(windows) => Some(Self::Copilot),
+            project::OPENCODE_AGENT_ID if opencode_standalone => Some(Self::OpenCode),
+            _ => None,
+        }
+    }
+
+    /// Whether the hooks say when turns start and end. Claude's turns come
+    /// from its transcript, so its hooks only speak to the permission dialog.
+    pub(crate) fn drives_turns(self) -> bool {
+        !matches!(self, Self::Claude)
+    }
+
+    fn event(self, name: &str) -> Option<HookEvent> {
+        use HookEvent::*;
+        match (self, name) {
+            (_, "PermissionRequest") => Some(PermissionRequested),
+            (Self::Claude, "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" | "Stop") => {
+                Some(PermissionSettled)
+            }
+            (Self::Codex | Self::Copilot, "UserPromptSubmit" | "PreToolUse") => Some(TurnStarted),
+            (Self::Codex | Self::Copilot, "PostToolUse") => Some(PermissionSettled),
+            (Self::Copilot, "PostToolUseFailure") => Some(PermissionSettled),
+            (Self::Codex | Self::Copilot, "Stop") => Some(TurnEnded),
+            (Self::Codex, "Interrupt") => Some(TurnInterrupted),
+            (Self::OpenCode, "session.execution.started") => Some(TurnStarted),
+            (Self::OpenCode, "permission.asked" | "form.created") => Some(PermissionRequested),
+            (Self::OpenCode, "permission.replied" | "form.replied" | "form.cancelled") => {
+                Some(PermissionSettled)
+            }
+            (Self::OpenCode, "session.execution.succeeded" | "session.execution.failed") => {
+                Some(TurnEnded)
+            }
+            (Self::OpenCode, "session.execution.interrupted") => Some(TurnInterrupted),
+            _ => None,
+        }
+    }
+}
+
+/// What one hook line says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HookEvent {
+    /// The agent is about to ask the user.
+    PermissionRequested,
+    /// The question, if there was one, is gone: a tool ran or the user
+    /// answered.
+    PermissionSettled,
+    /// The agent took a prompt or started a tool.
+    TurnStarted,
+    /// The agent finished and waits for the user.
+    TurnEnded,
+    /// The user cut the turn short.
+    TurnInterrupted,
+}
+
+/// What a launch adds to the agent's command line and environment.
+#[derive(Debug, Default)]
+pub(crate) struct HookLaunch {
+    pub(crate) args: Vec<String>,
+    pub(crate) env: Vec<(String, String)>,
+}
+
+/// The hooks of one agent tab, and what they have said so far.
+pub(crate) struct AgentHooks {
+    agent: HookedAgent,
     /// Removed with the tab, and the events file with it.
     _dir: tempfile::TempDir,
     events: PathBuf,
@@ -46,46 +123,76 @@ pub(crate) struct ClaudeHooks {
     heard: bool,
     /// The last read took a dialog the hooks had raised back down.
     just_settled: bool,
+    turn_running: bool,
+    turn_events: Vec<TurnEvent>,
 }
 
-impl ClaudeHooks {
-    /// Writes the settings file and returns the hooks with the arguments that
-    /// hand it to Claude.
-    pub(crate) fn create() -> anyhow::Result<(Self, Vec<String>)> {
+impl AgentHooks {
+    /// Writes what `agent` reads its hooks from into a directory of this tab's
+    /// own and returns the hooks with what hands them to the launch.
+    pub(crate) fn create(agent: HookedAgent) -> anyhow::Result<(Self, HookLaunch)> {
+        // `tempdir` creates the directory 0700 on Unix: only this user can
+        // read what the hooks write or swap the files they run.
         let dir = tempfile::Builder::new()
-            .prefix("zode-claude-hooks")
+            .prefix("zode-agent-hooks")
             .tempdir()?;
         let events = dir.path().join("events");
         std::fs::write(&events, "")?;
-        let settings = dir.path().join("settings.json");
-        std::fs::write(&settings, settings_json(&events))?;
-        let args = vec![format!("--settings={}", shell_path(&settings))];
+        let launch = match agent {
+            HookedAgent::Claude => claude_launch(dir.path(), &events)?,
+            HookedAgent::Codex => crate::agent_hooks_launch::codex_launch(&events),
+            HookedAgent::Copilot => crate::agent_hooks_launch::copilot_launch(dir.path(), &events)?,
+            HookedAgent::OpenCode => crate::agent_hooks_launch::opencode_launch(
+                dir.path(),
+                &events,
+                std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref(),
+            )?,
+        };
         Ok((
             Self {
+                agent,
                 _dir: dir,
                 events,
                 read_to: 0,
                 asking: false,
                 heard: false,
                 just_settled: false,
+                turn_running: false,
+                turn_events: Vec::new(),
             },
-            args,
+            launch,
         ))
     }
 
-    /// Whether Claude is asking, as its hooks tell it; `None` until a hook has
-    /// spoken, so a Claude too old for them leaves the caller to judge alone.
+    pub(crate) fn agent(&self) -> HookedAgent {
+        self.agent
+    }
+
+    /// Whether any hook has spoken. Until one has, a CLI too old for them
+    /// leaves the caller to judge alone.
+    pub(crate) fn heard(&self) -> bool {
+        self.heard
+    }
+
+    /// Whether the agent is asking, as its hooks tell it; `None` until a hook
+    /// has spoken.
     pub(crate) fn asking(&mut self) -> Option<bool> {
         match self.read_new() {
             Ok(bytes) => {
-                let (events, consumed) = parse_events(&bytes);
+                let full = bytes.len() as u64 == MAX_READ_BYTES;
+                let (events, mut consumed) = parse_events(self.agent, &bytes);
+                // A full read with no line end in it is no event name: skip it
+                // rather than read the same bytes forever.
+                if full && consumed == 0 {
+                    consumed = bytes.len();
+                }
                 self.read_to += consumed as u64;
                 self.heard |= consumed > 0;
                 let was_asking = self.asking;
-                self.asking = fold(self.asking, &events);
+                self.apply(&events);
                 self.just_settled = was_asking && !self.asking;
             }
-            Err(error) => log::debug!("reading Claude's hook events failed: {error:#}"),
+            Err(error) => log::debug!("reading {:?}'s hook events failed: {error:#}", self.agent),
         }
         self.heard.then_some(self.asking)
     }
@@ -96,9 +203,42 @@ impl ClaudeHooks {
         self.just_settled
     }
 
+    /// The turn changes read since the last call, for an agent whose hooks
+    /// [drive its turns](HookedAgent::drives_turns).
+    pub(crate) fn take_turn_events(&mut self) -> Vec<TurnEvent> {
+        std::mem::take(&mut self.turn_events)
+    }
+
     #[cfg(test)]
     pub(crate) fn events_path(&self) -> &Path {
         &self.events
+    }
+
+    fn apply(&mut self, events: &[HookEvent]) {
+        for event in events {
+            self.asking = *event == HookEvent::PermissionRequested;
+            if !self.agent.drives_turns() {
+                continue;
+            }
+            let turn: &[TurnEvent] = match event {
+                HookEvent::TurnStarted if !self.turn_running => &[TurnEvent::Started],
+                HookEvent::TurnEnded if self.turn_running => &[TurnEvent::Ended],
+                HookEvent::TurnInterrupted if self.turn_running => {
+                    &[TurnEvent::Ended, TurnEvent::Interrupted]
+                }
+                _ => &[],
+            };
+            match event {
+                HookEvent::TurnStarted => self.turn_running = true,
+                HookEvent::TurnEnded | HookEvent::TurnInterrupted => self.turn_running = false,
+                HookEvent::PermissionRequested | HookEvent::PermissionSettled => {}
+            }
+            self.turn_events.extend_from_slice(turn);
+            if self.turn_events.len() > MAX_PENDING_TURN_EVENTS {
+                let excess = self.turn_events.len() - MAX_PENDING_TURN_EVENTS;
+                self.turn_events.drain(..excess);
+            }
+        }
     }
 
     fn read_new(&self) -> anyhow::Result<Vec<u8>> {
@@ -108,9 +248,18 @@ impl ClaudeHooks {
         }
         file.seek(SeekFrom::Start(self.read_to))?;
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        file.take(MAX_READ_BYTES).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
+}
+
+fn claude_launch(dir: &Path, events: &Path) -> anyhow::Result<HookLaunch> {
+    let settings = dir.join("settings.json");
+    std::fs::write(&settings, settings_json(events))?;
+    Ok(HookLaunch {
+        args: vec![format!("--settings={}", shell_path(&settings))],
+        env: Vec::new(),
+    })
 }
 
 /// The `--settings` file: one hook per event, each appending its event's name
@@ -125,7 +274,7 @@ fn settings_json(events: &Path) -> String {
         r#"{{ grep -o '"hook_event_name" *: *"[A-Za-z]*"' | head -n 1 | sed 's/.*"\([A-Za-z]*\)"$/\1/'; }} >> {} 2>/dev/null || true"#,
         shell_quote(&shell_path(events))
     );
-    let hooks: serde_json::Map<String, serde_json::Value> = EVENTS
+    let hooks: serde_json::Map<String, serde_json::Value> = CLAUDE_EVENTS
         .iter()
         .map(|event| {
             (
@@ -154,177 +303,19 @@ fn shell_quote(value: &str) -> String {
 
 /// The events in `bytes` and how many bytes of it they took: one event name a
 /// line. A last line still being written is left for the next read, and a line
-/// that names nothing this follows is skipped past.
-fn parse_events(bytes: &[u8]) -> (Vec<HookEvent>, usize) {
+/// that names nothing `agent` follows is skipped past.
+fn parse_events(agent: HookedAgent, bytes: &[u8]) -> (Vec<HookEvent>, usize) {
     let Some(last_newline) = bytes.iter().rposition(|byte| *byte == b'\n') else {
         return (Vec::new(), 0);
     };
     let complete = &bytes[..=last_newline];
     let events = complete
         .split(|byte| *byte == b'\n')
-        .filter_map(|line| event_from_name(String::from_utf8_lossy(line).trim()))
+        .filter_map(|line| agent.event(String::from_utf8_lossy(line).trim()))
         .collect();
     (events, complete.len())
 }
 
-fn event_from_name(name: &str) -> Option<HookEvent> {
-    match name {
-        "PermissionRequest" => Some(HookEvent::PermissionRequested),
-        "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" | "Stop" => {
-            Some(HookEvent::PermissionSettled)
-        }
-        _ => None,
-    }
-}
-
-fn fold(asking: bool, events: &[HookEvent]) -> bool {
-    events.iter().fold(asking, |_, event| match event {
-        HookEvent::PermissionRequested => true,
-        HookEvent::PermissionSettled => false,
-    })
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn line(name: &str) -> String {
-        format!("{name}\n")
-    }
-
-    #[test]
-    fn a_permission_request_asks_until_the_tool_runs_or_the_turn_ends() {
-        let text = [line("UserPromptSubmit"), line("PermissionRequest")].concat();
-        let (events, consumed) = parse_events(text.as_bytes());
-        assert_eq!(consumed, text.len());
-        assert!(fold(false, &events));
-
-        for settles in [
-            "PostToolUse",
-            "PostToolUseFailure",
-            "Stop",
-            "UserPromptSubmit",
-        ] {
-            let (events, _) = parse_events(line(settles).as_bytes());
-            assert!(!fold(true, &events), "{settles} settles the dialog");
-        }
-    }
-
-    #[test]
-    fn a_line_still_being_written_waits_for_the_next_read() {
-        let whole = line("PermissionRequest");
-        let text = format!("{whole}PostTool");
-        let (events, consumed) = parse_events(text.as_bytes());
-        assert_eq!(events, [HookEvent::PermissionRequested]);
-        assert_eq!(consumed, whole.len());
-    }
-
-    #[test]
-    fn events_it_does_not_follow_and_garbage_change_nothing() {
-        let (events, consumed) = parse_events(line("SessionStart").as_bytes());
-        assert!(events.is_empty());
-        assert_eq!(consumed, line("SessionStart").len());
-        let (events, consumed) = parse_events(b"not json at all\n");
-        assert!(events.is_empty());
-        assert_eq!(consumed, "not json at all\n".len());
-    }
-
-    #[test]
-    fn a_garbage_line_does_not_hide_the_events_after_it() {
-        let text = format!("{{\"half\": \n{}", line("PermissionRequest"));
-        let (events, consumed) = parse_events(text.as_bytes());
-        assert_eq!(events, [HookEvent::PermissionRequested]);
-        assert_eq!(consumed, text.len());
-    }
-
-    #[test]
-    fn invalid_utf8_does_not_wedge_the_reader() {
-        let mut bytes = b"\xff\xfe\n".to_vec();
-        bytes.extend_from_slice(line("PermissionRequest").as_bytes());
-        let (events, consumed) = parse_events(&bytes);
-        assert_eq!(events, [HookEvent::PermissionRequested]);
-        assert_eq!(consumed, bytes.len());
-    }
-
-    #[test]
-    fn the_settings_append_only_the_event_name_to_the_tab_file() {
-        let settings: serde_json::Value =
-            serde_json::from_str(&settings_json(Path::new("/tmp/it's here/events"))).unwrap();
-        let hooks = settings["hooks"].as_object().unwrap();
-        assert_eq!(hooks.len(), EVENTS.len());
-        let command = hooks["PermissionRequest"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
-        assert!(!command.starts_with("cat"), "{command}");
-        assert!(
-            command.ends_with(r" >> '/tmp/it'\''s here/events' 2>/dev/null || true"),
-            "{command}"
-        );
-    }
-
-    /// The hook command run the way Claude runs it: the payload on stdin, the
-    /// file getting the event name and none of what the tool read or wrote.
-    #[test]
-    #[cfg(unix)]
-    fn the_hook_keeps_the_event_name_and_drops_the_payload() {
-        let dir = tempfile::tempdir().unwrap();
-        let events = dir.path().join("it's events");
-        let settings: serde_json::Value = serde_json::from_str(&settings_json(&events)).unwrap();
-        let command = settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let payload = r#"{"session_id":"s","hook_event_name": "PostToolUse","tool_name":"Bash","tool_response":{"stdout":"SECRET=1 \"hook_event_name\":\"Stop\""}}"#;
-        for _ in 0..2 {
-            smol::block_on(async {
-                use smol::io::AsyncWriteExt as _;
-
-                let mut child = smol::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(&command)
-                    .stdin(smol::process::Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                let mut stdin = child.stdin.take().unwrap();
-                stdin.write_all(payload.as_bytes()).await.unwrap();
-                drop(stdin);
-                assert!(child.status().await.unwrap().success());
-            });
-        }
-        assert_eq!(
-            std::fs::read_to_string(&events).unwrap(),
-            "PostToolUse\nPostToolUse\n"
-        );
-    }
-
-    #[test]
-    fn the_hooks_say_nothing_until_claude_writes_and_then_track_the_dialog() {
-        let (mut hooks, args) = ClaudeHooks::create().unwrap();
-        assert_eq!(args.len(), 1);
-        assert!(args[0].starts_with("--settings="));
-        assert_eq!(
-            hooks.asking(),
-            None,
-            "silent hooks leave the screen read in charge"
-        );
-
-        let events = hooks.events.clone();
-        let append = |bytes: &[u8]| {
-            use std::io::Write as _;
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(&events)
-                .unwrap()
-                .write_all(bytes)
-                .unwrap();
-        };
-        append(line("UserPromptSubmit").as_bytes());
-        assert_eq!(hooks.asking(), Some(false));
-        append(line("PermissionRequest").as_bytes());
-        assert_eq!(hooks.asking(), Some(true));
-        assert_eq!(hooks.asking(), Some(true), "nothing new keeps the answer");
-        append(b"\xff\n");
-        append(line("PostToolUse").as_bytes());
-        assert_eq!(hooks.asking(), Some(false));
-    }
-}
+#[path = "agent_hooks_tests.rs"]
+mod tests;

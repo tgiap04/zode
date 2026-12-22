@@ -1,6 +1,6 @@
 use crate::{
     AgentCommand, Availability, Deletion, Fork, SessionCounts, SessionSummary, SubagentSummary,
-    TranscriptProgress,
+    TranscriptHit, TranscriptProgress, TranscriptSearch,
 };
 use anyhow::Result;
 use std::{
@@ -105,6 +105,24 @@ pub trait SessionProvider: Send + Sync {
     /// reports its subagents only to hooks, writing no start or stop of its own.
     fn subagents(&self, _session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
         Ok(Vec::new())
+    }
+
+    /// The first place this session's conversation mentions `search`'s query,
+    /// with a snippet around it. Blocking and read-only.
+    ///
+    /// Only what the person and the agent said counts, never tool calls or
+    /// their output: a search for a word should find the conversation about it,
+    /// not every session that happened to read a file containing it.
+    ///
+    /// `Ok(None)` for no mention, for a store with no readable transcript
+    /// (Antigravity keeps its conversations in a binary format), and once
+    /// `search` is cancelled or its byte budget is spent.
+    fn search_transcript(
+        &self,
+        _session: &SessionSummary,
+        _search: &TranscriptSearch,
+    ) -> Result<Option<TranscriptHit>> {
+        Ok(None)
     }
 
     /// The tool calls this session has reported a result for, and the turn

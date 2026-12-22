@@ -9,13 +9,18 @@ use strum::{EnumIter, EnumString, IntoStaticStr};
 #[strum(serialize_all = "snake_case")]
 pub enum IconName {
     AcpRegistry,
+    AiAmp,
     AiAntigravity,
     AiClaude,
     AiCopilot,
+    AiCursor,
     AiDroid,
+    AiGemini,
+    AiGoose,
     AiOpenAi,
     AiOpencode,
     AiPi,
+    AiQwen,
     AiZed,
     Archive,
     ArrowCircle,

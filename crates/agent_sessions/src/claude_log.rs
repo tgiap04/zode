@@ -744,6 +744,42 @@ fn message_text(content: &Value) -> Option<String> {
     }
 }
 
+/// What the person and the agent said on one transcript line, for a search:
+/// the text of a main-chain message, never a tool call, a tool result, or a
+/// line the CLI wrote in the user's place.
+pub(crate) fn spoken_texts(line: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    let role = value.get("type").and_then(Value::as_str);
+    if !matches!(role, Some("user" | "assistant"))
+        || value.get("isSidechain").and_then(Value::as_bool) == Some(true)
+    {
+        return Vec::new();
+    }
+    let texts: Vec<String> = match value
+        .get("message")
+        .and_then(|message| message.get("content"))
+    {
+        Some(Value::String(text)) => vec![text.clone()],
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
+    if role == Some("assistant") {
+        return texts;
+    }
+    let is_meta = value.get("isMeta").and_then(Value::as_bool);
+    texts
+        .into_iter()
+        .filter_map(|text| spoken_by_the_user(text, is_meta))
+        .collect()
+}
+
 /// Tags Claude Code opens a line of its own scaffolding with. Matched at the
 /// start of the text rather than anywhere inside it, so prose that quotes one of
 /// them is still prose.
@@ -817,7 +853,7 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
 
 /// Collapse to a single line and drop control characters. The preview goes into
 /// a two-line label, and a transcript can carry raw terminal output.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last_was_space = false;
     for c in text.chars() {

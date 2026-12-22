@@ -1,6 +1,6 @@
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
-    SessionSummary, Speaker, SubagentSummary,
+    SessionSummary, Speaker, SubagentSummary, TranscriptHit, TranscriptSearch,
     summary::{is_missing_column, millis_to_time, subagent_active_since_millis},
 };
 use anyhow::{Context as _, Result};
@@ -53,6 +53,13 @@ const V2_SUBAGENTS_QUERY: &str = "select id, agent, title, time_created from ses
      order by time_created desc, id";
 
 const MESSAGE_COUNT_QUERY: &str = "select count(*) from message where session_id = ?1";
+
+/// The text of every text part of a session, oldest first, for a search. The
+/// same `like` narrowing as [`PREVIEW_QUERY`]; tool parts carry their output
+/// and are left out.
+const TEXT_QUERY: &str = "select case when json_valid(p.data) then p.data ->> '$.text' end \
+     from part p where p.session_id = ?1 and p.data like '{\"type\":\"text\"%' \
+     order by p.time_created, p.id";
 const SUBAGENT_COUNT_QUERY: &str = "select count(*) from session where parent_id = ?1";
 
 struct SessionQueries {
@@ -61,6 +68,7 @@ struct SessionQueries {
     preview: &'static str,
     message_count: &'static str,
     subagent_count: &'static str,
+    text: &'static str,
 }
 
 impl SessionQueries {
@@ -70,6 +78,7 @@ impl SessionQueries {
         preview: PREVIEW_QUERY,
         message_count: MESSAGE_COUNT_QUERY,
         subagent_count: SUBAGENT_COUNT_QUERY,
+        text: TEXT_QUERY,
     };
 
     const MIGRATING_LEGACY: Self = Self {
@@ -108,6 +117,28 @@ impl SessionQueries {
         message_count: "select count(*) from session_message
                                 where session_id = ?1 and type in ('user', 'assistant')",
         subagent_count: "select count(*) from session_v2 where parent_id = ?1",
+        // The three places the preview query reads text from, every row of
+        // each: a user message's own text, an assistant's text parts, and the
+        // text blocks of an assistant message that inlines its content.
+        text: "select text from (
+                 select m.seq, 0 as ordinal,
+                   case when json_valid(m.data) then m.data ->> '$.text' end as text
+                 from session_message m where m.session_id = ?1 and m.type = 'user'
+                 union all
+                 select m.seq, p.ordinal,
+                   case when json_valid(p.data) then p.data ->> '$.text' end
+                 from session_message m join session_part p on p.message_id = m.id
+                 where m.session_id = ?1 and m.type = 'assistant' and p.type = 'text'
+                 union all
+                 select m.seq, content.key,
+                   case when content.type = 'object' then content.value ->> '$.text' end
+                 from session_message m, json_each(
+                   case when json_valid(m.data) then m.data else '{}' end, '$.content'
+                 ) content
+                 where m.session_id = ?1 and m.type = 'assistant'
+                   and case when content.type = 'object'
+                     then content.value ->> '$.type' end = 'text'
+               ) where text is not null order by seq, ordinal",
     };
 }
 
@@ -176,6 +207,27 @@ impl OpenCodeProvider {
         } else {
             SessionQueries::LEGACY
         })
+    }
+
+    /// The queries for the tables that hold `id`: while the v1-to-v2 import is
+    /// still pending, a session it has not reached is only in the old ones.
+    fn queries_for_session(
+        &self,
+        connection: &Connection,
+        id: &str,
+    ) -> rusqlite::Result<SessionQueries> {
+        let queries = self.queries_for(connection)?;
+        if legacy_import_pending(connection)? {
+            let in_v2 = connection.query_row(
+                "select exists(select 1 from session_v2 where id = ?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !in_v2 {
+                return Ok(SessionQueries::LEGACY);
+            }
+        }
+        Ok(queries)
     }
 
     fn is_v2_store(&self) -> bool {
@@ -397,17 +449,7 @@ impl SessionProvider for OpenCodeProvider {
         let counts = self.with_connection(|connection| {
             // One snapshot: the v1-to-v2 import may finish between statements.
             let transaction = connection.unchecked_transaction()?;
-            let mut queries = self.queries_for(&transaction)?;
-            if legacy_import_pending(&transaction)? {
-                let in_v2 = transaction.query_row(
-                    "select exists(select 1 from session_v2 where id = ?1)",
-                    [&id],
-                    |row| row.get::<_, bool>(0),
-                )?;
-                if !in_v2 {
-                    queries = SessionQueries::LEGACY;
-                }
-            }
+            let queries = self.queries_for_session(&transaction, &id)?;
             let messages: i64 =
                 transaction.query_row(queries.message_count, [&id], |row| row.get(0))?;
             let subagents: i64 =
@@ -429,6 +471,26 @@ impl SessionProvider for OpenCodeProvider {
                 Ok(SessionCounts::default())
             }
         }
+    }
+
+    fn search_transcript(
+        &self,
+        session: &SessionSummary,
+        search: &TranscriptSearch,
+    ) -> Result<Option<TranscriptHit>> {
+        if !self.database_path().is_file() {
+            return Ok(None);
+        }
+        let id = session.id.to_string();
+        self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let queries = self.queries_for_session(&transaction, &id)?;
+            let mut statement = transaction.prepare(queries.text)?;
+            let texts = statement
+                .query_map([&id], |row| row.get::<_, Option<String>>(0))?
+                .filter_map(|text| text.map_err(anyhow::Error::from).transpose());
+            search.search_texts(texts)
+        })
     }
 
     fn resume_command(&self, session: &SessionSummary, fork: Fork) -> Option<AgentCommand> {
@@ -1464,5 +1526,103 @@ mod tests {
             stderr.contains("not found") || stderr.contains("Not found"),
             "expected a not-found shape in stderr, got: {stderr}"
         );
+    }
+
+    fn found(dir: &Path, id: &str, query: &str) -> Option<String> {
+        let provider = OpenCodeProvider::new(dir.to_path_buf());
+        provider
+            .search_transcript(
+                &bare_session(id, "/repo"),
+                &crate::TranscriptSearch::new(query).unwrap(),
+            )
+            .unwrap()
+            .map(|hit| hit.snippet)
+    }
+
+    #[test]
+    fn the_text_parts_of_a_v1_session_are_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = session_store(dir.path());
+        insert_session(&connection, "ses_one", "/repo", "One", 1, None, None);
+        insert_session(&connection, "ses_two", "/repo", "Two", 2, None, None);
+        insert_message(&connection, "msg_user", "ses_one", 1, "user");
+        insert_text_part(
+            &connection,
+            "prt_1",
+            "msg_user",
+            "ses_one",
+            1,
+            "where is the Relay",
+        );
+        insert_message(&connection, "msg_agent", "ses_one", 2, "assistant");
+        connection
+            .execute(
+                "insert into part (id, message_id, session_id, time_created, data)
+                 values ('prt_2', 'msg_agent', 'ses_one', 2, ?1)",
+                [r#"{"type":"tool","state":{"output":"toolword"}}"#],
+            )
+            .unwrap();
+        insert_text_part(
+            &connection,
+            "prt_3",
+            "msg_agent",
+            "ses_one",
+            3,
+            "In the relay crate",
+        );
+        insert_message(&connection, "msg_other", "ses_two", 1, "user");
+        insert_text_part(&connection, "prt_4", "msg_other", "ses_two", 1, "otherword");
+
+        assert_eq!(
+            found(dir.path(), "ses_one", "RELAY").as_deref(),
+            Some("where is the Relay")
+        );
+        assert_eq!(
+            found(dir.path(), "ses_one", "relay crate").as_deref(),
+            Some("In the relay crate")
+        );
+        assert_eq!(found(dir.path(), "ses_one", "toolword"), None);
+        assert_eq!(
+            found(dir.path(), "ses_one", "otherword"),
+            None,
+            "another session's parts are not this one's"
+        );
+    }
+
+    #[test]
+    fn the_messages_and_text_parts_of_a_v2_session_are_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = v2_store(dir.path());
+        connection
+            .execute_batch(
+                r#"insert into session_part values ('message2', 0, 'text', '{"text":"An answer about relays"}');
+                   insert into session_part values ('message2', 1, 'tool', '{"text":"toolword"}');
+                   insert into session_message values
+                     ('message3', 'ses_new', 'assistant', 3,
+                      '{"content":[{"type":"text","text":"Inline content block"}]}'),
+                     ('message4', 'ses_new', 'system', 4, '{"text":"systemword"}');"#,
+            )
+            .unwrap();
+
+        assert_eq!(
+            found(dir.path(), "ses_new", "question").as_deref(),
+            Some("Question")
+        );
+        assert_eq!(
+            found(dir.path(), "ses_new", "about relays").as_deref(),
+            Some("An answer about relays")
+        );
+        assert_eq!(
+            found(dir.path(), "ses_new", "inline content").as_deref(),
+            Some("Inline content block")
+        );
+        assert_eq!(found(dir.path(), "ses_new", "toolword"), None);
+        assert_eq!(found(dir.path(), "ses_new", "systemword"), None);
+    }
+
+    #[test]
+    fn a_missing_store_finds_nothing_rather_than_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(found(dir.path(), "ses_one", "anything"), None);
     }
 }

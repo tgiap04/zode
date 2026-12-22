@@ -1,4 +1,4 @@
-use agent_sessions::{AgentKind, SessionCounts, SessionProvider, SessionSummary};
+use agent_sessions::{AgentKind, SessionCounts, SessionProvider, SessionSummary, TranscriptSearch};
 use anyhow::Result;
 use collections::HashMap;
 use editor::Editor;
@@ -6,7 +6,7 @@ use gpui::{
     App, AppContext as _, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Subscription, Task, WeakEntity, Window,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use ui::{ContextMenu, IconName, PopoverMenuHandle, prelude::*};
 use util::ResultExt as _;
 use workspace::{
@@ -17,6 +17,26 @@ use workspace::{
 /// The element group the panel's root declares. Hover-scoped controls inside a
 /// row answer to it, so one const rather than a literal per call site.
 pub(crate) const PANEL_GROUP: &str = "agent-history-panel";
+
+/// How long typing has to pause before the transcripts are read. Each keystroke
+/// inside it replaces the pending search before it has read a byte.
+const TRANSCRIPT_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// A search through the transcripts, running or finished.
+///
+/// Dropping it stops the search: the task stops at its next await, and the
+/// flag stops the transcript being read on a background thread mid-file,
+/// which dropping a task cannot reach.
+pub(crate) struct TranscriptRun {
+    pub(crate) search: Arc<TranscriptSearch>,
+    _task: Task<()>,
+}
+
+impl Drop for TranscriptRun {
+    fn drop(&mut self) {
+        self.search.cancel();
+    }
+}
 
 /// Where the expensive per-session numbers are in their journey.
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +82,14 @@ pub struct AgentHistoryPanel {
     /// The real editor behind the search box. Its text is the filter — read on
     /// render rather than mirrored into a field, so the two cannot disagree.
     pub(crate) filter_editor: Entity<Editor>,
+    /// Sessions whose conversation mentions the query although their row does
+    /// not, found by `transcript_run`.
+    pub(crate) transcript_hits: super::list::TranscriptHits,
+    /// The query `transcript_hits` answers, trimmed and lowercased.
+    transcript_query: String,
+    pub(crate) transcript_run: Option<TranscriptRun>,
+    /// Whether `transcript_run` still has transcripts to read.
+    pub(crate) searching_transcripts: bool,
     /// Which agent sections are closed.
     pub(crate) collapsed_agents: collections::HashSet<AgentKind>,
     pub(crate) expanded_rows: collections::HashSet<Arc<str>>,
@@ -109,8 +137,9 @@ impl AgentHistoryPanel {
             // re-filter, and the roots are read straight from the project on every
             // render, so an observe that only notifies is all this needs.
             cx.observe(&workspace.project().clone(), |_, _, cx| cx.notify()),
-            cx.subscribe(&filter_editor, |_, _, event, cx| {
+            cx.subscribe(&filter_editor, |this, _, event, cx| {
                 if matches!(event, editor::EditorEvent::BufferEdited) {
+                    this.search_transcripts(cx);
                     cx.notify();
                 }
             }),
@@ -147,6 +176,10 @@ impl AgentHistoryPanel {
             cwd_alive: HashMap::default(),
             cwd_check: None,
             menu_handles: HashMap::default(),
+            transcript_hits: Default::default(),
+            transcript_query: String::new(),
+            transcript_run: None,
+            searching_transcripts: false,
             collapsed_agents: Default::default(),
             expanded_rows: Default::default(),
             loading: false,
@@ -307,6 +340,97 @@ impl AgentHistoryPanel {
             .ok();
         })
         .detach();
+    }
+
+    /// Starts reading the transcripts of this project's sessions for the query
+    /// in the search box, replacing any search already running.
+    ///
+    /// Only sessions whose row does not already match are read, newest first,
+    /// one per background task so each hit shows as soon as it is found. A
+    /// remote project's transcripts are on its host, which offers no search,
+    /// so its list filters by the rows alone.
+    fn search_transcripts(&mut self, cx: &mut Context<Self>) {
+        let query = self.query(cx);
+        let needle = query.trim().to_lowercase();
+        if needle == self.transcript_query {
+            return;
+        }
+        self.transcript_query = needle;
+        self.transcript_hits.clear();
+        self.transcript_run = None;
+        self.searching_transcripts = false;
+        if self.remote {
+            return;
+        }
+        let Some(search) = TranscriptSearch::new(&query).map(Arc::new) else {
+            return;
+        };
+
+        let roots = self.project_roots(cx);
+        let names = crate::SessionNames::try_global(cx);
+        let names = names.as_ref().map(|names| names.read(cx));
+        let candidates: Vec<(SessionSummary, Arc<dyn SessionProvider>)> = self
+            .sessions(cx)
+            .iter()
+            .filter(|session| session.is_within(&roots))
+            .filter(|session| {
+                let name = names.and_then(|names| names.name(&session.id));
+                !super::list::matches(session, name, search.needle())
+            })
+            .filter_map(|session| Some((session.clone(), self.provider_for(session)?)))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+
+        self.searching_transcripts = true;
+        let task = cx.spawn({
+            let search = search.clone();
+            async move |this, cx| {
+                cx.background_executor()
+                    .timer(TRANSCRIPT_SEARCH_DEBOUNCE)
+                    .await;
+                for (session, provider) in candidates {
+                    if search.is_cancelled() {
+                        return;
+                    }
+                    let found = cx
+                        .background_spawn({
+                            let search = search.clone();
+                            let session = session.clone();
+                            async move { provider.search_transcript(&session, &search) }
+                        })
+                        .await;
+                    match found {
+                        Ok(Some(hit)) => {
+                            let shown = this.update(cx, |this, cx| {
+                                this.transcript_hits
+                                    .insert((session.agent, session.id), hit.snippet.into());
+                                cx.notify();
+                            });
+                            if shown.is_err() {
+                                return;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => log::warn!(
+                            "searching the {} session {} failed: {error:#}",
+                            session.agent.label(),
+                            session.id
+                        ),
+                    }
+                }
+                this.update(cx, |this, cx| {
+                    this.searching_transcripts = false;
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self.transcript_run = Some(TranscriptRun {
+            search,
+            _task: task,
+        });
     }
 
     /// The handle behind one row's ellipsis menu, made on first ask.

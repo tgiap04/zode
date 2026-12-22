@@ -10,6 +10,7 @@ mod agent_browser_env;
 mod agent_browser_launch;
 mod agent_browser_mcp;
 mod agent_hooks;
+mod agent_hooks_launch;
 mod agent_roster;
 mod agent_tabs;
 mod agent_view;
@@ -152,6 +153,12 @@ mod update_agent_clis_tests {
     #[test]
     fn every_built_in_agent_says_how_it_updates() {
         for agent in project::BUILTIN_AGENTS {
+            // Gemini CLI 0.74 has no update command: it updates itself, or
+            // through whichever package manager installed it.
+            if agent.id == project::GEMINI_AGENT_ID {
+                assert_eq!(agent.update_command, None);
+                continue;
+            }
             let command = agent.update_command.unwrap_or_default();
             assert!(
                 command.starts_with(agent.binary),

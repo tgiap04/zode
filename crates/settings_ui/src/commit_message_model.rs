@@ -131,7 +131,9 @@ pub(crate) fn render_commit_message_model_field(
     // Asked for as soon as the field shows, so the menu is usually ready by the
     // time it is opened.
     let list = CommitMessageModelLists::list(agent, cx);
-    let not_locked_down = builtin_agent(agent).is_some_and(|agent| !agent.print_mode.locked_down);
+    let not_locked_down = builtin_agent(agent)
+        .and_then(|agent| agent.print_mode)
+        .is_some_and(|mode| !mode.locked_down);
 
     let field = h_flex().gap_1().child(text_field).child(
         PopoverMenu::new("commit-message-models")

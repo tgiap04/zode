@@ -43,7 +43,7 @@ use workspace::{StatusBarSettings, item::Settings as _};
 
 use crate::{
     AgentUsageIndicator, REFRESH_ICON, SourceState, UsageWindow, agent_display_name, agent_icon,
-    format_countdown, most_constrained,
+    agent_short_name, format_countdown, most_constrained, usage_is_shown,
 };
 
 /// The design's panel metrics: card radius, card and panel padding, bar height.
@@ -260,13 +260,28 @@ impl UsagePanel {
     /// "all agents" is a claim, so it is only made when it is true. With one agent
     /// switched off the panel still shows that agent's row — the panel is where you
     /// go to see what the bar is hiding — but the header must not call that "all".
-    pub(crate) fn scope_label(settings: &StatusBarSettings) -> &'static str {
-        match (settings.claude_usage_button, settings.codex_usage_button) {
-            (true, true) => "all agents",
-            (true, false) => "Claude only",
-            (false, true) => "Codex only",
-            (false, false) => "none on the bar",
+    ///
+    /// Counts only the agents with a row: an agent that is not set up here is
+    /// neither on the bar nor missing from it.
+    pub(crate) fn scope_label(
+        settings: &StatusBarSettings,
+        sources: &[SourceState],
+    ) -> SharedString {
+        let listed = Self::listed_sources(sources).count();
+        let shown: Vec<&SourceState> = Self::listed_sources(sources)
+            .filter(|source| usage_is_shown(source.agent.as_ref(), settings))
+            .collect();
+        match shown.as_slice() {
+            [] => "none on the bar".into(),
+            _ if shown.len() == listed => "all agents".into(),
+            [only] => format!("{} only", agent_short_name(&only.agent)).into(),
+            _ => "some agents".into(),
         }
+    }
+
+    /// The sources that get a row: every one but the agents not set up here.
+    pub(crate) fn listed_sources(sources: &[SourceState]) -> impl Iterator<Item = &SourceState> {
+        sources.iter().filter(|source| !source.absent)
     }
 
     /// A source's one-line status, beside its name.
@@ -499,7 +514,6 @@ impl Render for UsagePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Utc::now();
         let settings = StatusBarSettings::get_global(cx);
-        let scope = Self::scope_label(settings);
         let display = settings.agent_usage_display;
         let indicator = self.indicator.clone();
         let fetching = self
@@ -514,6 +528,7 @@ impl Render for UsagePanel {
             .indicator
             .read_with(cx, |indicator, cx| indicator.source_snapshot(cx))
             .unwrap_or_default();
+        let scope = Self::scope_label(settings, &sources);
 
         v_flex()
             // Focus has to land somewhere for `on_blur` to ever fire, and
@@ -566,8 +581,7 @@ impl Render for UsagePanel {
             )
             .child(self.render_display_switch(cx))
             .children(
-                sources
-                    .iter()
+                Self::listed_sources(&sources)
                     .map(|source| self.render_source(source, now, display, cx)),
             )
     }
@@ -591,6 +605,12 @@ mod tests {
             active_encoding_button: settings::EncodingDisplayOptions::NonUtf8,
             claude_usage_button: true,
             codex_usage_button: true,
+            copilot_usage_button: true,
+            antigravity_usage_button: true,
+            opencode_go_usage_button: true,
+            gemini_usage_button: true,
+            cursor_usage_button: true,
+            cursor_usage_from_keychain: false,
             agent_usage_display: AgentUsageDisplay::Detailed,
             activity_indicator: true,
             active_toolchain_button: true,
@@ -625,10 +645,58 @@ mod tests {
         neither.claude_usage_button = false;
         neither.codex_usage_button = false;
 
-        assert_eq!(UsagePanel::scope_label(&settings()), "all agents");
-        assert_eq!(UsagePanel::scope_label(&only_claude), "Claude only");
-        assert_eq!(UsagePanel::scope_label(&only_codex), "Codex only");
-        assert_eq!(UsagePanel::scope_label(&neither), "none on the bar");
+        let sources = [
+            SourceState::new(AgentId::new(project::CLAUDE_CODE_AGENT_ID.to_string())),
+            SourceState::new(AgentId::new(project::CODEX_AGENT_ID.to_string())),
+            SourceState::new_absent(AgentId::new(project::COPILOT_AGENT_ID.to_string())),
+        ];
+        let label = |settings: &StatusBarSettings| UsagePanel::scope_label(settings, &sources);
+
+        assert_eq!(label(&settings()), "all agents");
+        assert_eq!(label(&only_claude), "Claude only");
+        assert_eq!(label(&only_codex), "Codex only");
+        assert_eq!(label(&neither), "none on the bar");
+    }
+
+    /// An agent that is not set up here has no row, and does not stop the
+    /// header from saying "all agents" about the ones that are.
+    #[test]
+    fn an_agent_that_is_not_set_up_here_gets_no_row() {
+        let mut copilot = SourceState::new(AgentId::new(project::COPILOT_AGENT_ID.to_string()));
+        copilot.apply(Outcome::Absent, Utc::now());
+        let mut opencode =
+            SourceState::new_absent(AgentId::new(project::OPENCODE_AGENT_ID.to_string()));
+        opencode.apply(
+            Outcome::Windows(vec![window(5, WindowKind::Weekly, None, true)]),
+            Utc::now(),
+        );
+        let sources = [
+            SourceState::new(AgentId::new(project::CLAUDE_CODE_AGENT_ID.to_string())),
+            copilot,
+            opencode,
+        ];
+
+        let listed: Vec<&str> = UsagePanel::listed_sources(&sources)
+            .map(|source| source.agent.as_ref())
+            .collect();
+        assert_eq!(
+            listed,
+            vec![project::CLAUDE_CODE_AGENT_ID, project::OPENCODE_AGENT_ID]
+        );
+
+        let mut opencode_only = settings();
+        opencode_only.claude_usage_button = false;
+        assert_eq!(
+            UsagePanel::scope_label(&opencode_only, &sources),
+            "OpenCode Go only"
+        );
+        let mut copilot_off = settings();
+        copilot_off.copilot_usage_button = false;
+        assert_eq!(
+            UsagePanel::scope_label(&copilot_off, &sources),
+            "all agents",
+            "an agent with no row is not part of the claim"
+        );
     }
 
     /// The meter's fill is a share of its track, and a share is what a test can

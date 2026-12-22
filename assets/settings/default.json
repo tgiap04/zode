@@ -110,8 +110,9 @@
   // a grid of every agent.
   "rail_agents": {
     // Which agent it opens: "last_used", "claude", "codex", "antigravity",
-    // "copilot", "opencode", "droid" or "pi". An agent taken off the rail falls back to the
-    // one used last.
+    // "copilot", "opencode", "droid", "pi", "gemini", "cursor", "amp", "goose"
+    // or "qwen_code". An agent taken off the rail falls back to the one used
+    // last.
     "default_agent": "last_used",
     // How a new session asks before the agent acts: "normal" keeps the
     // permission prompts; "without_permission_prompts" skips them, which lets
@@ -1745,6 +1746,19 @@
     "claude_usage_button": true,
     // Whether to show Codex's subscription quota in the status bar.
     "codex_usage_button": true,
+    // Whether to show GitHub Copilot's premium request quota in the status bar.
+    "copilot_usage_button": true,
+    // Whether to show Antigravity's quota in the status bar.
+    "antigravity_usage_button": true,
+    // Whether to show the OpenCode Go plan's quota in the status bar.
+    "opencode_go_usage_button": true,
+    // Whether to show Gemini CLI's quota in the status bar.
+    "gemini_usage_button": true,
+    // Whether to show Cursor's monthly usage in the status bar.
+    "cursor_usage_button": true,
+    // Whether Cursor's usage may read Cursor Agent's sign-in from the macOS
+    // keychain. macOS asks to allow the first read, so this is off by default.
+    "cursor_usage_from_keychain": false,
     // How much of an agent's quota to show in the status bar. May take 2 values:
     // 1. Every window the agent reports:
     //      "agent_usage_display": "detailed"

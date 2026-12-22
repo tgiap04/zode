@@ -29,7 +29,7 @@ pub struct AgentMark {
 
 /// The built-in agents, in rail order.
 ///
-/// A linear scan over five entries, run once per drawn agent mark, is the case
+/// A linear scan over a dozen entries, run once per drawn agent mark, is the case
 /// `CLAUDE.md` asks to leave alone rather than promoting to a `HashMap` -- a
 /// small, bounded collection with no repeated-lookup pressure behind it.
 const AGENT_MARKS: &[AgentMark] = &[
@@ -78,6 +78,35 @@ const AGENT_MARKS: &[AgentMark] = &[
         id: project::PI_AGENT_ID,
         icon: IconName::AiPi,
         color: 0x3DB9CF,
+    },
+    // The vendors' own marks, drawn as one-colour masks. Amp's and Qwen's own
+    // hues sit on top of Droid's red and Copilot's purple, and Cursor and goose
+    // draw theirs in black, so these hues are picked to stay apart from the
+    // seven above.
+    AgentMark {
+        id: project::GEMINI_AGENT_ID,
+        icon: IconName::AiGemini,
+        color: 0xD6609E,
+    },
+    AgentMark {
+        id: project::CURSOR_AGENT_ID,
+        icon: IconName::AiCursor,
+        color: 0x4CC35A,
+    },
+    AgentMark {
+        id: project::AMP_AGENT_ID,
+        icon: IconName::AiAmp,
+        color: 0xD9C23B,
+    },
+    AgentMark {
+        id: project::GOOSE_AGENT_ID,
+        icon: IconName::AiGoose,
+        color: 0x86C43B,
+    },
+    AgentMark {
+        id: project::QWEN_CODE_AGENT_ID,
+        icon: IconName::AiQwen,
+        color: 0xB45CE0,
     },
 ];
 

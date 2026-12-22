@@ -12,8 +12,13 @@
 //! holds its own credentials -- so they meet at [`UsageWindow`], a shape this
 //! crate owns rather than either vendor's.
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod copilot;
+pub mod cursor;
+pub mod gemini;
+pub mod opencode_go;
 mod status_bar_items;
 pub mod usage_panel;
 mod usage_store;
@@ -62,6 +67,13 @@ pub enum WindowKind {
     Weekly,
     /// A window that reports its length instead of a name. Codex does this.
     Span(Duration),
+    /// A quota that is about *what* is spent rather than over how long: Copilot
+    /// reports premium requests, chat and completions on one shared monthly
+    /// reset, so a length would tag all three `30d`.
+    Named {
+        tag: &'static str,
+        name: &'static str,
+    },
     /// The source named a kind this build does not recognise, or named none.
     Unknown,
 }
@@ -82,6 +94,7 @@ impl WindowKind {
             Self::Session => "5h".into(),
             Self::Weekly => "wk".into(),
             Self::Span(length) => Self::span_tag(*length),
+            Self::Named { tag, .. } => (*tag).to_string(),
             Self::Unknown => String::new(),
         }
     }
@@ -92,6 +105,7 @@ impl WindowKind {
             Self::Session => "Session (5h)".into(),
             Self::Weekly => "Weekly".into(),
             Self::Span(length) => format!("{} window", Self::span_tag(*length)),
+            Self::Named { name, .. } => (*name).to_string(),
             Self::Unknown => "Window".into(),
         }
     }
@@ -161,6 +175,13 @@ pub enum Outcome {
     /// The numbers must go: the user is not entitled to them, or they describe a
     /// state that no longer exists. A stale figure here would be a wrong one.
     Clear(SharedString),
+    /// The agent is not set up here -- not installed, never signed in, or on a
+    /// plan with no quota -- so it gets no item and no panel row at all.
+    ///
+    /// Distinct from `Clear` because a reason would be noise: most installs
+    /// have none of Copilot, Antigravity and OpenCode Go signed in, and a row
+    /// per absent agent would bury the ones that are.
+    Absent,
 }
 
 /// What a source says when the remote host a project lives on could not be
@@ -271,6 +292,8 @@ pub(crate) struct SourceState {
     pub(crate) fetched_at: Option<DateTime<Utc>>,
     /// Why there is nothing, or why what is there is not fresh.
     pub(crate) reason: Option<SharedString>,
+    /// Nothing to show and nothing to say: see [`Outcome::Absent`].
+    pub(crate) absent: bool,
 }
 
 impl SourceState {
@@ -280,10 +303,20 @@ impl SourceState {
             windows: Vec::new(),
             fetched_at: None,
             reason: None,
+            absent: false,
+        }
+    }
+
+    /// A source for an agent that stays out of sight until it answers.
+    pub(crate) fn new_absent(agent: AgentId) -> Self {
+        Self {
+            absent: true,
+            ..Self::new(agent)
         }
     }
 
     pub(crate) fn apply(&mut self, outcome: Outcome, now: DateTime<Utc>) {
+        self.absent = matches!(outcome, Outcome::Absent);
         match outcome {
             Outcome::Windows(windows) => {
                 self.windows = windows;
@@ -297,6 +330,11 @@ impl SourceState {
                 self.windows.clear();
                 self.fetched_at = None;
                 self.reason = Some(reason);
+            }
+            Outcome::Absent => {
+                self.windows.clear();
+                self.fetched_at = None;
+                self.reason = None;
             }
         }
     }
@@ -407,16 +445,8 @@ impl AgentUsageIndicator {
     }
 
     /// Whether an agent is one the user has asked to see.
-    ///
-    /// Named per agent rather than by index because that is how the settings name
-    /// them, and because an agent this build gains later should be visible by
-    /// default rather than silently off.
     fn agent_is_enabled(agent: &AgentId, settings: &StatusBarSettings) -> bool {
-        match agent.as_ref() {
-            project::CLAUDE_CODE_AGENT_ID => settings.claude_usage_button,
-            project::CODEX_AGENT_ID => settings.codex_usage_button,
-            _ => true,
-        }
+        usage_is_shown(agent.as_ref(), settings)
     }
 
     /// The sources with both something to say and permission to say it.
@@ -457,7 +487,7 @@ impl AgentUsageIndicator {
         }
         let mut wanted = sources
             .iter()
-            .filter(|source| Self::agent_is_enabled(&source.agent, settings))
+            .filter(|source| !source.absent && Self::agent_is_enabled(&source.agent, settings))
             .peekable();
         if another_machine
             && wanted.peek().is_some()
@@ -526,7 +556,7 @@ impl Render for AgentUsageIndicator {
         let groups = if drawing == Drawing::Reasons {
             sources
                 .iter()
-                .filter(|source| Self::agent_is_enabled(&source.agent, settings))
+                .filter(|source| !source.absent && Self::agent_is_enabled(&source.agent, settings))
                 .map(|source| {
                     h_flex().child(
                         Icon::new(agent_icon(&source.agent))
@@ -727,15 +757,49 @@ impl AgentUsageIndicator {
     }
 }
 
+/// Whether the user has asked to see `agent`'s usage.
+///
+/// Named per agent rather than by index because that is how the settings name
+/// them, and because an agent this build gains later should be visible by
+/// default rather than silently off.
+pub(crate) fn usage_is_shown(agent: &str, settings: &StatusBarSettings) -> bool {
+    match agent {
+        project::CLAUDE_CODE_AGENT_ID => settings.claude_usage_button,
+        project::CODEX_AGENT_ID => settings.codex_usage_button,
+        project::COPILOT_AGENT_ID => settings.copilot_usage_button,
+        project::ANTIGRAVITY_AGENT_ID => settings.antigravity_usage_button,
+        project::OPENCODE_AGENT_ID => settings.opencode_go_usage_button,
+        project::GEMINI_AGENT_ID => settings.gemini_usage_button,
+        project::CURSOR_AGENT_ID => settings.cursor_usage_button,
+        _ => true,
+    }
+}
+
 /// The name an agent goes by in a tooltip.
 ///
 /// A second copy of what `project::BUILTIN_AGENTS` carries, reached through it
 /// rather than duplicated: an id this build does not know still needs something
 /// readable, and the id itself is the honest fallback.
 fn agent_display_name(agent: &AgentId) -> String {
+    // The quota read for opencode is the Go plan's, which is not what the
+    // agent itself is called.
+    if agent.as_ref() == project::OPENCODE_AGENT_ID {
+        return OPENCODE_GO_NAME.to_string();
+    }
     project::builtin_agent(agent.as_ref())
         .map(|builtin| builtin.display_name.to_string())
         .unwrap_or_else(|| agent.as_ref().to_string())
+}
+
+const OPENCODE_GO_NAME: &str = "OpenCode Go";
+
+/// The name an agent goes by where room is short, as in the panel header.
+fn agent_short_name(agent: &AgentId) -> String {
+    match agent.as_ref() {
+        project::CLAUDE_CODE_AGENT_ID => "Claude".to_string(),
+        project::OPENCODE_AGENT_ID => OPENCODE_GO_NAME.to_string(),
+        _ => agent_display_name(agent),
+    }
 }
 
 /// The glyph for an agent.
@@ -754,6 +818,11 @@ fn agent_icon(agent: &AgentId) -> IconName {
         project::OPENCODE_AGENT_ID => IconName::AiOpencode,
         project::DROID_AGENT_ID => IconName::AiDroid,
         project::PI_AGENT_ID => IconName::AiPi,
+        project::GEMINI_AGENT_ID => IconName::AiGemini,
+        project::CURSOR_AGENT_ID => IconName::AiCursor,
+        project::AMP_AGENT_ID => IconName::AiAmp,
+        project::GOOSE_AGENT_ID => IconName::AiGoose,
+        project::QWEN_CODE_AGENT_ID => IconName::AiQwen,
         _ => IconName::Sparkle,
     }
 }
@@ -1266,6 +1335,12 @@ mod tests {
             active_encoding_button: settings::EncodingDisplayOptions::NonUtf8,
             claude_usage_button: true,
             codex_usage_button: true,
+            copilot_usage_button: true,
+            antigravity_usage_button: true,
+            opencode_go_usage_button: true,
+            gemini_usage_button: true,
+            cursor_usage_button: true,
+            cursor_usage_from_keychain: false,
             agent_usage_display: AgentUsageDisplay::Detailed,
             activity_indicator: true,
             active_toolchain_button: true,
@@ -1509,7 +1584,7 @@ mod tests {
         for outcome in &reasons {
             let reason = match outcome {
                 Outcome::Keep(reason) | Outcome::Clear(reason) => reason,
-                Outcome::Windows(_) => continue,
+                Outcome::Windows(_) | Outcome::Absent => continue,
             };
             assert!(
                 reason.chars().count() <= BUDGET,
@@ -1952,6 +2027,68 @@ mod tests {
         });
     }
 
+    /// Copilot, Antigravity and OpenCode Go are on the bar only while they have
+    /// numbers: signed out is no item at all, and switched off hides one that
+    /// has some.
+    #[gpui::test]
+    fn a_signed_out_local_agent_has_no_item(cx: &mut gpui::TestAppContext) {
+        use crate::usage_store::LocalAgent;
+
+        let store = cx.new(|_| {
+            let mut store = AgentUsageStore::test_new();
+            store.apply(Outcome::Windows(vec![a_window()]), nothing(), Utc::now());
+            store.apply_local(LocalAgent::Copilot, Outcome::Absent, Utc::now());
+            store.apply_local(LocalAgent::Antigravity, Outcome::Absent, Utc::now());
+            store.apply_local(
+                LocalAgent::OpenCodeGo,
+                Outcome::Windows(vec![a_window()]),
+                Utc::now(),
+            );
+            store
+        });
+
+        let visible = |settings: &StatusBarSettings, cx: &mut gpui::TestAppContext| {
+            store.read_with(cx, |store, _| {
+                AgentUsageIndicator::visible_sources(&store.source_states(), settings)
+                    .map(|source| source.agent.as_ref().to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            visible(&all_agents_shown(), cx),
+            vec![
+                project::CLAUDE_CODE_AGENT_ID.to_string(),
+                project::OPENCODE_AGENT_ID.to_string()
+            ],
+            "the signed-out Copilot and Antigravity have no item"
+        );
+        let go_off = StatusBarSettings {
+            opencode_go_usage_button: false,
+            ..all_agents_shown()
+        };
+        assert_eq!(
+            visible(&go_off, cx),
+            vec![project::CLAUDE_CODE_AGENT_ID.to_string()]
+        );
+
+        let remote = cx.new(|_| {
+            let mut store = AgentUsageStore::test_for_host("Ubuntu-22.04");
+            store.apply(
+                Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
+                Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
+                Utc::now(),
+            );
+            store
+        });
+        remote.read_with(cx, |store, _| {
+            assert_eq!(
+                AgentUsageIndicator::drawing(&store.source_states(), &all_agents_shown(), true),
+                Drawing::Reasons,
+                "an absent agent has no reason to give, and does not stop the others giving theirs"
+            );
+        });
+    }
+
     fn init_theme(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
@@ -1995,6 +2132,11 @@ mod tests {
         assert_eq!(glyph(project::OPENCODE_AGENT_ID), IconName::AiOpencode);
         assert_eq!(glyph(project::DROID_AGENT_ID), IconName::AiDroid);
         assert_eq!(glyph(project::PI_AGENT_ID), IconName::AiPi);
+        assert_eq!(glyph(project::GEMINI_AGENT_ID), IconName::AiGemini);
+        assert_eq!(glyph(project::CURSOR_AGENT_ID), IconName::AiCursor);
+        assert_eq!(glyph(project::AMP_AGENT_ID), IconName::AiAmp);
+        assert_eq!(glyph(project::GOOSE_AGENT_ID), IconName::AiGoose);
+        assert_eq!(glyph(project::QWEN_CODE_AGENT_ID), IconName::AiQwen);
         assert_eq!(glyph("some-unregistered-agent"), IconName::Sparkle);
     }
 

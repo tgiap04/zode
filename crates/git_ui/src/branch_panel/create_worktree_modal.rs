@@ -515,9 +515,9 @@ impl Render for CreateWorktreeModal {
             .w(rems_from_px(FORM_WIDTH))
             // Tall enough for the design's 36px fields and 28px segments at the
             // fullest the Branch tab gets.
-            // Tall enough for the agent chips' third row, which seven agents
+            // Tall enough for the agent chips' fourth row, which twelve agents
             // wrap onto at this width.
-            .max_h(rems(50.))
+            .max_h(rems(52.))
             .child(
                 Modal::new("create-worktree", None)
                     .header(

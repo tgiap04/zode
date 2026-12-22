@@ -35,6 +35,7 @@ mod opencode;
 mod provider;
 mod session_index;
 mod summary;
+mod transcript_search;
 pub mod wire;
 
 /// The first line of every prompt this editor sends an agent CLI for a one-off
@@ -76,6 +77,7 @@ pub use summary::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionSummary, Speaker,
     SubagentEvent, SubagentSummary, TranscriptProgress, TurnMark,
 };
+pub use transcript_search::{TranscriptHit, TranscriptSearch};
 
 use std::sync::Arc;
 

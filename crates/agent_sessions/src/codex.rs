@@ -1,6 +1,6 @@
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
-    SessionSummary, SubagentSummary,
+    SessionSummary, SubagentSummary, TranscriptHit, TranscriptSearch,
     summary::{is_missing_column, millis_to_time, subagent_active_since_millis},
 };
 use anyhow::{Context as _, Result};
@@ -258,6 +258,14 @@ impl SessionProvider for CodexProvider {
     /// writing, within [`SUBAGENT_QUIET_LIMIT`](crate::summary::SUBAGENT_QUIET_LIMIT). Each is reported as background,
     /// running until a later list leaves it out. The child's own thread row
     /// names it: a role when one was asked for, else the nickname Codex gave it.
+    fn search_transcript(
+        &self,
+        session: &SessionSummary,
+        search: &TranscriptSearch,
+    ) -> Result<Option<TranscriptHit>> {
+        search.search_file(session.log_path.as_deref(), rollout_spoken_texts)
+    }
+
     fn subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
         if self.database_path().is_none() {
             return Ok(Vec::new());
@@ -420,6 +428,60 @@ fn count_rollout_messages(text: &str) -> usize {
         .filter(|line| line.contains(r#""type":"response_item""#))
         .filter(|line| line.contains(r#""role":"user""#) || line.contains(r#""role":"assistant""#))
         .count()
+}
+
+/// Context Codex sends under the user's role on every turn. Searching it would
+/// make every session match the words of the working directory or AGENTS.md.
+const HARNESS_PROMPT_PREFIXES: &[&str] = &[
+    "<environment_context>",
+    "<user_instructions>",
+    "<skill>",
+    "# AGENTS.md instructions",
+];
+
+/// What the person and the agent said on one rollout line, for a search. The
+/// `response_item` messages are the conversation; `event_msg` lines repeat
+/// them, and `compacted` lines replay them after a compaction.
+fn rollout_spoken_texts(line: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return Vec::new();
+    };
+    if value.get("type").and_then(|kind| kind.as_str()) != Some("response_item") {
+        return Vec::new();
+    }
+    let Some(payload) = value.get("payload") else {
+        return Vec::new();
+    };
+    if payload.get("type").and_then(|kind| kind.as_str()) != Some("message") {
+        return Vec::new();
+    }
+    let role = payload.get("role").and_then(|role| role.as_str());
+    if !matches!(role, Some("user" | "assistant")) {
+        return Vec::new();
+    }
+    let Some(content) = payload
+        .get("content")
+        .and_then(|content| content.as_array())
+    else {
+        return Vec::new();
+    };
+    content
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.get("type").and_then(|kind| kind.as_str()),
+                Some("input_text" | "output_text")
+            )
+        })
+        .filter_map(|item| item.get("text").and_then(|text| text.as_str()))
+        .filter(|text| {
+            role == Some("assistant")
+                || !HARNESS_PROMPT_PREFIXES
+                    .iter()
+                    .any(|prefix| text.trim_start().starts_with(prefix))
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 fn copy_database(path: &Path, into: &Path) -> Result<PathBuf> {
@@ -1027,5 +1089,49 @@ mod deletion_wrapping {
         let provider = CodexProvider::new(root.path().to_path_buf());
         let session = bare_session("s", Some(log.clone()));
         assert_eq!(provider.deletion(&session), Deletion::Trash(vec![log]));
+    }
+}
+
+#[cfg(test)]
+mod transcript_search_tests {
+    use super::*;
+    use crate::TranscriptSearch;
+
+    const ROLLOUT: &[&str] = &[
+        r#"{"type":"session_meta","payload":{"id":"t","cwd":"/w/sessionmetaword"}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/w/harnessword</cwd>\n</environment_context>"}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"developerword"}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"please fix the login bug"}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"cmd\":\"toolword\"}"}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The Login bug is fixed"}]}}"#,
+    ];
+
+    fn found(query: &str) -> Option<String> {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rollout.jsonl");
+        std::fs::write(&path, ROLLOUT.join("\n")).unwrap();
+        let provider = CodexProvider::new(root.path().to_path_buf());
+        let session = SessionSummary::with_transcript(AgentKind::Codex, "t", Some(path));
+        provider
+            .search_transcript(&session, &TranscriptSearch::new(query).unwrap())
+            .unwrap()
+            .map(|hit| hit.snippet)
+    }
+
+    #[test]
+    fn what_the_person_and_the_agent_said_is_found() {
+        assert_eq!(
+            found("login bug").as_deref(),
+            Some("please fix the login bug")
+        );
+        assert_eq!(found("is fixed").as_deref(), Some("The Login bug is fixed"));
+    }
+
+    #[test]
+    fn harness_prompts_and_tools_are_not_searched() {
+        assert_eq!(found("harnessword"), None);
+        assert_eq!(found("developerword"), None);
+        assert_eq!(found("toolword"), None);
+        assert_eq!(found("sessionmetaword"), None);
     }
 }

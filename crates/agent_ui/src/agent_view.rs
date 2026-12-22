@@ -183,9 +183,11 @@ pub struct AgentView {
     /// The MCP server whose browser tools the running agent was pointed at,
     /// kept alive for as long as that agent may call it.
     _browser_tools: Option<workspace::AgentBrowserToolsServer>,
-    /// Claude's own word on its permission dialog, for a Claude on this
-    /// machine. Read before the screen, which is the fallback.
-    claude_hooks: Option<crate::agent_hooks::ClaudeHooks>,
+    /// The agent's own word on its permission dialog, for an agent on this
+    /// machine. Read before the screen, which is the fallback. For an agent
+    /// with no transcript to follow, its hooks also say when turns start and
+    /// end.
+    agent_hooks: Option<crate::agent_hooks::AgentHooks>,
     /// Watching the agent's CLI for the moment it ends, so the tab can hand back
     /// a shell.
     ///
@@ -655,7 +657,7 @@ impl AgentView {
             self_handle: cx.entity().downgrade(),
             _startup: None,
             _browser_tools: None,
-            claude_hooks: None,
+            agent_hooks: None,
             _exit_watch: None,
             failed_exit: None,
             _shell_close: None,
@@ -871,7 +873,7 @@ impl AgentView {
             self_handle: cx.entity().downgrade(),
             _startup: None,
             _browser_tools: None,
-            claude_hooks: None,
+            agent_hooks: None,
             _exit_watch: None,
             failed_exit: None,
             _shell_close: None,
@@ -1089,6 +1091,11 @@ impl AgentView {
                         this.check_for_approval(working, cx);
                         let writing = working && this.is_responding(cx);
                         this.observe_transcript_silence(writing, ACTIVITY_TICK, cx);
+                    } else if working {
+                        this.follow_hooks(cx);
+                    } else if this.hooks_report_turns() {
+                        // A CLI quit at its dialog fires no hook saying so.
+                        this.set_approval(false, cx);
                     }
                     working
                 }) else {
@@ -1122,7 +1129,7 @@ impl AgentView {
         let was_asking = self.turns.awaiting_approval();
         // A hook can only add certainty. Claude fires none for some dialogs, so
         // its "not asking" still leaves the screen to be read.
-        if let Some(hooks) = self.claude_hooks.as_mut() {
+        if let Some(hooks) = self.agent_hooks.as_mut() {
             if hooks.asking() == Some(true) {
                 self.set_approval(tool_pending, cx);
                 return;
@@ -1155,6 +1162,27 @@ impl AgentView {
             _ => false,
         };
         self.set_approval(asking, cx);
+    }
+
+    /// Takes turns and the permission dialog from the hooks of an agent that
+    /// has no transcript to follow. Its screen is not read: the dialog shapes
+    /// [`screen_asks_for_approval`] knows are Claude's.
+    fn follow_hooks(&mut self, cx: &mut Context<Self>) {
+        let Some(hooks) = self
+            .agent_hooks
+            .as_mut()
+            .filter(|hooks| hooks.agent().drives_turns())
+        else {
+            return;
+        };
+        let asking = hooks.asking();
+        let events = hooks.take_turn_events();
+        if !events.is_empty() {
+            self.publish_turn_events(events, cx);
+        }
+        if let Some(asking) = asking {
+            self.set_approval(asking, cx);
+        }
     }
 
     /// Records whether a permission dialog is on screen and says so on the
@@ -1393,7 +1421,19 @@ impl AgentView {
     /// had before transcripts were read, and goes back the moment a mark does
     /// arrive.
     pub fn reports_turns(&self) -> bool {
-        self.follows_transcript() && !self.turn_silence.never_marked()
+        (self.follows_transcript() && !self.turn_silence.never_marked())
+            || self.hooks_report_turns()
+    }
+
+    /// Whether this tab's turns come from its agent's hooks: it has no
+    /// transcript to follow, and the hooks have spoken -- a CLI that never
+    /// fires them leaves the tab as it was without.
+    fn hooks_report_turns(&self) -> bool {
+        !self.follows_transcript()
+            && self
+                .agent_hooks
+                .as_ref()
+                .is_some_and(|hooks| hooks.agent().drives_turns() && hooks.heard())
     }
 
     /// Whether this tab's turns are *meant* to come from its transcript: tracked,
@@ -2449,20 +2489,24 @@ impl AgentView {
             }
             // A hook runs where the agent does, and only a local one can write
             // to the file this tab reads.
-            let claude_hooks = (agent.as_ref()
-                == project::agent_server_store::CLAUDE_CODE_AGENT_ID
-                && matches!(
-                    browser_tools_host,
-                    Some(crate::agent_browser_launch::BrowserToolsHost::Local)
-                ))
-            .then(crate::agent_hooks::ClaudeHooks::create)
-            .and_then(|created| {
-                created
-                    .inspect_err(|error| log::warn!("preparing Claude's hooks failed: {error:#}"))
-                    .ok()
-            })
-            .map(|(hooks, args)| {
-                extra_args.extend(args);
+            let hooked =
+                crate::agent_hooks::HookedAgent::for_launch(agent.as_ref(), opencode_standalone)
+                    .filter(|_| {
+                        matches!(
+                            browser_tools_host,
+                            Some(crate::agent_browser_launch::BrowserToolsHost::Local)
+                        )
+                    });
+            let agent_hooks = match hooked {
+                Some(hooked) => {
+                    crate::agent_hooks_launch::prepare(hooked, &binary, cx.background_executor())
+                        .await
+                }
+                None => None,
+            }
+            .map(|(hooks, launch)| {
+                extra_args.extend(launch.args);
+                browser_env.extend(launch.env);
                 hooks
             });
             let launch_record = launch_record(
@@ -2497,7 +2541,7 @@ impl AgentView {
                 this.bypassed = bypassed;
                 this.fell_back_since = fell_back_since;
                 this._browser_tools = browser_tools.map(|(_, server)| server);
-                this.claude_hooks = claude_hooks;
+                this.agent_hooks = agent_hooks;
                 this.transcript = transcript;
                 if let Some(record) = launch_record {
                     this.record_permission_mode(record, cx);
@@ -3363,9 +3407,20 @@ fn agent_task(
         command_label: binary.to_string_lossy().into_owned(),
         command: Some(binary.to_string_lossy().into_owned()),
         args: {
-            let mut args = session
-                .map(|session| session.args.clone())
-                .unwrap_or_default();
+            // A resume command is whole as the store built it; only a fresh
+            // start needs the subcommand that opens the chat.
+            let mut args = match session {
+                Some(session) => session.args.clone(),
+                None => builtin_agent(agent.as_ref())
+                    .map(|builtin| {
+                        builtin
+                            .launch_args
+                            .iter()
+                            .map(|arg| arg.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
             args.extend(extra_args);
             args
         },
@@ -4886,6 +4941,21 @@ mod tests {
         );
     }
 
+    /// `goose` alone opens its configuration wizard; the chat is `goose session`,
+    /// and a flag comes after the subcommand that takes it.
+    #[test]
+    fn a_fresh_goose_starts_its_session_subcommand_first() {
+        let task = agent_task(
+            &AgentId::new(project::GOOSE_AGENT_ID),
+            PathBuf::from("/usr/local/bin/goose"),
+            None,
+            vec!["--debug".to_string()],
+            Some(PathBuf::from("/repos/a/wt")),
+            collections::HashMap::default(),
+        );
+        assert_eq!(task.args, ["session", "--debug"]);
+    }
+
     /// The flag is appended, never substituted. A session's own args carry an id
     /// or a resume flag and are positionally meaningful to some CLIs; assigning
     /// instead of extending drops them and resumes nothing.
@@ -5322,7 +5392,9 @@ mod tests {
     #[cfg(unix)]
     async fn a_dialog_on_screen_is_seen_though_the_hook_says_nobody_asked(cx: &mut TestAppContext) {
         let (agent_view, cx) = an_agent_showing_a_terminal(cx).await;
-        let (hooks, _) = crate::agent_hooks::ClaudeHooks::create().unwrap();
+        let (hooks, _) =
+            crate::agent_hooks::AgentHooks::create(crate::agent_hooks::HookedAgent::Claude)
+                .unwrap();
         std::fs::write(hooks.events_path(), "PostToolUse\n").unwrap();
         let terminal = agent_view.read_with(cx, |view, cx| {
             view.terminal().unwrap().read(cx).terminal().clone()
@@ -5335,7 +5407,7 @@ mod tests {
         });
         cx.run_until_parked();
         agent_view.update(cx, |view, cx| {
-            view.claude_hooks = Some(hooks);
+            view.agent_hooks = Some(hooks);
             view.turns.apply(TurnPass {
                 marks: &[
                     agent_sessions::TurnMark::Prompt,
@@ -5419,7 +5491,7 @@ mod tests {
             self_handle: cx.entity().downgrade(),
             _startup: None,
             _browser_tools: None,
-            claude_hooks: None,
+            agent_hooks: None,
             _exit_watch: None,
             failed_exit: None,
             _shell_close: None,
@@ -6027,7 +6099,7 @@ mod tests {
             self_handle: cx.entity().downgrade(),
             _startup: None,
             _browser_tools: None,
-            claude_hooks: None,
+            agent_hooks: None,
             _exit_watch: None,
             failed_exit: None,
             _shell_close: None,
@@ -7947,10 +8019,12 @@ mod tests {
         ) {
             let (workspace, project, cx) = workspace_with_agents(cx).await;
             let view = claude(&workspace, &project, false, cx);
-            let (hooks, _) = crate::agent_hooks::ClaudeHooks::create().unwrap();
+            let (hooks, _) =
+                crate::agent_hooks::AgentHooks::create(crate::agent_hooks::HookedAgent::Claude)
+                    .unwrap();
             let events = hooks.events_path().to_path_buf();
             view.update(cx, |view, _| {
-                view.claude_hooks = Some(hooks);
+                view.agent_hooks = Some(hooks);
                 view.turns.apply(TurnPass {
                     marks: &[
                         agent_sessions::TurnMark::Prompt,
@@ -7978,6 +8052,114 @@ mod tests {
             hook("PostToolUse");
             view.update(cx, |view, cx| view.check_for_approval(true, cx));
             assert!(!needs(&view, cx));
+        }
+
+        /// An agent with no transcript to follow takes its whole turn from its
+        /// hooks: they raise and settle the dialog, and the end they report
+        /// is unread in a tab nobody is looking at.
+        #[gpui::test]
+        async fn hooks_drive_the_turns_of_agents_without_a_transcript(cx: &mut TestAppContext) {
+            use crate::agent_hooks::{AgentHooks, HookedAgent};
+
+            let (workspace, project, cx) = workspace_with_agents(cx).await;
+            let agents = [
+                (
+                    project::CODEX_AGENT_ID,
+                    HookedAgent::Codex,
+                    [
+                        "UserPromptSubmit",
+                        "PermissionRequest",
+                        "PostToolUse",
+                        "Stop",
+                    ],
+                ),
+                (
+                    project::COPILOT_AGENT_ID,
+                    HookedAgent::Copilot,
+                    [
+                        "UserPromptSubmit",
+                        "PermissionRequest",
+                        "PostToolUse",
+                        "Stop",
+                    ],
+                ),
+                (
+                    project::OPENCODE_AGENT_ID,
+                    HookedAgent::OpenCode,
+                    [
+                        "session.execution.started",
+                        "permission.asked",
+                        "permission.replied",
+                        "session.execution.succeeded",
+                    ],
+                ),
+            ];
+            for (agent, hooked, [start, ask, settle, end]) in agents {
+                let view = tab(
+                    agent,
+                    SessionIntent::Tracked("session-one".into()),
+                    &workspace,
+                    &project,
+                    false,
+                    cx,
+                );
+                cx.run_until_parked();
+                let (hooks, _) = AgentHooks::create(hooked).unwrap();
+                let events = hooks.events_path().to_path_buf();
+                view.update(cx, |view, cx| {
+                    view.agent_hooks = Some(hooks);
+                    view.follow_hooks(cx);
+                });
+                assert!(
+                    !view.read_with(cx, |view, _| view.reports_turns()),
+                    "{agent}: silent hooks report nothing"
+                );
+                let hook = |name: &str| {
+                    use std::io::Write as _;
+                    std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&events)
+                        .unwrap()
+                        .write_all(format!("{name}\n").as_bytes())
+                        .unwrap();
+                };
+
+                hook(start);
+                hook(ask);
+                view.update(cx, |view, cx| view.follow_hooks(cx));
+                assert!(
+                    view.read_with(cx, |view, _| view.awaiting_approval()),
+                    "{agent}: the hook raises the dialog"
+                );
+                assert!(needs(&view, cx), "{agent}");
+
+                hook(settle);
+                view.update(cx, |view, cx| view.follow_hooks(cx));
+                assert!(!view.read_with(cx, |view, _| view.awaiting_approval()));
+                assert!(!needs(&view, cx), "{agent}: settled and still working");
+
+                hook(end);
+                view.update(cx, |view, cx| view.follow_hooks(cx));
+                assert!(
+                    view.read_with(cx, |view, _| view.has_unread_turn()),
+                    "{agent}: the end is unread"
+                );
+
+                hook(start);
+                hook(ask);
+                view.update(cx, |view, cx| view.follow_hooks(cx));
+                assert!(view.read_with(cx, |view, _| view.awaiting_approval()));
+                view.update(cx, |view, cx| {
+                    view.simulate_cli_alive(false, cx);
+                    view.track_responding(cx);
+                });
+                cx.executor().advance_clock(ACTIVITY_TICK * 2);
+                cx.run_until_parked();
+                assert!(
+                    !view.read_with(cx, |view, _| view.awaiting_approval()),
+                    "{agent}: a CLI that quit at its dialog is not asking"
+                );
+            }
         }
 
         #[gpui::test]

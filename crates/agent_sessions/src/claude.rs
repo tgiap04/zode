@@ -1,6 +1,6 @@
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
-    SessionSummary, SubagentSummary, TranscriptProgress,
+    SessionSummary, SubagentSummary, TranscriptHit, TranscriptProgress, TranscriptSearch,
     claude_log::{self, HeadFacts, TailFacts},
     provider::{Untitled, is_safe_component},
 };
@@ -314,6 +314,14 @@ impl SessionProvider for ClaudeProvider {
             messages,
             subagents,
         })
+    }
+
+    fn search_transcript(
+        &self,
+        session: &SessionSummary,
+        search: &TranscriptSearch,
+    ) -> Result<Option<TranscriptHit>> {
+        search.search_file(session.log_path.as_deref(), claude_log::spoken_texts)
     }
 
     fn subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
@@ -2793,5 +2801,55 @@ mod session_of_process {
         assert_eq!(provider.session_of_process(4242), None);
         let (_config, provider) = config_with(4242, "not json");
         assert_eq!(provider.session_of_process(4242), None);
+    }
+}
+
+#[cfg(test)]
+mod transcript_search_tests {
+    use super::*;
+    use crate::TranscriptSearch;
+
+    const ID: &str = "00000000-0000-4000-8000-0000000000c1";
+
+    const LINES: &[&str] = &[
+        r#"{"type":"user","message":{"role":"user","content":"where is the flaky relay"},"cwd":"/w/one"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/w/one/toolcallword.rs"}},{"type":"text","text":"Found it in the RELAY module"}]}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"tooloutputword"}]}}"#,
+        r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"metaonlyword"}}"#,
+        r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"sidechainword"}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"a block the person typed"}]}}"#,
+    ];
+
+    fn found(query: &str) -> Option<String> {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(format!("{ID}.jsonl"));
+        std::fs::write(&path, LINES.join("\n")).unwrap();
+        let provider = ClaudeProvider::new(root.path().to_path_buf());
+        let session = SessionSummary::with_transcript(AgentKind::Claude, ID, Some(path));
+        provider
+            .search_transcript(&session, &TranscriptSearch::new(query).unwrap())
+            .unwrap()
+            .map(|hit| hit.snippet)
+    }
+
+    #[test]
+    fn what_the_person_and_the_agent_said_is_found() {
+        assert_eq!(found("FLAKY").as_deref(), Some("where is the flaky relay"));
+        assert_eq!(
+            found("relay module").as_deref(),
+            Some("Found it in the RELAY module")
+        );
+        assert_eq!(
+            found("person typed").as_deref(),
+            Some("a block the person typed")
+        );
+    }
+
+    #[test]
+    fn tools_and_lines_the_cli_wrote_are_not_searched() {
+        assert_eq!(found("toolcallword"), None);
+        assert_eq!(found("tooloutputword"), None);
+        assert_eq!(found("metaonlyword"), None);
+        assert_eq!(found("sidechainword"), None);
     }
 }

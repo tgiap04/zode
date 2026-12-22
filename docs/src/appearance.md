@@ -174,7 +174,8 @@ The menu ends with **Settings**, which opens the two settings below.
 ```
 
 - `default_agent` — `"last_used"` (the default), `"claude"`, `"codex"`,
-  `"antigravity"`, `"copilot"` or `"opencode"`. An agent taken off the rail
+  `"antigravity"`, `"copilot"`, `"opencode"`, `"droid"`, `"pi"`, `"gemini"`,
+  `"cursor"`, `"amp"`, `"goose"` or `"qwen_code"`. An agent taken off the rail
   falls back to the one used last, or the first on the rail.
 - `default_mode` — `"normal"` (the default) keeps the agent's permission
   prompts. `"without_permission_prompts"` starts a new session without them,

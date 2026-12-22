@@ -41,6 +41,11 @@ fn configured_agent_id(choice: RailDefaultAgent) -> Option<&'static str> {
         RailDefaultAgent::Opencode => Some(project::OPENCODE_AGENT_ID),
         RailDefaultAgent::Droid => Some(project::DROID_AGENT_ID),
         RailDefaultAgent::Pi => Some(project::PI_AGENT_ID),
+        RailDefaultAgent::Gemini => Some(project::GEMINI_AGENT_ID),
+        RailDefaultAgent::Cursor => Some(project::CURSOR_AGENT_ID),
+        RailDefaultAgent::Amp => Some(project::AMP_AGENT_ID),
+        RailDefaultAgent::Goose => Some(project::GOOSE_AGENT_ID),
+        RailDefaultAgent::QwenCode => Some(project::QWEN_CODE_AGENT_ID),
     }
 }
 
@@ -747,7 +752,8 @@ mod tests {
         use settings::RailDefaultAgent::{self, *};
         // A variant added later stops this compiling until it is listed below.
         let _listed = |choice: RailDefaultAgent| match choice {
-            LastUsed | Claude | Codex | Antigravity | Copilot | Opencode | Droid | Pi => (),
+            LastUsed | Claude | Codex | Antigravity | Copilot | Opencode | Droid | Pi | Gemini
+            | Cursor | Amp | Goose | QwenCode => (),
         };
         let named = [
             LastUsed,
@@ -758,6 +764,11 @@ mod tests {
             Opencode,
             Droid,
             Pi,
+            Gemini,
+            Cursor,
+            Amp,
+            Goose,
+            QwenCode,
         ]
         .into_iter()
         .filter_map(super::configured_agent_id)

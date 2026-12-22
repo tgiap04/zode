@@ -3,7 +3,7 @@ use crate::session_history::{
     row,
 };
 use agent_sessions::{AgentKind, SessionSummary};
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use gpui::{Context, Focusable as _, Window};
 use std::path::PathBuf;
 use ui::design_metrics::panel;
@@ -18,8 +18,17 @@ pub(crate) enum Row {
         count: usize,
         collapsed: bool,
     },
-    Session(SessionSummary),
+    Session {
+        session: SessionSummary,
+        /// Where its conversation mentions the query, for a session found
+        /// inside rather than by anything its row shows.
+        snippet: Option<SharedString>,
+    },
 }
+
+/// Sessions whose conversation mentions the query, keyed by agent and id, with
+/// a snippet of where.
+pub(crate) type TranscriptHits = HashMap<(AgentKind, std::sync::Arc<str>), SharedString>;
 
 /// Turn the flat session list into the rows the panel draws.
 ///
@@ -34,7 +43,8 @@ pub(crate) enum Row {
 ///    project share their agent's group; the expanded card still names the
 ///    directory.
 /// 3. **Newest first at both levels** — an agent is as recent as its most
-///    recent session.
+///    recent session. Under a query, the sessions whose row matches come before
+///    those found only inside their conversation (`transcript_hits`).
 ///
 /// An agent with nothing to show gets no header: an empty section is a row that
 /// costs space and answers nothing.
@@ -47,34 +57,62 @@ pub(crate) fn rows(
     roots: &[PathBuf],
     query: &str,
     collapsed_agents: &HashSet<AgentKind>,
+    transcript_hits: &TranscriptHits,
 ) -> Vec<Row> {
     let query = query.trim().to_lowercase();
 
     // An insertion-ordered list rather than a map: `sessions` arrives newest
     // first, so first-seen order *is* newest-first order, and a map would throw
-    // that away and need it sorted back.
-    let mut agents: Vec<(AgentKind, Vec<SessionSummary>)> = Vec::new();
+    // that away and need it sorted back. Each agent keeps its row matches and
+    // its matches found inside apart, so the first can lead.
+    let mut agents: Vec<(AgentKind, Vec<Row>, Vec<Row>)> = Vec::new();
     for session in sessions {
-        let name = names.and_then(|names| names.name(&session.id));
-        if !session.is_within(roots) || !matches(session, name, &query) {
+        if !session.is_within(roots) {
             continue;
         }
-        match agents.iter_mut().find(|(agent, _)| *agent == session.agent) {
-            Some((_, found)) => found.push(session.clone()),
-            None => agents.push((session.agent, vec![session.clone()])),
+        let name = names.and_then(|names| names.name(&session.id));
+        let (by_row, snippet) = if matches(session, name, &query) {
+            (true, None)
+        } else if query.is_empty() {
+            continue;
+        } else if let Some(snippet) = transcript_hits.get(&(session.agent, session.id.clone())) {
+            (false, Some(snippet.clone()))
+        } else {
+            continue;
+        };
+        let row = Row::Session {
+            session: session.clone(),
+            snippet,
+        };
+        let index = match agents
+            .iter()
+            .position(|(agent, _, _)| *agent == session.agent)
+        {
+            Some(index) => index,
+            None => {
+                agents.push((session.agent, Vec::new(), Vec::new()));
+                agents.len() - 1
+            }
+        };
+        let (_, row_matches, inside_matches) = &mut agents[index];
+        if by_row {
+            row_matches.push(row);
+        } else {
+            inside_matches.push(row);
         }
     }
 
     let mut out = Vec::new();
-    for (agent, sessions) in agents {
+    for (agent, row_matches, inside_matches) in agents {
         let collapsed = collapsed_agents.contains(&agent);
         out.push(Row::AgentGroup {
             agent,
-            count: sessions.len(),
+            count: row_matches.len() + inside_matches.len(),
             collapsed,
         });
         if !collapsed {
-            out.extend(sessions.into_iter().map(Row::Session));
+            out.extend(row_matches);
+            out.extend(inside_matches);
         }
     }
     out
@@ -84,7 +122,8 @@ pub(crate) fn rows(
 ///
 /// Not fuzzy: the list is short and a fuzzy match that quietly reorders results
 /// makes "why is that one still here" a harder question than it needs to be.
-fn matches(session: &SessionSummary, name: Option<&SharedString>, query: &str) -> bool {
+/// `query` is already trimmed and lowercased.
+pub(crate) fn matches(session: &SessionSummary, name: Option<&SharedString>, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
@@ -116,10 +155,13 @@ pub(crate) fn empty_message(
     no_roots: bool,
     query: &str,
     loading: bool,
+    searching: bool,
     error: Option<&SharedString>,
 ) -> SharedString {
     if no_roots {
         "Open a project to see its agent sessions".into()
+    } else if !query.trim().is_empty() && searching {
+        "Searching conversations…".into()
     } else if !query.trim().is_empty() {
         "No sessions match".into()
     } else if loading {
@@ -155,6 +197,7 @@ impl Render for AgentHistoryPanel {
             &roots,
             &query,
             &self.collapsed_agents,
+            &self.transcript_hits,
         );
         let unavailable = self.unavailable(cx);
 
@@ -277,6 +320,7 @@ impl AgentHistoryPanel {
             roots.is_empty(),
             query,
             self.loading,
+            self.searching_transcripts,
             self.store.read(cx).error(),
         );
         v_flex()
@@ -333,7 +377,7 @@ impl AgentHistoryPanel {
                             collapsed,
                         } => row::render_agent_group(ix, *agent, *count, *collapsed, cx)
                             .into_any_element(),
-                        Row::Session(session) => {
+                        Row::Session { session, snippet } => {
                             // Only rows the list actually renders pay for their
                             // numbers.
                             this.ensure_counts(session, cx);
@@ -341,7 +385,8 @@ impl AgentHistoryPanel {
                                 project::AgentId::new(session.agent.builtin_agent_id()),
                                 gpui::SharedString::from(session.id.to_string()),
                             ));
-                            row::render_session(ix, session, open, this, cx).into_any_element()
+                            row::render_session(ix, session, snippet.clone(), open, this, cx)
+                                .into_any_element()
                         }
                     }),
                 )
@@ -397,13 +442,20 @@ mod tests {
     }
 
     fn listed(sessions: &[SessionSummary], roots: &[PathBuf], query: &str) -> Vec<Row> {
-        rows(sessions, None, roots, query, &HashSet::default())
+        rows(
+            sessions,
+            None,
+            roots,
+            query,
+            &HashSet::default(),
+            &TranscriptHits::default(),
+        )
     }
 
     fn session_ids(rows: &[Row]) -> Vec<&str> {
         rows.iter()
             .filter_map(|row| match row {
-                Row::Session(session) => Some(&*session.id),
+                Row::Session { session, .. } => Some(&*session.id),
                 Row::AgentGroup { .. } => None,
             })
             .collect()
@@ -428,6 +480,7 @@ mod tests {
             &[PathBuf::from("/w/other")],
             "",
             &HashSet::default(),
+            &TranscriptHits::default(),
         );
         assert_eq!(session_ids(&other), vec!["c"]);
     }
@@ -453,7 +506,9 @@ mod tests {
             }
         ));
         assert!(
-            listed[1..].iter().all(|row| matches!(row, Row::Session(_))),
+            listed[1..]
+                .iter()
+                .all(|row| matches!(row, Row::Session { .. })),
             "everything under the agent header is a session"
         );
     }
@@ -475,7 +530,7 @@ mod tests {
             .iter()
             .filter_map(|row| match row {
                 Row::AgentGroup { agent, count, .. } => Some((*agent, *count)),
-                Row::Session(_) => None,
+                Row::Session { .. } => None,
             })
             .collect();
         assert_eq!(
@@ -511,7 +566,14 @@ mod tests {
         let mut agents = HashSet::default();
         agents.insert(AgentKind::Claude);
 
-        let listed = rows(&sessions, None, &roots, "", &agents);
+        let listed = rows(
+            &sessions,
+            None,
+            &roots,
+            "",
+            &agents,
+            &TranscriptHits::default(),
+        );
         assert!(matches!(
             &listed[0],
             Row::AgentGroup {
@@ -541,7 +603,7 @@ mod tests {
             .iter()
             .filter_map(|row| match row {
                 Row::AgentGroup { agent, .. } => Some(*agent),
-                Row::Session(_) => None,
+                Row::Session { .. } => None,
             })
             .collect();
         assert_eq!(agents, vec![AgentKind::Claude]);
@@ -560,10 +622,17 @@ mod tests {
     fn the_query_matches_every_field_the_row_shows() {
         let roots = vec![PathBuf::from("/w/zode")];
         let hits = |query: &str| {
-            rows(&all(), None, &roots, query, &HashSet::default())
-                .iter()
-                .filter(|row| matches!(row, Row::Session(_)))
-                .count()
+            rows(
+                &all(),
+                None,
+                &roots,
+                query,
+                &HashSet::default(),
+                &TranscriptHits::default(),
+            )
+            .iter()
+            .filter(|row| matches!(row, Row::Session { .. }))
+            .count()
         };
         assert_eq!(hits("newest"), 1, "title");
         assert_eq!(hits("PREVIEW OF Deeper"), 1, "preview, case-insensitively");
@@ -582,10 +651,17 @@ mod tests {
         let id = sessions[0].id.to_string();
         let names = crate::SessionNames::for_test(&[(id.as_str(), "Release Checklist")]);
         let hits = |query: &str| {
-            rows(&sessions, Some(&names), &roots, query, &HashSet::default())
-                .iter()
-                .filter(|row| matches!(row, Row::Session(_)))
-                .count()
+            rows(
+                &sessions,
+                Some(&names),
+                &roots,
+                query,
+                &HashSet::default(),
+                &TranscriptHits::default(),
+            )
+            .iter()
+            .filter(|row| matches!(row, Row::Session { .. }))
+            .count()
         };
         assert_eq!(hits("release checklist"), 1);
         assert_eq!(hits("newest"), 1, "the transcript title still finds it");
@@ -599,17 +675,57 @@ mod tests {
         let out_of_date: SharedString =
             project::agent_session_host::REMOTE_SESSIONS_OUT_OF_DATE.into();
         assert_eq!(
-            super::empty_message(false, "", false, Some(&out_of_date)),
+            super::empty_message(false, "", false, false, Some(&out_of_date)),
             out_of_date
         );
         assert_eq!(
-            super::empty_message(false, "", false, None).as_ref(),
+            super::empty_message(false, "", false, false, None).as_ref(),
             "No agent sessions for this project yet"
         );
         assert_eq!(
-            super::empty_message(false, "", true, Some(&out_of_date)).as_ref(),
+            super::empty_message(false, "", true, false, Some(&out_of_date)).as_ref(),
             "Reading sessions…",
             "a sweep in flight is still said as one"
+        );
+    }
+
+    /// A session found inside its conversation is listed with a snippet, after
+    /// the sessions whose row matches, and only while there is a query.
+    #[test]
+    fn a_session_found_inside_follows_the_row_matches_with_its_snippet() {
+        let roots = vec![PathBuf::from("/w/zode")];
+        let mut hits = TranscriptHits::default();
+        hits.insert((AgentKind::Claude, Arc::from("a")), "…the relay…".into());
+        hits.insert((AgentKind::Claude, Arc::from("c")), "…elsewhere…".into());
+        let listed = rows(&all(), None, &roots, "older", &HashSet::default(), &hits);
+        assert_eq!(session_ids(&listed), vec!["d", "a"]);
+        assert!(matches!(&listed[0], Row::AgentGroup { count: 2, .. }));
+        let snippets: Vec<Option<&str>> = listed
+            .iter()
+            .filter_map(|row| match row {
+                Row::Session { snippet, .. } => Some(snippet.as_ref().map(|s| s.as_ref())),
+                Row::AgentGroup { .. } => None,
+            })
+            .collect();
+        assert_eq!(snippets, vec![None, Some("…the relay…")]);
+
+        let unfiltered = rows(&all(), None, &roots, "", &HashSet::default(), &hits);
+        assert_eq!(
+            session_ids(&unfiltered),
+            vec!["a", "b", "d"],
+            "with no query a hit neither reorders nor adds a row"
+        );
+    }
+
+    #[test]
+    fn an_empty_list_says_a_search_is_still_reading() {
+        assert_eq!(
+            super::empty_message(false, "relay", false, true, None).as_ref(),
+            "Searching conversations…"
+        );
+        assert_eq!(
+            super::empty_message(false, "relay", false, false, None).as_ref(),
+            "No sessions match"
         );
     }
 }

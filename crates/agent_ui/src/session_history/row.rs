@@ -71,6 +71,7 @@ fn list_slot() -> Div {
 pub(crate) fn render_session(
     ix: usize,
     session: &SessionSummary,
+    snippet: Option<SharedString>,
     open: bool,
     panel: &mut AgentHistoryPanel,
     cx: &mut Context<AgentHistoryPanel>,
@@ -138,6 +139,7 @@ pub(crate) fn render_session(
                     )),
             )
             .child(render_preview(session, expanded))
+            .children(snippet.map(|snippet| render_snippet(ix, snippet)))
             .child(render_facts(session, panel, cx))
             .child(render_badges(session, &roots, alive, open, cx))
             .children(expanded.then(|| render_details(session, cx)))
@@ -491,6 +493,30 @@ fn render_preview(session: &SessionSummary, expanded: bool) -> impl IntoElement 
         .when(!expanded, |this| {
             this.max_h(px(SESSION_PREVIEW_CLAMP)).overflow_hidden()
         })
+}
+
+/// Where the conversation mentions the query, for a session the search found
+/// inside rather than by its row. One line: the row already spends two on its
+/// preview.
+fn render_snippet(ix: usize, snippet: SharedString) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .gap_1()
+        .debug_selector(move || format!("agent-history-snippet:{ix}"))
+        .child(
+            Icon::new(IconName::MagnifyingGlass)
+                .size(IconSize::XSmall)
+                .color(Color::Accent),
+        )
+        .child(
+            div().flex_1().min_w_0().overflow_hidden().child(
+                Label::new(snippet)
+                    .size(LabelSize::Small)
+                    .color(Color::Default)
+                    .single_line()
+                    .truncate(),
+            ),
+        )
 }
 
 /// Agent, message counts, when, and which model — the row of secondary facts.

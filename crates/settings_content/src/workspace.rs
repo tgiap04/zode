@@ -503,6 +503,32 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub codex_usage_button: Option<bool>,
+    /// Whether to show GitHub Copilot's premium request quota in the status bar.
+    ///
+    /// Default: true
+    pub copilot_usage_button: Option<bool>,
+    /// Whether to show Antigravity's quota in the status bar.
+    ///
+    /// Default: true
+    pub antigravity_usage_button: Option<bool>,
+    /// Whether to show the OpenCode Go plan's quota in the status bar.
+    ///
+    /// Default: true
+    pub opencode_go_usage_button: Option<bool>,
+    /// Whether to show Gemini CLI's quota in the status bar.
+    ///
+    /// Default: true
+    pub gemini_usage_button: Option<bool>,
+    /// Whether to show Cursor's monthly usage in the status bar.
+    ///
+    /// Default: true
+    pub cursor_usage_button: Option<bool>,
+    /// Whether Cursor's usage may read Cursor Agent's sign-in from the macOS
+    /// keychain, where Cursor Agent keeps it since mid-2026. macOS asks to allow
+    /// the first read, so this is off until it is turned on.
+    ///
+    /// Default: false
+    pub cursor_usage_from_keychain: Option<bool>,
     /// How much of an agent's quota to show in the status bar.
     ///
     /// Default: detailed
@@ -573,6 +599,11 @@ pub enum RailDefaultAgent {
     Opencode,
     Droid,
     Pi,
+    Gemini,
+    Cursor,
+    Amp,
+    Goose,
+    QwenCode,
 }
 
 /// How a session started from the rail's Agents button handles the agent's

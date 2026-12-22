@@ -49,10 +49,11 @@ use crate::{
     worktree_store::WorktreeIdCounter,
 };
 pub use agent_server_store::{
-    ANTIGRAVITY_AGENT_ID, AgentBinary, AgentBinaryMissing, AgentId, AgentServerStore,
+    AMP_AGENT_ID, ANTIGRAVITY_AGENT_ID, AgentBinary, AgentBinaryMissing, AgentId, AgentServerStore,
     AgentServersUpdated, BUILTIN_AGENTS, BuiltinAgent, CLAUDE_CODE_AGENT_ID, CODEX_AGENT_ID,
-    COPILOT_AGENT_ID, DROID_AGENT_ID, ExternalAgentSource, OPENCODE_AGENT_ID, PI_AGENT_ID,
-    builtin_agent, installed_agent_update_commands,
+    COPILOT_AGENT_ID, CURSOR_AGENT_ID, DROID_AGENT_ID, ExternalAgentSource, GEMINI_AGENT_ID,
+    GOOSE_AGENT_ID, OPENCODE_AGENT_ID, PI_AGENT_ID, QWEN_CODE_AGENT_ID, builtin_agent,
+    installed_agent_update_commands,
 };
 pub use git_store::{
     ConflictRegion, ConflictSet, ConflictSetSnapshot, ConflictSetUpdate,

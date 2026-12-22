@@ -3582,7 +3582,7 @@ fn search_and_files_page() -> SettingsPage {
 }
 
 fn window_and_layout_page() -> SettingsPage {
-    fn status_bar_section() -> [SettingsPageItem; 18] {
+    fn status_bar_section() -> [SettingsPageItem; 24] {
         [
             SettingsPageItem::SectionHeader("Status Bar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -3788,6 +3788,138 @@ fn window_and_layout_page() -> SettingsPage {
                             .status_bar
                             .get_or_insert_default()
                             .codex_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Copilot Usage",
+                description: "Show GitHub Copilot's premium request quota in the status bar.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.copilot_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .copilot_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .copilot_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Antigravity Usage",
+                description: "Show Antigravity's quota in the status bar.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.antigravity_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .antigravity_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .antigravity_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "OpenCode Go Usage",
+                description: "Show the OpenCode Go plan's quota in the status bar.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.opencode_go_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .opencode_go_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .opencode_go_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Gemini CLI Usage",
+                description: "Show Gemini CLI's quota in the status bar.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.gemini_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .gemini_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .gemini_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Cursor Usage",
+                description: "Show Cursor's monthly usage in the status bar.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.cursor_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .cursor_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .cursor_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Cursor Usage From Keychain",
+                description: "Let Cursor's usage read Cursor Agent's sign-in from the macOS keychain. macOS asks to allow the first read.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.cursor_usage_from_keychain"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .cursor_usage_from_keychain
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .cursor_usage_from_keychain = value;
                     },
                 }),
                 metadata: None,

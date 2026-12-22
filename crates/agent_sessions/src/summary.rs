@@ -127,6 +127,25 @@ impl SessionSummary {
     pub fn is_within(&self, roots: &[PathBuf]) -> bool {
         roots.iter().any(|root| self.cwd.starts_with(root))
     }
+
+    /// A session with nothing but an id and a transcript, for tests that only
+    /// read the transcript.
+    #[cfg(test)]
+    pub(crate) fn with_transcript(agent: AgentKind, id: &str, log_path: Option<PathBuf>) -> Self {
+        Self {
+            id: Arc::from(id),
+            agent,
+            title: String::new(),
+            preview: String::new(),
+            preview_speaker: None,
+            cwd: PathBuf::new(),
+            branch: None,
+            model: None,
+            updated_at: UNIX_EPOCH,
+            log_path,
+            log_bytes: 0,
+        }
+    }
 }
 
 /// One subagent a session spawned.

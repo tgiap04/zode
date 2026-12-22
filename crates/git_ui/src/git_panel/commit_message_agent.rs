@@ -58,7 +58,10 @@ impl GitPanel {
     pub(crate) fn commit_message_agent_name(cx: &gpui::App) -> Option<(&'static str, bool)> {
         commit_message_agent_id(GitPanelSettings::get_global(cx).commit_message.agent)
             .and_then(builtin_agent)
-            .map(|agent| (agent.display_name, agent.print_mode.locked_down))
+            .map(|agent| {
+                let locked_down = agent.print_mode.is_some_and(|mode| mode.locked_down);
+                (agent.display_name, locked_down)
+            })
     }
 
     /// The sparkle in the commit box's corner; while an agent writes, a spinner

@@ -26,6 +26,7 @@ doctest = false
 # views themselves. Depending on `agent_ui` would tie a status-bar indicator to
 # the whole conversation stack.
 anyhow.workspace = true
+base64.workspace = true
 chrono.workspace = true
 fs.workspace = true
 futures.workspace = true
@@ -34,10 +35,13 @@ http_client.workspace = true
 log.workspace = true
 smol.workspace = true
 project.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_json_lenient.workspace = true
 settings.workspace = true
 ui.workspace = true
+urlencoding.workspace = true
 util.workspace = true
 which.workspace = true
 workspace.workspace = true
@@ -52,6 +56,7 @@ gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

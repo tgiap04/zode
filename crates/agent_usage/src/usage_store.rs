@@ -11,7 +11,10 @@ use project::{AgentId, Project};
 use util::command::CommandHost;
 use workspace::{RemoteConnectionIdentity, StatusBarSettings, item::Settings as _};
 
-use crate::{Outcome, SourceState, UNAVAILABLE_FOR_CONNECTION, UsageWindow, claude, codex};
+use crate::{
+    Outcome, SourceState, UNAVAILABLE_FOR_CONNECTION, UsageWindow, antigravity, claude, codex,
+    copilot, cursor, gemini, opencode_go, usage_is_shown,
+};
 
 /// How often the quota is re-read while some window has the user's attention.
 ///
@@ -175,6 +178,63 @@ fn jitter() -> f64 {
     (bits >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// The agents whose quota is read only from this machine's own files and
+/// CLIs. A remote host's are never read: nothing on the far side has been
+/// taught to answer for them, so there they stay absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LocalAgent {
+    Copilot,
+    Antigravity,
+    OpenCodeGo,
+    Gemini,
+    Cursor,
+}
+
+impl LocalAgent {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Copilot,
+        Self::Antigravity,
+        Self::OpenCodeGo,
+        Self::Gemini,
+        Self::Cursor,
+    ];
+
+    pub(crate) fn agent_id(self) -> &'static str {
+        match self {
+            Self::Copilot => project::COPILOT_AGENT_ID,
+            Self::Antigravity => project::ANTIGRAVITY_AGENT_ID,
+            Self::OpenCodeGo => project::OPENCODE_AGENT_ID,
+            Self::Gemini => project::GEMINI_AGENT_ID,
+            Self::Cursor => project::CURSOR_AGENT_ID,
+        }
+    }
+
+    /// The agents the user wants read.
+    pub(crate) fn shown(settings: &StatusBarSettings) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|agent| usage_is_shown(agent.agent_id(), settings))
+            .collect()
+    }
+
+    /// `cursor_keychain` is the user's opt-in to reading Cursor's sign-in from
+    /// the macOS keychain, which raises a system prompt the first time.
+    async fn read(
+        self,
+        http_client: Arc<dyn http_client::HttpClient>,
+        executor: gpui::BackgroundExecutor,
+        cursor_keychain: bool,
+    ) -> Outcome {
+        match self {
+            Self::Copilot => copilot::fetch(executor).await,
+            Self::Antigravity => antigravity::fetch(executor).await,
+            Self::OpenCodeGo => opencode_go::fetch(http_client, executor).await,
+            Self::Gemini => gemini::fetch(http_client, executor).await,
+            Self::Cursor => cursor::fetch(http_client, executor, cursor_keychain).await,
+        }
+    }
+}
+
 /// What one read brought back.
 struct Answers {
     /// `None` when Claude was skipped, which leaves its source as it was.
@@ -182,6 +242,8 @@ struct Answers {
     /// The raw answer, when one was asked for, to set the pace from.
     claude_answer: Option<Result<Vec<UsageWindow>, claude::Unavailable>>,
     codex: Outcome,
+    /// One answer per [`LocalAgent`], in [`LocalAgent::ALL`]'s order.
+    local: Vec<(LocalAgent, Outcome)>,
 }
 
 struct GlobalAgentUsageStore(Entity<AgentUsageStore>);
@@ -259,8 +321,9 @@ enum FetchTarget {
 /// it.
 pub(crate) struct AgentUsageStore {
     host: UsageHost,
-    /// Fixed order, so the numbers do not swap places between reads.
-    sources: [SourceState; 2],
+    /// Fixed order, so the numbers do not swap places between reads: Claude,
+    /// Codex, then each [`LocalAgent`].
+    sources: Vec<SourceState>,
     /// A fetch is in flight. Guards a click so pressing twice does not queue a
     /// second request behind the first.
     fetching: bool,
@@ -362,7 +425,8 @@ impl AgentUsageStore {
         let store = cx.new(|_| {
             let mut store = Self::with_host(UsageHost::Unreachable);
             let now = Utc::now();
-            for source in &mut store.sources {
+            // The local-only agents are absent here, as on any other host.
+            for source in store.sources.iter_mut().filter(|source| !source.absent) {
                 source.apply(Outcome::Clear(UNAVAILABLE_FOR_CONNECTION.into()), now);
             }
             store
@@ -491,7 +555,14 @@ impl AgentUsageStore {
             sources: [
                 SourceState::new(AgentId::new(project::CLAUDE_CODE_AGENT_ID.to_string())),
                 SourceState::new(AgentId::new(project::CODEX_AGENT_ID.to_string())),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                LocalAgent::ALL.map(|agent| {
+                    SourceState::new_absent(AgentId::new(agent.agent_id().to_string()))
+                }),
+            )
+            .collect(),
             fetching: false,
             last_polled_at: None,
             claude_polling: ClaudePolling::Reading,
@@ -648,10 +719,13 @@ impl AgentUsageStore {
             return;
         }
 
-        let (claude_on, codex_on) = Self::agents_to_fetch(StatusBarSettings::get_global(cx));
+        let settings = StatusBarSettings::get_global(cx);
+        let (claude_on, codex_on) = Self::agents_to_fetch(settings);
+        let local_on = LocalAgent::shown(settings);
+        let cursor_keychain = settings.cursor_usage_from_keychain;
         let claude = self.claude_ask(claude_on, reason, Utc::now());
         let asks_claude = matches!(claude, Some(ClaudeAsk::Ask { .. }));
-        if !asks_claude && !codex_on {
+        if !asks_claude && !codex_on && local_on.is_empty() {
             // Returning before `fetching` and `last_polled_at` are stamped is
             // load-bearing: stamping them and then never landing an `apply` to
             // clear `fetching` would wedge the store for good.
@@ -670,8 +744,15 @@ impl AgentUsageStore {
 
         let http_client = cx.http_client();
         let executor = cx.background_executor().clone();
-        let reading =
-            cx.background_spawn(read_both(target, claude, codex_on, http_client, executor));
+        let reading = cx.background_spawn(read_all(
+            target,
+            claude,
+            codex_on,
+            local_on,
+            cursor_keychain,
+            http_client,
+            executor,
+        ));
         self._fetch = Some(cx.spawn(async move |this, cx| {
             let answers = reading.await;
             this.update(cx, |this, cx| {
@@ -690,6 +771,9 @@ impl AgentUsageStore {
                 self.fetching = false;
                 self.sources[1].apply(answers.codex, now);
             }
+        }
+        for (agent, outcome) in answers.local {
+            self.apply_local(agent, outcome, now);
         }
         if let Some(answer) = &answers.claude_answer {
             self.record_claude_answer(answer, now, jitter);
@@ -721,6 +805,17 @@ impl AgentUsageStore {
         self.sources[1].apply(codex, now);
     }
 
+    /// Folds one local-only agent's outcome into its source.
+    pub(crate) fn apply_local(&mut self, agent: LocalAgent, outcome: Outcome, now: DateTime<Utc>) {
+        if let Some(source) = self
+            .sources
+            .iter_mut()
+            .find(|source| source.agent.as_ref() == agent.agent_id())
+        {
+            source.apply(outcome, now);
+        }
+    }
+
     /// Whether a read is in flight, for the panel's refresh glyph.
     pub(crate) fn is_fetching(&self) -> bool {
         self.fetching
@@ -728,25 +823,34 @@ impl AgentUsageStore {
 
     /// The state as it stands, for the indicator and the panel to render.
     pub(crate) fn source_states(&self) -> Vec<SourceState> {
-        self.sources.to_vec()
+        self.sources.clone()
     }
 }
 
-/// Reads both agents' quota once, concurrently, from wherever `target` says.
+/// Reads every agent's quota once, concurrently, from wherever `target` says.
 ///
-/// Concurrently, and neither waits on the other: one agent being absent must
-/// not delay the other's numbers by a process spawn. A disabled or skipped
-/// agent substitutes a `ready` future rather than dropping out of the `join`,
-/// so the concurrency shape is unchanged whichever agents are on. `claude` is
-/// `None` when Claude is switched off.
-async fn read_both(
+/// Concurrently, and none waits on another: one agent being absent must not
+/// delay another's numbers by a process spawn. A disabled or skipped agent
+/// substitutes a `ready` future rather than dropping out of the `join`, so the
+/// concurrency shape is unchanged whichever agents are on. `claude` is `None`
+/// when Claude is switched off; `local_on` names the local-only agents to read.
+async fn read_all(
     target: FetchTarget,
     claude: Option<ClaudeAsk>,
     codex_on: bool,
+    local_on: Vec<LocalAgent>,
+    cursor_keychain: bool,
     http_client: Arc<dyn http_client::HttpClient>,
     executor: gpui::BackgroundExecutor,
 ) -> Answers {
     use futures::future::Either;
+
+    let absent_locally = || {
+        LocalAgent::ALL
+            .into_iter()
+            .map(|agent| (agent, Outcome::Absent))
+            .collect()
+    };
 
     let unavailable = || Answers {
         claude_outcome: match claude {
@@ -755,6 +859,7 @@ async fn read_both(
         },
         claude_answer: None,
         codex: Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
+        local: absent_locally(),
     };
     let (host, label) = match target {
         FetchTarget::ThisMachine => (None, None),
@@ -768,6 +873,22 @@ async fn read_both(
         },
     };
 
+    let local_future = {
+        let reads_here = host.is_none();
+        let http_client = http_client.clone();
+        let executor = executor.clone();
+        futures::future::join_all(LocalAgent::ALL.map(|agent| {
+            let read = (reads_here && local_on.contains(&agent))
+                .then(|| agent.read(http_client.clone(), executor.clone(), cursor_keychain));
+            async move {
+                let outcome = match read {
+                    Some(read) => read.await,
+                    None => Outcome::Absent,
+                };
+                (agent, outcome)
+            }
+        }))
+    };
     let claude_future = match claude {
         Some(ClaudeAsk::Ask { refused }) => {
             let executor = executor.clone();
@@ -801,12 +922,13 @@ async fn read_both(
         Either::Right(std::future::ready(AgentUsageStore::disabled_outcome()))
     };
 
-    let ((claude_outcome, claude_answer), codex) =
-        futures::future::join(claude_future, codex_future).await;
+    let ((claude_outcome, claude_answer), codex, local) =
+        futures::future::join3(claude_future, codex_future, local_future).await;
     Answers {
         claude_outcome,
         claude_answer,
         codex,
+        local,
     }
 }
 
@@ -1115,6 +1237,55 @@ mod tests {
         }
     }
 
+    /// Another machine's local-only agents are never read from this one.
+    fn assert_local_agents_are_absent(answers: &Answers) {
+        assert_eq!(
+            answers.local,
+            LocalAgent::ALL
+                .into_iter()
+                .map(|agent| (agent, Outcome::Absent))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// A local-only agent stays out of sight until it has something to say,
+    /// and goes again when it is not set up any more; Claude and Codex are
+    /// untouched either way.
+    #[test]
+    fn a_local_agent_appears_with_its_answer_and_leaves_when_absent() {
+        let now = Utc::now();
+        let mut store = AgentUsageStore::test_new();
+        let copilot = |store: &AgentUsageStore| {
+            store
+                .source_states()
+                .into_iter()
+                .find(|source| source.agent.as_ref() == project::COPILOT_AGENT_ID)
+                .expect("a Copilot source")
+        };
+        assert!(copilot(&store).absent, "absent before the first answer");
+
+        store.apply_local(
+            LocalAgent::Copilot,
+            Outcome::Windows(vec![a_window(12)]),
+            now,
+        );
+        let shown = copilot(&store);
+        assert!(!shown.absent);
+        assert_eq!(shown.windows, vec![a_window(12)]);
+
+        store.apply_local(LocalAgent::Copilot, Outcome::Keep("blink".into()), now);
+        assert_eq!(
+            copilot(&store).windows,
+            vec![a_window(12)],
+            "a blink keeps the numbers"
+        );
+
+        store.apply_local(LocalAgent::Copilot, Outcome::Absent, now);
+        let gone = copilot(&store);
+        assert!(gone.absent && gone.windows.is_empty() && gone.reason.is_none());
+        assert!(!store.source_at(0).absent && !store.source_at(1).absent);
+    }
+
     struct RemoteRig {
         project: Entity<Project>,
         host_name: String,
@@ -1234,14 +1405,17 @@ mod tests {
         );
 
         let http_client = http_client::FakeHttpClient::with_404_response();
-        let outcomes = read_both(
+        let outcomes = read_all(
             FetchTarget::NoConnection,
             Some(ClaudeAsk::Ask { refused: None }),
             true,
+            LocalAgent::ALL.to_vec(),
+            false,
             http_client,
             cx.executor(),
         )
         .await;
+        assert_local_agents_are_absent(&outcomes);
         let outcomes = (outcomes.claude_outcome, outcomes.codex);
         assert_eq!(
             outcomes,
@@ -1257,17 +1431,20 @@ mod tests {
     #[gpui::test]
     async fn a_host_that_cannot_be_built_reads_nothing_here(cx: &mut gpui::TestAppContext) {
         let http_client = http_client::FakeHttpClient::with_404_response();
-        let outcomes = read_both(
+        let outcomes = read_all(
             FetchTarget::Host {
                 label: "Ubuntu-22.04".into(),
                 host: Task::ready(Err(anyhow::anyhow!("Ubuntu-22.04 is not connected"))),
             },
             Some(ClaudeAsk::Ask { refused: None }),
             true,
+            LocalAgent::ALL.to_vec(),
+            false,
             http_client,
             cx.executor(),
         )
         .await;
+        assert_local_agents_are_absent(&outcomes);
         let outcomes = (outcomes.claude_outcome, outcomes.codex);
         assert_eq!(
             outcomes,
@@ -1285,17 +1462,20 @@ mod tests {
         let http_client = http_client::FakeHttpClient::with_404_response();
         let disconnected: Arc<dyn CommandHost> =
             Arc::new(crate::test_support::RecordingHost::disconnected());
-        let outcomes = read_both(
+        let outcomes = read_all(
             FetchTarget::Host {
                 label: "Ubuntu-22.04".into(),
                 host: Task::ready(Ok(disconnected)),
             },
             Some(ClaudeAsk::Ask { refused: None }),
             true,
+            LocalAgent::ALL.to_vec(),
+            false,
             http_client,
             cx.executor(),
         )
         .await;
+        assert_local_agents_are_absent(&outcomes);
         let outcomes = (outcomes.claude_outcome, outcomes.codex);
         assert_eq!(
             outcomes,
@@ -1350,13 +1530,23 @@ mod tests {
             assert!(!store.is_fetching(), "nothing is read for it");
             assert!(!store.is_polling(), "and no loop runs for it");
             assert!(store.fetch_target(cx).is_none());
-            for source in store.source_states() {
+            let (absent, said): (Vec<_>, Vec<_>) = store
+                .source_states()
+                .into_iter()
+                .partition(|source| source.absent);
+            assert_eq!(said.len(), 2, "Claude and Codex say why");
+            for source in said {
                 assert_eq!(
                     source.reason.as_ref().map(SharedString::as_str),
                     Some(UNAVAILABLE_FOR_CONNECTION)
                 );
                 assert!(source.windows.is_empty());
             }
+            assert_eq!(
+                absent.len(),
+                LocalAgent::ALL.len(),
+                "the local-only agents are not read there"
+            );
         });
     }
 }

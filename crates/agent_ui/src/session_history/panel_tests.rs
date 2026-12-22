@@ -496,7 +496,7 @@ async fn panel_with(
 async fn panel_with_provider(
     roots: &[&str],
     sessions: Vec<SessionSummary>,
-    provider: TestProvider,
+    provider: impl agent_sessions::SessionProvider + 'static,
     fs: Arc<FakeFs>,
     cx: &mut TestAppContext,
 ) -> (Entity<AgentHistoryPanel>, VisualTestContext) {
@@ -3183,5 +3183,199 @@ async fn a_second_delete_of_a_session_being_deleted_is_ignored_until_the_first_e
         provider.removed(),
         vec!["busy", "busy"],
         "a delete that failed no longer holds the session"
+    );
+}
+
+/// Finds a query in what each session `said`, and records every query it was
+/// asked, once per session searched.
+struct SearchingProvider {
+    said: collections::HashMap<Arc<str>, &'static str>,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl agent_sessions::SessionProvider for SearchingProvider {
+    fn agent(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn availability(&self) -> agent_sessions::Availability {
+        agent_sessions::Availability::Ready
+    }
+
+    fn list(&self) -> anyhow::Result<Vec<SessionSummary>> {
+        Ok(Vec::new())
+    }
+
+    fn find(&self, _id: &str) -> anyhow::Result<Option<SessionSummary>> {
+        Ok(None)
+    }
+
+    fn new_session_command(
+        &self,
+        _id: &str,
+        _cwd: &std::path::Path,
+    ) -> Option<agent_sessions::AgentCommand> {
+        None
+    }
+
+    fn counts(&self, _session: &SessionSummary) -> anyhow::Result<agent_sessions::SessionCounts> {
+        Ok(agent_sessions::SessionCounts::default())
+    }
+
+    fn search_transcript(
+        &self,
+        session: &SessionSummary,
+        search: &agent_sessions::TranscriptSearch,
+    ) -> anyhow::Result<Option<agent_sessions::TranscriptHit>> {
+        self.asked
+            .lock()
+            .expect("no test thread panicked holding it")
+            .push(search.needle().to_string());
+        Ok(self
+            .said
+            .get(&session.id)
+            .and_then(|text| search.snippet_in(text))
+            .map(|snippet| agent_sessions::TranscriptHit { snippet }))
+    }
+
+    fn resume_command(
+        &self,
+        _session: &SessionSummary,
+        _fork: agent_sessions::Fork,
+    ) -> Option<agent_sessions::AgentCommand> {
+        None
+    }
+
+    fn deletion(&self, _session: &SessionSummary) -> Deletion {
+        Deletion::Nothing
+    }
+}
+
+async fn searchable_panel(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<AgentHistoryPanel>,
+    VisualTestContext,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = SearchingProvider {
+        said: [(
+            Arc::from("inside"),
+            "we chased the flaky relay for an hour\nand found it",
+        )]
+        .into_iter()
+        .collect(),
+        asked: asked.clone(),
+    };
+    let (panel, cx) = panel_with_provider(
+        &["/root"],
+        vec![
+            session("titled", "/root", "Flaky relay fix", 300),
+            session("inside", "/root", "Unrelated work", 200),
+            session("silent", "/root", "Nothing here", 100),
+        ],
+        provider,
+        fs,
+        cx,
+    )
+    .await;
+    (panel, cx, asked)
+}
+
+fn type_query(panel: &Entity<AgentHistoryPanel>, query: &str, cx: &mut VisualTestContext) {
+    panel.update_in(cx, |panel, window, cx| {
+        panel.filter_editor.update(cx, |editor, cx| {
+            editor.set_text(query, window, cx);
+        });
+    });
+}
+
+fn asked(asked: &Arc<std::sync::Mutex<Vec<String>>>) -> Vec<String> {
+    asked
+        .lock()
+        .expect("no test thread panicked holding it")
+        .clone()
+}
+
+#[gpui::test]
+async fn a_word_said_only_inside_a_session_finds_it_with_a_snippet(cx: &mut TestAppContext) {
+    let (panel, mut cx, searched) = searchable_panel(cx).await;
+
+    type_query(&panel, "flaky relay", &mut cx);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("agent-history-row:1").is_some()
+            && cx.debug_bounds("agent-history-row:2").is_some(),
+        "the titled match and the one found inside are both listed"
+    );
+    assert!(
+        cx.debug_bounds("agent-history-row:3").is_none(),
+        "the session that never said it is not"
+    );
+    assert!(
+        cx.debug_bounds("agent-history-snippet:1").is_none(),
+        "the title match ranks first and needs no snippet"
+    );
+    assert!(
+        cx.debug_bounds("agent-history-snippet:2").is_some(),
+        "the session found inside shows where"
+    );
+    assert_eq!(
+        panel.read_with(&cx, |panel, _| panel
+            .transcript_hits
+            .values()
+            .map(|snippet| snippet.to_string())
+            .collect::<Vec<_>>()),
+        vec!["we chased the flaky relay for an hour and found it".to_string()]
+    );
+    assert_eq!(
+        asked(&searched),
+        vec!["flaky relay".to_string(), "flaky relay".to_string()],
+        "only the sessions the row did not already match are read"
+    );
+
+    type_query(&panel, "", &mut cx);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("agent-history-row:3").is_some(),
+        "clearing the query restores every session"
+    );
+    assert!(cx.debug_bounds("agent-history-snippet:2").is_none());
+    assert!(panel.read_with(&cx, |panel, _| panel.transcript_hits.is_empty()));
+}
+
+#[gpui::test]
+async fn a_new_keystroke_cancels_the_old_scan(cx: &mut TestAppContext) {
+    let (panel, mut cx, searched) = searchable_panel(cx).await;
+
+    type_query(&panel, "flak", &mut cx);
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    let first = panel
+        .read_with(&cx, |panel, _| {
+            panel.transcript_run.as_ref().map(|run| run.search.clone())
+        })
+        .expect("a search is under way");
+
+    type_query(&panel, "flaky", &mut cx);
+    assert!(first.is_cancelled(), "the old scan is told to stop");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+
+    assert_eq!(
+        asked(&searched),
+        vec!["flaky".to_string(), "flaky".to_string()],
+        "the old query never reached a transcript"
+    );
+    assert!(
+        cx.debug_bounds("agent-history-snippet:2").is_some(),
+        "the new query's hit is shown"
     );
 }

@@ -174,7 +174,8 @@ Cuối menu là **Settings**, mở thẳng tới hai cài đặt dưới đây.
 ```
 
 - `default_agent` — `"last_used"` (mặc định), `"claude"`, `"codex"`,
-  `"antigravity"`, `"copilot"` hoặc `"opencode"`. Agent đã bị gỡ khỏi rail thì
+  `"antigravity"`, `"copilot"`, `"opencode"`, `"droid"`, `"pi"`, `"gemini"`,
+  `"cursor"`, `"amp"`, `"goose"` hoặc `"qwen_code"`. Agent đã bị gỡ khỏi rail thì
   quay về agent dùng gần nhất, hoặc agent đầu tiên trên rail.
 - `default_mode` — `"normal"` (mặc định) giữ các lời hỏi quyền của agent.
   `"without_permission_prompts"` mở phiên mới không hỏi quyền, tức agent tự làm

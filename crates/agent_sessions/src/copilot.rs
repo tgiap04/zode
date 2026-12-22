@@ -1,6 +1,6 @@
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
-    SessionSummary, Speaker,
+    SessionSummary, Speaker, TranscriptHit, TranscriptSearch,
     provider::{Untitled, is_safe_component},
 };
 use anyhow::{Context as _, Result};
@@ -315,6 +315,20 @@ impl SessionProvider for CopilotProvider {
             // than spawning a transcript of its own, so there is no subagent
             // count to report. Reporting 0 is the honest answer, not a placeholder.
             subagents: 0,
+        })
+    }
+
+    fn search_transcript(
+        &self,
+        session: &SessionSummary,
+        search: &TranscriptSearch,
+    ) -> Result<Option<TranscriptHit>> {
+        search.search_file(session.log_path.as_deref(), |line| {
+            parse_event(line)
+                .filter(|(kind, _)| matches!(*kind, "user.message" | "assistant.message"))
+                .and_then(|(_, data)| message_content(&data))
+                .into_iter()
+                .collect()
         })
     }
 
@@ -924,5 +938,47 @@ mod deletion_wrapping {
             provider.deletion(&session),
             Deletion::Trash(vec![session_dir])
         );
+    }
+}
+
+#[cfg(test)]
+mod transcript_search_tests {
+    use super::*;
+    use crate::TranscriptSearch;
+
+    const EVENTS: &str = concat!(
+        r#"{"type":"session.start","data":{"context":{"cwd":"/work/startword"}},"id":"a"}"#,
+        "\n",
+        r#"{"type":"user.message","data":{"content":"chào bạn","transformedContent":"<reminder>reminderword</reminder>"},"id":"d"}"#,
+        "\n",
+        r#"{"type":"assistant.message","data":{"messageId":"e","content":"Chào bạn! Mình giúp gì được?"},"id":"e"}"#,
+        "\n",
+    );
+
+    fn found(query: &str) -> Option<String> {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("events.jsonl");
+        std::fs::write(&path, EVENTS).unwrap();
+        let provider = CopilotProvider::new(root.path().to_path_buf());
+        let session = SessionSummary::with_transcript(AgentKind::Copilot, "s", Some(path));
+        provider
+            .search_transcript(&session, &TranscriptSearch::new(query).unwrap())
+            .unwrap()
+            .map(|hit| hit.snippet)
+    }
+
+    #[test]
+    fn what_the_person_and_the_agent_said_is_found() {
+        assert_eq!(found("CHÀO BẠN").as_deref(), Some("chào bạn"));
+        assert_eq!(
+            found("giúp gì").as_deref(),
+            Some("Chào bạn! Mình giúp gì được?")
+        );
+    }
+
+    #[test]
+    fn what_the_cli_added_is_not_searched() {
+        assert_eq!(found("reminderword"), None);
+        assert_eq!(found("startword"), None);
     }
 }

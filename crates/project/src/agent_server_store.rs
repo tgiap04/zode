@@ -134,14 +134,18 @@ pub struct BuiltinAgent {
     /// has none.
     ///
     /// Deliberately has no `Default`: adding a sixth agent must not compile
-    /// until somebody has decided what its auto-approve posture is. The five
-    /// values below are not equivalent to each other -- see the two that say so.
+    /// until somebody has decided what its auto-approve posture is. The
+    /// values below are not equivalent to each other -- see the ones that say so.
     pub bypass_flag: Option<&'static str>,
-    /// How this CLI answers one prompt and exits. No `Default` either, for the
+    /// How this CLI answers one prompt and exits, or `None` for an agent this
+    /// editor never asks for a one-off answer. No `Default` either, for the
     /// same reason: an agent nobody has checked would run with its tools on.
-    pub print_mode: PrintMode,
+    pub print_mode: Option<PrintMode>,
     /// The CLI's own command to update itself, read from its `--help`.
     pub update_command: Option<&'static str>,
+    /// What a fresh session starts with, before any flag: the subcommand that
+    /// opens the chat, for a CLI whose bare name does something else.
+    pub launch_args: &'static [&'static str],
 }
 
 impl BuiltinAgent {
@@ -181,6 +185,11 @@ pub const COPILOT_AGENT_ID: &str = "github-copilot-cli";
 pub const OPENCODE_AGENT_ID: &str = "opencode";
 pub const DROID_AGENT_ID: &str = "droid";
 pub const PI_AGENT_ID: &str = "pi";
+pub const GEMINI_AGENT_ID: &str = "gemini";
+pub const CURSOR_AGENT_ID: &str = "cursor";
+pub const AMP_AGENT_ID: &str = "amp";
+pub const GOOSE_AGENT_ID: &str = "goose";
+pub const QWEN_CODE_AGENT_ID: &str = "qwen-code";
 
 pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
     BuiltinAgent {
@@ -191,8 +200,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://claude.ai/install.sh | bash",
         install_windows: "irm https://claude.ai/install.ps1 | iex",
         bypass_flag: Some("--dangerously-skip-permissions"),
-        print_mode: CLAUDE_CODE_PRINT_MODE,
+        print_mode: Some(CLAUDE_CODE_PRINT_MODE),
         update_command: Some("claude update"),
+        launch_args: &[],
     },
     BuiltinAgent {
         id: CODEX_AGENT_ID,
@@ -206,8 +216,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // the workspace-write sandbox, which is the nearest thing to what the
         // other four do, since none of them has a sandbox to drop.
         bypass_flag: Some("--approve-for-me"),
-        print_mode: CODEX_PRINT_MODE,
+        print_mode: Some(CODEX_PRINT_MODE),
         update_command: Some("codex update"),
+        launch_args: &[],
     },
     BuiltinAgent {
         id: ANTIGRAVITY_AGENT_ID,
@@ -217,8 +228,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
         install_windows: "irm https://antigravity.google/cli/install.ps1 | iex",
         bypass_flag: Some("--dangerously-skip-permissions"),
-        print_mode: ANTIGRAVITY_PRINT_MODE,
+        print_mode: Some(ANTIGRAVITY_PRINT_MODE),
         update_command: Some("agy update"),
+        launch_args: &[],
     },
     BuiltinAgent {
         id: COPILOT_AGENT_ID,
@@ -228,8 +240,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://gh.io/copilot-install | bash",
         install_windows: "winget install GitHub.Copilot",
         bypass_flag: Some("--allow-all"),
-        print_mode: COPILOT_PRINT_MODE,
+        print_mode: Some(COPILOT_PRINT_MODE),
         update_command: Some("copilot update"),
+        launch_args: &[],
     },
     BuiltinAgent {
         id: OPENCODE_AGENT_ID,
@@ -245,8 +258,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // table: `--auto` auto-approves everything *except* what the user has
         // explicitly denied, so a deny-list still holds under it.
         bypass_flag: Some("--auto"),
-        print_mode: OPENCODE_PRINT_MODE,
+        print_mode: Some(OPENCODE_PRINT_MODE),
         update_command: Some("opencode upgrade"),
+        launch_args: &[],
     },
     BuiltinAgent {
         id: DROID_AGENT_ID,
@@ -258,8 +272,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // The interactive `droid` takes no autonomy flag (0.137): its levels
         // belong to `droid exec` and to the TUI's own mode switch.
         bypass_flag: None,
-        print_mode: DROID_PRINT_MODE,
+        print_mode: Some(DROID_PRINT_MODE),
         update_command: Some("droid update"),
+        launch_args: &[],
     },
     BuiltinAgent {
         id: PI_AGENT_ID,
@@ -270,8 +285,85 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_windows: "npm install -g @earendil-works/pi-coding-agent",
         // Pi never asks before it acts, so there is nothing to bypass.
         bypass_flag: None,
-        print_mode: PI_PRINT_MODE,
+        print_mode: Some(PI_PRINT_MODE),
         update_command: Some("pi update self"),
+        launch_args: &[],
+    },
+    // The five below were checked against each CLI's own `--help`, run with a
+    // throwaway `HOME`: Gemini CLI 0.74.1, Cursor Agent 2026.12.15-99da7c2,
+    // Amp 0.0.1797912038, goose 1.64.0 and Qwen Code 0.30.9.
+    BuiltinAgent {
+        id: GEMINI_AGENT_ID,
+        display_name: "Gemini CLI",
+        binary: "gemini",
+        docs_url: "https://geminicli.com/docs/",
+        install_unix: "npm install -g @google/gemini-cli",
+        install_windows: "npm install -g @google/gemini-cli",
+        bypass_flag: Some("--yolo"),
+        print_mode: None,
+        // Gemini CLI has no update command: it updates itself, or through the
+        // package manager that installed it, which this editor cannot tell.
+        update_command: None,
+        launch_args: &[],
+    },
+    BuiltinAgent {
+        id: CURSOR_AGENT_ID,
+        display_name: "Cursor",
+        // The installer links `agent` too; `cursor-agent` is the name that
+        // does not collide with anything else on a `PATH`.
+        binary: "cursor-agent",
+        docs_url: "https://cursor.com/docs/cli/overview",
+        install_unix: "curl https://cursor.com/install -fsS | bash",
+        install_windows: "irm 'https://cursor.com/install?win32=true' | iex",
+        // Like opencode's `--auto`, not the others' posture: `--force` runs
+        // every command "unless explicitly denied", so a deny rule still holds.
+        bypass_flag: Some("--force"),
+        print_mode: None,
+        update_command: Some("cursor-agent update"),
+        launch_args: &[],
+    },
+    BuiltinAgent {
+        id: AMP_AGENT_ID,
+        display_name: "Amp",
+        binary: "amp",
+        docs_url: "https://ampcode.com/manual",
+        install_unix: "curl -fsSL https://ampcode.com/install.sh | bash",
+        install_windows: "irm https://ampcode.com/install.ps1 | iex",
+        // Amp's `--help` lists no such flag, only the `amp.dangerouslyAllowAll`
+        // setting, which this editor does not write.
+        bypass_flag: None,
+        print_mode: None,
+        update_command: Some("amp update"),
+        launch_args: &[],
+    },
+    BuiltinAgent {
+        id: GOOSE_AGENT_ID,
+        display_name: "goose",
+        binary: "goose",
+        docs_url: "https://goose-docs.ai/docs/quickstart/",
+        install_unix: "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+        install_windows: "irm https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | iex",
+        // goose takes no such flag: how much it asks is `GOOSE_MODE`, from its
+        // own config or the environment, and its default mode already acts
+        // without asking.
+        bypass_flag: None,
+        print_mode: None,
+        update_command: Some("goose update"),
+        // A bare `goose` opens `goose configure`; the chat is `goose session`.
+        launch_args: &["session"],
+    },
+    BuiltinAgent {
+        id: QWEN_CODE_AGENT_ID,
+        display_name: "Qwen Code",
+        binary: "qwen",
+        docs_url: "https://qwenlm.github.io/qwen-code-docs/",
+        install_unix: "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash",
+        install_windows: "irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex",
+        bypass_flag: Some("--yolo"),
+        print_mode: None,
+        // Before 0.20 `qwen update` was read as a prompt; 0.30 lists the command.
+        update_command: Some("qwen update"),
+        launch_args: &[],
     },
 ];
 
@@ -1210,6 +1302,12 @@ impl AgentServerStore {
                 "agent `{agent}` has no CLI of its own to run"
             )));
         };
+        let Some(print_mode) = builtin.print_mode else {
+            return Task::ready(Err(anyhow::anyhow!(
+                "{} is not run for a one-off answer",
+                builtin.display_name
+            )));
+        };
         let project_environment = match &self.state {
             AgentServerStoreState::Local {
                 project_environment,
@@ -1280,14 +1378,13 @@ impl AgentServerStore {
                 .await
                 .unwrap_or_default();
             environment.extend(
-                builtin
-                    .print_mode
+                print_mode
                     .env
                     .iter()
                     .map(|(key, value)| (key.to_string(), value.to_string())),
             );
             let working_directory = one_off_directory(cx)?;
-            let invocation = builtin.print_mode.invocation(
+            let invocation = print_mode.invocation(
                 model.as_deref(),
                 &prompt,
                 &working_directory.path().join("answer.txt"),
@@ -1336,6 +1433,9 @@ impl AgentServerStore {
                 "models are only listed from a CLI on this machine"
             )));
         };
+        let Some(print_mode) = builtin.print_mode else {
+            return Task::ready(Ok(Vec::new()));
+        };
         let project_environment = project_environment.downgrade();
         let binary = self.resolve_agent_binary(agent, cx);
         cx.spawn(async move |_, cx| {
@@ -1353,7 +1453,7 @@ impl AgentServerStore {
             let executor = cx.background_executor().clone();
             let listing = crate::agent_print_mode::list_models(
                 &binary,
-                builtin.print_mode.models,
+                print_mode.models,
                 environment,
                 working_directory.path(),
                 &executor,
@@ -2217,6 +2317,15 @@ mod tests {
         assert!(builtin_agent(ANTIGRAVITY_AGENT_ID).is_some());
         assert!(builtin_agent(COPILOT_AGENT_ID).is_some());
         assert!(builtin_agent(OPENCODE_AGENT_ID).is_some());
+        for id in [
+            GEMINI_AGENT_ID,
+            CURSOR_AGENT_ID,
+            AMP_AGENT_ID,
+            GOOSE_AGENT_ID,
+            QWEN_CODE_AGENT_ID,
+        ] {
+            assert!(builtin_agent(id).is_some(), "{id}");
+        }
         assert!(builtin_agent("nope").is_none());
     }
 
@@ -2726,9 +2835,10 @@ mod tests {
     #[test]
     fn every_builtin_has_a_decided_posture() {
         // Agents with no prompt to skip, each checked against its own `--help`:
-        // the interactive `droid` (0.137) has no autonomy flag, and `pi`
-        // (1.10) never asks before it acts.
-        let nothing_to_bypass = [DROID_AGENT_ID, PI_AGENT_ID];
+        // the interactive `droid` (0.137) has no autonomy flag, `pi` (1.10)
+        // never asks before it acts, `amp` (0.0.1797912038) has only a
+        // setting, and `goose` (1.64) only its `GOOSE_MODE`.
+        let nothing_to_bypass = [DROID_AGENT_ID, PI_AGENT_ID, AMP_AGENT_ID, GOOSE_AGENT_ID];
         for agent in BUILTIN_AGENTS {
             if nothing_to_bypass.contains(&agent.id) {
                 assert!(agent.bypass_flag.is_none(), "`{}` gained a flag", agent.id);
@@ -2741,6 +2851,80 @@ mod tests {
                 agent.id
             );
         }
+    }
+
+    /// The flags read off each newer CLI's own `--help`, pinned: a wrong one
+    /// would start an agent that acts without asking.
+    #[test]
+    fn the_newer_agents_skip_prompts_only_with_the_flag_their_help_lists() {
+        let flag = |id: &str| builtin_agent(id).and_then(|agent| agent.bypass_flag);
+        // Gemini CLI 0.74.1: `-y, --yolo  Automatically accept all actions`.
+        assert_eq!(flag(GEMINI_AGENT_ID), Some("--yolo"));
+        // Qwen Code 0.30.9: `-y, --yolo  Automatically accept all actions`.
+        assert_eq!(flag(QWEN_CODE_AGENT_ID), Some("--yolo"));
+        // Cursor Agent 2026.12.15: `-f, --force  Force allow commands unless
+        // explicitly denied`; `--yolo` is only its alias.
+        assert_eq!(flag(CURSOR_AGENT_ID), Some("--force"));
+        assert_eq!(flag(AMP_AGENT_ID), None);
+        assert_eq!(flag(GOOSE_AGENT_ID), None);
+    }
+
+    /// A bare `goose` opens its configuration wizard rather than a chat.
+    #[test]
+    fn only_goose_starts_through_a_subcommand() {
+        for agent in BUILTIN_AGENTS {
+            let expected: &[&str] = if agent.id == GOOSE_AGENT_ID {
+                &["session"]
+            } else {
+                &[]
+            };
+            assert_eq!(agent.launch_args, expected, "{}", agent.id);
+        }
+    }
+
+    /// Only the agents a commit message can be asked of carry a print mode; the
+    /// rest are refused rather than run with flags nobody checked.
+    #[test]
+    fn an_agent_without_a_print_mode_is_never_run_for_an_answer() {
+        for (_, id) in crate::commit_message_generation::COMMIT_MESSAGE_AGENTS {
+            assert!(
+                builtin_agent(id).is_some_and(|agent| agent.print_mode.is_some()),
+                "{id} is offered for commit messages without a print mode"
+            );
+        }
+        for id in [
+            GEMINI_AGENT_ID,
+            CURSOR_AGENT_ID,
+            AMP_AGENT_ID,
+            GOOSE_AGENT_ID,
+            QWEN_CODE_AGENT_ID,
+        ] {
+            assert!(
+                builtin_agent(id).is_some_and(|agent| agent.print_mode.is_none()),
+                "{id}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn a_print_run_of_an_agent_without_a_print_mode_is_refused(cx: &mut TestAppContext) {
+        init_test_settings(cx);
+        let store = create_agent_server_store(cx);
+        let answer = store
+            .update(cx, |store, cx| {
+                store.run_agent_print(
+                    &AgentId::new(GOOSE_AGENT_ID),
+                    None,
+                    "describe".to_string(),
+                    cx,
+                )
+            })
+            .await;
+        let error = answer.expect_err("goose has no print mode");
+        assert!(
+            error.to_string().contains("not run for a one-off answer"),
+            "{error:#}"
+        );
     }
 
     /// A remote client's run is forgotten when its handler is dropped midway,
