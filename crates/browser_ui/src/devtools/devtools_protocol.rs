@@ -8,7 +8,6 @@
 
 use serde::Deserialize;
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) const DEVTOOLS_PREFIX: &str = "zode:devtools:";
 pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_TEXT_BYTES: usize = 2 * 1024;
@@ -18,7 +17,6 @@ const MAX_URL_BYTES: usize = 2 * 1024;
 const MAX_HEADERS: usize = 32;
 const MAX_HEADER_BYTES: usize = 256;
 /// Stands in `capture.js` for the page's token until the script is injected.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 const TOKEN_PLACEHOLDER: &str = "__ZODE_DEVTOOLS_TOKEN__";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -139,7 +137,6 @@ pub(crate) enum DevtoolsEntry {
 /// A token no page can guess, given to one page's capture script only. A
 /// frame from another origin cannot read the script's closure, so it cannot
 /// pass its own messages off as the capture's.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn new_page_token() -> String {
     use std::hash::BuildHasher as _;
     // Each `RandomState` is keyed from the system's randomness.
@@ -148,20 +145,17 @@ pub(crate) fn new_page_token() -> String {
 }
 
 /// The capture script with `token` in place, for one page.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn capture_script(source: &str, token: &str) -> String {
     source.replace(TOKEN_PLACEHOLDER, token)
 }
 
 /// Whether `message` claims to come from a capture script, whatever its token.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn is_devtools_message(message: &str) -> bool {
     message.starts_with(DEVTOOLS_PREFIX)
 }
 
 /// The batch a message from the page's own capture script carries, or `None`
 /// for any other message, one with another token included.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn batch_text<'a>(message: &'a str, token: &str) -> Option<&'a str> {
     if token.is_empty() {
         return None;

@@ -3,6 +3,7 @@
 //! It can't be located in the `ui` crate because it depends on `editor`.
 //!
 mod input_field;
+pub mod manager_parts;
 
 use std::{
     any::Any,

@@ -15,7 +15,8 @@ use gpui::{
     AnyView, App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Render, WeakEntity,
     Window,
 };
-use ui::{ListItem, ListItemSpacing, Tooltip, prelude::*};
+use ui::prelude::*;
+use ui_input::manager_parts::{ManagerEntry, manager_window};
 use workspace::{ModalView, Workspace};
 
 use accounts_page::AccountsPage;
@@ -172,75 +173,26 @@ impl ModalView for AgentManager {
 
 impl Render for AgentManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = window.viewport_size();
-        let rem = window.rem_size();
-        let height = (viewport.height * 0.8).min(rems(46.).to_pixels(rem));
-        let width = (viewport.width * 0.9).min(rems(64.).to_pixels(rem));
         let questions = crate::orchestration::open_decisions(cx).len();
-        h_flex()
-            .key_context("AgentManager")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
-            .relative()
-            .items_start()
-            .w(width)
-            .h(height)
-            .elevation_3(cx)
-            .overflow_hidden()
-            .child(
-                v_flex()
-                    .h_full()
-                    .w(rems(12.5))
-                    .flex_none()
-                    .px_2()
-                    .py_4()
-                    .gap_0p5()
-                    .rounded_l_lg()
-                    .border_r_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .bg(cx.theme().colors().panel_background)
-                    .child(
-                        div().px_2().pb_2().child(
-                            Label::new("Manage Agents")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
-                    )
-                    .children(Page::ALL.map(|page| {
-                        let selected = self.page == page;
-                        ListItem::new(page.title())
-                            .spacing(ListItemSpacing::Sparse)
-                            .rounded()
-                            .toggle_state(selected)
-                            .start_slot(Icon::new(page.icon()).size(IconSize::Small).color(
-                                if selected {
-                                    Color::Default
-                                } else {
-                                    Color::Muted
-                                },
-                            ))
-                            .child(Label::new(page.title()).color(if selected {
-                                Color::Default
-                            } else {
-                                Color::Muted
-                            }))
-                            .when(page == Page::Tasks && questions > 0, |item| {
-                                item.end_slot(ui::CountBadge::new(questions))
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.turn_to(page, window, cx)
-                            }))
-                    })),
-            )
-            .child(div().h_full().flex_1().min_w_0().child(self.view.clone()))
-            .child(
-                div().absolute().top_4().right_4().child(
-                    IconButton::new("close-agent-manager", IconName::Close)
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Muted)
-                        .tooltip(Tooltip::text("Close"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
-                ),
-            )
+        let entries = Page::ALL.map(|page| ManagerEntry {
+            title: page.title(),
+            icon: page.icon(),
+            selected: self.page == page,
+            count: if page == Page::Tasks { questions } else { 0 },
+            on_click: Box::new(
+                cx.listener(move |this, _, window, cx| this.turn_to(page, window, cx)),
+            ),
+        });
+        manager_window(
+            "Manage Agents",
+            entries,
+            self.view.clone(),
+            cx.listener(|_, _, _, cx| cx.emit(DismissEvent)),
+            window,
+            cx,
+        )
+        .key_context("AgentManager")
+        .track_focus(&self.focus_handle)
+        .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
     }
 }

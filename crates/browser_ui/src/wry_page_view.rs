@@ -1,18 +1,17 @@
 use crate::browser_downloads::DownloadNames;
-use crate::devtools::devtools_protocol;
+use crate::page_messages::PageMessages;
 use crate::page_view::{
-    DevToolsLevel, PageCookie, PageEvent, PageEvents, PageView, PageViewFactory,
+    DevToolsLevel, PageCookie, PageEvent, PageOptions, PageView, PageViewFactory, ScreenshotArea,
 };
 use anyhow::{Context as _, Result};
-use futures::channel::oneshot;
+#[cfg(target_os = "macos")]
+use browser_data::ProfileId;
+use browser_data::{Extension, SameSite};
+use futures::{channel::oneshot, future::LocalBoxFuture};
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Bounds, Pixels};
-use std::{
-    cell::Cell,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+#[cfg(target_os = "macos")]
+use gpui::{App, Task};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 use util::ResultExt as _;
 use wry::{
     NewWindowResponse, PageLoadEvent, PermissionResponse, Rect, WebContext, WebView,
@@ -48,12 +47,7 @@ const PAGE_SCRIPT: &str = r#"
 })();
 "#;
 
-/// Records the page's console, network, resources and vitals for the tab's
-/// devtools panels. Injected only while `browser.devtools_capture` is on.
-const CAPTURE_SCRIPT: &str = include_str!("devtools/capture.js");
-
 pub(crate) struct WryPageViewFactory {
-    data_directory: std::path::PathBuf,
     downloads_directory: std::path::PathBuf,
     download_names: Arc<DownloadNames>,
 }
@@ -61,7 +55,6 @@ pub(crate) struct WryPageViewFactory {
 impl WryPageViewFactory {
     pub(crate) fn new() -> Self {
         Self {
-            data_directory: paths::data_dir().join("browser"),
             downloads_directory: dirs::download_dir()
                 .unwrap_or_else(|| paths::home_dir().join("Downloads")),
             download_names: Arc::default(),
@@ -70,21 +63,113 @@ impl WryPageViewFactory {
 }
 
 impl PageViewFactory for WryPageViewFactory {
-    fn create(
-        &self,
-        url: &str,
-        bounds: Bounds<Pixels>,
-        user_agent: Option<&str>,
+    fn create<'a>(
+        &'a self,
+        options: PageOptions,
         window: AnyWindowHandle,
-        events: PageEvents,
-        devtools_capture: bool,
+        cx: &'a mut AsyncApp,
+    ) -> LocalBoxFuture<'a, Result<Rc<dyn PageView>>> {
+        Box::pin(async move {
+            #[cfg(target_os = "windows")]
+            let extensions = options.extensions.clone();
+            let page = Rc::new(self.create_now(options, window, cx)?);
+            // Once added they come with the profile, so this seldom has
+            // anything to do; a page that started without one starts over.
+            #[cfg(target_os = "windows")]
+            if let Some(extensions) = extensions {
+                let (added, synced) = page.sync_extensions(&extensions, None).await;
+                synced.log_err();
+                if added {
+                    page.webview.reload().log_err();
+                }
+            }
+            Ok(page as Rc<dyn PageView>)
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn supports_profiles(&self) -> bool {
+        has_data_stores()
+    }
+
+    #[cfg(target_os = "windows")]
+    fn supports_extensions(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "windows")]
+    fn chromium_version(&self) -> Option<String> {
+        crate::browser_extensions_windows::runtime_version().log_err()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn forget_profile(&self, profile: &ProfileId, cx: &App) -> Task<Result<bool>> {
+        use wry::WebViewExtDarwin as _;
+
+        let identifier = profile.data_store_identifier();
+        let Some(identifier) = identifier.filter(|_| has_data_stores()) else {
+            return Task::ready(Ok(false));
+        };
+        let (sender, receiver) = oneshot::channel();
+        // WebKit refuses while a page still has the store.
+        WebView::remove_data_store(&identifier, move |removed| {
+            sender
+                .send(removed.map_err(|error| anyhow::anyhow!("{error}")))
+                .ok();
+        });
+        cx.background_spawn(async move {
+            receiver
+                .await
+                .context("WebKit did not answer")?
+                .context("WebKit kept the profile's data")?;
+            Ok(false)
+        })
+    }
+}
+
+/// Whether WebKit can keep more than one app-wide set of website data, which
+/// came with macOS 14. Asked for one before that, wry silently uses the default.
+#[cfg(target_os = "macos")]
+fn has_data_stores() -> bool {
+    use objc::{
+        class, msg_send,
+        runtime::{BOOL, YES},
+        sel, sel_impl,
+    };
+
+    // SAFETY: a plain question to a class every WebKit has.
+    let known: BOOL = unsafe {
+        msg_send![class!(WKWebsiteDataStore), respondsToSelector: sel!(dataStoreForIdentifier:)]
+    };
+    known == YES
+}
+
+impl WryPageViewFactory {
+    fn create_now(
+        &self,
+        options: PageOptions,
+        window: AnyWindowHandle,
         cx: &mut AsyncApp,
-    ) -> Result<Box<dyn PageView>> {
-        let token = devtools_protocol::new_page_token();
-        // One data directory for every tab of every project: cookies and storage
-        // are shared, and on Windows every webview joins one browser process.
-        // macOS ignores it and uses the app's default persistent store.
-        let mut context = WebContext::new(Some(self.data_directory.clone()));
+    ) -> Result<WryPageView> {
+        let messages = PageMessages::new(&options);
+        let scripts = messages.scripts();
+        let PageOptions {
+            url,
+            bounds,
+            user_agent,
+            profile,
+            extensions: _,
+            events,
+            devtools_capture: _,
+            sign_in_capture: _,
+        } = options;
+        // One data directory for every tab of a profile, in every project:
+        // cookies and storage are shared, and on Windows their webviews join
+        // one browser process. macOS ignores it and goes by an identifier.
+        let mut context = WebContext::new(Some(browser_data::data_directory(
+            paths::data_dir(),
+            &profile,
+        )));
         let mut builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_url(url)
             .with_bounds(to_rect(bounds))
@@ -111,7 +196,11 @@ impl PageViewFactory for WryPageViewFactory {
             .with_download_completed_handler({
                 let events = events.clone();
                 move |_url, path, succeeded| {
-                    events.send(PageEvent::DownloadFinished { path, succeeded })
+                    events.send(PageEvent::DownloadFinished {
+                        started_as: None,
+                        path,
+                        succeeded,
+                    })
                 }
             })
             .with_document_title_changed_handler({
@@ -135,43 +224,34 @@ impl PageViewFactory for WryPageViewFactory {
                     NewWindowResponse::Deny
                 }
             })
-            .with_ipc_handler({
-                let reported_bad_batch = AtomicBool::new(false);
-                let token = token.clone();
-                move |request| {
-                    // Any frame of any page can post here, so only these exact
-                    // messages mean anything.
-                    let message = request.body();
-                    if devtools_protocol::is_devtools_message(message) {
-                        // Read only while capturing, and only with this page's
-                        // token: with capture off nothing of ours posts these,
-                        // and no other frame may make us parse.
-                        let Some(batch) = devtools_capture
-                            .then(|| devtools_protocol::batch_text(message, &token))
-                            .flatten()
-                        else {
-                            return;
-                        };
-                        if let Err(error) = events.receive_devtools_batch(batch)
-                            // Once per page: a page can post these forever.
-                            && !reported_bad_batch.swap(true, Ordering::Relaxed)
-                        {
-                            log::warn!("ignoring the page's devtools messages: {error:#}");
-                        }
-                    } else if message == PAGE_CLICKED_MESSAGE {
-                        events.send(PageEvent::PageClicked);
-                    } else if message == CONTEXT_MENU_MESSAGE {
-                        events.send(PageEvent::ContextMenuOpened);
-                    } else if message == URL_CHANGED_MESSAGE {
-                        events.send(PageEvent::UrlMayHaveChanged);
-                    }
+            .with_ipc_handler(move |request| {
+                // Any frame of any page can post here, so only these exact
+                // messages, and those that carry the page's token, mean anything.
+                match request.body().as_str() {
+                    PAGE_CLICKED_MESSAGE => events.send(PageEvent::PageClicked),
+                    CONTEXT_MENU_MESSAGE => events.send(PageEvent::ContextMenuOpened),
+                    URL_CHANGED_MESSAGE => events.send(PageEvent::UrlMayHaveChanged),
+                    message => messages.receive(message, &request.uri().to_string()),
                 }
             });
-        if devtools_capture {
-            builder = builder.with_initialization_script(devtools_protocol::capture_script(
-                CAPTURE_SCRIPT,
-                &token,
-            ));
+        for script in scripts {
+            builder = builder.with_initialization_script(script);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use wry::WebViewBuilderExtWindows as _;
+            // Always, as every webview of one data directory has to be made
+            // with the same options.
+            builder = builder.with_browser_extensions_enabled(true);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(identifier) = profile.data_store_identifier() {
+            use wry::WebViewBuilderExtDarwin as _;
+            anyhow::ensure!(
+                has_data_stores(),
+                "Profiles other than the default one need macOS 14 or later"
+            );
+            builder = builder.with_data_store_identifier(identifier);
         }
         if let Some(user_agent) = user_agent {
             builder = builder.with_user_agent(user_agent);
@@ -190,7 +270,7 @@ impl PageViewFactory for WryPageViewFactory {
         let webview = builder
             .build_as_child(&parent)
             .context("creating the in-IDE browser's webview")?;
-        Ok(Box::new(WryPageView {
+        Ok(WryPageView {
             webview,
             bounds: Cell::new(bounds),
             #[cfg(target_os = "windows")]
@@ -198,7 +278,7 @@ impl PageViewFactory for WryPageViewFactory {
             #[cfg(target_os = "windows")]
             focus_when_enabled: Cell::new(false),
             _context: context,
-        }))
+        })
     }
 }
 
@@ -226,6 +306,16 @@ struct WryPageView {
 }
 
 impl WryPageView {
+    #[cfg(target_os = "windows")]
+    async fn sync_extensions(
+        &self,
+        extensions: &[Extension],
+        renewed: Option<&str>,
+    ) -> (bool, Result<()>) {
+        use wry::WebViewExtWindows as _;
+        crate::browser_extensions_windows::sync(&self.webview.webview(), extensions, renewed).await
+    }
+
     fn run_script(&self, script: &str) {
         self.webview.evaluate_script(script).log_err();
     }
@@ -535,38 +625,69 @@ impl PageView for WryPageView {
         receiver
     }
 
+    fn screenshot(&self, area: ScreenshotArea) -> oneshot::Receiver<Result<Vec<u8>>> {
+        crate::page_screenshot::take(&self.webview, area)
+    }
+
     /// WebView2 matches a cookie to an address as Chromium sends it.
     #[cfg(target_os = "windows")]
-    fn cookies(&self, url: &str) -> Result<Vec<PageCookie>> {
-        Ok(self
-            .webview
-            .cookies_for_url(url)?
-            .iter()
-            .map(page_cookie)
-            .collect())
+    fn cookies<'a>(&'a self, url: &'a str) -> LocalBoxFuture<'a, Result<Vec<PageCookie>>> {
+        Box::pin(async move {
+            let cookies = self.webview.cookies_for_url(url)?;
+            Ok(cookies.iter().map(page_cookie).collect())
+        })
     }
 
     /// wry's own match on macOS wants the cookie's domain to equal the host,
     /// so a cookie for `.example.com` never reaches `www.example.com`, and it
     /// skips the path; every cookie is read and matched here instead.
     #[cfg(not(target_os = "windows"))]
-    fn cookies(&self, url: &str) -> Result<Vec<PageCookie>> {
-        let url = gpui::http_client::Url::parse(url)?;
-        Ok(self
-            .webview
-            .cookies()?
-            .iter()
-            .map(page_cookie)
-            .filter(|cookie| crate::page_view::cookie_applies_to(cookie, &url))
-            .collect())
+    fn cookies<'a>(&'a self, url: &'a str) -> LocalBoxFuture<'a, Result<Vec<PageCookie>>> {
+        Box::pin(async move {
+            let url = gpui::http_client::Url::parse(url)?;
+            let cookies = self.webview.cookies()?;
+            let mut cookies: Vec<_> = cookies.iter().map(page_cookie).collect();
+            cookies.retain(|cookie| crate::page_view::cookie_applies_to(cookie, &url));
+            Ok(cookies)
+        })
     }
 
-    fn set_cookie(&self, cookie: &PageCookie) -> Result<()> {
-        Ok(self.webview.set_cookie(&to_wry_cookie(cookie))?)
+    fn set_cookies(&self, cookies: Vec<PageCookie>) -> LocalBoxFuture<'_, Result<usize>> {
+        Box::pin(async move {
+            let taken = cookies.iter().filter(|cookie| {
+                // wry aborts the app where WebKit finds one of these missing.
+                !cookie.name.is_empty()
+                    && !cookie.domain.is_empty()
+                    && self.webview.set_cookie(&to_wry_cookie(cookie)).is_ok()
+            });
+            Ok(taken.count())
+        })
     }
 
-    fn delete_cookie(&self, cookie: &PageCookie) -> Result<()> {
-        Ok(self.webview.delete_cookie(&to_wry_cookie(cookie))?)
+    fn delete_cookie(&self, cookie: PageCookie) -> LocalBoxFuture<'_, Result<()>> {
+        Box::pin(async move { Ok(self.webview.delete_cookie(&to_wry_cookie(&cookie))?) })
+    }
+
+    #[cfg(target_os = "windows")]
+    fn sync_extensions(
+        &self,
+        extensions: Vec<Extension>,
+        renewed: Option<String>,
+    ) -> LocalBoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let (_, synced) =
+                WryPageView::sync_extensions(self, &extensions, renewed.as_deref()).await;
+            synced
+        })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn sync_extensions(
+        &self,
+        _extensions: Vec<Extension>,
+        _renewed: Option<String>,
+    ) -> LocalBoxFuture<'_, Result<()>> {
+        Box::pin(async { anyhow::bail!("This system's webview has no support for extensions") })
     }
 }
 
@@ -578,16 +699,69 @@ fn page_cookie(cookie: &wry::cookie::Cookie<'static>) -> PageCookie {
         path: cookie.path().unwrap_or("/").to_string(),
         http_only: cookie.http_only().unwrap_or(false),
         secure: cookie.secure().unwrap_or(false),
+        expires: cookie
+            .expires_datetime()
+            .map(|expires| expires.unix_timestamp()),
+        same_site: cookie.same_site().map(|same_site| match same_site {
+            wry::cookie::SameSite::Lax => SameSite::Lax,
+            wry::cookie::SameSite::Strict => SameSite::Strict,
+            wry::cookie::SameSite::None => SameSite::None,
+        }),
     }
 }
 
 fn to_wry_cookie(cookie: &PageCookie) -> wry::cookie::Cookie<'static> {
+    // wry aborts the app where WebKit takes a cookie for incomplete.
+    let path = match cookie.path.starts_with('/') {
+        true => cookie.path.clone(),
+        false => "/".to_string(),
+    };
     let mut built = wry::cookie::Cookie::build((cookie.name.clone(), cookie.value.clone()))
-        .path(cookie.path.clone())
+        .path(path)
         .http_only(cookie.http_only)
         .secure(cookie.secure);
     if !cookie.domain.is_empty() {
-        built = built.domain(cookie.domain.clone());
+        // The builder takes one leading dot off, and without it a cookie is
+        // for that host alone.
+        built = built.domain(match cookie.domain.starts_with('.') {
+            true => format!(".{}", cookie.domain),
+            false => cookie.domain.clone(),
+        });
+    }
+    let expires = cookie
+        .expires
+        .and_then(|expires| wry::cookie::time::OffsetDateTime::from_unix_timestamp(expires).ok());
+    if let Some(expires) = expires {
+        built = built.expires(expires);
+    }
+    if let Some(same_site) = cookie.same_site {
+        built = built.same_site(match same_site {
+            SameSite::Lax => wry::cookie::SameSite::Lax,
+            SameSite::Strict => wry::cookie::SameSite::Strict,
+            SameSite::None => wry::cookie::SameSite::None,
+        });
     }
     built.build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cookie_for_a_whole_site_stays_one() {
+        let domain = |domain: &str| {
+            let cookie = PageCookie {
+                name: "name".into(),
+                value: "value".into(),
+                domain: domain.into(),
+                path: "/".into(),
+                ..Default::default()
+            };
+            to_wry_cookie(&cookie).domain().map(str::to_string)
+        };
+        assert_eq!(domain(".a.test").as_deref(), Some(".a.test"));
+        assert_eq!(domain("a.test").as_deref(), Some("a.test"));
+        assert_eq!(domain(""), None);
+    }
 }

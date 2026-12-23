@@ -17,6 +17,13 @@ pub(crate) fn is_web_url(url: &str) -> bool {
     lowercase.starts_with("http://") || lowercase.starts_with("https://")
 }
 
+/// The id of the extension `url` is a page of.
+pub(crate) fn extension_of(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("chrome-extension://")?;
+    let id = rest.split(['/', '?', '#']).next()?;
+    (!id.is_empty()).then_some(id)
+}
+
 /// Whether two addresses share scheme, host and port, a default port
 /// counting as the one it stands for.
 pub(crate) fn same_origin(first: &str, second: &str) -> bool {

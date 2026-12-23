@@ -51,7 +51,7 @@ pub mod pull_request_host;
 pub(crate) mod remote_output;
 pub mod repository_selector;
 mod review_to_agent;
-pub use review_to_agent::{has_running_agent, send_prompt_to_agent};
+pub use agent_ui::prompt_to_agent::{has_running_agent, send_prompt_to_agent};
 mod several_repositories_modal;
 pub mod stash_picker;
 pub mod text_diff_view;

@@ -1,7 +1,7 @@
 //! The browser tabs one agent opened, which are the only tabs its tools reach.
 
 use crate::{
-    BrowserView,
+    BrowserView, browser_profiles,
     browser_url::{is_page_url, resolve_address_input},
 };
 use anyhow::{Context as _, Result, anyhow};
@@ -73,8 +73,23 @@ impl AgentTabs {
     /// drops its page after a while; it is brought back to the front of its
     /// pane, without taking focus, so the page loads again.
     pub(crate) async fn shown(&self, cx: &mut AsyncApp) -> Result<Entity<BrowserView>> {
+        self.brought_back_until(BrowserView::has_live_page, cx)
+            .await
+    }
+
+    /// The current tab with its page on screen, which is brought there the same
+    /// way: a page behind another tab is not drawn.
+    pub(crate) async fn on_screen(&self, cx: &mut AsyncApp) -> Result<Entity<BrowserView>> {
+        self.brought_back_until(BrowserView::shows_page, cx).await
+    }
+
+    async fn brought_back_until(
+        &self,
+        ready: fn(&BrowserView) -> bool,
+        cx: &mut AsyncApp,
+    ) -> Result<Entity<BrowserView>> {
         let tab = self.current()?;
-        if tab.read_with(cx, |tab, _| tab.has_live_page()) {
+        if tab.read_with(cx, |tab, _| ready(tab)) {
             return Ok(tab);
         }
         let (window, workspace) = {
@@ -94,10 +109,10 @@ impl AgentTabs {
             anyhow::Ok(())
         })??;
         let mut waited = Duration::ZERO;
-        while !tab.read_with(cx, |tab, _| tab.has_live_page()) {
+        while !tab.read_with(cx, |tab, _| ready(tab)) {
             anyhow::ensure!(
                 waited < REVEAL_TIMEOUT,
-                "Your browser tab is not on screen, so its page is closed. The user may have \
+                "Your browser tab is not on screen. The user may have \
                  switched to another project or window; ask them to show the tab."
             );
             cx.background_executor().timer(POLL_INTERVAL).await;
@@ -131,7 +146,9 @@ impl AgentTabs {
                 let beside = self.current().ok();
                 let tab = window.update(cx, |_, window, cx| -> Result<_> {
                     let workspace = workspace.upgrade().context("The window was closed")?;
-                    let tab = cx.new(|cx| BrowserView::new(url, 1.0, window, cx));
+                    let profile = browser_profiles::for_new_tab(workspace.read(cx), cx);
+                    let tab =
+                        cx.new(|cx| BrowserView::new(url, 1.0, window, cx).in_profile(profile));
                     workspace.update(cx, |workspace, cx| {
                         place_tab(workspace, &tab, beside.as_ref(), window, cx)
                     });
@@ -144,9 +161,16 @@ impl AgentTabs {
         settle(&tab, cx).await
     }
 
-    /// Closes this agent's current tab.
+    /// Closes this agent's current tab, unless the user has written design
+    /// notes in it that no agent has yet: closing would delete them unasked.
     pub(crate) fn close_current(&self, cx: &mut AsyncApp) -> Result<()> {
         let tab = self.current()?;
+        let unsent = tab.read_with(cx, |tab, cx| tab.design_notes.read(cx).count());
+        anyhow::ensure!(
+            unsent == 0,
+            "The tab stays open: the user wrote design notes in it that are not sent yet. \
+             Ask them to send or remove the notes."
+        );
         let (window, workspace) = {
             let inner = self.0.borrow();
             (inner.window, inner.workspace.clone())

@@ -39,6 +39,7 @@ fn start(
         let tabs = AgentTabs::new(window, workspace);
         server.add_tool(tools::Open(tabs.clone()));
         server.add_tool(tools::Snapshot(tabs.clone()));
+        server.add_tool(tools::Screenshot(tabs.clone()));
         server.add_tool(tools::Click(tabs.clone()));
         server.add_tool(tools::Type(tabs.clone()));
         server.add_tool(tools::PressKey(tabs.clone()));

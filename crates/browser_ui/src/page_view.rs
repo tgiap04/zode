@@ -1,17 +1,24 @@
 use anyhow::Result;
+use browser_data::{Extension, profiles::ProfileId};
 use futures::channel::{
     mpsc::{self, UnboundedReceiver, UnboundedSender},
     oneshot,
 };
+use futures::future::LocalBoxFuture;
 use gpui::http_client::{Host, Url};
-use gpui::{AnyWindowHandle, App, AsyncApp, Bounds, Global, Pixels};
+use gpui::{AnyWindowHandle, App, AsyncApp, Bounds, Global, Pixels, Task};
 use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
+use crate::browser_passwords::SignIn;
 use crate::devtools::devtools_protocol::{self, DevtoolsBatch};
+use crate::painted_page::{PaintedEvent, PaintedPage};
+
+/// A cookie as the storage panel shows and edits it.
+pub(crate) use browser_data::Cookie as PageCookie;
 
 /// Batches from the page's capture script the tab has not read yet. A page
 /// sends one about four times a second; past this many, the tab is not keeping
@@ -21,9 +28,9 @@ const MAX_QUEUED_DEVTOOLS_BATCHES: usize = 16;
 /// What a page tells its tab. Native callbacks only queue these; the tab reads
 /// them on the foreground executor, so a callback can never reenter an entity
 /// that is mid-update.
-// Only webview pages send these, and Linux has no webview page yet.
+// Only real pages send these, and not every system has them.
 #[cfg_attr(
-    not(any(target_os = "macos", target_os = "windows", test)),
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux", test)),
     allow(dead_code)
 )]
 #[derive(Clone, Debug, PartialEq)]
@@ -33,22 +40,35 @@ pub(crate) enum PageEvent {
     UrlChanged(String),
     /// A page's script says its address changed. The script is the page's, so
     /// the message carries no address: the tab asks the webview for its own.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     UrlMayHaveChanged,
     LoadStarted,
     LoadFinished,
     NewWindowRequested(String),
     /// The person clicked into the page, which GPUI cannot see.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     PageClicked,
     /// The page's own context menu opened; one of its items opens the
     /// developer tools without asking GPUI.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     ContextMenuOpened,
     DownloadStarted(std::path::PathBuf),
     DownloadFinished {
+        /// What `DownloadStarted` named it, when that is not `path`: a name
+        /// taken meanwhile has the file kept under another.
+        started_as: Option<std::path::PathBuf>,
         path: Option<std::path::PathBuf>,
         succeeded: bool,
     },
     /// What the page's capture script collected since its last batch.
     Devtools(DevtoolsBatch),
+    /// What a page signed in with, for the tab to offer to save.
+    SignedIn(SignIn),
+    /// What the page's element picker says, unread.
+    Design(String),
+    /// From a page its tab draws.
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    Painted(PaintedEvent),
 }
 
 /// How high the developer tools' window sits.
@@ -65,7 +85,7 @@ pub(crate) enum DevToolsLevel {
 /// post the same message as fast as its script runs, so the kinds that only
 /// say "look again" are queued once until the tab has looked.
 #[cfg_attr(
-    not(any(target_os = "macos", target_os = "windows", test)),
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux", test)),
     allow(dead_code)
 )]
 #[derive(Clone)]
@@ -78,6 +98,9 @@ pub(crate) struct PageEvents {
 struct PendingEvents {
     url_check: AtomicBool,
     context_menu: AtomicBool,
+    design: AtomicBool,
+    signed_in: AtomicBool,
+    picture: AtomicBool,
     devtools_queued: AtomicUsize,
     /// Entries in batches dropped for being over the queue limit, handed to
     /// the next batch that gets through.
@@ -98,12 +121,16 @@ impl PageEvents {
         match event {
             PageEvent::UrlMayHaveChanged => Some(&self.pending.url_check),
             PageEvent::ContextMenuOpened => Some(&self.pending.context_menu),
+            // The user picks one thing at a time.
+            PageEvent::Design(_) => Some(&self.pending.design),
+            PageEvent::SignedIn(_) => Some(&self.pending.signed_in),
+            PageEvent::Painted(PaintedEvent::NewPicture) => Some(&self.pending.picture),
             _ => None,
         }
     }
 
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "windows", test)),
+        not(any(target_os = "macos", target_os = "windows", target_os = "linux", test)),
         allow(dead_code)
     )]
     pub(crate) fn send(&self, mut event: PageEvent) {
@@ -132,7 +159,7 @@ impl PageEvents {
     /// Reads a batch the page's capture script sent, unless the tab is behind
     /// already: then it is dropped before any of the page's text is parsed.
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "windows", test)),
+        not(any(target_os = "macos", target_os = "windows", target_os = "linux", test)),
         allow(dead_code)
     )]
     pub(crate) fn receive_devtools_batch(&self, batch_text: &str) -> anyhow::Result<()> {
@@ -166,6 +193,11 @@ pub(crate) trait PageView {
     /// what covers it, or dismiss it.
     fn set_input_enabled(&self, enabled: bool);
     fn load_url(&self, url: &str);
+    /// Whether the page still goes where it is sent. One that closed itself
+    /// and only saves its files does not.
+    fn can_navigate(&self) -> bool {
+        true
+    }
     /// The address the webview is showing, as the webview itself reports it.
     fn current_url(&self) -> Option<String>;
     fn reload(&self);
@@ -190,26 +222,88 @@ pub(crate) trait PageView {
     /// JSON; WebKit answers an empty string where it has no value. A page
     /// that closes first leaves the receiver cancelled.
     fn evaluate_script(&self, script: &str) -> oneshot::Receiver<String>;
-    /// The cookies the page would send to `url`, HttpOnly ones included. Spins
-    /// the platform's event loop on some platforms, so never call it from
-    /// inside an update.
-    fn cookies(&self, url: &str) -> anyhow::Result<Vec<PageCookie>>;
-    /// Sets the cookie, replacing one with the same name, domain and path.
-    /// Never call it from inside an update.
-    fn set_cookie(&self, cookie: &PageCookie) -> anyhow::Result<()>;
-    /// Never call it from inside an update.
-    fn delete_cookie(&self, cookie: &PageCookie) -> anyhow::Result<()>;
+    /// A PNG picture of the page. A page that closes first, or is not being
+    /// drawn because its tab is hidden, may never answer.
+    fn screenshot(&self, area: ScreenshotArea) -> oneshot::Receiver<Result<Vec<u8>>>;
+    /// The cookies the page would send to `url`, HttpOnly ones included. This
+    /// and the two below spin the platform's event loop on some platforms, so
+    /// none is ever awaited from inside an update.
+    fn cookies<'a>(&'a self, url: &'a str) -> LocalBoxFuture<'a, Result<Vec<PageCookie>>>;
+    /// Sets each cookie, replacing one with the same name, domain and path,
+    /// and answers with how many were taken.
+    fn set_cookies(&self, cookies: Vec<PageCookie>) -> LocalBoxFuture<'_, Result<usize>>;
+    fn delete_cookie(&self, cookie: PageCookie) -> LocalBoxFuture<'_, Result<()>>;
+    /// Makes `extensions` the ones every page of this page's profile has.
+    /// `renewed` is one of them whose files were replaced since it was added.
+    fn sync_extensions(
+        &self,
+        extensions: Vec<Extension>,
+        renewed: Option<String>,
+    ) -> LocalBoxFuture<'_, Result<()>>;
+    /// For a page with no view of its own, which its tab draws.
+    fn painted(&self) -> Option<&dyn PaintedPage> {
+        None
+    }
 }
 
-/// A cookie as the storage panel shows and edits it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PageCookie {
-    pub(crate) name: String,
-    pub(crate) value: String,
-    pub(crate) domain: String,
-    pub(crate) path: String,
-    pub(crate) http_only: bool,
-    pub(crate) secure: bool,
+/// There is no browser on this computer to show pages with, as opposed to one
+/// that did not start this time.
+#[cfg_attr(
+    not(any(target_os = "linux", test, feature = "test-support")),
+    allow(dead_code)
+)]
+#[derive(Debug)]
+pub(crate) struct BrowserMissing;
+
+impl std::fmt::Display for BrowserMissing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "it needs Chrome, Chromium, Edge, Brave or Vivaldi. Install one, or name its program \
+             in the setting browser.chromium_path",
+        )
+    }
+}
+
+/// What of a page a picture shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ScreenshotArea {
+    /// The part on screen.
+    Visible,
+    /// The page from its top, no further down than `max_height` CSS pixels.
+    WholePage { max_height: f64 },
+    /// A part of what is on screen, in CSS pixels from its top left corner.
+    Rectangle {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+}
+
+/// The most of a page one picture shows, in either direction: the page itself
+/// says how large its elements are.
+pub(crate) const MAX_SCREENSHOT_SIDE: f64 = 16_384.;
+
+impl ScreenshotArea {
+    pub(crate) fn bounded(self) -> Self {
+        match self {
+            Self::Visible => self,
+            Self::WholePage { max_height } => Self::WholePage {
+                max_height: max_height.min(MAX_SCREENSHOT_SIDE),
+            },
+            Self::Rectangle {
+                x,
+                y,
+                width,
+                height,
+            } => Self::Rectangle {
+                x,
+                y,
+                width: width.min(MAX_SCREENSHOT_SIDE),
+                height: height.min(MAX_SCREENSHOT_SIDE),
+            },
+        }
+    }
 }
 
 /// Whether a browser sends `cookie` with a request to `url`, as RFC 6265
@@ -253,20 +347,61 @@ fn path_matches(cookie_path: &str, request_path: &str) -> bool {
     }
 }
 
+/// What a page is made with.
+#[derive(Clone)]
+pub(crate) struct PageOptions {
+    pub(crate) url: String,
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) user_agent: Option<&'static str>,
+    /// Whose cookies and storage the page has.
+    pub(crate) profile: ProfileId,
+    /// The extensions its profile has, or `None` to leave those the browser has.
+    /// The web view of macOS loads none.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(crate) extensions: Option<Vec<Extension>>,
+    pub(crate) events: PageEvents,
+    pub(crate) devtools_capture: bool,
+    /// Whether the page is watched for what it signs in with.
+    pub(crate) sign_in_capture: bool,
+}
+
 /// Makes pages. A global so tests can count what is created without a webview.
 pub(crate) trait PageViewFactory {
     /// Called with the app free, never from inside an update: WebView2 runs a
     /// message loop while it starts, and that loop calls back into GPUI.
-    fn create(
-        &self,
-        url: &str,
-        bounds: Bounds<Pixels>,
-        user_agent: Option<&str>,
+    fn create<'a>(
+        &'a self,
+        options: PageOptions,
         window: AnyWindowHandle,
-        events: PageEvents,
-        devtools_capture: bool,
-        cx: &mut AsyncApp,
-    ) -> Result<Box<dyn PageView>>;
+        cx: &'a mut AsyncApp,
+    ) -> LocalBoxFuture<'a, Result<Rc<dyn PageView>>>;
+
+    /// Whether tabs can have different profiles.
+    fn supports_profiles(&self) -> bool {
+        true
+    }
+
+    fn supports_extensions(&self) -> bool {
+        false
+    }
+
+    /// Whether the browser's own developer tools can be opened.
+    fn supports_devtools(&self) -> bool {
+        true
+    }
+
+    /// The version of Chromium pages run on, which decides the packages the
+    /// Chrome Web Store hands out.
+    fn chromium_version(&self) -> Option<String> {
+        None
+    }
+
+    /// Deletes website data the system keeps for `profile` outside of its
+    /// folder, and answers whether files of it were still there. None of the
+    /// profile's pages is open.
+    fn forget_profile(&self, _profile: &ProfileId, _cx: &App) -> Task<Result<bool>> {
+        Task::ready(Ok(false))
+    }
 }
 
 #[derive(Clone)]
@@ -282,6 +417,7 @@ pub(crate) fn page_view_factory(cx: &App) -> Option<Rc<dyn PageViewFactory>> {
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod fake {
     use super::*;
+    use crate::painted_page::PageInput;
     use gpui::AppContext as _;
     use std::cell::RefCell;
 
@@ -290,6 +426,8 @@ pub(crate) mod fake {
         /// Scripts with no queued reply never answer, as a page stuck in a
         /// loop, instead of failing.
         pub(crate) scripts_hang: bool,
+        /// As a page that closed itself and has only its downloads left.
+        pub(crate) closing: bool,
         pub(crate) unanswered: Vec<oneshot::Sender<String>>,
         pub(crate) created: Vec<String>,
         pub(crate) loaded: Vec<String>,
@@ -343,6 +481,32 @@ pub(crate) mod fake {
         pub(crate) scripts: Vec<String>,
         pub(crate) script_replies: std::collections::VecDeque<String>,
         pub(crate) cookies: Vec<PageCookie>,
+        /// Every picture asked for, and the answers to give, in order; with
+        /// none queued the picture never comes, as from a page not drawn.
+        pub(crate) screenshots: Vec<ScreenshotArea>,
+        pub(crate) screenshot_replies: std::collections::VecDeque<Vec<u8>>,
+        pub(crate) unanswered_screenshots: Vec<oneshot::Sender<Result<Vec<u8>>>>,
+        pub(crate) profiles: Vec<ProfileId>,
+        /// Whether each page made watches for sign-ins.
+        pub(crate) sign_in_captures: Vec<bool>,
+        /// The extensions each page was made with, or was later told to have.
+        pub(crate) extensions: Vec<Vec<String>>,
+        pub(crate) renewed_extensions: Vec<Option<String>>,
+        /// What a painted page gives the clipboard next.
+        pub(crate) copied: Option<String>,
+        pub(crate) answers_copies_late: bool,
+        pub(crate) unanswered_copies: Vec<oneshot::Sender<Result<Option<String>>>>,
+        pub(crate) forgotten_profiles: Vec<ProfileId>,
+        /// Whether pages are drawn by their tabs.
+        pub(crate) painted: bool,
+        pub(crate) picture: Option<Arc<gpui::RenderImage>>,
+        /// What the tab sent and answered, as text, in order.
+        pub(crate) painted_calls: Vec<String>,
+    }
+
+    fn names(extensions: &[Extension]) -> Vec<String> {
+        let names = extensions.iter().map(|extension| extension.name.clone());
+        names.collect()
     }
 
     pub(crate) struct FakePageViewFactory {
@@ -375,17 +539,13 @@ pub(crate) mod fake {
         }
     }
 
-    impl PageViewFactory for FakePageViewFactory {
-        fn create(
+    impl FakePageViewFactory {
+        fn create_now(
             &self,
-            url: &str,
-            bounds: Bounds<Pixels>,
-            user_agent: Option<&str>,
+            options: PageOptions,
             window: AnyWindowHandle,
-            events: PageEvents,
-            devtools_capture: bool,
             cx: &mut AsyncApp,
-        ) -> Result<Box<dyn PageView>> {
+        ) -> Result<Rc<dyn PageView>> {
             let free = cx.update_window(window, |_, _, _| ()).is_ok();
             let run_tasks = {
                 let mut log = self.log.borrow_mut();
@@ -402,15 +562,19 @@ pub(crate) mod fake {
             let mut log = self.log.borrow_mut();
             log.creating_now -= 1;
             if self.fail {
-                anyhow::bail!("no webview runtime");
+                return Err(anyhow::anyhow!("no webview runtime").context(BrowserMissing));
             }
-            log.created.push(url.to_string());
-            log.user_agents.push(user_agent.map(str::to_string));
-            log.bounds = Some(bounds);
-            log.devtools_captures.push(devtools_capture);
-            log.events = Some(events);
+            log.created.push(options.url);
+            log.user_agents.push(options.user_agent.map(str::to_string));
+            log.bounds = Some(options.bounds);
+            log.devtools_captures.push(options.devtools_capture);
+            log.events = Some(options.events);
+            log.profiles.push(options.profile);
+            log.sign_in_captures.push(options.sign_in_capture);
+            log.extensions
+                .push(names(options.extensions.as_deref().unwrap_or_default()));
             drop(log);
-            Ok(Box::new(FakePageView {
+            Ok(Rc::new(FakePageView {
                 log: self.log.clone(),
                 app: cx.clone(),
                 window,
@@ -418,7 +582,91 @@ pub(crate) mod fake {
         }
     }
 
+    impl PageViewFactory for FakePageViewFactory {
+        fn create<'a>(
+            &'a self,
+            options: PageOptions,
+            window: AnyWindowHandle,
+            cx: &'a mut AsyncApp,
+        ) -> LocalBoxFuture<'a, Result<Rc<dyn PageView>>> {
+            Box::pin(async move { self.create_now(options, window, cx) })
+        }
+
+        fn supports_extensions(&self) -> bool {
+            true
+        }
+
+        fn chromium_version(&self) -> Option<String> {
+            Some("140.0.1.2".to_string())
+        }
+
+        fn forget_profile(&self, profile: &ProfileId, _cx: &App) -> Task<Result<bool>> {
+            self.log
+                .borrow_mut()
+                .forgotten_profiles
+                .push(profile.clone());
+            Task::ready(Ok(false))
+        }
+    }
+
+    impl FakePageView {
+        fn painted_call(&self, call: String) {
+            self.log.borrow_mut().painted_calls.push(call);
+        }
+    }
+
+    impl PaintedPage for FakePageView {
+        fn picture(&self) -> Option<Arc<gpui::RenderImage>> {
+            self.log.borrow().picture.clone()
+        }
+        fn set_scale_factor(&self, _scale_factor: f32) {}
+        fn send(&self, input: PageInput) {
+            self.painted_call(match input {
+                PageInput::Mouse(input) => format!(
+                    "{:?} {} {} {:?} {}",
+                    input.kind, input.x, input.y, input.button, input.buttons
+                ),
+                PageInput::Wheel(input) => format!("wheel {} {}", input.delta_x, input.delta_y),
+                PageInput::Key(input) => format!(
+                    "{} {} {:?}",
+                    if input.down { "down" } else { "up" },
+                    input.key,
+                    input.text
+                ),
+                PageInput::Text(text) => format!("text {text}"),
+                PageInput::Paste(text) => format!("paste {text}"),
+                PageInput::Composing(text) => format!("composing {text}"),
+            });
+        }
+        fn copy(&self, cut: bool) -> oneshot::Receiver<Result<Option<String>>> {
+            self.painted_call(format!("copy, cut {cut}"));
+            let (sender, receiver) = oneshot::channel();
+            let mut log = self.log.borrow_mut();
+            if log.answers_copies_late {
+                log.unanswered_copies.push(sender);
+            } else {
+                sender.send(Ok(log.copied.take())).ok();
+            }
+            receiver
+        }
+        fn answer_dialog(&self, accept: bool, text: Option<&str>) {
+            self.painted_call(format!("dialog {accept} {text:?}"));
+        }
+        fn choose_files(&self, chooser: u64, files: Vec<std::path::PathBuf>) {
+            self.painted_call(format!("files of {chooser}: {}", files.len()));
+        }
+        fn choose_option(&self, index: Option<usize>) {
+            self.painted_call(format!("option {index:?}"));
+        }
+    }
+
     impl PageView for FakePageView {
+        fn painted(&self) -> Option<&dyn PaintedPage> {
+            self.log
+                .borrow()
+                .painted
+                .then_some(self as &dyn PaintedPage)
+        }
         fn set_bounds(&self, bounds: Bounds<Pixels>) {
             self.log.borrow_mut().bounds = Some(bounds);
         }
@@ -440,6 +688,9 @@ pub(crate) mod fake {
             let mut log = self.log.borrow_mut();
             log.loaded.push(url.to_string());
             log.app_free_at_load.push(free);
+        }
+        fn can_navigate(&self) -> bool {
+            !self.log.borrow().closing
         }
         fn current_url(&self) -> Option<String> {
             self.log.borrow().current_url.clone()
@@ -495,20 +746,53 @@ pub(crate) mod fake {
             }
             receiver
         }
-        fn cookies(&self, _url: &str) -> anyhow::Result<Vec<PageCookie>> {
-            Ok(self.log.borrow().cookies.clone())
+        fn screenshot(&self, area: ScreenshotArea) -> oneshot::Receiver<Result<Vec<u8>>> {
+            let (sender, receiver) = oneshot::channel();
+            let mut log = self.log.borrow_mut();
+            log.screenshots.push(area);
+            match log.screenshot_replies.pop_front() {
+                Some(picture) => {
+                    sender.send(Ok(picture)).ok();
+                }
+                None => log.unanswered_screenshots.push(sender),
+            }
+            receiver
         }
-        fn set_cookie(&self, cookie: &PageCookie) -> anyhow::Result<()> {
-            self.delete_cookie(cookie)?;
-            self.log.borrow_mut().cookies.push(cookie.clone());
-            Ok(())
+        fn cookies<'a>(&'a self, _url: &'a str) -> LocalBoxFuture<'a, Result<Vec<PageCookie>>> {
+            let cookies = self.log.borrow().cookies.clone();
+            Box::pin(async move { Ok(cookies) })
         }
-        fn delete_cookie(&self, cookie: &PageCookie) -> anyhow::Result<()> {
+        fn set_cookies(&self, cookies: Vec<PageCookie>) -> LocalBoxFuture<'_, Result<usize>> {
+            Box::pin(async move {
+                let mut taken = 0;
+                for cookie in cookies {
+                    // As a browser refuses one with no name.
+                    if cookie.name.is_empty() {
+                        continue;
+                    }
+                    self.delete_cookie(cookie.clone()).await?;
+                    self.log.borrow_mut().cookies.push(cookie);
+                    taken += 1;
+                }
+                Ok(taken)
+            })
+        }
+        fn delete_cookie(&self, cookie: PageCookie) -> LocalBoxFuture<'_, Result<()>> {
             self.log.borrow_mut().cookies.retain(|kept| {
                 (&kept.name, &kept.domain, &kept.path)
                     != (&cookie.name, &cookie.domain, &cookie.path)
             });
-            Ok(())
+            Box::pin(async { Ok(()) })
+        }
+        fn sync_extensions(
+            &self,
+            extensions: Vec<Extension>,
+            renewed: Option<String>,
+        ) -> LocalBoxFuture<'_, Result<()>> {
+            let mut log = self.log.borrow_mut();
+            log.extensions.push(names(&extensions));
+            log.renewed_extensions.push(renewed);
+            Box::pin(async { Ok(()) })
         }
     }
 }
@@ -625,6 +909,7 @@ mod tests {
             path: path.into(),
             http_only: true,
             secure,
+            ..PageCookie::default()
         }
     }
 

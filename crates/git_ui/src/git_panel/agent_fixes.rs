@@ -8,7 +8,7 @@ use project::git_store::RepositoryId;
 use ui::Callout;
 
 use super::*;
-use crate::review_to_agent::{one_line, send_or_start_agent};
+use agent_ui::prompt_to_agent::{one_line, send_or_start_agent};
 
 /// The most of a refused commit's output its prompt carries, from its end,
 /// where hooks say what was wrong.

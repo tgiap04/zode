@@ -1,25 +1,46 @@
 ---
 title: Browser
-description: Open web pages in a tab beside your code, with developer tools, device sizes, and links from the terminal and editor opening there.
+description: Open web pages in a tab beside your code, point an agent at what to change in them, and keep profiles, passwords and extensions.
 ---
 
 # Browser
 
 Zode has a browser that opens as an editor tab. The globe icon in the left rail, just above the database icon, opens it (`browser: toggle browser` in the command palette). Press the icon again to go back to the tab you were reading.
 
-It uses the web engine your system already has: WebKit on macOS and Microsoft Edge WebView2 on Windows. Nothing is downloaded, and nothing runs until a browser tab is shown.
+It uses the web engine your system already has: WebKit on macOS, Microsoft Edge WebView2 on Windows, and an installed Chrome, Chromium, Edge, Brave or Vivaldi on Linux. Nothing is downloaded, and nothing runs until a browser tab is shown.
 
 ## Platforms
 
-| Platform | Engine                | Developer tools        |
-| -------- | --------------------- | ---------------------- |
-| macOS    | WebKit (as in Safari) | Safari's Web Inspector |
-| Windows  | WebView2 (Chromium)   | Edge DevTools          |
-| Linux    | Not yet available     | —                      |
+| Platform | Engine                        | Developer tools        | Profiles       | Chrome extensions |
+| -------- | ----------------------------- | ---------------------- | -------------- | ----------------- |
+| macOS    | WebKit (as in Safari)         | Safari's Web Inspector | macOS 14 or up | —                 |
+| Windows  | WebView2 (Chromium)           | Edge DevTools          | Yes            | Yes               |
+| Linux    | An installed Chromium, unseen | —                      | Yes            | Yes               |
 
-On Linux, and on a Windows machine without the WebView2 runtime, links open in your default browser, and a browser tab offers **Open in Default Browser**.
+On a Windows machine without the WebView2 runtime, and on Linux with none of the browsers above, links open in your default browser, and a browser tab offers **Open in Default Browser**.
 
-Browser extensions (such as React DevTools) and Lighthouse are not available. Use **Open in Default Browser** in the toolbar when you need them.
+Lighthouse is not available. Use **Open in Default Browser** in the toolbar when you need it.
+
+### On Linux
+
+Zode runs the browser it finds with no window of its own, with data kept apart from your own browser's, and draws its pages in the tab. To choose which one, set the path of its program:
+
+```json
+{
+  "browser": {
+    "chromium_path": "/usr/bin/brave-browser"
+  }
+}
+```
+
+Compared with the other systems:
+
+- There are no developer tools and no right-click menu. The console, network and storage panels work.
+- A page's own **Copy** buttons do not reach your clipboard. Pressing `ctrl-c` does.
+- **Print** saves the page to your Downloads folder as a PDF.
+- A page gets ten downloads for each click. A page that closes itself while it is still saving a file keeps its tab until the file is saved.
+- Pages get no camera, microphone or location, and a site that asks for a name and password with the browser's own dialog does not open.
+- Chromium from the Snap Store cannot read hidden folders in your home folder. Extensions may not load in it, and it may not be able to upload files from such folders. The other browsers have no such limit.
 
 ## Opening links
 
@@ -55,22 +76,29 @@ To open `localhost` links as written, without forwarding, turn it off:
 }
 ```
 
+## Design Mode
+
+Point at what should change in a page instead of describing where it is. Turn on **Design Mode** in the toolbar (`browser: toggle design mode`), click an element, and write what should change. Pick as many as you need, then press **Send to Agent**: the notes are put at the input of an agent tab for you to read over and send. If that agent is still starting, or is asking you something, the notes stay where they are and Zode says why; send them again once the agent is at its prompt.
+
+Each note carries the element's HTML, its main styles, where it is on the page and a picture of it. What is typed in a password field is left out, and so are the parts of the page's address that can hold secrets. The page's text is marked as the page's, not yours, because it may try to steer the agent. **Copy Notes** copies the same text for use elsewhere, and is the way to send notes from a browser in a window of its own. The pictures of notes you sent or copied stay in Zode's temporary folder for about a week, for the agent to look at; the others are deleted with their note.
+
 ## Browser tools for agents
 
 An agent tab started in a local or WSL project gets Zode's browser tools over MCP, so the agent opens and works pages in a browser tab here instead of starting a separate browser. Its first page opens in a pane beside the agent; later pages reuse that tab unless it asks for a new one.
 
-| Tool                | What it does                                                                                      |
-| ------------------- | ------------------------------------------------------------------------------------------------- |
-| `browser_open`      | Opens an http or https address (or a bare host such as `localhost:3000`) and waits for it to load |
-| `browser_snapshot`  | Lists the page's headings, text, links, buttons and fields, each control with a ref such as `e12` |
-| `browser_click`     | Clicks an element by its ref                                                                      |
-| `browser_type`      | Types into a field by its ref, or picks an option of a select; can press Enter after              |
-| `browser_press_key` | Sends a key such as `Escape` to whatever has focus                                                |
-| `browser_eval`      | Runs JavaScript in the page and answers with the result; `await` works                            |
-| `browser_wait_for`  | Waits up to 30 seconds for text to appear                                                         |
-| `browser_close`     | Closes the agent's current tab                                                                    |
+| Tool                 | What it does                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------- |
+| `browser_open`       | Opens an http or https address (or a bare host such as `localhost:3000`) and waits for it to load |
+| `browser_snapshot`   | Lists the page's headings, text, links, buttons and fields, each control with a ref such as `e12` |
+| `browser_screenshot` | Takes a picture of what the page shows, of the whole page, or of one element                      |
+| `browser_click`      | Clicks an element by its ref                                                                      |
+| `browser_type`       | Types into a field by its ref, or picks an option of a select; can press Enter after              |
+| `browser_press_key`  | Sends a key such as `Escape` to whatever has focus                                                |
+| `browser_eval`       | Runs JavaScript in the page and answers with the result; `await` works                            |
+| `browser_wait_for`   | Waits up to 30 seconds for text to appear                                                         |
+| `browser_close`      | Closes the agent's current tab, unless it holds design notes you have not sent                    |
 
-The tools reach only the tabs the agent opened with `browser_open`; your own tabs are never touched. They share the browser's cookies, so a site you signed in to in Zode is signed in for the agent too: an agent running without permission prompts can act on that site as you. Page text the agent reads is the page's, not yours, and may try to steer it.
+The tools reach only the tabs the agent opened with `browser_open`; your own tabs are never touched. They use the profile that new tabs in the project use, with its cookies, so a site you signed in to in Zode is signed in for the agent too: an agent running without permission prompts can act on that site as you. Page text the agent reads is the page's, not yours, and may try to steer it.
 
 Claude Code, Codex, Copilot and opencode get the tools; Antigravity has no way to take an MCP server for one session and does not. The agent asks before its first use of each tool, as it does for any MCP tool, unless it runs without permission prompts. Check that the tools are there with `/mcp` in Claude Code, where the server is called `zode`.
 
@@ -112,13 +140,52 @@ A page can only ask for new windows with web addresses (`http`, `https`, or a bl
 
 The size menu in the toolbar shows the page at a phone, tablet or laptop size, centered in the tab. Phone and iPad sizes also send a mobile user agent, so sites that check it serve their mobile pages; switching to or from one reloads the page. The rotate button turns the device.
 
+## Profiles
+
+A profile keeps its own cookies, site data, passwords and extensions, so one tab can be signed in to your work account and another to your own. The profile button in the toolbar moves the tab to another profile, which loads its page again, and picks the one that new tabs in this project use.
+
+**Manage Profiles…** in the same menu (`browser: manage browser`) opens a window to add, rename and remove profiles and to choose the one new tabs use elsewhere. Removing a profile deletes everything it kept. The **Default** profile cannot be removed.
+
+### Bringing your logins along
+
+**Import Cookies** in that window copies cookies into a profile, so that sites you are signed in to elsewhere are signed in there too. They come from:
+
+- **A browser on this computer:** Chrome, Edge, Brave, Vivaldi, Chromium or Firefox. Your system may ask you to let Zode read the browser's key.
+- **A file** in the `cookies.txt` format, or JSON as cookie extensions export it.
+
+Name the sites you need rather than taking them all: a cookie is as good as a password for as long as it lasts, and agents use the profile too.
+
+Recent Chrome and Edge on Windows lock their cookies to the browser itself. Zode does not work around that; it says how many it could not read, and a file is the way to bring those. Safari's cookies are not read.
+
+### Passwords
+
+Zode can offer to save the passwords you sign in with, and fill them in from the button in the address bar. It is off until you turn it on:
+
+```json
+{
+  "browser": {
+    "password_manager": true
+  }
+}
+```
+
+Passwords are kept encrypted on this computer, each profile apart, with the key in your system's keychain. A password is filled in only when you pick it, and only on the site it was saved for. Agents have no tool to read the saved ones, but one can read what is on a page it opened, a filled-in field included.
+
+**Passwords** in the manager window lists them, copies one, adds one by hand, and imports the CSV file that browsers and password managers export. Delete that file afterwards: it is not encrypted.
+
+### Extensions
+
+On Windows and Linux a profile can have Chrome extensions, such as React DevTools. In **Extensions**, paste a link to one in the Chrome Web Store, or choose the folder of one you are building. Zode lists every site it can read, what else it can do and what it may ask for later before you add it.
+
+The extensions button in the toolbar lists the ones in use and opens their page or options. Extensions do not update by themselves; add one again to get its newest version. Parts of Chrome that Zode does not have, such as an extension's own toolbar popup, open as a page, and an extension that depends on them may not work.
+
 ## Cookies, downloads and permissions
 
-Cookies and site data are shared by every browser tab in every project, and kept when you quit. **Clear browsing data** deletes them all.
+Cookies and site data are shared by every browser tab of a [profile](#profiles), in every project, and kept when you quit. **Clear browsing data** deletes those of the tab's profile.
 
 Downloads go to your Downloads folder (made if it is missing), never over an existing file. Names a file system would refuse, such as `CON`, trailing dots or `?`, are changed. A bar under the page shows progress and **Show in Folder**.
 
-When a page asks for the camera or microphone, the system asks you first.
+On macOS and Windows, when a page asks for the camera or microphone, the system asks you first. On Linux such a request is refused.
 
 ## Memory
 

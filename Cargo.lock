@@ -1353,34 +1353,79 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser_data"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "async_zip",
+ "base64 0.22.1",
+ "cbc",
+ "futures 0.3.32",
+ "log",
+ "oo7",
+ "ring",
+ "rsa",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_json_lenient",
+ "tempfile",
+ "url",
+ "util",
+ "windows 0.61.3",
+ "zeroize",
+]
+
+[[package]]
 name = "browser_ui"
 version = "0.1.0"
 dependencies = [
+ "agent_ui",
  "anyhow",
+ "base64 0.22.1",
+ "block2",
+ "browser_data",
  "context_server",
  "db",
  "dirs 6.0.0",
  "editor",
  "fs",
  "futures 0.3.32",
+ "github",
  "gpui",
+ "headless_chromium",
+ "http_client",
+ "image",
  "log",
  "menu",
  "objc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
  "paths",
  "project",
  "schemars",
  "serde",
  "serde_json",
  "settings",
+ "shellexpand",
+ "tempfile",
+ "terminal",
+ "terminal_view",
  "theme",
  "theme_settings",
  "ui",
+ "ui_input",
  "util",
+ "webview2-com",
  "windows 0.61.3",
+ "windows-core 0.62.2",
  "workspace",
  "wry",
  "zode_actions",
+ "zode_credentials_provider",
 ]
 
 [[package]]
@@ -6903,6 +6948,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7f66481bfee273957b1f20485a4ff3362987f85b2c236580d81b4eb7a326429"
 dependencies = [
  "http 0.2.12",
+]
+
+[[package]]
+name = "headless_chromium"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures 0.3.32",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "util",
+ "which 6.0.3",
 ]
 
 [[package]]
@@ -17313,8 +17374,10 @@ dependencies = [
 name = "ui_input"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "component",
  "gpui",
+ "log",
  "ui",
 ]
 

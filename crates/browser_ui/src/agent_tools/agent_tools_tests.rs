@@ -5,9 +5,12 @@ use super::{
 use crate::{
     BrowserView,
     browser_view_tests::{add_tab, init_test, test_workspace},
-    page_view::{PageEvent, fake::FakePageLog},
+    page_view::{PageEvent, ScreenshotArea, fake::FakePageLog},
 };
-use context_server::listener::{McpServerTool, ToolResponse};
+use context_server::{
+    listener::{McpServerTool, ToolResponse},
+    types::ToolResponseContent,
+};
 use gpui::{
     AppContext as _, Entity, Focusable as _, TestAppContext, VisualContext as _, VisualTestContext,
 };
@@ -19,12 +22,27 @@ fn agent_tabs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Agen
     AgentTabs::new(cx.window_handle(), workspace.downgrade())
 }
 
-/// Runs a tool the way the server does, letting pages settle on the way.
+/// Runs a tool the way the server does, letting pages settle on the way, and
+/// answers with the text it gave.
 async fn call<T: McpServerTool + Clone + 'static>(
     tool: T,
     input: serde_json::Value,
     cx: &mut VisualTestContext,
 ) -> anyhow::Result<String> {
+    let response = respond(tool, input, cx).await?;
+    Ok(response
+        .content
+        .iter()
+        .filter_map(|content| content.text())
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+async fn respond<T: McpServerTool + Clone + 'static>(
+    tool: T,
+    input: serde_json::Value,
+    cx: &mut VisualTestContext,
+) -> anyhow::Result<ToolResponse<T::Output>> {
     let input: T::Input = serde_json::from_value(input).unwrap();
     let task = cx.update(|_, cx| cx.spawn(async move |cx| tool.run(input, cx).await));
     for _ in 0..40 {
@@ -32,13 +50,7 @@ async fn call<T: McpServerTool + Clone + 'static>(
         cx.executor().advance_clock(Duration::from_millis(100));
     }
     cx.run_until_parked();
-    let response: ToolResponse<T::Output> = task.await?;
-    Ok(response
-        .content
-        .iter()
-        .filter_map(|content| content.text())
-        .collect::<Vec<_>>()
-        .join("\n"))
+    task.await
 }
 
 /// What a page script answers, as WebView2 hands it back: a JSON string
@@ -440,6 +452,184 @@ async fn a_page_that_never_answers_fails_the_call_instead_of_hanging_it(cx: &mut
     let error = task.await.err().expect("the call ends with an error");
 
     assert!(error.to_string().contains("within 30 seconds"), "{error}");
+}
+
+fn queue_picture(log: &Rc<RefCell<FakePageLog>>, width: u32, height: u32) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    log.borrow_mut()
+        .screenshot_replies
+        .push_back(png.into_inner());
+}
+
+/// The kinds of picture in `response`, one for each.
+fn pictures(response: &ToolResponse<()>) -> Vec<&str> {
+    response
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            ToolResponseContent::Image { data, mime_type } if !data.is_empty() => {
+                Some(mime_type.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The notes are the user's work, written in the agent's tab while it worked.
+#[gpui::test]
+async fn an_agent_cannot_close_a_tab_that_holds_unsent_design_notes(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let tabs = opened(&workspace, cx).await;
+    let tab = tabs.current().unwrap();
+    tab.update_in(cx, |tab, window, cx| tab.toggle_design_mode(window, cx));
+    cx.run_until_parked();
+    let token = tab.read_with(cx, |tab, _| tab.picking.clone()).unwrap();
+    let events = log.borrow().events.clone().unwrap();
+    let pick = json!({ "pick": { "id": 1, "tag": "p" } });
+    events.send(PageEvent::Design(format!("zode:design:{token}:{pick}")));
+    cx.run_until_parked();
+    let notes =
+        |cx: &mut VisualTestContext| tab.read_with(cx, |tab, cx| tab.design_notes.read(cx).count());
+    assert_eq!(notes(cx), 1);
+
+    let refused = call(tools::Close(tabs.clone()), json!({}), cx)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("design notes"), "{refused}");
+    assert_eq!(browser_tabs(&workspace, cx).len(), 1);
+    assert_eq!(notes(cx), 1);
+}
+
+async fn opened(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> AgentTabs {
+    let tabs = agent_tabs(workspace, cx);
+    call(
+        tools::Open(tabs.clone()),
+        json!({ "url": "https://a.test" }),
+        cx,
+    )
+    .await
+    .unwrap();
+    tabs
+}
+
+#[gpui::test]
+async fn a_picture_shows_the_part_on_screen_an_element_or_the_whole_page(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let tabs = opened(&workspace, cx).await;
+
+    queue_picture(&log, 800, 600);
+    let screen = respond(tools::Screenshot(tabs.clone()), json!({}), cx).await;
+    assert_eq!(pictures(&screen.unwrap()), ["image/png"]);
+
+    queue_picture(&log, 60, 40);
+    reply(&log, json!({ "x": 5, "y": 6.5, "width": 60, "height": 40 }));
+    let element = respond(tools::Screenshot(tabs.clone()), json!({ "ref": "e3" }), cx).await;
+    assert_eq!(pictures(&element.unwrap()).len(), 1);
+
+    queue_picture(&log, 800, 4000);
+    reply(&log, json!(20000));
+    let page = respond(
+        tools::Screenshot(tabs.clone()),
+        json!({ "full_page": true }),
+        cx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pictures(&page).len(), 3, "a long page comes in slices");
+    if !cfg!(target_os = "macos") {
+        let note = page.content[0].text().unwrap();
+        assert!(note.contains("20000 pixels tall"), "{note}");
+    }
+
+    assert_eq!(
+        log.borrow().screenshots,
+        [
+            ScreenshotArea::Visible,
+            ScreenshotArea::Rectangle {
+                x: 5.,
+                y: 6.5,
+                width: 60.,
+                height: 40.
+            },
+            ScreenshotArea::WholePage {
+                max_height: crate::page_screenshot::MAX_PAGE_HEIGHT
+            },
+        ]
+    );
+}
+
+#[gpui::test]
+async fn an_element_that_is_gone_or_takes_no_space_is_not_pictured(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let tabs = opened(&workspace, cx).await;
+
+    reply(&log, json!({ "error": "missing" }));
+    let gone = call(tools::Screenshot(tabs.clone()), json!({ "ref": "e3" }), cx).await;
+    assert!(gone.unwrap_err().to_string().contains("browser_snapshot"));
+
+    reply(&log, json!({ "x": 5, "y": 5, "width": 0, "height": 40 }));
+    let empty = call(tools::Screenshot(tabs.clone()), json!({ "ref": "e3" }), cx).await;
+    assert!(empty.unwrap_err().to_string().contains("no space"));
+
+    let forged = call(tools::Screenshot(tabs), json!({ "ref": "e3'x" }), cx).await;
+    assert!(forged.is_err());
+    assert!(log.borrow().screenshots.is_empty());
+}
+
+#[gpui::test]
+async fn a_covered_tab_comes_to_the_front_to_be_pictured(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let tabs = opened(&workspace, cx).await;
+    let agent_tab = tabs.current().unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace
+            .panes()
+            .iter()
+            .find(|pane| pane.read(cx).index_for_item(&agent_tab).is_some())
+            .unwrap()
+            .clone();
+        let other = cx.new(|cx| BrowserView::new("https://mail.test".into(), 1.0, window, cx));
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(other), true, true, None, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        agent_tab.read_with(cx, |tab, _| tab.has_live_page() && !tab.shows_page()),
+        "its page lives on behind the other tab, where nothing draws it"
+    );
+
+    queue_picture(&log, 800, 600);
+    let screen = respond(tools::Screenshot(tabs), json!({}), cx).await;
+
+    assert_eq!(pictures(&screen.unwrap()).len(), 1);
+    assert!(agent_tab.read_with(cx, |tab, _| tab.shows_page()));
+}
+
+#[gpui::test]
+async fn a_page_that_is_never_pictured_fails_the_call(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let tabs = opened(&workspace, cx).await;
+
+    let input = serde_json::from_value(json!({})).unwrap();
+    let tool = tools::Screenshot(tabs);
+    let task = cx.update(|_, cx| cx.spawn(async move |cx| tool.run(input, cx).await));
+    cx.run_until_parked();
+    assert_eq!(log.borrow().unanswered_screenshots.len(), 1);
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+
+    let error = task.await.err().expect("the call ends with an error");
+    assert!(error.to_string().contains("not pictured"), "{error}");
 }
 
 #[test]

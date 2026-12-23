@@ -12,8 +12,10 @@ workspace = true
 path = "src/ui_input.rs"
 
 [dependencies]
+anyhow.workspace = true
 component.workspace = true
 gpui.workspace = true
+log.workspace = true
 ui.workspace = true
 
 [features]

@@ -1389,6 +1389,19 @@ pub struct BrowserSettingsContent {
     ///
     /// Default: true
     pub devtools_capture: Option<bool>,
+    /// Whether browser tabs offer to save the passwords you sign in with, and
+    /// to fill in the ones saved. They are kept encrypted on this computer,
+    /// with the key in the system's keychain. Takes effect for pages opened
+    /// afterwards.
+    ///
+    /// Default: false
+    pub password_manager: Option<bool>,
+    /// The Chrome, Chromium, Edge or Brave program that runs browser tabs on
+    /// Linux. Empty finds one that is installed. Other systems use their own
+    /// webview.
+    ///
+    /// Default: ""
+    pub chromium_path: Option<String>,
 }
 
 #[with_fallible_options]

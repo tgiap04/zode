@@ -63,7 +63,7 @@ impl BrowserToolsHost {
     }
 
     /// `path` on this machine as the agent names it.
-    async fn agent_path(&self, path: &Path) -> anyhow::Result<String> {
+    pub(crate) async fn agent_path(&self, path: &Path) -> anyhow::Result<String> {
         match self {
             Self::Local => Ok(path.to_string_lossy().into_owned()),
             Self::Wsl(options) => options.abs_windows_path_to_wsl_path(path).await,

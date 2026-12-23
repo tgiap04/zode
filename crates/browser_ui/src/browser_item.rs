@@ -30,6 +30,7 @@ impl Item for BrowserView {
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
         match event {
             BrowserViewEvent::TabChanged => f(ItemEvent::UpdateTab),
+            BrowserViewEvent::Closed => f(ItemEvent::CloseItem),
         }
     }
 }
@@ -39,7 +40,7 @@ impl SerializableItem for BrowserView {
         "BrowserView"
     }
 
-    /// Restores the URL and zoom only. The page itself is created when the tab
+    /// Restores the URL, zoom and profile only. The page itself is created when the tab
     /// is first shown, so a workspace full of browser tabs starts no web process.
     fn deserialize(
         _project: Entity<Project>,
@@ -51,11 +52,14 @@ impl SerializableItem for BrowserView {
     ) -> Task<anyhow::Result<Entity<Self>>> {
         let db = BrowserTabsDb::global(cx);
         window.spawn(cx, async move |cx| {
-            let (url, zoom) = db
+            let (url, zoom, profile) = db
                 .get_tab(item_id, workspace_id)?
-                .filter(|(url, _)| crate::browser_url::is_restorable_url(url))
-                .unwrap_or_else(|| (crate::browser_view::BLANK_URL.to_string(), 1.0));
-            cx.update(|window, cx| cx.new(|cx| BrowserView::new(url, zoom, window, cx)))
+                .filter(|(url, _, _)| crate::browser_url::is_restorable_url(url))
+                .unwrap_or_else(|| (crate::browser_view::BLANK_URL.to_string(), 1.0, None));
+            cx.update(|window, cx| {
+                let profile = crate::browser_profiles::known(profile.as_deref(), cx);
+                cx.new(|cx| BrowserView::new(url, zoom, window, cx).in_profile(profile))
+            })
         })
     }
 
@@ -80,10 +84,11 @@ impl SerializableItem for BrowserView {
         let workspace_id = workspace.database_id()?;
         let url = self.url.clone();
         let zoom = self.zoom;
+        let profile = Some(self.profile.to_string());
         let db = BrowserTabsDb::global(cx);
-        Some(
-            cx.background_spawn(async move { db.save_tab(item_id, workspace_id, url, zoom).await }),
-        )
+        Some(cx.background_spawn(async move {
+            db.save_tab(item_id, workspace_id, url, zoom, profile).await
+        }))
     }
 
     fn should_serialize(&self, event: &Self::Event) -> bool {
@@ -104,19 +109,22 @@ pub(crate) mod persistence {
     impl Domain for BrowserTabsDb {
         const NAME: &str = stringify!(BrowserTabsDb);
 
-        const MIGRATIONS: &[&str] = &[sql!(
-            CREATE TABLE browser_tabs (
-                workspace_id INTEGER,
-                item_id INTEGER UNIQUE,
+        const MIGRATIONS: &[&str] = &[
+            sql!(
+                CREATE TABLE browser_tabs (
+                    workspace_id INTEGER,
+                    item_id INTEGER UNIQUE,
 
-                url TEXT NOT NULL,
-                zoom REAL NOT NULL,
+                    url TEXT NOT NULL,
+                    zoom REAL NOT NULL,
 
-                PRIMARY KEY(workspace_id, item_id),
-                FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id)
-                ON DELETE CASCADE
-            ) STRICT;
-        )];
+                    PRIMARY KEY(workspace_id, item_id),
+                    FOREIGN KEY(workspace_id) REFERENCES workspaces(workspace_id)
+                    ON DELETE CASCADE
+                ) STRICT;
+            ),
+            sql!(ALTER TABLE browser_tabs ADD COLUMN profile TEXT;),
+        ];
     }
 
     db::static_connection!(BrowserTabsDb, [WorkspaceDb]);
@@ -127,16 +135,17 @@ pub(crate) mod persistence {
                 item_id: ItemId,
                 workspace_id: WorkspaceId,
                 url: String,
-                zoom: f64
+                zoom: f64,
+                profile: Option<String>
             ) -> Result<()> {
-                INSERT OR REPLACE INTO browser_tabs(item_id, workspace_id, url, zoom)
-                VALUES (?, ?, ?, ?)
+                INSERT OR REPLACE INTO browser_tabs(item_id, workspace_id, url, zoom, profile)
+                VALUES (?, ?, ?, ?, ?)
             }
         }
 
         query! {
-            pub fn get_tab(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<(String, f64)>> {
-                SELECT url, zoom
+            pub fn get_tab(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<(String, f64, Option<String>)>> {
+                SELECT url, zoom, profile
                 FROM browser_tabs
                 WHERE item_id = ? AND workspace_id = ?
             }

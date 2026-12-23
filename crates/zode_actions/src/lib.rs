@@ -1228,6 +1228,9 @@ pub mod browser {
             /// Keeps the developer tools' window above the editor, or lets it
             /// fall behind like any other window.
             ToggleDevToolsOnTop,
+            /// Starts or stops picking elements of the page to write notes on
+            /// for an agent.
+            ToggleDesignMode,
             /// Shows or hides the page's console log in a panel over the page.
             ToggleConsole,
             /// Shows or hides the page's network requests in a panel over the
@@ -1260,9 +1263,11 @@ pub mod browser {
             Print,
             /// Turns the previewed device between portrait and landscape.
             RotateViewport,
-            /// Deletes the browser's cookies, cache and site storage, for every
-            /// project.
+            /// Deletes the cookies, cache and site storage of the tab's profile.
             ClearBrowsingData,
+            /// Opens the window for the browser's profiles, cookies, passwords
+            /// and extensions.
+            ManageBrowser,
         ]
     );
 

@@ -167,6 +167,14 @@
     // for the browser tab's devtools panels. Turn off for a site that
     // misbehaves when its `fetch` or `console` is watched.
     "devtools_capture": true,
+    // Offer to save the passwords you sign in with in browser tabs, and to fill
+    // in the ones saved. They are kept encrypted on this computer, with the key
+    // in the system's keychain. Takes effect for pages opened afterwards.
+    "password_manager": false,
+    // The Chrome, Chromium, Edge or Brave program that runs browser tabs on
+    // Linux. Empty finds one that is installed. Other systems use their own
+    // webview.
+    "chromium_path": "",
   },
   // Determines the modifier to be used to add multiple cursors with the mouse. The open hover link mouse gestures will adapt such that it do not conflict with the multicursor modifier.
   //

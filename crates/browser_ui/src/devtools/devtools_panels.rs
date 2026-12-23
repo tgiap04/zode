@@ -9,6 +9,10 @@ const DEFAULT_PANEL_SIZE: Size<Pixels> = Size {
     width: px(520.),
     height: px(300.),
 };
+const NOTES_PANEL_SIZE: Size<Pixels> = Size {
+    width: px(320.),
+    height: px(440.),
+};
 const PANEL_MARGIN: Pixels = px(12.);
 const CASCADE_STEP: Pixels = px(24.);
 
@@ -18,10 +22,14 @@ pub(crate) enum PanelKind {
     Network,
     Storage,
     Performance,
+    /// The notes of Design Mode, open while elements are being picked.
+    Notes,
 }
 
 impl PanelKind {
-    pub(crate) const ALL: [PanelKind; 4] = [
+    /// In the order their buttons have in the toolbar.
+    pub(crate) const ALL: [PanelKind; 5] = [
+        PanelKind::Notes,
         PanelKind::Console,
         PanelKind::Network,
         PanelKind::Storage,
@@ -34,6 +42,7 @@ impl PanelKind {
             PanelKind::Network => "Network",
             PanelKind::Storage => "Storage",
             PanelKind::Performance => "Performance",
+            PanelKind::Notes => "Design Notes",
         }
     }
 
@@ -43,6 +52,7 @@ impl PanelKind {
             PanelKind::Network => 1,
             PanelKind::Storage => 2,
             PanelKind::Performance => 3,
+            PanelKind::Notes => 4,
         }
     }
 }
@@ -132,12 +142,22 @@ impl DevtoolsPanels {
 
     /// The panel's frame inside an area of the given size. A panel never
     /// placed opens at the bottom right, each kind a step up and to the left
-    /// of the one before, so panels opened together do not hide each other.
+    /// of the one before, so panels opened together do not hide each other;
+    /// the notes, which stay open while the page is used, at the top right.
     pub(crate) fn frame(&self, kind: PanelKind, area: Size<Pixels>) -> PanelFrame {
         self.frames
             .get(&kind)
             .copied()
             .unwrap_or_else(|| {
+                if kind == PanelKind::Notes {
+                    return PanelFrame {
+                        origin: point(
+                            area.width - NOTES_PANEL_SIZE.width - PANEL_MARGIN,
+                            PANEL_MARGIN,
+                        ),
+                        size: NOTES_PANEL_SIZE,
+                    };
+                }
                 let step = CASCADE_STEP * kind.index() as f32;
                 PanelFrame {
                     origin: point(

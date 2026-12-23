@@ -1,13 +1,20 @@
 //! Opening, reading, waiting on and closing the agent's tabs.
 
-use super::{MAX_ANSWER_BYTES, MAX_WAIT, POLL_INTERVAL, annotations, run, text};
-use crate::agent_tools::{agent_tabs::AgentTabs, page_scripts};
+use super::{
+    MAX_ANSWER_BYTES, MAX_WAIT, POLL_INTERVAL, annotations, checked, checked_ref, run, text,
+};
+use crate::{
+    agent_tools::{agent_tabs::AgentTabs, page_scripts},
+    page_screenshot::{self, MAX_PAGE_HEIGHT},
+    page_view::ScreenshotArea,
+};
 use anyhow::{Context as _, Result};
+use base64::Engine as _;
 use context_server::{
     listener::{McpServerTool, ToolResponse},
-    types::ToolAnnotations,
+    types::{ToolAnnotations, ToolResponseContent},
 };
-use gpui::AsyncApp;
+use gpui::{AppContext as _, AsyncApp};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::time::Duration;
@@ -77,6 +84,107 @@ impl McpServerTool for Snapshot {
             snapshot.push_str("\n… The page is longer; this is its first part.");
         }
         Ok(text(snapshot))
+    }
+}
+
+/// Take a picture of your current browser tab, to see how the page looks: layout, colours, images. To read text or find something to click, browser_snapshot is quicker and gives refs. Brings your tab to the front of its pane if another tab covers it.
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct ScreenshotInput {
+    /// Picture the whole page from its top, in several pictures when it is long, instead of the part on screen.
+    #[serde(default)]
+    full_page: bool,
+    /// Picture only the element with this ref from browser_snapshot, such as e12.
+    #[serde(rename = "ref", default)]
+    reference: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Screenshot(pub(crate) AgentTabs);
+
+impl McpServerTool for Screenshot {
+    type Input = ScreenshotInput;
+    type Output = ();
+    const NAME: &'static str = "browser_screenshot";
+
+    fn annotations(&self) -> ToolAnnotations {
+        annotations("Take a picture", true)
+    }
+
+    async fn run(&self, input: ScreenshotInput, cx: &mut AsyncApp) -> Result<ToolResponse<()>> {
+        let reference = input.reference.as_deref().map(checked_ref).transpose()?;
+        let tab = self.0.on_screen(cx).await?;
+        let mut note = String::new();
+        let area = if let Some(reference) = reference {
+            let place = checked(
+                run(&tab, &page_scripts::place(reference), cx).await?,
+                reference,
+            )?;
+            let field = |name: &str| place.get(name).and_then(|value| value.as_f64());
+            let (Some(x), Some(y), Some(width), Some(height)) =
+                (field("x"), field("y"), field("width"), field("height"))
+            else {
+                anyhow::bail!("The page did not say where {reference} is");
+            };
+            anyhow::ensure!(
+                width >= 1. && height >= 1.,
+                "Element {reference} takes up no space on the page"
+            );
+            ScreenshotArea::Rectangle {
+                x,
+                y,
+                width,
+                height,
+            }
+        } else if input.full_page {
+            let height = run(&tab, page_scripts::PAGE_HEIGHT, cx)
+                .await?
+                .and_then(|height| height.as_f64())
+                .unwrap_or_default();
+            if cfg!(target_os = "macos") {
+                note = "\nOnly the part on screen can be pictured on macOS.".to_string();
+            } else if height > MAX_PAGE_HEIGHT {
+                note = format!(
+                    "\nThe page is {height:.0} pixels tall; this is its first {MAX_PAGE_HEIGHT:.0}."
+                );
+            }
+            ScreenshotArea::WholePage {
+                max_height: MAX_PAGE_HEIGHT,
+            }
+        } else {
+            ScreenshotArea::Visible
+        };
+
+        let picture = tab.read_with(cx, |tab, cx| tab.screenshot(area, cx));
+        let late = cx.background_executor().timer(MAX_WAIT);
+        let picture = match futures::future::select(picture, late).await {
+            futures::future::Either::Left((picture, _)) => picture?,
+            futures::future::Either::Right(_) => anyhow::bail!(
+                "The page was not pictured within {} seconds. It is drawn only while its tab is \
+                 on screen: the user may have switched to another tab or minimized the window.",
+                MAX_WAIT.as_secs()
+            ),
+        };
+        let pictures = cx
+            .background_spawn(async move {
+                anyhow::Ok(
+                    page_screenshot::for_agent(&picture)?
+                        .into_iter()
+                        .map(|png| ToolResponseContent::Image {
+                            data: base64::engine::general_purpose::STANDARD.encode(png),
+                            mime_type: "image/png".to_string(),
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .await?;
+        let mut content = vec![ToolResponseContent::Text {
+            text: tab.read_with(cx, |tab, _| format!("URL: {}{note}", tab.url())),
+        }];
+        content.extend(pictures);
+        Ok(ToolResponse {
+            content,
+            structured_content: (),
+        })
     }
 }
 

@@ -391,6 +391,7 @@ mod panels {
             path: "/".into(),
             http_only: true,
             secure: true,
+            ..PageCookie::default()
         });
         post(
             &log,
@@ -583,6 +584,7 @@ mod panels {
             path: "/".into(),
             http_only: true,
             secure: true,
+            ..PageCookie::default()
         };
         log.borrow_mut().cookies.push(session.clone());
         log.borrow_mut().script_replies.push_back("[]".into());
@@ -1045,6 +1047,7 @@ mod panels {
             path: "/".into(),
             http_only: true,
             secure: true,
+            ..PageCookie::default()
         });
         post(
             &log,
@@ -1197,6 +1200,7 @@ mod panels {
             path: path.into(),
             http_only: false,
             secure: false,
+            ..PageCookie::default()
         };
         log.borrow_mut().cookies.push(cookie("/", "a"));
         log.borrow_mut().cookies.push(cookie("/app", "b"));

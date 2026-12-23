@@ -9398,7 +9398,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 8] {
+    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Open Links In",
@@ -9497,6 +9497,48 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                             .browser
                             .get_or_insert_default()
                             .agent_urls_open_in_ide = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Browser Password Manager",
+                description: "Offer to save the passwords you sign in with in browser tabs, and to fill in the ones saved. They are kept encrypted on this computer, with the key in the system's keychain. Applies to pages opened afterwards.",
+                field: Box::new(SettingField {
+                    json_path: Some("browser.password_manager"),
+                    pick: |settings_content| {
+                        settings_content
+                            .browser
+                            .as_ref()
+                            .and_then(|browser| browser.password_manager.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .browser
+                            .get_or_insert_default()
+                            .password_manager = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Browser Program On Linux",
+                description: "The Chrome, Chromium, Edge or Brave program that runs browser tabs on Linux. Empty finds one that is installed. Other systems use their own webview.",
+                field: Box::new(SettingField {
+                    json_path: Some("browser.chromium_path"),
+                    pick: |settings_content| {
+                        settings_content
+                            .browser
+                            .as_ref()
+                            .and_then(|browser| browser.chromium_path.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .browser
+                            .get_or_insert_default()
+                            .chromium_path = value;
                     },
                 }),
                 metadata: None,

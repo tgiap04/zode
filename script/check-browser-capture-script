@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Tests the script the in-IDE browser injects into pages to feed its devtools
-# panels. It is JavaScript, so `cargo test` does not run it.
+# Tests the scripts the in-IDE browser injects into pages: the one that feeds its
+# devtools panels, Design Mode's element picker, and those that notice a sign-in
+# and fill in a password. They are JavaScript, so `cargo test` does not run them.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-node --test crates/browser_ui/src/devtools/capture.test.mjs
+node --test \
+  crates/browser_ui/src/devtools/capture.test.mjs \
+  crates/browser_ui/src/design_mode/picker.test.mjs \
+  crates/browser_ui/src/browser_passwords/passwords.test.mjs

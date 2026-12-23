@@ -27,6 +27,24 @@ fn element(reference: &str) -> String {
     )
 }
 
+/// Where the element is on screen once it is scrolled to, with a little of what
+/// is around it.
+pub(crate) fn place(reference: &str) -> String {
+    format!(
+        "(() => {{ {element} \
+         const box = el.getBoundingClientRect(); const around = 8; \
+         const x = Math.max(0, box.left - around), y = Math.max(0, box.top - around); \
+         return JSON.stringify({{ x, y, \
+           width: Math.min(innerWidth, box.right + around) - x, \
+           height: Math.min(innerHeight, box.bottom + around) - y }}); }})()",
+        element = element(reference)
+    )
+}
+
+/// How tall the page is, in CSS pixels.
+pub(crate) const PAGE_HEIGHT: &str =
+    "JSON.stringify(Math.max(document.documentElement.scrollHeight, innerHeight))";
+
 /// Presses and releases the mouse on the element, then clicks it, so the
 /// page's own handlers and the browser's default action (following a link,
 /// ticking a box, sending a form) both run.

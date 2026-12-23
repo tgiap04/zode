@@ -62,6 +62,9 @@ impl BrowserView {
     pub(crate) fn close_devtools_panel(&mut self, kind: PanelKind, cx: &mut Context<Self>) {
         self.devtools_panels.close(kind);
         self.devtools_panel_views.remove(&kind);
+        if kind == PanelKind::Notes {
+            self.stop_picking(cx);
+        }
         cx.notify();
     }
 
@@ -82,6 +85,7 @@ impl BrowserView {
                 .into(),
             PanelKind::Storage => cx.new(|cx| StoragePanel::new(tab, window, cx)).into(),
             PanelKind::Performance => cx.new(|cx| PerformancePanel::new(store, tab, cx)).into(),
+            PanelKind::Notes => self.design_notes.clone().into(),
         }
     }
 

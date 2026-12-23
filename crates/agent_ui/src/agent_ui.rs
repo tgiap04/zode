@@ -25,6 +25,7 @@ mod manager;
 mod missing_binary;
 mod orchestration;
 mod permission_bypass;
+pub mod prompt_to_agent;
 mod session_handoff;
 mod session_history;
 mod session_names;

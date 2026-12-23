@@ -5,7 +5,7 @@ mod interaction;
 mod navigation;
 
 pub(crate) use interaction::{Click, Eval, PressKey, Type};
-pub(crate) use navigation::{Close, Open, Snapshot, WaitFor};
+pub(crate) use navigation::{Close, Open, Screenshot, Snapshot, WaitFor};
 
 use super::page_scripts;
 use crate::BrowserView;
@@ -69,11 +69,19 @@ pub(super) async fn run(
 
 /// Fails with what the page reported, if it reported a failure.
 pub(super) fn check(answer: Option<serde_json::Value>, reference: &str) -> Result<()> {
+    checked(answer, reference).map(|_| ())
+}
+
+/// The same, answering with what the page reported otherwise.
+pub(super) fn checked(
+    answer: Option<serde_json::Value>,
+    reference: &str,
+) -> Result<serde_json::Value> {
     let answer = answer.context(
         "The page did not run the script: it may still be loading, or it refused the script",
     )?;
     match answer.get("error").and_then(|error| error.as_str()) {
-        None => Ok(()),
+        None => Ok(answer),
         Some("missing") => Err(anyhow!(
             "No element has ref {reference} now. The page changed: call browser_snapshot for fresh refs."
         )),

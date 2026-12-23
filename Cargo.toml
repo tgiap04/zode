@@ -38,6 +38,7 @@ members = [
     "crates/database_drivers/mysql",
     "crates/database_drivers/postgres",
     "crates/database_drivers/sqlite",
+    "crates/browser_data",
     "crates/browser_ui",
     "crates/database_ui",
     "crates/db",
@@ -92,6 +93,7 @@ members = [
     "crates/gpui_web",
     "crates/gpui_wgpu",
     "crates/gpui_windows",
+    "crates/headless_chromium",
     "crates/html_to_markdown",
     "crates/http_client",
     "crates/http_client_tls",
@@ -294,6 +296,7 @@ dap_adapters = { path = "crates/dap_adapters" }
 # alone; anything talking *to* a driver asks for `features = ["client"]`.
 database = { path = "crates/database", default-features = false }
 database_ui = { path = "crates/database_ui" }
+browser_data = { path = "crates/browser_data" }
 browser_ui = { path = "crates/browser_ui" }
 db = { path = "crates/db" }
 debug_adapter_extension = { path = "crates/debug_adapter_extension" }
@@ -342,6 +345,7 @@ gpui_wgpu = { path = "crates/gpui_wgpu" }
 gpui_windows = { path = "crates/gpui_windows", default-features = false }
 gpui_tokio = { path = "crates/gpui_tokio" }
 gpui_util = { path = "crates/gpui_util" }
+headless_chromium = { path = "crates/headless_chromium" }
 html_to_markdown = { path = "crates/html_to_markdown" }
 http_client = { path = "crates/http_client" }
 http_client_tls = { path = "crates/http_client_tls" }

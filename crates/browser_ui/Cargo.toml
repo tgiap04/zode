@@ -15,22 +15,34 @@ path = "src/browser_ui.rs"
 test-support = []
 
 [dependencies]
+agent_ui.workspace = true
 anyhow.workspace = true
+base64.workspace = true
+browser_data.workspace = true
 context_server.workspace = true
 db.workspace = true
 dirs.workspace = true
 editor.workspace = true
+fs.workspace = true
 futures.workspace = true
+github.workspace = true
 gpui.workspace = true
+headless_chromium.workspace = true
+image.workspace = true
 log.workspace = true
 menu.workspace = true
+zode_credentials_provider.workspace = true
+http_client.workspace = true
 paths.workspace = true
 project.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
+shellexpand.workspace = true
+tempfile.workspace = true
 ui.workspace = true
+ui_input.workspace = true
 util.workspace = true
 workspace.workspace = true
 zode_actions.workspace = true
@@ -40,18 +52,31 @@ wry.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc.workspace = true
+# The versions wry hands its webview out in.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBitmapImageRep", "NSGraphics", "NSImage", "NSImageRep"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "NSValue"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKSnapshotConfiguration", "WKWebView"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# The version wry hands its webview out in.
+webview2-com = "0.39.1"
+windows-core = "0.62"
 windows.workspace = true
 
 [dev-dependencies]
+agent_ui = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 ui = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+headless_chromium = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
+terminal = { workspace = true, features = ["test-support"] }
+terminal_view = { workspace = true, features = ["test-support"] }
 theme.workspace = true
 theme_settings.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

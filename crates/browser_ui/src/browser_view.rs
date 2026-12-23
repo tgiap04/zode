@@ -1,11 +1,19 @@
+use crate::browser_passwords::{self, SaveOffer};
+use crate::browser_profiles::{self, BrowserProfiles};
 use crate::browser_settings::BrowserSettings;
 use crate::browser_url::{is_page_url, resolve_address_input};
 use crate::browser_viewport::{ViewportPreset, viewport_bounds};
+use crate::design_mode::DesignNotes;
 use crate::devtools::devtools_panels::{DevtoolsPanels, PanelKind};
 use crate::devtools::devtools_store::DevtoolsStore;
 use crate::page_view::PageCookie;
-use crate::page_view::{DevToolsLevel, PageEvent, PageEvents, PageView, page_view_factory};
+use crate::page_view::{
+    BrowserMissing, DevToolsLevel, PageEvent, PageEvents, PageOptions, PageView, ScreenshotArea,
+    page_view_factory,
+};
+use crate::painted_page::Painting;
 use anyhow::Context as _;
+use browser_data::{Extension, profiles::ProfileId};
 use editor::Editor;
 use futures::StreamExt as _;
 use gpui::{
@@ -13,7 +21,12 @@ use gpui::{
     NativeViewId, NativeViewListener, NativeViewState, Pixels, SharedString, Task, Window,
 };
 use settings::Settings as _;
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 use workspace::Workspace;
 
 pub(crate) const BLANK_URL: &str = "about:blank";
@@ -23,6 +36,8 @@ const MAX_ZOOM: f64 = 3.0;
 
 pub enum BrowserViewEvent {
     TabChanged,
+    /// The page closed itself, as one opened to sign in does when it is done.
+    Closed,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,13 +54,23 @@ struct PageCalls {
     focus: bool,
 }
 
+#[derive(Default)]
+struct PageCreationTurns(HashMap<Option<ProfileId>, Rc<futures::lock::Mutex<()>>>);
+
+impl gpui::Global for PageCreationTurns {}
+
 /// Lets one page be made at a time across every tab. WebView2's start-up runs a
 /// message loop, which runs other tabs' tasks, and a second start-up begun from
-/// inside it would nest in the first.
-#[derive(Default)]
-struct PageCreationTurn(Rc<futures::lock::Mutex<()>>);
-
-impl gpui::Global for PageCreationTurn {}
+/// inside it would nest in the first. On Linux each profile has a browser of
+/// its own, and one that is slow to start holds up only its own tabs.
+pub(crate) fn page_creation_turn(
+    profile: &ProfileId,
+    cx: &mut App,
+) -> Rc<futures::lock::Mutex<()>> {
+    let of = cfg!(target_os = "linux").then(|| profile.clone());
+    let turns = &mut cx.default_global::<PageCreationTurns>().0;
+    turns.entry(of).or_default().clone()
+}
 
 /// Runs `call` on `page` from a task of its own, once the current update is
 /// over. Loading, focusing, hiding, inspecting and closing a WebView2 page run
@@ -72,15 +97,6 @@ fn close_page_outside_update(page: Rc<dyn PageView>, cx: &App) {
 /// More are not listed: the storage panel lists at most this many entries.
 const MAX_COOKIES: usize = 500;
 
-/// What a page is made with, read when it is made rather than when asked for.
-struct PageRequest {
-    url: String,
-    bounds: Bounds<Pixels>,
-    user_agent: Option<&'static str>,
-    events: PageEvents,
-    devtools_capture: bool,
-}
-
 /// A browser tab. Its webview exists only while the tab has been shown and not
 /// since released: a restored or long-hidden tab is just a URL until it is seen.
 pub struct BrowserView {
@@ -94,8 +110,14 @@ pub struct BrowserView {
     pub(crate) error: Option<SharedString>,
     pub(crate) viewport: ViewportPreset,
     pub(crate) rotated: bool,
+    /// Whose cookies and storage the page has.
+    pub(crate) profile: ProfileId,
     pub(crate) find_bar: Option<Entity<Editor>>,
+    /// The last one, which is shown.
     pub(crate) download: Option<DownloadStatus>,
+    /// By file and not by number: a download that pauses is told as finished
+    /// more than once, and one of a page since dropped may still report.
+    downloads_running: HashSet<PathBuf>,
     /// What the page's capture script has reported, for the devtools panels.
     pub(crate) devtools: Entity<DevtoolsStore>,
     pub(crate) devtools_panels: DevtoolsPanels,
@@ -104,7 +126,17 @@ pub struct BrowserView {
     pub(crate) page_area: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
     /// The open panels' contents, made when a panel opens and dropped when it
     /// closes, so a closed panel costs nothing.
-    pub(crate) devtools_panel_views: std::collections::HashMap<PanelKind, gpui::AnyView>,
+    pub(crate) devtools_panel_views: HashMap<PanelKind, gpui::AnyView>,
+    pub(crate) design_notes: Entity<DesignNotes>,
+    /// What the page's picker signs its messages with, while elements are
+    /// being picked.
+    pub(crate) picking: Option<String>,
+    /// What a page signed in with, until the user says whether to save it.
+    pub(crate) save_offer: Option<SaveOffer>,
+    /// Something that did not work, shown until it is dismissed.
+    pub(crate) notice: Option<SharedString>,
+    /// For a page the tab draws itself.
+    pub(crate) painting: Painting,
     page: Option<Rc<dyn PageView>>,
     native_view_id: NativeViewId,
     native_state: Option<NativeViewState>,
@@ -164,8 +196,23 @@ impl BrowserView {
             }
         })
         .detach();
+        if BrowserProfiles::is_ready(cx) {
+            cx.observe_in(
+                &browser_profiles::global(cx),
+                window,
+                |this, profiles, window, cx| {
+                    // A tab whose profile was removed goes on in the default one.
+                    if !profiles.read(cx).has(&this.profile) {
+                        this.set_profile(ProfileId::default(), window, cx);
+                    }
+                    cx.notify();
+                },
+            )
+            .detach();
+        }
         // A closed tab is released inside an update.
         cx.on_release(|this, cx| {
+            this.painting.clear(cx);
             if let Some(page) = this.page.take() {
                 close_page_outside_update(page, cx);
             }
@@ -199,12 +246,22 @@ impl BrowserView {
             error: None,
             viewport: ViewportPreset::Responsive,
             rotated: false,
+            profile: ProfileId::default(),
             find_bar: None,
             download: None,
+            downloads_running: HashSet::default(),
             devtools: cx.new(|_| DevtoolsStore::default()),
             devtools_panels: DevtoolsPanels::default(),
             page_area: Rc::default(),
-            devtools_panel_views: std::collections::HashMap::default(),
+            devtools_panel_views: HashMap::default(),
+            design_notes: {
+                let tab = cx.weak_entity();
+                cx.new(|cx| DesignNotes::new(tab, cx))
+            },
+            picking: None,
+            save_offer: None,
+            notice: None,
+            painting: Painting::default(),
             page: None,
             native_view_id: NativeViewId::new(),
             native_state: None,
@@ -218,6 +275,12 @@ impl BrowserView {
             watching_for_menu: false,
             in_floating_window: false,
         }
+    }
+
+    /// For a tab that is just being made: its first page has `profile`.
+    pub(crate) fn in_profile(mut self, profile: ProfileId) -> Self {
+        self.profile = profile;
+        self
     }
 
     pub fn url(&self) -> &str {
@@ -374,13 +437,60 @@ impl BrowserView {
             cx.notify();
             return;
         };
-        let turn = cx.default_global::<PageCreationTurn>().0.clone();
+        let profile = self.profile.clone();
+        let turn = page_creation_turn(&profile, cx);
         self.create_page_task = Some(cx.spawn_in(window, async move |this, cx| {
             // Taken before the request is read, so the request is what the tab
             // wants once its page can actually be made.
             let creating = turn.lock().await;
+            // Another Zode may have removed the profile. The list then says
+            // so, and the tab is given the default one before this goes on.
+            let there = cx.update(|_, cx| {
+                browser_profiles::global(cx)
+                    .update(cx, |profiles, cx| profiles.still_there(&profile, cx))
+            });
+            let Ok(there) = there else {
+                return;
+            };
+            // Nothing is looked for in the folders of a profile that is gone.
+            let extensions = if there.await {
+                let extensions = cx.update(|_, cx| {
+                    browser_profiles::global(cx)
+                        .update(cx, |profiles, cx| profiles.read_extensions(&profile, cx))
+                });
+                let Ok(extensions) = extensions else {
+                    return;
+                };
+                Some(extensions.await)
+            } else {
+                None
+            };
+            // The tab may have been given another profile while it waited. The
+            // turn and the extensions are the old one's: a page made with them
+            // would start a second browser beside the new profile's own, and
+            // have that browser drop the extensions the old one lacks.
+            let moved = this.update_in(cx, |this, window, cx| {
+                if this.profile == profile {
+                    return false;
+                }
+                this.create_page_task = None;
+                this.create_page(window, cx);
+                true
+            });
+            if !matches!(moved, Ok(false)) {
+                return;
+            }
+            let Some(extensions) = extensions else {
+                this.update(cx, |this, cx| {
+                    this.create_page_task = None;
+                    this.error = Some(browser_profiles::REMOVED.into());
+                    cx.notify();
+                })
+                .ok();
+                return;
+            };
             let request = this
-                .update(cx, |this, cx| this.page_request(cx))
+                .update(cx, |this, cx| this.page_request(extensions, cx))
                 .ok()
                 .flatten();
             let Some(request) = request else {
@@ -388,18 +498,10 @@ impl BrowserView {
                 return;
             };
             let window = cx.window_handle();
-            let page = factory.create(
-                &request.url,
-                request.bounds,
-                request.user_agent,
-                window,
-                request.events.clone(),
-                request.devtools_capture,
-                cx,
-            );
+            let page = factory.create(request.clone(), window, cx).await;
             drop(creating);
-            let page: Rc<dyn PageView> = match page {
-                Ok(page) => Rc::from(page),
+            let page = match page {
+                Ok(page) => page,
                 Err(error) => {
                     this.update(cx, |this, cx| this.page_failed(error, cx)).ok();
                     return;
@@ -425,24 +527,30 @@ impl BrowserView {
     }
 
     /// What a page made now needs, or `None` when the tab no longer wants one.
-    fn page_request(&self, cx: &App) -> Option<PageRequest> {
+    fn page_request(&self, extensions: Option<Vec<Extension>>, cx: &App) -> Option<PageOptions> {
         if self.page.is_some() || self.error.is_some() {
             return None;
         }
         let state = self.native_state.filter(|state| state.visible)?;
-        Some(PageRequest {
+        Some(PageOptions {
             url: self.url.clone(),
             bounds: self.page_bounds(state),
             user_agent: self.viewport.user_agent(),
+            profile: self.profile.clone(),
+            extensions,
             events: self.events.clone(),
             devtools_capture: BrowserSettings::get_global(cx).devtools_capture,
+            sign_in_capture: BrowserSettings::get_global(cx).password_manager,
         })
     }
 
     fn page_failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
         self.create_page_task = None;
         log::error!("failed to create the in-IDE browser page: {error:#}");
-        crate::mark_unavailable(cx);
+        // On Linux a browser that is there can fail to start this once.
+        if !cfg!(target_os = "linux") || error.is::<BrowserMissing>() {
+            crate::mark_available(false, cx);
+        }
         self.error = Some(format!("Could not start the browser: {error}").into());
         cx.notify();
     }
@@ -453,12 +561,13 @@ impl BrowserView {
     fn page_created(
         &mut self,
         page: &Rc<dyn PageView>,
-        request: PageRequest,
+        request: PageOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PageCalls> {
         self.create_page_task = None;
-        if request.user_agent != self.viewport.user_agent() {
+        crate::mark_available(true, cx);
+        if request.user_agent != self.viewport.user_agent() || request.profile != self.profile {
             self.create_page(window, cx);
             return None;
         }
@@ -470,6 +579,9 @@ impl BrowserView {
             page.set_zoom(self.zoom);
         }
         self.page = Some(page.clone());
+        browser_profiles::global(cx).update(cx, |profiles, _| {
+            profiles.page_opened(self.profile.clone(), page)
+        });
         match self.native_state {
             Some(state) if state.visible => {
                 if let Some(page) = &self.page {
@@ -506,8 +618,8 @@ impl BrowserView {
         if self.page.is_none() {
             return;
         }
-        // Dropping the page would cancel the download, so wait for it.
-        if self.download_in_flight() {
+        // Dropping the page would cancel its downloads, so wait for them.
+        if !self.downloads_running.is_empty() {
             self.schedule_page_release(cx);
             return;
         }
@@ -515,26 +627,53 @@ impl BrowserView {
         cx.notify();
     }
 
-    fn download_in_flight(&self) -> bool {
-        self.download
-            .as_ref()
-            .is_some_and(|download| download.succeeded.is_none())
-    }
-
     /// Drops the page, and with it a download it was still running, which
     /// would otherwise stay "in progress" forever.
-    fn drop_page(&mut self, cx: &App) -> bool {
+    fn drop_page(&mut self, cx: &mut App) -> bool {
         let Some(page) = self.page.take() else {
             return false;
         };
+        self.painting.clear(cx);
         self.page_on_screen = None;
         self.page_takes_input = None;
         close_page_outside_update(page, cx);
+        // It was about the page that is gone.
+        self.notice = None;
         self.loading = false;
-        if self.download_in_flight() {
-            self.download = None;
-        }
+        self.downloads_running.clear();
+        self.download = self
+            .download
+            .take()
+            .filter(|download| download.succeeded.is_some());
         true
+    }
+
+    /// The page went away by itself: it crashed, or its browser ended.
+    pub(crate) fn page_gone(&mut self, cx: &mut Context<Self>) {
+        if self.drop_page(cx) {
+            self.error = Some("The page stopped working. Reload to open it again.".into());
+        }
+    }
+
+    pub(crate) fn page_closed(&mut self, cx: &mut Context<Self>) {
+        if !self.drop_page(cx) {
+            return;
+        }
+        if self.design_notes.read(cx).count() > 0 {
+            self.error = Some("The page closed itself. Reload to open it again.".into());
+        } else {
+            cx.emit(BrowserViewEvent::Closed);
+        }
+    }
+
+    pub(crate) fn page(&self) -> Option<Rc<dyn PageView>> {
+        self.page.clone()
+    }
+
+    /// Where the page is in the window now, as far as it is shown.
+    pub(crate) fn page_bounds_now(&self) -> Option<Bounds<Pixels>> {
+        let state = self.native_state.filter(|state| state.visible)?;
+        Some(self.page_bounds(state))
     }
 
     pub(crate) fn handle_page_event(
@@ -560,12 +699,20 @@ impl BrowserView {
             }
             PageEvent::LoadStarted => {
                 self.loading = true;
+                self.close_page_popups(window, cx);
                 self.devtools.update(cx, |store, cx| {
                     store.navigated();
                     cx.notify();
                 });
             }
-            PageEvent::LoadFinished => self.loading = false,
+            PageEvent::LoadFinished => {
+                self.loading = false;
+                self.start_picker(cx);
+                if browser_passwords::is_on(cx) {
+                    browser_passwords::of(&self.profile, cx)
+                        .update(cx, |passwords, cx| passwords.open_for_page(cx));
+                }
+            }
             PageEvent::NewWindowRequested(url) => self.open_requested_window(url, window, cx),
             PageEvent::PageClicked => window.focus(&self.page_focus, cx),
             // The menu stays open while the person chooses, so the tools may
@@ -576,12 +723,28 @@ impl BrowserView {
                 }
             }
             PageEvent::DownloadStarted(path) => {
+                self.downloads_running.insert(path.clone());
                 self.download = Some(DownloadStatus {
                     path: Some(path),
                     succeeded: None,
                 });
             }
-            PageEvent::DownloadFinished { path, succeeded } => {
+            PageEvent::DownloadFinished {
+                started_as,
+                path,
+                succeeded,
+            } => {
+                // Counted under the name it began with: the file may have been
+                // kept under another.
+                match started_as.as_ref().or(path.as_ref()) {
+                    Some(began_as) => {
+                        self.downloads_running.remove(began_as);
+                    }
+                    // Which one is not said. With several running the page is
+                    // kept, which costs memory and no file.
+                    None if self.downloads_running.len() == 1 => self.downloads_running.clear(),
+                    None => {}
+                }
                 // macOS never reports the path on completion; keep the one chosen at the start.
                 let path = path.or_else(|| {
                     self.download
@@ -593,6 +756,9 @@ impl BrowserView {
                     succeeded: Some(succeeded),
                 });
             }
+            PageEvent::SignedIn(sign_in) => self.signed_in(sign_in, cx),
+            PageEvent::Design(message) => self.receive_design_message(&message, window, cx),
+            PageEvent::Painted(event) => self.painted_event(event, window, cx),
             PageEvent::Devtools(batch) => {
                 let badges =
                     |store: &DevtoolsStore| (store.error_count(), store.failed_request_count());
@@ -613,11 +779,22 @@ impl BrowserView {
         cx.notify();
     }
 
-    /// The address a page reports being at. Only the web and a blank page are
-    /// shown, saved or offered to the system browser; anything else a page
-    /// reports is ignored.
+    /// Whether `url` is a page of an extension this tab's profile has.
+    fn is_extension_page(&self, url: &str, cx: &App) -> bool {
+        let Some(id) = crate::browser_url::extension_of(url) else {
+            return false;
+        };
+        browser_profiles::global(cx)
+            .read(cx)
+            .extensions(&self.profile)
+            .iter()
+            .any(|extension| extension.id == id)
+    }
+
+    /// The address a page reports being at. Only the web, a blank page and the
+    /// profile's extensions are shown; anything else a page reports is ignored.
     fn page_url_changed(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !is_page_url(&url) || url == self.url {
+        if !(is_page_url(&url) || self.is_extension_page(&url, cx)) || url == self.url {
             return;
         }
         self.url = url;
@@ -647,10 +824,11 @@ impl BrowserView {
         }
         // Deferred: opening the tab changes the active item, which tells this
         // view, and it is being updated now.
+        let profile = self.profile.clone();
         window.defer(cx, move |window, cx| {
             if let Some(workspace) = Workspace::for_window(window, cx) {
                 workspace.update(cx, |workspace, cx| {
-                    crate::open_tab(workspace, url, window, cx)
+                    crate::open_tab_in(profile, workspace, url, window, cx)
                 });
             }
         });
@@ -671,9 +849,24 @@ impl BrowserView {
         window.focus(&self.page_focus, cx);
     }
 
+    /// Loads the page again, or anew when it failed or stopped working.
+    pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_none() && self.error.is_some() {
+            self.load(self.url.clone(), window, cx);
+        } else {
+            self.with_page(|page| page.reload());
+        }
+    }
+
     /// Loads `url` without taking focus, for an agent driving the page while
     /// someone keeps typing elsewhere.
     pub(crate) fn load(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.page.clone().filter(|page| !page.can_navigate()) {
+            // The page says why. The tab stays at the address it shows.
+            call_page_outside_update(&page, cx, move |page| page.load_url(&url));
+            self.show_url_in_address_bar(window, cx);
+            return;
+        }
         self.url = url;
         self.error = None;
         self.sync_page(cx);
@@ -824,13 +1017,30 @@ impl BrowserView {
         })
     }
 
+    /// A PNG picture of the page, which has to be on screen: a hidden page is
+    /// not drawn, so its picture never comes.
+    pub(crate) fn screenshot(
+        &self,
+        area: ScreenshotArea,
+        cx: &App,
+    ) -> Task<anyhow::Result<Vec<u8>>> {
+        let Some(page) = self.page.clone().filter(|_| self.shows_page()) else {
+            return Task::ready(Err(anyhow::anyhow!("The page is not on screen")));
+        };
+        cx.foreground_executor().spawn(async move {
+            page.screenshot(area.bounded())
+                .await
+                .context("The page closed before its picture was taken")?
+        })
+    }
+
     /// The cookies the page would send to its own address.
     pub(crate) fn page_cookies(&self, cx: &App) -> Task<anyhow::Result<Vec<PageCookie>>> {
         let (Some(page), url) = (self.page.clone(), self.url.clone()) else {
             return Task::ready(Ok(Vec::new()));
         };
         cx.foreground_executor().spawn(async move {
-            let mut cookies = page.cookies(&url)?;
+            let mut cookies = page.cookies(&url).await?;
             cookies.truncate(MAX_COOKIES);
             Ok(cookies)
         })
@@ -854,7 +1064,7 @@ impl BrowserView {
         };
         let url = url.to_string();
         cx.foreground_executor().spawn(async move {
-            let cookies = page.cookies(&url)?;
+            let cookies = page.cookies(&url).await?;
             Ok((!cookies.is_empty()).then(|| {
                 cookies
                     .iter()
@@ -876,10 +1086,11 @@ impl BrowserView {
         };
         cx.foreground_executor().spawn(async move {
             if delete {
-                page.delete_cookie(&cookie)
-            } else {
-                page.set_cookie(&cookie)
+                return page.delete_cookie(cookie).await;
             }
+            let taken = page.set_cookies(vec![cookie]).await?;
+            anyhow::ensure!(taken == 1, "The browser refused this cookie");
+            Ok(())
         })
     }
 
@@ -953,6 +1164,29 @@ impl BrowserView {
         } else {
             self.relayout_page(cx);
         }
+        cx.notify();
+    }
+
+    /// Signs the tab in as another profile, which takes a new page: whose data
+    /// a webview has is fixed when it is made.
+    pub(crate) fn set_profile(
+        &mut self,
+        profile: ProfileId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if profile == self.profile {
+            return;
+        }
+        self.profile = profile;
+        self.save_offer = None;
+        self.error = None;
+        self.drop_page(cx);
+        if self.native_state.is_some_and(|state| state.visible) {
+            self.create_page(window, cx);
+        }
+        // The profile is saved with the tab, which saves when it changes.
+        cx.emit(BrowserViewEvent::TabChanged);
         cx.notify();
     }
 

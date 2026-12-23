@@ -171,7 +171,7 @@ async fn hand_over(view: &WeakEntity<AgentView>, prompt: &str, cx: &mut AsyncApp
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use agent_sessions::{AgentKind, Speaker};
     use std::{path::PathBuf, sync::Arc, time::SystemTime};
@@ -232,7 +232,7 @@ mod tests {
 
     /// A Claude tab over a display-only terminal whose CLI is taken to be
     /// running, with `bracketed` paste on or off.
-    async fn running_agent(
+    pub(crate) async fn running_agent(
         bracketed: bool,
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<AgentView>, &mut gpui::VisualTestContext) {
@@ -297,7 +297,10 @@ mod tests {
         (view, cx)
     }
 
-    fn typed_into(view: &Entity<AgentView>, cx: &mut gpui::VisualTestContext) -> Vec<Vec<u8>> {
+    pub(crate) fn typed_into(
+        view: &Entity<AgentView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<Vec<u8>> {
         let terminal = view.read_with(cx, |view, cx| {
             view.terminal()
                 .expect("the tab shows a terminal")

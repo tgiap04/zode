@@ -11,6 +11,8 @@ pub struct BrowserSettings {
     pub agent_urls_open_in_ide: bool,
     pub agent_browser_tools: bool,
     pub devtools_capture: bool,
+    pub password_manager: bool,
+    pub chromium_path: Option<String>,
 }
 
 impl Settings for BrowserSettings {
@@ -28,6 +30,8 @@ impl Settings for BrowserSettings {
             agent_urls_open_in_ide: browser.agent_urls_open_in_ide.unwrap_or(true),
             agent_browser_tools: browser.agent_browser_tools.unwrap_or(true),
             devtools_capture: browser.devtools_capture.unwrap_or(true),
+            password_manager: browser.password_manager.unwrap_or(false),
+            chromium_path: browser.chromium_path.filter(|path| !path.trim().is_empty()),
         }
     }
 }

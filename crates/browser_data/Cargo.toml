@@ -1,0 +1,46 @@
+[package]
+name = "browser_data"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/browser_data.rs"
+doctest = false
+
+# What the in-IDE browser keeps on disk, and what it reads from other
+# browsers. No UI: `browser_ui` draws it.
+[dependencies]
+aes = "0.8"
+anyhow.workspace = true
+async_zip.workspace = true
+base64.workspace = true
+cbc = { version = "0.1", features = ["alloc"] }
+futures.workspace = true
+log.workspace = true
+ring.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_json_lenient.workspace = true
+tempfile.workspace = true
+url.workspace = true
+util.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+
+# The Secret Service holds the key Chromium browsers seal their cookies with.
+[target.'cfg(target_os = "linux")'.dependencies]
+oo7 = { version = "0.6", default-features = false, features = [
+    "async-std",
+    "native_crypto",
+] }
+
+[dev-dependencies]
+rsa.workspace = true

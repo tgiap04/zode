@@ -1,16 +1,11 @@
 //! Hands the review comments left on a diff to an agent tab, as one prompt
 //! put at its input for the user to read over and send.
 
-use std::path::{Path, PathBuf};
-
-use agent_ui::AgentView;
+use agent_ui::prompt_to_agent::{cut_to, send_prompt_to_agent};
 use editor::{Editor, ReviewCommentForPrompt};
 use github::check_log_tail::{clean_text, fence_for};
 use gpui::{App, Entity, WeakEntity, Window};
-use workspace::{Toast, Workspace, notifications::NotificationId};
-
-struct NoAgentToReview;
-struct PromptNotPasted;
+use workspace::Workspace;
 
 /// The most of one comment's code a prompt quotes.
 const CODE_BYTES: usize = 8 * 1024;
@@ -57,140 +52,6 @@ pub(crate) fn format_review_prompt(comments: &[ReviewCommentForPrompt]) -> Strin
     prompt
 }
 
-/// `text` within `max_bytes`, cut on a character boundary, and whether it was cut.
-pub(crate) fn cut_to(text: &str, max_bytes: usize) -> (&str, bool) {
-    if text.len() <= max_bytes {
-        return (text, false);
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&text[..end], true)
-}
-
-/// `text` cleaned, as one line of at most `max_characters`: a field of a prompt
-/// that must not start a paragraph of its own.
-pub(crate) fn one_line(text: &str, max_characters: usize) -> String {
-    let joined = clean_text(text)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if joined.chars().count() <= max_characters {
-        return joined;
-    }
-    let mut line: String = joined.chars().take(max_characters).collect();
-    line.push('\u{2026}');
-    line
-}
-
-/// The tab to hand a review to: one of this workspace's agents whose CLI is
-/// running, preferring the one a pane shows. With a `checkout`, only one that
-/// works in it.
-fn target_tab(
-    workspace: &Entity<Workspace>,
-    checkout: Option<&Path>,
-    cx: &App,
-) -> Option<Entity<AgentView>> {
-    let weak = workspace.downgrade();
-    let running: Vec<Entity<AgentView>> = agent_ui::all_agent_tabs(cx)
-        .into_iter()
-        .filter(|view| {
-            let view = view.read(cx);
-            view.workspace() == weak
-                && view.is_working(cx)
-                && checkout.is_none_or(|checkout| view.takes_work_in(checkout, cx))
-        })
-        .collect();
-    let shown = workspace.read(cx).panes().iter().find_map(|pane| {
-        let item = pane.read(cx).active_item()?.downcast::<AgentView>()?;
-        running.contains(&item).then_some(item)
-    });
-    shown.or_else(|| running.into_iter().next())
-}
-
-/// Whether this workspace has an agent running to take a prompt; when it has
-/// none it says so. For callers with work to do before they have a prompt.
-pub fn has_running_agent(workspace: &Entity<Workspace>, cx: &mut App) -> bool {
-    running_agent_or_toast(workspace, cx).is_some()
-}
-
-fn running_agent_or_toast(
-    workspace: &Entity<Workspace>,
-    cx: &mut App,
-) -> Option<Entity<AgentView>> {
-    let tab = target_tab(workspace, None, cx);
-    if tab.is_none() {
-        show_toast::<NoAgentToReview>(
-            workspace,
-            "Start an agent in this project to send it this",
-            cx,
-        );
-    }
-    tab
-}
-
-fn show_toast<Id: 'static>(workspace: &Entity<Workspace>, message: &'static str, cx: &mut App) {
-    workspace.update(cx, |workspace, cx| {
-        workspace.show_toast(Toast::new(NotificationId::unique::<Id>(), message), cx);
-    });
-}
-
-/// Puts `prompt` at the input of this workspace's running agent, without
-/// pressing Enter, and shows that tab. When the prompt does not get there it
-/// says why and returns false.
-pub fn send_prompt_to_agent(
-    workspace: &Entity<Workspace>,
-    prompt: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    let Some(tab) = running_agent_or_toast(workspace, cx) else {
-        return false;
-    };
-    paste_into(&tab, workspace, prompt, window, cx)
-}
-
-fn paste_into(
-    tab: &Entity<AgentView>,
-    workspace: &Entity<Workspace>,
-    prompt: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    if !tab.update(cx, |tab, cx| tab.paste_prompt(prompt, cx)) {
-        show_toast::<PromptNotPasted>(
-            workspace,
-            "The agent's input could not take the prompt; it was not sent",
-            cx,
-        );
-        return false;
-    }
-    agent_ui::go_to_tab(tab, window, cx);
-    true
-}
-
-/// The same, but starts an agent on `prompt` in the checkout at `directory`
-/// when none that works there can take it.
-pub(crate) fn send_or_start_agent(
-    workspace: &Entity<Workspace>,
-    prompt: String,
-    directory: PathBuf,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if let Some(tab) = target_tab(workspace, Some(&directory), cx) {
-        paste_into(&tab, workspace, &prompt, window, cx);
-        return;
-    }
-    let Some(agent) = agent_ui::agent_to_start(workspace.read(cx), cx) else {
-        return;
-    };
-    workspace.update(cx, |workspace, cx| {
-        agent_ui::open_with_draft(workspace, agent, Some(directory), prompt, window, cx)
-    });
-}
-
 /// Puts every review comment of `editor` at an agent's input and takes them
 /// off the diff. When the prompt does not get there they stay where they are.
 pub(crate) fn send_review_to_agent(
@@ -217,6 +78,7 @@ pub(crate) fn send_review_to_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_ui::AgentView;
     use gpui::{AppContext as _, TestAppContext, VisualContext as _, VisualTestContext};
     use project::{FakeFs, Project};
     use settings::SettingsStore;
@@ -403,6 +265,19 @@ mod tests {
         tab.update(cx, |tab, cx| tab.simulate_terminal(terminal_view, cx));
         cx.run_until_parked();
 
+        send(cx);
+        assert_eq!(
+            comment_count(&editor, cx),
+            1,
+            "a CLI that is still starting drops what is typed at it: kept"
+        );
+
+        // As a TUI does once its input is there.
+        tab.update(cx, |tab, cx| {
+            let terminal = tab.terminal().unwrap().read(cx).terminal().clone();
+            terminal.update(cx, |terminal, cx| terminal.write_output(b"\x1b[?2004h", cx));
+        });
+        cx.run_until_parked();
         send(cx);
         assert_eq!(comment_count(&editor, cx), 0, "the agent has them: cleared");
     }

@@ -1,23 +1,32 @@
+use crate::browser_manager::{self, Page};
+use crate::browser_profiles;
 use crate::browser_view::{BLANK_URL, BrowserView};
 use crate::browser_viewport::{ViewportPreset, viewport_bounds};
 use crate::devtools::devtools_panels::PanelKind;
 use crate::devtools::floating_panel::badge_label;
-use gpui::{Context, Focusable as _, FontWeight, IntoElement, Render, Window, canvas};
+use crate::page_view::page_view_factory;
+use browser_data::{Extension, profiles::ProfileId};
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable as _, FontWeight, IntoElement, Render, WeakEntity,
+    Window, canvas,
+};
 use ui::design_metrics::{browser as metrics, input};
 use ui::{
-    ContextMenu, FieldColors, IconButton, IconButtonShape, PopoverMenu, Tooltip, icon_tile,
-    prelude::*,
+    ContextMenu, Disableable as _, FieldColors, IconButton, IconButtonShape, PopoverMenu, Tooltip,
+    icon_tile, prelude::*,
 };
+use workspace::Workspace;
 use zode_actions::browser::{
     ClearBrowsingData, FindInPage, FindNext, FindPrevious, FocusAddressBar, GoBack, GoForward,
     OpenInFloatingWindow, OpenInSystemBrowser, Print, Reload, ResetZoom, RotateViewport, Stop,
-    ToggleConsole, ToggleDevTools, ToggleDevToolsOnTop, ToggleNetwork, TogglePerformance,
-    ToggleStorage, ZoomIn, ZoomOut,
+    ToggleConsole, ToggleDesignMode, ToggleDevTools, ToggleDevToolsOnTop, ToggleNetwork,
+    TogglePerformance, ToggleStorage, ZoomIn, ZoomOut,
 };
 
 impl BrowserView {
     fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let loading = self.loading;
+        let has_devtools = page_view_factory(cx).is_none_or(|factory| factory.supports_devtools());
         let zoom_label = (self.zoom - 1.0).abs() > f64::EPSILON;
         let address_focused = self
             .address_bar
@@ -33,22 +42,17 @@ impl BrowserView {
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .bg(cx.theme().colors().panel_background)
-            .child(toolbar_button(
-                "browser-back",
-                IconName::ArrowLeft,
-                "Back",
-                &GoBack,
-            ))
-            .child(toolbar_button(
+            .child(self.toolbar_button("browser-back", IconName::ArrowLeft, "Back", &GoBack))
+            .child(self.toolbar_button(
                 "browser-forward",
                 IconName::ArrowRight,
                 "Forward",
                 &GoForward,
             ))
             .child(if loading {
-                toolbar_button("browser-stop", IconName::Close, "Stop", &Stop)
+                self.toolbar_button("browser-stop", IconName::Close, "Stop", &Stop)
             } else {
-                toolbar_button("browser-reload", IconName::RotateCw, "Reload", &Reload)
+                self.toolbar_button("browser-reload", IconName::RotateCw, "Reload", &Reload)
             })
             .child(
                 h_flex()
@@ -83,12 +87,18 @@ impl BrowserView {
                     Button::new("browser-zoom", format!("{:.0}%", self.zoom * 100.))
                         .label_size(LabelSize::Small)
                         .tooltip(Tooltip::text("Reset Zoom"))
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ResetZoom), cx)),
+                        .on_click({
+                            let tab = self.focus_handle.clone();
+                            move |_, window, cx| act_on_tab(&tab, &ResetZoom, window, cx)
+                        }),
                 )
             })
+            .children(self.render_passwords_button(cx))
+            .children(self.render_extensions_button(cx))
+            .children(self.render_profile_button(cx))
             .child(self.render_viewport_menu(cx))
             .when(self.viewport != ViewportPreset::Responsive, |this| {
-                this.child(toolbar_button(
+                this.child(self.toolbar_button(
                     "browser-rotate",
                     IconName::RotateCcw,
                     "Rotate",
@@ -96,28 +106,30 @@ impl BrowserView {
                 ))
             })
             .child(self.render_panel_buttons(cx))
-            .child(toolbar_button(
-                "browser-devtools",
-                IconName::Code,
-                "Developer Tools",
-                &ToggleDevTools,
-            ))
-            .child(
-                toolbar_button(
-                    "browser-devtools-on-top",
-                    IconName::Pin,
-                    "Keep Developer Tools on Top",
-                    &ToggleDevToolsOnTop,
+            .when(has_devtools, |this| {
+                this.child(self.toolbar_button(
+                    "browser-devtools",
+                    IconName::Code,
+                    "Developer Tools",
+                    &ToggleDevTools,
+                ))
+                .child(
+                    self.toolbar_button(
+                        "browser-devtools-on-top",
+                        IconName::Pin,
+                        "Keep Developer Tools on Top",
+                        &ToggleDevToolsOnTop,
+                    )
+                    .toggle_state(self.devtools_on_top(cx)),
                 )
-                .toggle_state(self.devtools_on_top(cx)),
-            )
-            .child(toolbar_button(
+            })
+            .child(self.toolbar_button(
                 "browser-open-in-window",
                 IconName::OpenNewWindow,
                 "Open in a Floating Window",
                 &OpenInFloatingWindow,
             ))
-            .child(toolbar_button(
+            .child(self.toolbar_button(
                 "browser-open-external",
                 IconName::ArrowUpRight,
                 "Open in Default Browser",
@@ -125,7 +137,7 @@ impl BrowserView {
             ))
     }
 
-    /// One button per devtools panel; Console and Network count what went
+    /// One button per panel; Console and Network count what went
     /// wrong.
     fn render_panel_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.devtools.read(cx);
@@ -164,12 +176,27 @@ impl BrowserView {
                         &TogglePerformance,
                         None,
                     ),
+                    PanelKind::Notes => (
+                        "browser-design-mode",
+                        IconName::Crosshair,
+                        "Design Mode",
+                        &ToggleDesignMode,
+                        None,
+                    ),
+                };
+                let is_notes = *kind == PanelKind::Notes;
+                let on = if is_notes {
+                    self.picking.is_some()
+                } else {
+                    self.devtools_panels.is_open(*kind)
                 };
                 h_flex()
                     .relative()
+                    .debug_selector(move || format!("{id}-button"))
                     .child(
-                        toolbar_button(id, icon, tooltip, action)
-                            .toggle_state(self.devtools_panels.is_open(*kind)),
+                        self.toolbar_button(id, icon, tooltip, action)
+                            .toggle_state(on)
+                            .disabled(is_notes && !self.has_live_page()),
                     )
                     .when_some(badge, |this, badge| {
                         this.child(
@@ -189,6 +216,106 @@ impl BrowserView {
                         )
                     })
             }))
+    }
+
+    /// Whose accounts the tab is signed in to, and the menu that changes it.
+    fn render_profile_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let profiles = browser_profiles::global(cx).read(cx);
+        let supported = page_view_factory(cx).is_some_and(|factory| factory.supports_profiles());
+        if !supported {
+            return None;
+        }
+        // Named only where it matters: most people never make another.
+        let name = (!self.profile.is_default()).then(|| profiles.name(&self.profile));
+        let tab = cx.weak_entity();
+        let current = self.profile.clone();
+        let tooltip = format!("Profile: {}", profiles.name(&self.profile));
+        Some(
+            PopoverMenu::new("browser-profile-menu")
+                .trigger_with_tooltip(
+                    Button::new("browser-profile", name.unwrap_or_default())
+                        .start_icon(
+                            Icon::new(IconName::Person)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .label_size(LabelSize::Small),
+                    Tooltip::text(tooltip),
+                )
+                .anchor(gpui::Anchor::TopRight)
+                .menu(move |window, cx| {
+                    Some(profile_menu(tab.clone(), current.clone(), window, cx))
+                }),
+        )
+    }
+
+    /// The extensions with a page of their own to open. A webview has no
+    /// toolbar for them, so this is where they are.
+    fn render_extensions_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let extensions = browser_profiles::global(cx)
+            .read(cx)
+            .extensions(&self.profile)
+            .to_vec();
+        if extensions.is_empty() {
+            return None;
+        }
+        let profile = self.profile.clone();
+        Some(
+            PopoverMenu::new("browser-extensions-menu")
+                .trigger_with_tooltip(
+                    IconButton::new("browser-extensions", IconName::Blocks)
+                        .shape(IconButtonShape::Square)
+                        .icon_size(IconSize::Small),
+                    Tooltip::text("Extensions"),
+                )
+                .anchor(gpui::Anchor::TopRight)
+                .menu(move |window, cx| {
+                    let (profile, extensions) = (profile.clone(), extensions.clone());
+                    let workspace = Workspace::for_window(window, cx)?.downgrade();
+                    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                        for extension in &extensions {
+                            let Some(page) =
+                                extension.popup.as_ref().or(extension.options.as_ref())
+                            else {
+                                menu = menu.label(extension.name.clone());
+                                continue;
+                            };
+                            let url = extension_page(extension, page);
+                            let (workspace, profile) = (workspace.clone(), profile.clone());
+                            menu = menu.entry(extension.name.clone(), None, move |window, cx| {
+                                let (url, profile) = (url.clone(), profile.clone());
+                                workspace
+                                    .update(cx, |workspace, cx| {
+                                        crate::open_tab_in(profile, workspace, url, window, cx)
+                                    })
+                                    .ok();
+                            });
+                        }
+                        menu.separator()
+                            .entry("Manage Extensions…", None, |window, cx| {
+                                browser_manager::open_page(Page::Extensions, window, cx)
+                            })
+                    }))
+                }),
+        )
+    }
+
+    /// What did not work, until it is dismissed.
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let notice = self.notice.clone()?;
+        Some(
+            page_bar(cx)
+                .child(Label::new(notice).size(LabelSize::Small).truncate())
+                .child(div().flex_1())
+                .child(
+                    IconButton::new("browser-notice-dismiss", IconName::Close)
+                        .icon_size(IconSize::Small)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     fn render_viewport_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -242,13 +369,13 @@ impl BrowserView {
                     }),
                 )
                 .child(div().flex_1().child(find_bar))
-                .child(toolbar_button(
+                .child(self.toolbar_button(
                     "browser-find-previous",
                     IconName::ArrowLeft,
                     "Previous Match",
                     &FindPrevious,
                 ))
-                .child(toolbar_button(
+                .child(self.toolbar_button(
                     "browser-find-next",
                     IconName::ArrowRight,
                     "Next Match",
@@ -308,7 +435,9 @@ impl BrowserView {
         let id = self.native_view_id();
         let listener = self.native_view_listener(cx);
         let shows_page = self.shows_page();
-        let hole = self.page_hole();
+        // A page drawn here has nothing beneath the window to let through.
+        let is_painted = self.page().is_some_and(|page| page.painted().is_some());
+        let hole = self.page_hole().filter(|_| !is_painted);
         let (viewport, rotated) = (self.viewport, self.rotated);
         let page_area = self.page_area.clone();
         let has_panels = !self.devtools_panels.open_panels().is_empty();
@@ -322,6 +451,15 @@ impl BrowserView {
             .min_h_0()
             .w_full()
             .bg(cx.theme().colors().editor_background)
+            .when(is_painted, |this| {
+                this.on_key_down(
+                    cx.listener(|this, event, window, cx| this.key_down(event, window, cx)),
+                )
+                .on_key_up(cx.listener(|this, event, window, _| this.key_up(event, window)))
+                .on_action(cx.listener(
+                    |this, _: &workspace::Unfollow, window, cx| this.escape_pressed(window, cx),
+                ))
+            })
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -347,6 +485,7 @@ impl BrowserView {
                 )
                 .size_full(),
             )
+            .children(self.render_painted_page(cx))
             .when(!shows_page, |this| this.child(self.render_placeholder(cx)))
             .on_drag_move(cx.listener(|this, event, _window, cx| this.follow_panel_drag(event, cx)))
             .children(self.render_devtools_panels(cx))
@@ -363,8 +502,9 @@ impl BrowserView {
                 .child(
                     Button::new("browser-error-open-external", "Open in Default Browser")
                         .start_icon(Icon::new(IconName::ArrowUpRight))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(OpenInSystemBrowser), cx)
+                        .on_click({
+                            let tab = self.focus_handle.clone();
+                            move |_, window, cx| act_on_tab(&tab, &OpenInSystemBrowser, window, cx)
                         }),
                 )
                 .into_any_element()
@@ -401,21 +541,111 @@ impl BrowserView {
     }
 }
 
-fn toolbar_button(
-    id: &'static str,
-    icon: IconName,
-    label: &'static str,
-    action: &dyn gpui::Action,
-) -> IconButton {
-    let action = action.boxed_clone();
-    IconButton::new(id, icon)
-        .shape(IconButtonShape::Square)
-        .icon_size(IconSize::Small)
-        .tooltip({
-            let action = action.boxed_clone();
-            move |_window, cx| Tooltip::for_action(label, action.as_ref(), cx)
+/// A bar above the page, for something to answer or to know.
+pub(crate) fn page_bar(cx: &App) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .h_8()
+        .px_2()
+        .gap_2()
+        .border_b_1()
+        .border_color(cx.theme().colors().border)
+        .bg(cx.theme().colors().toolbar_background)
+}
+
+pub(crate) fn extension_page(extension: &Extension, page: &str) -> String {
+    format!("chrome-extension://{}/{page}", extension.id)
+}
+
+fn profile_menu(
+    tab: WeakEntity<BrowserView>,
+    current: ProfileId,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let store = browser_profiles::global(cx);
+    let workspace = Workspace::for_window(window, cx);
+    let project = workspace
+        .as_ref()
+        .and_then(|workspace| browser_profiles::project_folder(workspace.read(cx), cx));
+    let profiles = store.read(cx).all();
+    let chosen = project
+        .as_ref()
+        .and_then(|project| store.read(cx).list().project_choice(project));
+    ContextMenu::build(window, cx, move |mut menu, _, _| {
+        for profile in profiles {
+            let (tab, id) = (tab.clone(), profile.id.clone());
+            menu = menu.toggleable_entry(
+                profile.name,
+                profile.id == current,
+                ui::IconPosition::Start,
+                None,
+                move |window, cx| {
+                    tab.update(cx, |tab, cx| tab.set_profile(id.clone(), window, cx))
+                        .ok();
+                },
+            );
+        }
+        if let Some(project) = project {
+            let is_chosen = chosen.as_ref() == Some(&current);
+            menu = menu.separator().toggleable_entry(
+                "Use for New Tabs in This Project",
+                is_chosen,
+                ui::IconPosition::Start,
+                None,
+                move |_, cx| {
+                    let choice = (!is_chosen).then(|| current.clone());
+                    let project = project.clone();
+                    store
+                        .update(cx, |store, cx| {
+                            store.change(
+                                move |profiles| profiles.set_for_project(&project, choice.as_ref()),
+                                cx,
+                            )
+                        })
+                        .detach_and_log_err(cx);
+                },
+            );
+        }
+        menu.when(workspace.is_some(), |menu| {
+            menu.separator()
+                .entry("Manage Profiles…", None, |window, cx| {
+                    browser_manager::open_page(Page::Profiles, window, cx)
+                })
         })
-        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+    })
+}
+
+/// Has `tab` take `action`. A press on a button leaves the keyboard where it
+/// was, which may be in another tab, so the window is not asked who takes it.
+pub(crate) fn act_on_tab(
+    tab: &FocusHandle,
+    action: &dyn gpui::Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    tab.dispatch_action(action, window, cx)
+}
+
+impl BrowserView {
+    fn toolbar_button(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        action: &dyn gpui::Action,
+    ) -> IconButton {
+        let action = action.boxed_clone();
+        let tab = self.focus_handle.clone();
+        IconButton::new(id, icon)
+            .shape(IconButtonShape::Square)
+            .icon_size(IconSize::Small)
+            .tooltip({
+                let (action, tab) = (action.boxed_clone(), tab.clone());
+                move |_window, cx| Tooltip::for_action_in(label, action.as_ref(), &tab, cx)
+            })
+            .on_click(move |_, window, cx| act_on_tab(&tab, action.as_ref(), window, cx))
+    }
 }
 
 impl Render for BrowserView {
@@ -424,9 +654,7 @@ impl Render for BrowserView {
             .key_context("BrowserView")
             .track_focus(&self.focus_handle)
             .size_full()
-            .on_action(
-                cx.listener(|this, _: &Reload, _window, _cx| this.with_page(|page| page.reload())),
-            )
+            .on_action(cx.listener(|this, _: &Reload, window, cx| this.reload(window, cx)))
             .on_action(
                 cx.listener(|this, _: &Stop, _window, _cx| this.with_page(|page| page.stop())),
             )
@@ -443,7 +671,12 @@ impl Render for BrowserView {
                 cx.listener(|this, _: &ToggleDevTools, _window, cx| this.toggle_devtools(cx)),
             )
             .on_action(cx.listener(|this, _: &OpenInFloatingWindow, _window, cx| {
-                crate::browser_window::open_in_floating_window(this.url.clone(), this.zoom, cx)
+                crate::browser_window::open_in_floating_window(
+                    this.url.clone(),
+                    this.zoom,
+                    this.profile.clone(),
+                    cx,
+                )
             }))
             .on_action(cx.listener(|this, _: &OpenInSystemBrowser, _window, cx| {
                 if crate::browser_url::is_web_url(&this.url) {
@@ -471,6 +704,9 @@ impl Render for BrowserView {
             .on_action(
                 cx.listener(|this, _: &RotateViewport, _window, cx| this.rotate_viewport(cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleDesignMode, window, cx| {
+                this.toggle_design_mode(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleConsole, window, cx| {
                 this.toggle_devtools_panel(PanelKind::Console, window, cx)
             }))
@@ -488,6 +724,9 @@ impl Render for BrowserView {
             }))
             .child(self.render_toolbar(window, cx))
             .children(self.render_find_bar(cx))
+            .children(self.render_save_offer(cx))
+            .children(self.render_notice(cx))
+            .children(self.render_page_dialog(cx))
             .child(self.render_page_area(cx))
             .children(self.render_download_bar(cx))
     }

@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use crate::devtools::devtools_protocol::new_page_token;
+
 /// Names handed out and not yet seen on disk. A webview creates the file some
 /// time after the handler returns, so two downloads starting together would
 /// otherwise be given the same name.
@@ -13,6 +15,9 @@ pub(crate) struct DownloadNames {
 /// Enough to cover downloads still starting; older reservations are long on
 /// disk or were cancelled, and a cancelled one only costs a skipped name.
 const MAX_RESERVED: usize = 64;
+/// A page can have the same file downloaded in a loop, and every number is
+/// looked for on disk.
+const MAX_NUMBERED: usize = 100;
 
 impl DownloadNames {
     pub(crate) fn reserve(
@@ -61,10 +66,36 @@ pub(crate) fn download_destination(
         Some((stem, extension)) if !stem.is_empty() => (stem.to_string(), format!(".{extension}")),
         _ => (name.clone(), String::new()),
     };
-    (1..)
+    (1..=MAX_NUMBERED)
         .map(|index| downloads_dir.join(format!("{stem} ({index}){extension}")))
         .find(|candidate| !exists(candidate))
-        .unwrap_or(candidate)
+        .unwrap_or_else(|| downloads_dir.join(format!("{stem} ({}){extension}", new_page_token())))
+}
+
+/// Moves a finished download to `destination`, or to the next free name beside
+/// it: something may have been saved there since the name was chosen.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn keep_download(file: &Path, destination: &Path) -> std::io::Result<PathBuf> {
+    let folder = destination.parent().unwrap_or(Path::new(""));
+    std::fs::create_dir_all(folder)?;
+    let mut kept = destination.to_path_buf();
+    while let Err(error) = std::fs::File::create_new(&kept) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+        kept = download_destination(folder, destination, "", |path| {
+            path.symlink_metadata().is_ok()
+        });
+    }
+    // The name is this download's now, held by an empty file it replaces. It
+    // can come from another disk, where only a copy gets it across.
+    let moved = std::fs::rename(file, &kept)
+        .or_else(|_| std::fs::copy(file, &kept).and_then(|_| std::fs::remove_file(file)));
+    if let Err(error) = moved {
+        std::fs::remove_file(&kept)?;
+        return Err(error);
+    }
+    Ok(kept)
 }
 
 fn name_from_url(url: &str) -> Option<String> {
@@ -253,6 +284,42 @@ mod tests {
             path == second
         });
         assert_eq!(third, dl("a.zip"));
+    }
+
+    #[test]
+    fn a_finished_download_never_replaces_a_file() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let destination = folder.path().join("made/report.pdf");
+        let finish = |contents: &str| {
+            let file = folder.path().join("partial");
+            std::fs::write(&file, contents).expect("written");
+            let kept = keep_download(&file, &destination).expect("kept");
+            assert!(!file.exists());
+            assert_eq!(std::fs::read_to_string(&kept).expect("read"), contents);
+            kept
+        };
+        assert_eq!(finish("first"), destination);
+        assert_eq!(finish("second"), folder.path().join("made/report (1).pdf"));
+        assert_eq!(
+            std::fs::read_to_string(&destination).expect("read"),
+            "first"
+        );
+
+        let missing = folder.path().join("missing");
+        assert!(keep_download(&missing, &destination).is_err());
+        assert!(!folder.path().join("made/report (2).pdf").exists());
+    }
+
+    #[test]
+    fn a_name_taken_over_and_over_is_not_counted_for_ever() {
+        let looked_at = std::cell::Cell::new(0);
+        let name = download_destination(Path::new("/dl"), Path::new("a.zip"), "", |_| {
+            looked_at.set(looked_at.get() + 1);
+            true
+        });
+        assert!(looked_at.get() <= MAX_NUMBERED + 1);
+        assert_ne!(name, dl("a.zip"));
+        assert!(name.extension().is_some_and(|extension| extension == "zip"));
     }
 
     #[test]

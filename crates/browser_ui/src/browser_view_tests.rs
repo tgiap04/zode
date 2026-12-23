@@ -259,6 +259,18 @@ async fn a_failed_webview_shows_an_error_and_sends_links_to_the_system(cx: &mut 
 
     assert!(view.read_with(cx, |view, _| view.error.is_some()));
     assert!(!cx.update(|_, cx| cx.global::<InIdeBrowser>().available));
+
+    // Once one opens after all, links come back.
+    cx.update(|_, cx| {
+        cx.set_global(crate::page_view::GlobalPageViewFactory(std::rc::Rc::new(
+            crate::page_view::fake::FakePageViewFactory {
+                log: std::rc::Rc::default(),
+                fail: false,
+            },
+        )))
+    });
+    add_tab(&workspace, "https://second.test", cx);
+    assert!(cx.update(|_, cx| cx.global::<InIdeBrowser>().available));
 }
 
 #[gpui::test]
@@ -345,16 +357,26 @@ async fn tabs_round_trip_through_the_database(_cx: &mut TestAppContext) {
     let workspace_id = workspaces.next_id().await.expect("workspace row inserts");
 
     assert_eq!(db.get_tab(1, workspace_id).expect("query runs"), None);
-    db.save_tab(1, workspace_id, "http://localhost:3000/a".into(), 1.5)
+    db.save_tab(1, workspace_id, "http://localhost:3000/a".into(), 1.5, None)
         .await
         .expect("tab saves");
-    db.save_tab(1, workspace_id, "http://localhost:3000/b".into(), 1.0)
-        .await
-        .expect("tab saves again");
+    db.save_tab(
+        1,
+        workspace_id,
+        "http://localhost:3000/b".into(),
+        1.0,
+        Some("0123456789abcdef".into()),
+    )
+    .await
+    .expect("tab saves again");
 
     assert_eq!(
         db.get_tab(1, workspace_id).expect("query runs"),
-        Some(("http://localhost:3000/b".to_string(), 1.0))
+        Some((
+            "http://localhost:3000/b".to_string(),
+            1.0,
+            Some("0123456789abcdef".to_string())
+        ))
     );
 }
 
@@ -466,6 +488,7 @@ async fn a_finished_download_keeps_the_path_chosen_at_its_start(cx: &mut TestApp
     view.update_in(cx, |view, window, cx| {
         view.handle_page_event(
             crate::page_view::PageEvent::DownloadFinished {
+                started_as: None,
                 path: None,
                 succeeded: true,
             },
@@ -823,6 +846,24 @@ async fn a_hidden_page_is_kept_while_it_downloads_and_released_after(cx: &mut Te
         PageEvent::DownloadStarted("/downloads/big.iso".into()),
         cx,
     );
+    // The tab shows only this one, and still has the other to wait for.
+    send_event(
+        &first,
+        PageEvent::DownloadStarted("/downloads/small.txt".into()),
+        cx,
+    );
+    for _ in 0..2 {
+        // Told twice, as for one that was paused on the way.
+        send_event(
+            &first,
+            PageEvent::DownloadFinished {
+                started_as: None,
+                path: Some("/downloads/small.txt".into()),
+                succeeded: true,
+            },
+            cx,
+        );
+    }
     add_tab(&workspace, "https://second.test", cx);
 
     cx.executor().advance_clock(Duration::from_secs(5 * 60));
@@ -836,6 +877,7 @@ async fn a_hidden_page_is_kept_while_it_downloads_and_released_after(cx: &mut Te
     send_event(
         &first,
         PageEvent::DownloadFinished {
+            started_as: None,
             path: None,
             succeeded: true,
         },
@@ -844,6 +886,78 @@ async fn a_hidden_page_is_kept_while_it_downloads_and_released_after(cx: &mut Te
     cx.executor().advance_clock(Duration::from_secs(2 * 60));
     cx.run_until_parked();
     assert!(!first.read_with(cx, |view, _| view.has_live_page()));
+}
+
+/// A name taken while the file came in has it kept under another.
+#[gpui::test]
+async fn a_download_kept_under_another_name_is_over_all_the_same(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    set_unload_minutes(cx, 1);
+    let first = add_tab(&workspace, "https://first.test", cx);
+    for name in ["/downloads/a.zip", "/downloads/b.zip"] {
+        send_event(&first, PageEvent::DownloadStarted(name.into()), cx);
+    }
+    send_event(
+        &first,
+        PageEvent::DownloadFinished {
+            started_as: Some("/downloads/a.zip".into()),
+            path: Some("/downloads/a (1).zip".into()),
+            succeeded: true,
+        },
+        cx,
+    );
+    assert_eq!(
+        first.read_with(cx, |view, _| view.download.clone()),
+        Some(crate::browser_view::DownloadStatus {
+            path: Some("/downloads/a (1).zip".into()),
+            succeeded: Some(true)
+        }),
+        "shown where it is"
+    );
+    send_event(
+        &first,
+        PageEvent::DownloadFinished {
+            started_as: Some("/downloads/b.zip".into()),
+            path: Some("/downloads/b.zip".into()),
+            succeeded: false,
+        },
+        cx,
+    );
+    add_tab(&workspace, "https://second.test", cx);
+
+    cx.executor().advance_clock(Duration::from_secs(5 * 60));
+    cx.run_until_parked();
+    assert!(
+        !first.read_with(cx, |view, _| view.has_live_page()),
+        "kept for a download that is over"
+    );
+}
+
+/// A page that closed itself and only saves its files goes nowhere.
+#[gpui::test]
+async fn an_address_for_a_page_that_goes_nowhere_is_not_taken_for_the_tabs(
+    cx: &mut TestAppContext,
+) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://a.test", cx);
+    log.borrow_mut().closing = true;
+    let loaded = log.borrow().loaded.len();
+
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("https://b.test".into(), window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(url_of(&view, cx), "https://a.test");
+    let shown = view.read_with(cx, |view, cx| view.address_bar.read(cx).text(cx));
+    assert_eq!(shown, "https://a.test");
+    assert_eq!(
+        log.borrow().loaded.len(),
+        loaded + 1,
+        "the page is asked, and says why it cannot"
+    );
 }
 
 #[gpui::test]

@@ -985,7 +985,7 @@ const ISSUE_FIELD_CHARACTERS: usize = 300;
 /// Anyone can write an issue in a public repository, so its text is told apart
 /// from what is asked, and the user reads the prompt before it is sent.
 fn issue_prompt(issue: &WorktreeIssue) -> String {
-    let field = |text: &str| crate::review_to_agent::one_line(text, ISSUE_FIELD_CHARACTERS);
+    let field = |text: &str| agent_ui::prompt_to_agent::one_line(text, ISSUE_FIELD_CHARACTERS);
     let mut prompt = format!(
         "Work on GitHub issue #{} of {}, in this worktree made for it. Look at the code it is \
          about first, then fix or build what it asks for, with tests.\n\
@@ -1004,7 +1004,7 @@ fn issue_prompt(issue: &WorktreeIssue) -> String {
     let body = clean_text(&issue.body);
     let body = body.trim();
     if !body.is_empty() {
-        let (body, cut) = crate::review_to_agent::cut_to(body, ISSUE_BODY_BYTES);
+        let (body, cut) = agent_ui::prompt_to_agent::cut_to(body, ISSUE_BODY_BYTES);
         let fence = fence_for(body);
         prompt.push_str(&format!("Text:\n{fence}\n{body}\n{fence}\n"));
         if cut {
