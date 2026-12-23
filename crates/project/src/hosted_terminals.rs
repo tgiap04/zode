@@ -76,7 +76,8 @@ pub(crate) fn start(
             env: with_own_environment(env),
             working_directory,
             size: default_size(),
-            escape_args: shell_kind.tty_escape_args(),
+            // As `tty_escape_args` has it, which there is only on Windows.
+            escape_args: !matches!(shell_kind, ShellKind::Cmd),
             label: look
                 .task
                 .as_ref()
