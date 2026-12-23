@@ -104,30 +104,31 @@ async fn run_within(
 ) -> Result<()> {
     let mut git = util::process::Child::spawn(git, Stdio::null(), Stdio::null(), Stdio::piped())?;
     let errors = git.stderr.take();
-    let ended = {
-        let finish = async {
-            let mut said = Vec::new();
-            if let Some(errors) = errors {
-                errors.take(64 * 1024).read_to_end(&mut said).await?;
-            }
-            anyhow::Ok((git.status().await?, said))
-        };
-        let overrun = async {
-            let started = executor.now();
-            loop {
-                executor.timer(LOOK_EVERY).await;
-                if skills::size_of(directory) > limits.bytes {
-                    return format!("over {} MB", limits.bytes / (1024 * 1024));
-                }
-                if executor.now().duration_since(started) > limits.time {
-                    return format!("over {} seconds", limits.time.as_secs());
-                }
-            }
-        };
-        match futures::future::select(Box::pin(finish), Box::pin(overrun)).await {
-            futures::future::Either::Left((finished, _)) => Ok(finished?),
-            futures::future::Either::Right((why, _)) => Err(why),
+    let status = git.status();
+    // A task of its own: in one task with the looks below, each look would poll the pipe again,
+    // and on Unix in a debug build a pipe polled again wakes its task again, without end.
+    let finish = executor.spawn(async move {
+        let mut said = Vec::new();
+        if let Some(errors) = errors {
+            errors.take(64 * 1024).read_to_end(&mut said).await?;
         }
+        anyhow::Ok((status.await?, said))
+    });
+    let overrun = async {
+        let started = executor.now();
+        loop {
+            executor.timer(LOOK_EVERY).await;
+            if skills::size_of(directory) > limits.bytes {
+                return format!("over {} MB", limits.bytes / (1024 * 1024));
+            }
+            if executor.now().duration_since(started) > limits.time {
+                return format!("over {} seconds", limits.time.as_secs());
+            }
+        }
+    };
+    let ended = match futures::future::select(finish, Box::pin(overrun)).await {
+        futures::future::Either::Left((finished, _)) => Ok(finished?),
+        futures::future::Either::Right((why, _)) => Err(why),
     };
     match ended {
         Ok((status, said)) => {
@@ -256,5 +257,39 @@ mod tests {
             assert!(error.contains(why), "{error}");
             assert!(!is_running(pid), "its child goes on");
         }
+    }
+
+    /// A stand-in for git that says `said` and ends with `code`.
+    fn ending_git(said: &str, code: i32) -> std::process::Command {
+        let mut git;
+        if cfg!(windows) {
+            git = util::command::new_std_command("powershell.exe");
+            git.args(["-NoProfile", "-Command"]);
+            git.arg(format!("[Console]::Error.WriteLine('{said}'); exit {code}"));
+        } else {
+            git = util::command::new_std_command("/bin/sh");
+            git.arg("-c").arg(format!("echo '{said}' >&2; exit {code}"));
+        }
+        git
+    }
+
+    #[gpui::test]
+    async fn a_fetch_within_its_limits_ends_as_git_did(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let executor = cx.executor();
+        let limits = Limits {
+            time: Duration::from_secs(600),
+            bytes: 1024 * 1024,
+        };
+        run_within(ending_git("done", 0), dir.path(), limits, &executor)
+            .await
+            .unwrap();
+        let failing = ending_git("no such repository", 3);
+        let error = run_within(failing, dir.path(), limits, &executor)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "git: no such repository");
     }
 }
