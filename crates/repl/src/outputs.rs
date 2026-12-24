@@ -33,6 +33,9 @@
 //! This module is designed to work with Jupyter message protocols,
 //! interpreting and displaying various types of Jupyter output.
 
+use std::cmp::Reverse;
+use std::iter;
+
 use editor::{Editor, MultiBuffer};
 use gpui::{AnyElement, ClipboardItem, Entity, EventEmitter, Render, WeakEntity};
 use language::Buffer;
@@ -43,8 +46,14 @@ use ui::{CommonAnimationExt, CopyButton, IconButton, Tooltip, prelude::*};
 mod image;
 use image::ImageView;
 
+mod limits;
+use limits::COST_OF_ERROR;
+pub(crate) use limits::{COST_OF_OUTPUT, NotMarkdown, OutputLimits, Refusal, beginning_of_text};
+use limits::{can_convert_html, cost_of_text, end_of_text};
+
 mod markdown;
 use markdown::MarkdownView;
+pub(crate) use markdown::new_markdown;
 
 mod table;
 use table::TableView;
@@ -137,6 +146,36 @@ pub enum Output {
         display_id: Option<String>,
     },
     ClearOutputWaitMarker,
+    /// What stands in for an output of a notebook's file, under a line that says
+    /// what of it is missing.
+    Noted {
+        note: SharedString,
+        output: Box<Output>,
+    },
+    /// An output of a notebook's file that is not drawn. The line of an output
+    /// before it counts it.
+    NotShown,
+}
+
+/// The line for an output of a notebook's file that no part of is shown.
+pub(crate) const TOO_LARGE: &str = "This output is too large to show. It is kept in the file.";
+
+/// The line for an output that a newer Zode might show.
+pub(crate) const UNREADABLE: &str = "Zode can't show this output. It is kept in the file.";
+
+const RICHER_FORM_NOT_SHOWN: &str =
+    "A richer form of this output is not shown. It is kept in the file.";
+
+const BEGINNING_LEFT_OUT: &str =
+    "The beginning of this output is left out. It is kept in the file.";
+
+/// The line that stands for the outputs a cell has no room to draw.
+pub(crate) fn outputs_not_shown(count: usize) -> String {
+    if count == 1 {
+        "1 more output is not shown. It is kept in the file.".to_string()
+    } else {
+        format!("{count} more outputs are not shown. They are kept in the file.")
+    }
 }
 
 impl Output {
@@ -176,6 +215,7 @@ impl Output {
             | Output::Json { .. } => None,
             Output::Message(_) => None,
             Output::ClearOutputWaitMarker => None,
+            Output::Noted { .. } | Output::NotShown => None,
         }
     }
 }
@@ -264,6 +304,17 @@ impl Output {
             Self::Json { content, .. } => Some(content.clone().into_any_element()),
             Self::ErrorOutput(error_view) => error_view.render(window, cx),
             Self::ClearOutputWaitMarker => None,
+            Self::Noted { note, output } => Some(
+                v_flex()
+                    .child(
+                        div()
+                            .text_color(cx.theme().colors().text_muted)
+                            .child(note.clone()),
+                    )
+                    .children(output.content(window, cx))
+                    .into_any_element(),
+            ),
+            Self::NotShown => None,
         }
     }
 
@@ -374,7 +425,22 @@ impl Output {
                     Self::render_output_controls(content.clone(), workspace, window, cx)
                 }
                 Self::ClearOutputWaitMarker => None,
+                Self::Noted { .. } | Self::NotShown => None,
             })
+    }
+
+    /// What is on screen of an output, as text.
+    #[cfg(test)]
+    pub(crate) fn shown(&self, cx: &App) -> String {
+        match self {
+            Output::Plain { content, .. } | Output::Stream { content } => {
+                content.read(cx).full_text().trim_end().to_string()
+            }
+            Output::Message(message) => message.clone(),
+            Output::Noted { note, output } => format!("{note}\n{}", output.shown(cx)),
+            Output::NotShown => "not shown".to_string(),
+            _ => "an output without text".to_string(),
+        }
     }
 
     pub fn display_id(&self) -> Option<String> {
@@ -388,61 +454,261 @@ impl Output {
             Output::Markdown { display_id, .. } => display_id.clone(),
             Output::Json { display_id, .. } => display_id.clone(),
             Output::ClearOutputWaitMarker => None,
+            Output::Noted { output, .. } => output.display_id(),
+            Output::NotShown => None,
         }
     }
 
+    /// Shows what a kernel sent: the richest representation, as it is.
     pub fn new(
         data: &MimeBundle,
         display_id: Option<String>,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        match data.richest(rank_mime_type) {
-            Some(MimeType::Json(json_value)) => match JsonView::from_value(json_value.clone()) {
-                Ok(json_view) => Output::Json {
-                    content: cx.new(|_| json_view),
-                    display_id,
-                },
-                Err(_) => Output::Message("Failed to parse JSON".to_string()),
-            },
-            Some(MimeType::Plain(text)) => Output::Plain {
-                content: cx.new(|cx| TerminalOutput::from(text, window, cx)),
-                display_id,
-            },
-            Some(MimeType::Markdown(text)) => {
-                let content = cx.new(|cx| MarkdownView::from(text.clone(), cx));
-                Output::Markdown {
+        Self::build(data, display_id, &mut OutputLimits::live(), window, cx)
+            .unwrap_or_else(|_| Output::Message("This output is too large to show.".to_string()))
+    }
+
+    /// Shows the richest representation. Of an output from a file, that is the
+    /// richest one within the limits, under a line that says so if it is not the
+    /// richest of all.
+    pub(crate) fn build(
+        data: &MimeBundle,
+        display_id: Option<String>,
+        limits: &mut OutputLimits,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self, Refusal> {
+        let mut representations: Vec<_> = data
+            .content
+            .iter()
+            .filter(|representation| rank_mime_type(representation) > 0)
+            .collect();
+        representations.sort_by_key(|representation| Reverse(rank_mime_type(representation)));
+        if !limits.is_from_file() {
+            representations.truncate(1);
+        }
+        if representations.is_empty() {
+            limits.take_drawn(COST_OF_OUTPUT)?;
+            return Ok(Output::Message("Unsupported media type".to_string()));
+        }
+
+        let mut refusal = Refusal::TooLarge;
+        for (index, representation) in representations.into_iter().enumerate() {
+            match Self::represent(representation, display_id.clone(), limits, window, cx) {
+                Ok(output) if index == 0 => return Ok(output),
+                Ok(output) => return output.noted(RICHER_FORM_NOT_SHOWN, limits),
+                Err(Refusal::CellFull) => refusal = Refusal::CellFull,
+                Err(Refusal::TooLarge) => {}
+            }
+        }
+        Err(refusal)
+    }
+
+    /// Puts a line above an output from a file that says what of it is missing.
+    fn noted(self, note: &'static str, limits: &mut OutputLimits) -> Result<Self, Refusal> {
+        limits.take_drawn(COST_OF_OUTPUT)?;
+        Ok(Output::Noted {
+            note: note.into(),
+            output: Box::new(self),
+        })
+    }
+
+    fn represent(
+        representation: &MimeType,
+        display_id: Option<String>,
+        limits: &mut OutputLimits,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self, Refusal> {
+        match representation {
+            MimeType::Json(value) => {
+                let (lines, first_lines, text_length) = JsonView::measure(value);
+                let most_entries = limits.take_json(lines, first_lines, text_length)?;
+                Ok(match JsonView::from_value(value.clone()) {
+                    Ok(json_view) => Output::Json {
+                        content: cx.new(|_| json_view.limited_to(most_entries)),
+                        display_id,
+                    },
+                    Err(_) => Output::Message("Failed to parse JSON".to_string()),
+                })
+            }
+            MimeType::Plain(text) => {
+                Self::text(text, limits, window, cx, |content| Output::Plain {
                     content,
                     display_id,
-                }
+                })
             }
-            Some(MimeType::Png(data)) | Some(MimeType::Jpeg(data)) => match ImageView::from(data) {
-                Ok(view) => Output::Image {
-                    content: cx.new(|_| view),
+            MimeType::Markdown(text) => match limits.markdown(text) {
+                Ok(data_images) => Ok(Output::Markdown {
+                    content: cx.new(|cx| MarkdownView::from(text.clone(), data_images, cx)),
                     display_id,
-                },
-                Err(error) => Output::Message(format!("Failed to load image: {}", error)),
-            },
-            Some(MimeType::DataTable(data)) => Output::Table {
-                content: cx.new(|cx| TableView::new(data, window, cx)),
-                display_id,
-            },
-            Some(MimeType::Html(html_content)) => match html::html_to_markdown(html_content) {
-                Ok(markdown_text) => {
-                    let content = cx.new(|cx| MarkdownView::from(markdown_text, cx));
-                    Output::Markdown {
-                        content,
-                        display_id,
+                }),
+                // The text itself says more than the plain one that comes with it,
+                // which is often only the name of a Python class.
+                Err(_) => {
+                    let as_written =
+                        Self::text(text, limits, window, cx, |content| Output::Plain {
+                            content,
+                            display_id,
+                        })?;
+                    if limits.is_from_file() {
+                        as_written.noted(RICHER_FORM_NOT_SHOWN, limits)
+                    } else {
+                        Ok(as_written)
                     }
                 }
-                Err(_) => Output::Plain {
-                    content: cx.new(|cx| TerminalOutput::from(html_content, window, cx)),
-                    display_id,
-                },
             },
-            // Any other media types are not supported
-            _ => Output::Message("Unsupported media type".to_string()),
+            MimeType::Png(data) | MimeType::Jpeg(data) => {
+                limits.check_drawn(COST_OF_OUTPUT)?;
+                match ImageView::from(data, limits) {
+                    Ok(Some(view)) => {
+                        limits.take_drawn(COST_OF_OUTPUT)?;
+                        Ok(Output::Image {
+                            content: cx.new(|_| view),
+                            display_id,
+                        })
+                    }
+                    Ok(None) => Err(Refusal::TooLarge),
+                    Err(error) => {
+                        limits.take_drawn(COST_OF_OUTPUT)?;
+                        Ok(Output::Message(format!("Failed to load image: {}", error)))
+                    }
+                }
+            }
+            MimeType::DataTable(data) => {
+                if limits.is_from_file() {
+                    let cost = TableView::cost(data, limits)?;
+                    limits.take_drawn(cost)?;
+                }
+                Ok(Output::Table {
+                    content: cx.new(|cx| TableView::new(data, window, cx)),
+                    display_id,
+                })
+            }
+            MimeType::Html(html) => {
+                if limits.is_from_file() && !can_convert_html(html) {
+                    return Err(Refusal::TooLarge);
+                }
+                let Ok((markdown, is_cut)) = html::convert(html) else {
+                    return Self::text(html, limits, window, cx, |content| Output::Plain {
+                        content,
+                        display_id,
+                    });
+                };
+                // What the converter left out would be missing without a word.
+                if limits.is_from_file() && is_cut {
+                    return Err(Refusal::TooLarge);
+                }
+                match limits.markdown(&markdown) {
+                    Ok(data_images) => Ok(Output::Markdown {
+                        content: cx.new(|cx| MarkdownView::from(markdown, data_images, cx)),
+                        display_id,
+                    }),
+                    Err(NotMarkdown::Refused(refusal)) => Err(refusal),
+                    Err(NotMarkdown::Unsafe) if limits.is_from_file() => Err(Refusal::TooLarge),
+                    Err(NotMarkdown::Unsafe) => {
+                        Self::text(&markdown, limits, window, cx, |content| Output::Plain {
+                            content,
+                            display_id,
+                        })
+                    }
+                }
+            }
+            _ => Err(Refusal::TooLarge),
         }
+    }
+
+    /// Text in a terminal. Of text from a file that is too long, the end is shown
+    /// under a line that says so: the last lines of a log are its result.
+    fn text(
+        text: &str,
+        limits: &mut OutputLimits,
+        window: &mut Window,
+        cx: &mut App,
+        output: impl FnOnce(Entity<TerminalOutput>) -> Self,
+    ) -> Result<Self, Refusal> {
+        let (text, is_cut) = if limits.is_from_file() {
+            end_of_text(text)
+        } else {
+            (text, false)
+        };
+        let terminal = TerminalOutput::build(text, limits, window, cx)?;
+        let output = output(cx.new(|_| terminal));
+        if is_cut {
+            output.noted(BEGINNING_LEFT_OUT, limits)
+        } else {
+            Ok(output)
+        }
+    }
+
+    /// What a stream printed.
+    pub(crate) fn stream(
+        text: &str,
+        limits: &mut OutputLimits,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self, Refusal> {
+        Self::text(text, limits, window, cx, |content| Output::Stream {
+            content,
+        })
+    }
+
+    /// An error with its traceback. Each of its texts is shown as far as text is.
+    pub(crate) fn error(
+        ename: &str,
+        evalue: &str,
+        traceback: &str,
+        limits: &mut OutputLimits,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self, Refusal> {
+        let ((ename, is_name_cut), (evalue, is_value_cut)) = if limits.is_from_file() {
+            (end_of_text(ename), end_of_text(evalue))
+        } else {
+            ((ename, false), (evalue, false))
+        };
+        limits.take_drawn(COST_OF_ERROR + cost_of_text(ename.len() + evalue.len()))?;
+        let error = Self::text(traceback, limits, window, cx, |traceback| {
+            Output::ErrorOutput(ErrorView {
+                ename: ename.to_string(),
+                evalue: evalue.to_string(),
+                traceback,
+            })
+        })?;
+        match error {
+            Output::ErrorOutput(_) if is_name_cut || is_value_cut => {
+                error.noted(BEGINNING_LEFT_OUT, limits)
+            }
+            error => Ok(error),
+        }
+    }
+
+    /// The outputs of one cell of a notebook's file, in the room that one cell has
+    /// to draw. `build` shows one of them.
+    pub(crate) fn of_cell<'a, T: 'a>(
+        outputs: &'a [T],
+        limits: &mut OutputLimits,
+        mut build: impl FnMut(&'a T, &mut OutputLimits) -> Result<Self, Refusal>,
+    ) -> Vec<Self> {
+        limits.start_cell();
+        let mut shown = Vec::with_capacity(outputs.len());
+        for (index, output) in outputs.iter().enumerate() {
+            match build(output, limits) {
+                Ok(output) => shown.push(output),
+                Err(Refusal::TooLarge) if limits.take_drawn(COST_OF_OUTPUT).is_ok() => {
+                    shown.push(Output::Message(TOO_LARGE.to_string()));
+                }
+                Err(_) => {
+                    let not_shown = outputs.len() - index;
+                    shown.push(Output::Message(outputs_not_shown(not_shown)));
+                    shown.extend(iter::repeat_with(|| Output::NotShown).take(not_shown - 1));
+                    break;
+                }
+            }
+        }
+        shown
     }
 }
 
@@ -582,8 +848,10 @@ impl ExecutionView {
                 }
             }
             JupyterMessageContent::ErrorOutput(result) => {
-                let terminal =
-                    cx.new(|cx| TerminalOutput::from(&result.traceback.join("\n"), window, cx));
+                let terminal = cx.new(|cx| {
+                    let traceback = result.traceback.join("\n");
+                    TerminalOutput::from(&traceback, &OutputLimits::live(), window, cx)
+                });
 
                 Output::ErrorOutput(ErrorView {
                     ename: result.ename.clone(),
@@ -732,7 +1000,7 @@ impl ExecutionView {
         }
 
         Some(Output::Stream {
-            content: cx.new(|cx| TerminalOutput::from(text, window, cx)),
+            content: cx.new(|cx| TerminalOutput::from(text, &OutputLimits::live(), window, cx)),
         })
     }
 }
@@ -842,6 +1110,95 @@ impl Render for ExecutionView {
     }
 }
 
+/// Tables as pandas writes them into a notebook.
+#[cfg(test)]
+pub(crate) mod test_tables {
+    use std::fmt::Write as _;
+
+    /// What a notebook shows for a `DataFrame`.
+    pub(crate) fn data_frame(rows: usize, columns: usize) -> String {
+        let mut html = "<div>\n<style scoped>\n    .dataframe tbody tr th:only-of-type {\n        \
+            vertical-align: middle;\n    }\n\n    .dataframe tbody tr th {\n        \
+            vertical-align: top;\n    }\n\n    .dataframe thead th {\n        \
+            text-align: right;\n    }\n</style>\n<table border=\"1\" class=\"dataframe\">\n  \
+            <thead>\n    <tr style=\"text-align: right;\">\n      <th></th>\n"
+            .to_string();
+        for column in 0..columns {
+            writeln!(html, "      <th>{column}</th>").unwrap();
+        }
+        html.push_str("    </tr>\n  </thead>\n  <tbody>\n");
+        for row in 0..rows {
+            writeln!(html, "    <tr>\n      <th>{row}</th>").unwrap();
+            for column in 0..columns {
+                writeln!(
+                    html,
+                    "      <td>{}.{:06}</td>",
+                    row % 3,
+                    row * 7919 + column * 104_729
+                )
+                .unwrap();
+            }
+            html.push_str("    </tr>\n");
+        }
+        write!(
+            html,
+            "  </tbody>\n</table>\n<p>{rows} rows × {columns} columns</p>\n</div>"
+        )
+        .unwrap();
+        html
+    }
+
+    /// What a notebook shows for `DataFrame.style.background_gradient()`.
+    pub(crate) fn styled_data_frame(rows: usize, columns: usize) -> String {
+        let mut html = "<style type=\"text/css\">\n".to_string();
+        for row in 0..rows {
+            for column in 0..columns {
+                writeln!(
+                    html,
+                    "#T_5f2c1_row{row}_col{column} {{\n  background-color: #{:06x};\n  \
+                        color: #f1f1f1;\n}}",
+                    row * 65_793 + column * 2_571
+                )
+                .unwrap();
+            }
+        }
+        html.push_str(
+            "</style>\n<table id=\"T_5f2c1\">\n  <thead>\n    <tr>\n      \
+                <th class=\"blank level0\" >&nbsp;</th>\n",
+        );
+        for column in 0..columns {
+            writeln!(
+                html,
+                "      <th id=\"T_5f2c1_level0_col{column}\" class=\"col_heading level0 \
+                    col{column}\" >{column}</th>"
+            )
+            .unwrap();
+        }
+        html.push_str("    </tr>\n  </thead>\n  <tbody>\n");
+        for row in 0..rows {
+            writeln!(
+                html,
+                "    <tr>\n      <th id=\"T_5f2c1_level0_row{row}\" class=\"row_heading level0 \
+                    row{row}\" >{row}</th>"
+            )
+            .unwrap();
+            for column in 0..columns {
+                writeln!(
+                    html,
+                    "      <td id=\"T_5f2c1_row{row}_col{column}\" class=\"data row{row} \
+                        col{column}\" >{}.{:06}</td>",
+                    row % 3,
+                    row * 7919 + column * 104_729
+                )
+                .unwrap();
+            }
+            html.push_str("    </tr>\n");
+        }
+        html.push_str("  </tbody>\n</table>\n");
+        html
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,6 +1273,96 @@ mod tests {
         cx.update(|_window, cx| {
             cx.new(|cx| ExecutionView::new(ExecutionStatus::Queued, weak_workspace, cx))
         })
+    }
+
+    fn data_table(columns: usize, rows: usize) -> MimeType {
+        let fields = vec![serde_json::json!({ "name": "a", "type": "string" }); columns];
+        let rows = vec![serde_json::json!({}); rows];
+        let table = serde_json::json!({ "schema": { "fields": fields }, "data": rows });
+        MimeType::DataTable(Box::new(serde_json::from_value(table).expect("a table")))
+    }
+
+    /// What is too much for a cell of a file is still what the user asked a kernel
+    /// for, here as in a notebook.
+    #[gpui::test]
+    async fn test_what_a_kernel_sends_is_built_whatever_its_size(cx: &mut TestAppContext) {
+        let (mut cx, _workspace) = init_test(cx).await;
+        let long_text = "a line of the log\n".repeat(60_000) + "the result";
+        let large = [
+            MimeType::Markdown("- item\n".repeat(3000)),
+            MimeType::Html("<br>".repeat(9000)),
+            MimeType::Html(test_tables::data_frame(300, 20)),
+            MimeType::Json(serde_json::json!({ "text": "x".repeat(2_000_000) })),
+            data_table(200, 200),
+            MimeType::Plain(long_text),
+        ];
+
+        cx.update(|window, cx| {
+            for representation in large {
+                let mut bundle = MimeBundle::default();
+                bundle.content.push(representation.clone());
+                bundle.content.push(MimeType::Plain("in short".to_string()));
+
+                let from_file =
+                    Output::build(&bundle, None, &mut OutputLimits::from_file(), window, cx);
+                assert!(
+                    matches!(from_file, Ok(Output::Noted { .. })),
+                    "a file's {representation:?} is limited"
+                );
+
+                for mut limits in [OutputLimits::live(), OutputLimits::live_in_notebook()] {
+                    let output = Output::build(&bundle, None, &mut limits, window, cx);
+                    let is_whole = match (&representation, output) {
+                        (
+                            MimeType::Markdown(_) | MimeType::Html(_),
+                            Ok(Output::Markdown { .. }),
+                        )
+                        | (MimeType::Json(_), Ok(Output::Json { .. }))
+                        | (MimeType::DataTable(_), Ok(Output::Table { .. })) => true,
+                        (MimeType::Plain(_), Ok(Output::Plain { content, .. })) => {
+                            content.read(cx).full_text().ends_with("the result\n")
+                        }
+                        _ => false,
+                    };
+                    assert!(is_whole, "a kernel's {representation:?} is not limited");
+                }
+            }
+
+            // The crash guard is for both: too deep to draw, so shown as written.
+            let mut bundle = MimeBundle::default();
+            bundle
+                .content
+                .push(MimeType::Markdown(">".repeat(5000) + " x"));
+            let output = Output::new(&bundle, None, window, cx);
+            let Output::Plain { content, .. } = output else {
+                panic!("deep Markdown from a kernel is text");
+            };
+            assert!(content.read(cx).full_text().starts_with(">>>>"));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_errors_from_a_file_are_drawn_within_the_budget_of_a_cell(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut cx, _workspace) = init_test(cx).await;
+        let (from_file, from_kernel) = cx.update(|window, cx| {
+            let mut errors = |limits: &mut OutputLimits| {
+                (0..1000)
+                    .take_while(|_| {
+                        Output::error("NameError", "x", "line one", limits, window, cx).is_ok()
+                    })
+                    .count()
+            };
+            (
+                errors(&mut OutputLimits::from_file()),
+                errors(&mut OutputLimits::live_in_notebook()),
+            )
+        });
+
+        // The heading, and a terminal of one row with two words in it.
+        assert_eq!(from_file, 48_000 / (36 + 12 + 5 + 2));
+        assert_eq!(from_kernel, 1000);
     }
 
     #[gpui::test]

@@ -2,16 +2,31 @@ pub mod mappings;
 
 pub use alacritty_terminal;
 
+mod predictive_echo;
 mod pty_info;
+mod terminal_color_scheme;
+mod terminal_color_scheme_import;
 mod terminal_hyperlinks;
+pub mod terminal_images;
 mod terminal_remote_snapshot;
 pub mod terminal_settings;
+
+use predictive_echo::{CursorRow, PredictiveEcho};
+pub use predictive_echo::{PredictedCell, PredictionOverlay};
+use terminal_images::{CellMetrics, ImageOutputFilter, TerminalImages};
 
 pub use terminal_remote_snapshot::{
     REMOTE_SNAPSHOT_HISTORY_LINES, REMOTE_TAP_QUEUE_BYTES, REMOTE_TAP_QUEUE_CAPACITY,
     RemoteOutputChunk, RemoteSnapshot, RemoteTap,
 };
 use terminal_remote_snapshot::{RemoteTapSlot, render_snapshot};
+
+pub use terminal_color_scheme::{
+    ImportedScheme, init_color_schemes, selected_scheme_name, terminal_theme,
+};
+pub use terminal_color_scheme_import::{
+    GhosttyConfig, GhosttyTheme, is_dark, parse_ghostty, parse_warp, scheme_name,
+};
 
 use alacritty_terminal::{
     Term,
@@ -51,12 +66,12 @@ use futures::StreamExt;
 pub use pty_info::ProcessInfo;
 use pty_info::{ProcessIdGetter, PtyProcessInfo};
 use serde::{Deserialize, Serialize};
-use settings::Settings;
+use settings::{Settings, SettingsStore};
 use smol::channel::{Receiver, Sender};
 use task::{HideStrategy, Shell, SpawnInTerminal};
 use terminal_hyperlinks::RegexSearches;
 use terminal_settings::{AlternateScroll, CursorShape, TerminalSettings};
-use theme::{ActiveTheme, Theme};
+use theme::Theme;
 use urlencoding;
 use util::{ResultExt as _, paths::PathStyle, truncate_and_trailoff};
 
@@ -595,6 +610,12 @@ impl TerminalBuilder {
             background_executor: background_executor.clone(),
             path_style,
             remote_tap_slot: Arc::default(),
+            // `subscribe` reads the setting, and nothing is fed to this
+            // terminal before then.
+            images: new_terminal_images(true),
+            remote_image_filter: None,
+            predictive_echo: None,
+            prediction_expiry: None,
             remote_parser: terminal_type_is_remote.then(RemoteParser::new),
             remote_sync_expiry: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -626,6 +647,7 @@ impl TerminalBuilder {
     ) -> Task<Result<TerminalBuilder>> {
         let version = release_channel::AppVersion::global(cx);
         let background_executor = cx.background_executor().clone();
+        let inline_images = inline_images_enabled(cx);
         let fut = async move {
             // Remove SHLVL so the spawned shell initializes it to 1, matching
             // the behavior of standalone terminal emulators like iTerm2/Kitty/Alacritty.
@@ -784,6 +806,12 @@ impl TerminalBuilder {
             let remote_tap_slot = Arc::new(RemoteTapSlot::default());
             event_loop.set_output_tap(Some(remote_tap_slot.output_tap()));
 
+            let images = new_terminal_images(inline_images);
+            event_loop.set_output_filter(Some(Box::new(ImageOutputFilter::new(images.clone(), {
+                let pty = Notifier(event_loop.channel());
+                move |reply| pty.notify(reply)
+            }))));
+
             let pty_tx = event_loop.channel();
             let _io_thread = event_loop.spawn(); // DANGER
 
@@ -846,6 +874,10 @@ impl TerminalBuilder {
                 background_executor,
                 path_style,
                 remote_tap_slot,
+                images,
+                remote_image_filter: None,
+                predictive_echo: None,
+                prediction_expiry: None,
                 remote_parser: None,
                 remote_sync_expiry: None,
                 #[cfg(any(test, feature = "test-support"))]
@@ -886,7 +918,7 @@ impl TerminalBuilder {
         }
     }
 
-    pub fn subscribe(mut self, cx: &Context<Terminal>) -> Terminal {
+    pub fn subscribe(mut self, cx: &mut Context<Terminal>) -> Terminal {
         //Event loop
         self.terminal.event_loop_task = cx.spawn(async move |terminal, cx| {
             while let Some(event) = self.events_rx.next().await {
@@ -947,6 +979,14 @@ impl TerminalBuilder {
             }
             anyhow::Ok(())
         });
+        self.terminal.apply_settings(cx);
+        cx.observe_global::<SettingsStore>(|terminal, cx| {
+            terminal.apply_settings(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.on_release(|terminal, cx| terminal.release_images(None, cx))
+            .detach();
         self.terminal
     }
 
@@ -998,6 +1038,8 @@ pub struct TerminalContent {
     pub last_hovered_word: Option<HoveredWord>,
     pub scrolled_to_top: bool,
     pub scrolled_to_bottom: bool,
+    /// What was typed and is drawn before its echo has arrived.
+    pub prediction: Option<PredictionOverlay>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -1024,6 +1066,7 @@ impl Default for TerminalContent {
             last_hovered_word: None,
             scrolled_to_top: false,
             scrolled_to_bottom: false,
+            prediction: None,
         }
     }
 }
@@ -1049,9 +1092,39 @@ enum TerminalType {
 type RemoteParser =
     alacritty_terminal::vte::ansi::Processor<alacritty_terminal::vte::ansi::StdSyncHandler>;
 
-/// The timer that ends a synchronized update of a remote-backed terminal.
-/// Dropping it cancels the wait.
-struct RemoteSyncExpiry {
+/// Whether pictures are taken out of a terminal's output and drawn. Read with
+/// the setting's default where no settings are loaded, as in a test.
+fn inline_images_enabled(cx: &App) -> bool {
+    TerminalSettings::try_get(cx).is_none_or(|settings| settings.inline_images)
+}
+
+fn cell_metrics(bounds: &TerminalBounds) -> CellMetrics {
+    CellMetrics {
+        cell_width: f32::from(bounds.cell_width),
+        cell_height: f32::from(bounds.line_height),
+        columns: u32::try_from(bounds.num_columns()).unwrap_or(u32::MAX),
+        rows: u32::try_from(bounds.num_lines()).unwrap_or(u32::MAX),
+    }
+}
+
+/// The images of a terminal that has not been laid out yet. A program may
+/// print one before then, and it is sized by the grid the terminal starts
+/// with, as its text is.
+fn new_terminal_images(enabled: bool) -> Arc<TerminalImages> {
+    let images = TerminalImages::new(enabled);
+    images.set_metrics(cell_metrics(&TerminalBounds::default()));
+    images
+}
+
+/// What the emulator answers to "primary device attributes", and the answer
+/// that also names sixel graphics.
+const DEVICE_ATTRIBUTES: &str = "\x1b[?6c";
+const DEVICE_ATTRIBUTES_WITH_SIXEL: &str = "\x1b[?62;4c";
+
+/// A wait for `deadline`: the one that ends a synchronized update of a
+/// remote-backed terminal, or the one that gives up on an echo. Dropping it
+/// cancels the wait.
+struct ExpiryTimer {
     deadline: Instant,
     _task: Task<()>,
 }
@@ -1394,10 +1467,20 @@ pub struct Terminal {
     /// remote output whole. Only a remote-backed terminal has one.
     remote_parser: Option<RemoteParser>,
     /// Ends a synchronized update the remote program never closed.
-    remote_sync_expiry: Option<RemoteSyncExpiry>,
+    remote_sync_expiry: Option<ExpiryTimer>,
     /// Where the pty reader thread hands raw output to whoever mirrors this
     /// terminal. Empty until [`Terminal::attach_remote_tap`] fills it.
     remote_tap_slot: Arc<RemoteTapSlot>,
+    /// The pictures programs have printed, shared with whoever parses the
+    /// output: the pty reader thread, or `remote_image_filter`.
+    images: Arc<TerminalImages>,
+    /// Takes the pictures out of output that is parsed on this thread. A
+    /// terminal with a pty has its filter on the thread that reads the pty.
+    remote_image_filter: Option<ImageOutputFilter>,
+    /// Draws what is typed before its echo arrives. There only while the
+    /// setting asks for it.
+    predictive_echo: Option<PredictiveEcho>,
+    prediction_expiry: Option<ExpiryTimer>,
     #[cfg(any(test, feature = "test-support"))]
     input_log: Vec<Vec<u8>>,
 }
@@ -1487,7 +1570,16 @@ impl Terminal {
                     .into_bytes(),
                 )
             }
-            AlacTermEvent::PtyWrite(out) => self.write_to_pty(out.into_bytes()),
+            AlacTermEvent::PtyWrite(out) => {
+                // The emulator answers "what are you" as a VT102. A program
+                // looks in that answer for sixel before it prints a picture.
+                let out = if out == DEVICE_ATTRIBUTES && self.images.is_enabled() {
+                    DEVICE_ATTRIBUTES_WITH_SIXEL.to_string()
+                } else {
+                    out
+                };
+                self.write_to_pty(out.into_bytes())
+            }
             AlacTermEvent::TextAreaSizeRequest(format) => {
                 self.write_to_pty(format(self.last_content.terminal_bounds.into()).into_bytes())
             }
@@ -1521,7 +1613,7 @@ impl Terminal {
                 // we might respond with out of date value if a "set color" sequence is immediately
                 // followed by a color request sequence.
                 let color = self.term.lock().colors()[index]
-                    .unwrap_or_else(|| to_alac_rgb(get_color_at_index(index, cx.theme().as_ref())));
+                    .unwrap_or_else(|| to_alac_rgb(get_color_at_index(index, &terminal_theme(cx))));
                 self.write_to_pty(format(color).into_bytes());
             }
             AlacTermEvent::ChildExit(raw_status) => {
@@ -1549,6 +1641,7 @@ impl Terminal {
                 new_bounds.bounds.size.width = cmp::max(new_bounds.cell_width, new_bounds.width());
 
                 self.last_content.terminal_bounds = new_bounds;
+                self.images.set_metrics(cell_metrics(&new_bounds));
 
                 match &self.terminal_type {
                     TerminalType::Pty { pty_tx, .. } => {
@@ -1901,12 +1994,17 @@ impl Terminal {
             prev_byte = byte;
         }
 
+        // Images are decoded here, before the terminal is locked.
+        let text = self.filter_images(&converted);
         let mut processor = alacritty_terminal::vte::ansi::Processor::<
             alacritty_terminal::vte::ansi::StdSyncHandler,
         >::new();
         {
             let mut term = self.term.lock();
-            processor.advance(&mut *term, &converted);
+            processor.advance(&mut *term, &text);
+            if let Some(filter) = self.remote_image_filter.as_mut() {
+                filter.parsed(&mut *term, processor.sync_bytes_count());
+            }
         }
         cx.emit(Event::Wakeup);
     }
@@ -2072,18 +2170,39 @@ impl Terminal {
     /// multi-byte character: the parser carries its state to the next call.
     /// A snapshot that starts with a full reset is fed the same way.
     pub fn feed_remote_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        // Images are decoded here, before the terminal is locked.
+        let text = self.filter_images(bytes);
         let parser = self.remote_parser.get_or_insert_with(RemoteParser::new);
         let sync_deadline = {
             let mut term = self.term.lock();
             if self.local_process.is_some() {
                 self.remote_tap_slot.observe(bytes);
             }
-            parser.advance(&mut *term, bytes);
+            parser.advance(&mut *term, &text);
+            if let Some(filter) = self.remote_image_filter.as_mut() {
+                filter.parsed(&mut *term, parser.sync_bytes_count());
+            }
             parser.sync_timeout().sync_timeout()
         };
         self.watch_remote_sync(sync_deadline, cx);
         self.record_pty_output();
         cx.emit(Event::Wakeup);
+    }
+
+    /// What the parser is to be handed in place of `bytes`. Once it has been,
+    /// `remote_image_filter` is to be told.
+    fn filter_images(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.remote_image_filter.is_none() {
+            self.remote_image_filter = Some(ImageOutputFilter::new(
+                self.images.clone(),
+                self.image_reply_to_remote(),
+            ));
+        }
+        let mut text = Vec::with_capacity(bytes.len());
+        if let Some(filter) = self.remote_image_filter.as_mut() {
+            filter.filter(bytes, &mut text);
+        }
+        text
     }
 
     /// Draws output from before this terminal was there, without acting on it:
@@ -2112,7 +2231,7 @@ impl Terminal {
             return;
         }
         let wait = deadline.saturating_duration_since(Instant::now());
-        self.remote_sync_expiry = Some(RemoteSyncExpiry {
+        self.remote_sync_expiry = Some(ExpiryTimer {
             deadline,
             _task: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
@@ -2130,8 +2249,34 @@ impl Terminal {
         {
             let mut term = self.term.lock();
             parser.stop_sync(&mut *term);
+            if let Some(filter) = self.remote_image_filter.as_mut() {
+                filter.parsed(&mut *term, parser.sync_bytes_count());
+            }
         }
         cx.emit(Event::Wakeup);
+    }
+
+    /// Where a remote-backed terminal sends the answer a picture asked for.
+    /// Nothing is answered while old output is replayed: the program that
+    /// asked is not the one listening now.
+    fn image_reply_to_remote(&self) -> impl Fn(Vec<u8>) + Send + 'static + use<> {
+        let commands = match &self.terminal_type {
+            TerminalType::RemoteBacked { commands } => Some(commands.clone()),
+            TerminalType::Pty { .. } | TerminalType::DisplayOnly => None,
+        };
+        let replaying = self.replaying.clone();
+        move |reply| {
+            if replaying.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(commands) = &commands
+                && commands
+                    .unbounded_send(RemoteTerminalCommand::Input(reply))
+                    .is_err()
+            {
+                log::debug!("the remote terminal is gone; dropping the answer to a picture");
+            }
+        }
     }
 
     /// The remote process ended. `exit_code` is `None` when it was killed by a
@@ -2158,7 +2303,22 @@ impl Terminal {
         #[cfg(any(test, feature = "test-support"))]
         self.input_log.push(input.to_vec());
 
+        if let Some(predictive_echo) = self.predictive_echo.as_mut() {
+            let row = CursorRow::of(&self.term.lock_unfair());
+            predictive_echo.on_input(&input, row.as_ref(), self.background_executor.now());
+        }
+
         self.write_to_pty(input);
+    }
+
+    /// Whether what is typed may be drawn before its echo arrives, so that
+    /// whoever shows this terminal draws it again after a key.
+    pub fn predicts_typing(&self) -> bool {
+        self.predictive_echo.is_some()
+    }
+
+    pub fn images(&self) -> &Arc<TerminalImages> {
+        &self.images
     }
 
     /// When something was last typed or pasted into the terminal.
@@ -2501,7 +2661,87 @@ impl Terminal {
             self.process_terminal_event(&e, &mut terminal, window, cx)
         }
 
+        let prediction = self.predict(&terminal, cx);
         self.last_content = Self::make_content(&terminal, &self.last_content);
+        self.last_content.prediction = prediction;
+        drop(terminal);
+        self.release_images(Some(window), cx);
+    }
+
+    /// Follows the settings a terminal reads while it runs.
+    fn apply_settings(&mut self, cx: &App) {
+        self.images.set_enabled(inline_images_enabled(cx));
+        let always = match TerminalSettings::try_get(cx).map(|settings| settings.predictive_echo) {
+            None | Some(settings::PredictiveEcho::Off) => None,
+            Some(settings::PredictiveEcho::Auto) => Some(false),
+            Some(settings::PredictiveEcho::Always) => Some(true),
+        };
+        // A terminal that only shows output has nobody typing into it.
+        let always = always.filter(|_| !matches!(self.terminal_type, TerminalType::DisplayOnly));
+        match (always, self.predictive_echo.as_mut()) {
+            (None, _) => {
+                self.predictive_echo = None;
+                self.prediction_expiry = None;
+            }
+            (Some(always), Some(predictive_echo)) => predictive_echo.set_always(always),
+            (Some(always), None) => self.predictive_echo = Some(PredictiveEcho::new(always)),
+        }
+    }
+
+    /// Tells the guesses what the cursor's row looks like now, and gives back
+    /// what is left of them to draw.
+    fn predict(
+        &mut self,
+        term: &Term<ZodeListener>,
+        cx: &mut Context<Self>,
+    ) -> Option<PredictionOverlay> {
+        let predictive_echo = self.predictive_echo.as_mut()?;
+        predictive_echo.on_output(CursorRow::of(term).as_ref(), self.background_executor.now());
+        let deadline = predictive_echo.next_deadline();
+        let overlay = predictive_echo.overlay();
+        self.watch_prediction_expiry(deadline, cx);
+        overlay
+    }
+
+    /// An echo that never comes would leave its guess on screen with nothing
+    /// to redraw the terminal, so a timer does once the guess has expired:
+    /// `predict` then finds the row unchanged past the deadline and drops it.
+    fn watch_prediction_expiry(&mut self, deadline: Option<Instant>, cx: &mut Context<Self>) {
+        let Some(deadline) = deadline else {
+            self.prediction_expiry = None;
+            return;
+        };
+        if self
+            .prediction_expiry
+            .as_ref()
+            .is_some_and(|expiry| expiry.deadline == deadline)
+        {
+            return;
+        }
+        let wait = deadline.saturating_duration_since(self.background_executor.now());
+        self.prediction_expiry = Some(ExpiryTimer {
+            deadline,
+            _task: cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    this.prediction_expiry = None;
+                    cx.notify();
+                })
+                .log_err();
+            }),
+        });
+    }
+
+    /// Lets the windows forget the pictures that are shown nowhere any more:
+    /// all of them when the terminal itself is going away.
+    fn release_images(&mut self, mut window: Option<&mut Window>, cx: &mut App) {
+        let dropped = match window {
+            Some(_) => self.images.take_dropped(),
+            None => self.images.clear(),
+        };
+        for image in dropped {
+            cx.drop_image(image, window.as_deref_mut());
+        }
     }
 
     fn make_content(term: &Term<ZodeListener>, last_content: &TerminalContent) -> TerminalContent {
@@ -2534,6 +2774,7 @@ impl Terminal {
             last_hovered_word: last_content.last_hovered_word.clone(),
             scrolled_to_top: content.display_offset == term.history_size(),
             scrolled_to_bottom: content.display_offset == 0,
+            prediction: None,
         }
     }
 
@@ -3537,9 +3778,14 @@ pub fn rgba_color(r: u8, g: u8, b: u8) -> Hsla {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     use super::*;
+    use crate::terminal_images::{
+        ImageCell,
+        tests::{iterm_file, kitty_png},
+    };
     use crate::{
         IndexedCell, TerminalBounds, TerminalBuilder, TerminalContent, content_index_for_mouse,
         rgb_for_index,
@@ -3550,8 +3796,8 @@ mod tests {
     };
     use collections::HashMap;
     use gpui::{
-        Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-        Point, TestAppContext, bounds, point, size,
+        BorrowAppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+        MouseUpEvent, Pixels, Point, TestAppContext, bounds, point, size,
     };
     use parking_lot::Mutex;
     use rand::{Rng, distr, rngs::StdRng};
@@ -4408,6 +4654,439 @@ mod tests {
             })
         );
         assert!(!terminal.read_with(window, |terminal, _| terminal.is_pty_backed()));
+    }
+
+    /// A remote-backed terminal 20 columns by 4 rows, each cell 5 by 10
+    /// pixels, in a window so that it can be drawn.
+    fn remote_backed_terminal_in_window(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Terminal>,
+        futures::channel::mpsc::UnboundedReceiver<RemoteTerminalCommand>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let window = cx.add_empty_window();
+        let (commands, mut commands_rx) = futures::channel::mpsc::unbounded();
+        let terminal = window.new(|cx| {
+            TerminalBuilder::new_remote_backed(
+                commands,
+                RemoteBackedOptions::default(),
+                CursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .unwrap()
+            .subscribe(cx)
+        });
+        terminal.update_in(window, |terminal, window, cx| {
+            terminal.set_size(TerminalBounds::new(
+                px(10.),
+                px(5.),
+                bounds(Point::default(), size(px(100.), px(40.))),
+            ));
+            terminal.sync(window, cx);
+        });
+        assert_eq!(
+            commands_rx.try_recv().ok(),
+            Some(RemoteTerminalCommand::Resize {
+                columns: 20,
+                rows: 4
+            })
+        );
+        (terminal, commands_rx, window)
+    }
+
+    fn set_terminal_settings(
+        cx: &mut gpui::VisualTestContext,
+        update: impl FnOnce(&mut settings::TerminalSettingsContent),
+    ) {
+        cx.update(|_, cx| {
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                store.update_user_settings(cx, |content| {
+                    update(content.terminal.get_or_insert_default())
+                });
+            });
+        });
+    }
+
+    /// Feeds output and draws, as a frame after the output arrived would.
+    fn feed_and_draw(
+        terminal: &Entity<Terminal>,
+        output: impl AsRef<[u8]>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<PredictionOverlay> {
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.feed_remote_output(output.as_ref(), cx);
+            terminal.sync(window, cx);
+            terminal.last_content().prediction.clone()
+        })
+    }
+
+    fn type_and_draw(
+        terminal: &Entity<Terminal>,
+        input: &[u8],
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<PredictionOverlay> {
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.input(input.to_vec());
+            terminal.sync(window, cx);
+            terminal.last_content().prediction.clone()
+        })
+    }
+
+    /// A terminal that draws what is typed ahead, at a prompt on its third
+    /// line. That takes a line that was seen to come back, and a prompt that
+    /// has been on screen for a moment.
+    fn terminal_that_draws_ahead(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Terminal>,
+        futures::channel::mpsc::UnboundedReceiver<RemoteTerminalCommand>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let (terminal, mut commands, cx) = remote_backed_terminal_in_window(cx);
+        set_terminal_settings(cx, |terminal| {
+            terminal.predictive_echo = Some(settings::PredictiveEcho::Always)
+        });
+        feed_and_draw(&terminal, "$ ", cx);
+        type_and_draw(&terminal, b"\r", cx);
+        feed_and_draw(&terminal, "\r\n$ ", cx);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        type_and_draw(&terminal, b"a", cx);
+        feed_and_draw(&terminal, "a", cx);
+        type_and_draw(&terminal, b"\r", cx);
+        feed_and_draw(&terminal, "\r\n$ ", cx);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        inputs(&mut commands);
+        (terminal, commands, cx)
+    }
+
+    fn inputs(
+        commands: &mut futures::channel::mpsc::UnboundedReceiver<RemoteTerminalCommand>,
+    ) -> Vec<String> {
+        let mut inputs = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            if let RemoteTerminalCommand::Input(bytes) = command {
+                inputs.push(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        }
+        inputs
+    }
+
+    fn image_cells(
+        terminal: &Entity<Terminal>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<(i32, usize, ImageCell)> {
+        terminal.read_with(cx, |terminal, _| {
+            terminal
+                .last_content()
+                .cells
+                .iter()
+                .filter_map(|indexed| {
+                    Some((
+                        indexed.point.line.0,
+                        indexed.point.column.0,
+                        ImageCell::of(&indexed.cell)?,
+                    ))
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_typing_is_not_guessed_unless_the_setting_asks_for_it(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (terminal, _commands, cx) = remote_backed_terminal_in_window(cx);
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.predicts_typing()));
+
+        feed_and_draw(&terminal, "$ ", cx);
+        assert_eq!(type_and_draw(&terminal, b"l", cx), None);
+        feed_and_draw(&terminal, "l", cx);
+        assert_eq!(type_and_draw(&terminal, b"s", cx), None);
+    }
+
+    #[gpui::test]
+    async fn test_a_terminal_nobody_types_into_guesses_nothing(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.terminal.get_or_insert_default().predictive_echo =
+                        Some(settings::PredictiveEcho::Always)
+                });
+            });
+        });
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_display_only(
+                CursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .unwrap()
+            .subscribe(cx)
+        });
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.predicts_typing()));
+    }
+
+    #[gpui::test]
+    async fn test_what_is_typed_is_drawn_until_its_echo_arrives(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (terminal, mut commands, cx) = terminal_that_draws_ahead(cx);
+        assert!(terminal.read_with(cx, |terminal, _| terminal.predicts_typing()));
+
+        // Nothing is drawn before the far side has echoed something typed: a
+        // password prompt echoes nothing.
+        assert_eq!(type_and_draw(&terminal, b"l", cx), None);
+        assert_eq!(feed_and_draw(&terminal, "l", cx), None);
+
+        assert_eq!(
+            type_and_draw(&terminal, b"s", cx),
+            Some(PredictionOverlay {
+                line: 2,
+                cells: vec![(3, PredictedCell::Typed('s'))],
+                cursor_column: 4,
+            })
+        );
+        // What was typed still goes to the far side as it was typed.
+        assert_eq!(inputs(&mut commands), ["l", "s"]);
+
+        assert_eq!(feed_and_draw(&terminal, "s", cx), None);
+        assert_eq!(
+            terminal
+                .read_with(cx, |terminal, _| terminal.visible_content())
+                .trim_end(),
+            "$\n$ a\n$ ls"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_guess_whose_echo_never_comes_is_taken_off_the_screen(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (terminal, _commands, cx) = terminal_that_draws_ahead(cx);
+        type_and_draw(&terminal, b"l", cx);
+        feed_and_draw(&terminal, "l", cx);
+        assert!(type_and_draw(&terminal, b"s", cx).is_some());
+
+        let redraws = Arc::new(AtomicUsize::new(0));
+        let _subscription = cx.update(|_, cx| {
+            cx.observe(&terminal, {
+                let redraws = redraws.clone();
+                move |_, _| {
+                    redraws.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        });
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+        assert!(
+            redraws.load(Ordering::Relaxed) > 0,
+            "the terminal asks to be drawn again"
+        );
+        let prediction = terminal.update_in(cx, |terminal, window, cx| {
+            terminal.sync(window, cx);
+            terminal.last_content().prediction.clone()
+        });
+        assert_eq!(prediction, None);
+    }
+
+    #[gpui::test]
+    async fn test_turning_the_setting_off_takes_a_guess_off_the_screen(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (terminal, _commands, cx) = terminal_that_draws_ahead(cx);
+        type_and_draw(&terminal, b"l", cx);
+        feed_and_draw(&terminal, "l", cx);
+        assert!(type_and_draw(&terminal, b"s", cx).is_some());
+
+        set_terminal_settings(cx, |terminal| {
+            terminal.predictive_echo = Some(settings::PredictiveEcho::Off)
+        });
+        let prediction = terminal.update_in(cx, |terminal, window, cx| {
+            terminal.sync(window, cx);
+            terminal.last_content().prediction.clone()
+        });
+        assert_eq!(prediction, None);
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.predicts_typing()));
+    }
+
+    #[gpui::test]
+    async fn test_a_picture_that_arrives_before_the_first_layout_takes_the_cells_of_its_size(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (commands, _commands_rx) = futures::channel::mpsc::unbounded();
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_remote_backed(
+                commands,
+                RemoteBackedOptions::default(),
+                CursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .unwrap()
+            .subscribe(cx)
+        });
+
+        // Nothing has laid the terminal out, so it has the size it was made
+        // with: cells of 5 by 5 pixels. 20 by 10 pixels is four cells by two.
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed_remote_output(iterm_file(20, 10).as_bytes(), cx);
+        });
+        let image_cells = terminal.read_with(cx, |terminal, _| {
+            let term = terminal.term.lock();
+            let grid = term.grid();
+            (0..3)
+                .map(|line| {
+                    (0..6)
+                        .filter(|column| {
+                            ImageCell::of(&grid[Line(line)][Column(*column)]).is_some()
+                        })
+                        .count()
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(image_cells, [4, 4, 0]);
+    }
+
+    #[gpui::test]
+    async fn test_a_picture_written_to_a_display_only_terminal_is_placed(cx: &mut TestAppContext) {
+        init_test(cx);
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_display_only(
+                CursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .unwrap()
+            .subscribe(cx)
+        });
+        let image_columns = |terminal: &Entity<Terminal>, cx: &mut TestAppContext| {
+            terminal.read_with(cx, |terminal, _| {
+                let term = terminal.term.lock();
+                let row = &term.grid()[Line(0)];
+                (0..term.columns())
+                    .filter(|column| ImageCell::of(&row[Column(*column)]).is_some())
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // Cells of 5 by 5 pixels: the picture is two cells by one. It comes
+        // in two pieces, as output does.
+        let picture = iterm_file(10, 5);
+        let (start, end) = picture.split_at(picture.len() / 2);
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(format!("ab{start}").as_bytes(), cx);
+            terminal.write_output(format!("{end}cd\nef").as_bytes(), cx);
+        });
+        assert_eq!(image_columns(&terminal, cx), [2, 3]);
+        assert_eq!(
+            terminal
+                .read_with(cx, |terminal, _| terminal.visible_content())
+                .trim_end(),
+            "ab  cd\nef"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_picture_in_the_output_takes_cells_and_is_sized_in_cells(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (terminal, mut commands, cx) = remote_backed_terminal_in_window(cx);
+
+        // 20 by 20 pixels with cells of 5 by 10: four columns, two rows.
+        feed_and_draw(&terminal, format!("ab{}cd", iterm_file(20, 20)), cx);
+        let cells = image_cells(&terminal, cx);
+        assert_eq!(
+            cells
+                .iter()
+                .map(|(line, column, image)| (*line, *column, image.column, image.row))
+                .collect::<Vec<_>>(),
+            [
+                (0, 2, 0, 0),
+                (0, 3, 1, 0),
+                (0, 4, 2, 0),
+                (0, 5, 3, 0),
+                (1, 2, 0, 1),
+                (1, 3, 1, 1),
+                (1, 4, 2, 1),
+                (1, 5, 3, 1)
+            ]
+        );
+        let placed = terminal
+            .read_with(cx, |terminal, _| {
+                terminal.images().placement(cells[0].2.placement)
+            })
+            .expect("the picture the cells name");
+        assert_eq!((placed.columns, placed.rows), (4.0, 2.0));
+        assert_eq!(
+            terminal.read_with(cx, |terminal, _| terminal.visible_content()),
+            "ab\n      cd\n\n"
+        );
+
+        // A program asks what the terminal is before it prints a sixel.
+        feed_and_draw(&terminal, "\x1b[c", cx);
+        cx.run_until_parked();
+        assert_eq!(inputs(&mut commands), ["\x1b[?62;4c"]);
+
+        drop(terminal);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_with_pictures_turned_off_the_output_is_left_alone(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (terminal, mut commands, cx) = remote_backed_terminal_in_window(cx);
+        set_terminal_settings(cx, |terminal| terminal.inline_images = Some(false));
+
+        feed_and_draw(&terminal, format!("ab{}cd\x1b[c", iterm_file(20, 20)), cx);
+        cx.run_until_parked();
+        assert_eq!(image_cells(&terminal, cx), []);
+        assert!(terminal.read_with(cx, |terminal, _| terminal.images().is_empty()));
+        assert_eq!(
+            terminal
+                .read_with(cx, |terminal, _| terminal.visible_content())
+                .trim_end(),
+            "abcd"
+        );
+        assert_eq!(inputs(&mut commands), ["\x1b[?6c"]);
+
+        // Turned back on, the next picture is drawn.
+        set_terminal_settings(cx, |terminal| terminal.inline_images = Some(true));
+        feed_and_draw(&terminal, iterm_file(5, 10), cx);
+        assert_eq!(image_cells(&terminal, cx).len(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_a_picture_is_answered_live_but_not_when_old_output_is_replayed(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (terminal, mut commands, cx) = remote_backed_terminal_in_window(cx);
+
+        let picture = kitty_png("a=T,f=100,i=5", 5, 10);
+        terminal.update(cx, |terminal, cx| {
+            terminal.replay_output(picture.as_bytes(), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(inputs(&mut commands), [] as [&str; 0]);
+
+        feed_and_draw(&terminal, &picture, cx);
+        cx.run_until_parked();
+        assert_eq!(inputs(&mut commands), ["\x1b_Gi=5;OK\x1b\\"]);
+        // Both were drawn: a replay only keeps the answer back.
+        assert_eq!(image_cells(&terminal, cx).len(), 2);
     }
 
     #[gpui::test]

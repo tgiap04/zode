@@ -1,4 +1,5 @@
 use crate::browser_downloads::DownloadNames;
+use crate::media_file::{self, PageFiles};
 use crate::page_messages::PageMessages;
 use crate::page_view::{
     DevToolsLevel, PageCookie, PageEvent, PageOptions, PageView, PageViewFactory, ScreenshotArea,
@@ -170,8 +171,8 @@ impl WryPageViewFactory {
             paths::data_dir(),
             &profile,
         )));
+        let files = Rc::new(PageFiles::new(events.clone()));
         let mut builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_url(url)
             .with_bounds(to_rect(bounds))
             .with_devtools(true)
             .with_accept_first_mouse(true)
@@ -182,9 +183,13 @@ impl WryPageViewFactory {
             .with_permission_handler(|_kind| PermissionResponse::Default)
             .with_download_started_handler({
                 let events = events.clone();
+                let files = files.clone();
                 let downloads_dir = self.downloads_directory.clone();
                 let names = self.download_names.clone();
                 move |url, destination| {
+                    if !files.may_download(&url) {
+                        return false;
+                    }
                     // The folder may have been deleted, or never made.
                     std::fs::create_dir_all(&downloads_dir).log_err();
                     *destination =
@@ -195,7 +200,11 @@ impl WryPageViewFactory {
             })
             .with_download_completed_handler({
                 let events = events.clone();
-                move |_url, path, succeeded| {
+                let files = files.clone();
+                move |url, path, succeeded| {
+                    if files.ends_refused_download(&url) {
+                        return;
+                    }
                     events.send(PageEvent::DownloadFinished {
                         started_as: None,
                         path,
@@ -209,7 +218,11 @@ impl WryPageViewFactory {
             })
             .with_on_page_load_handler({
                 let events = events.clone();
+                let files = files.clone();
                 move |event, url| {
+                    if matches!(event, PageLoadEvent::Started) {
+                        files.page_shows(&url);
+                    }
                     events.send(PageEvent::UrlChanged(url));
                     events.send(match event {
                         PageLoadEvent::Started => PageEvent::LoadStarted,
@@ -217,6 +230,7 @@ impl WryPageViewFactory {
                     });
                 }
             })
+            .with_navigation_handler(move |url| files.may_navigate(&url))
             .with_new_window_req_handler({
                 let events = events.clone();
                 move |url, _features| {
@@ -256,6 +270,11 @@ impl WryPageViewFactory {
         if let Some(user_agent) = user_agent {
             builder = builder.with_user_agent(user_agent);
         }
+        // A local PDF, song or film is loaded once the webview is there.
+        let load_later = cfg!(target_os = "macos") && media_file::local_media(&url).is_some();
+        if !load_later {
+            builder = builder.with_url(url.clone());
+        }
         let parent = cx
             .update_window(window, |_, window, _| {
                 HasWindowHandle::window_handle(window).map(|handle| handle.as_raw())
@@ -270,6 +289,9 @@ impl WryPageViewFactory {
         let webview = builder
             .build_as_child(&parent)
             .context("creating the in-IDE browser's webview")?;
+        if load_later {
+            load(&webview, &url);
+        }
         Ok(WryPageView {
             webview,
             bounds: Cell::new(bounds),
@@ -288,6 +310,40 @@ fn to_rect(bounds: Bounds<Pixels>) -> Rect {
             .into(),
         size: LogicalSize::new(f64::from(bounds.size.width), f64::from(bounds.size.height)).into(),
     }
+}
+
+/// Loads `url`. WebKit has a call of its own for a local file, which says what
+/// the page may read: a PDF, song or film gets itself and nothing else.
+/// Other files keep the plain request, under which an HTML file still finds the
+/// scripts and pictures it takes from folders above its own.
+fn load(webview: &WebView, url: &str) {
+    #[cfg(target_os = "macos")]
+    if media_file::local_media(url).is_some() && load_local_file(webview, url).is_some() {
+        return;
+    }
+    webview.load_url(url).log_err();
+}
+
+/// `None` for a path WebKit cannot be given.
+#[cfg(target_os = "macos")]
+fn load_local_file(webview: &WebView, url: &str) -> Option<()> {
+    use wry::WebViewExtMacOS as _;
+
+    let address = local_file_address(url)?;
+    // SAFETY: the web view is alive, and the address is of a file.
+    unsafe {
+        webview
+            .webview()
+            .loadFileURL_allowingReadAccessToURL(&address, &address)
+    };
+    Some(())
+}
+
+/// Built from the address as it is written. One built from the path would name
+/// accented letters in another form, and the tab would not know it again.
+#[cfg(target_os = "macos")]
+fn local_file_address(url: &str) -> Option<objc2::rc::Retained<objc2_foundation::NSURL>> {
+    objc2_foundation::NSURL::URLWithString(&objc2_foundation::NSString::from_str(url))
 }
 
 struct WryPageView {
@@ -514,7 +570,7 @@ impl PageView for WryPageView {
     }
 
     fn load_url(&self, url: &str) {
-        self.webview.load_url(url).log_err();
+        load(&self.webview, url);
     }
 
     fn current_url(&self) -> Option<String> {
@@ -747,6 +803,18 @@ fn to_wry_cookie(cookie: &PageCookie) -> wry::cookie::Cookie<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn webkit_is_given_the_very_address_the_tab_holds() {
+        for path in ["/tmp/tài liệu.pdf", "/tmp/a b#c%.pdf", "/tmp/x[1]^|.mp4"] {
+            let url = media_file::file_url(std::path::Path::new(path)).expect("an address");
+            let given = local_file_address(&url)
+                .and_then(|address| address.absoluteString())
+                .expect("WebKit takes it");
+            assert_eq!(given.to_string(), url, "{path}");
+        }
+    }
 
     #[test]
     fn a_cookie_for_a_whole_site_stays_one() {

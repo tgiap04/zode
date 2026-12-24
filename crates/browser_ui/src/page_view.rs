@@ -9,7 +9,7 @@ use gpui::http_client::{Host, Url};
 use gpui::{AnyWindowHandle, App, AsyncApp, Bounds, Global, Pixels, Task};
 use std::rc::Rc;
 use std::sync::{
-    Arc,
+    Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
@@ -53,6 +53,11 @@ pub(crate) enum PageEvent {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     ContextMenuOpened,
     DownloadStarted(std::path::PathBuf),
+    /// The page was refused the download of the file it was asked to load: its
+    /// web view saves what it cannot show.
+    FileNotShown(std::path::PathBuf),
+    /// The page was kept from going to another local file, named here.
+    FileNotOpened(String),
     DownloadFinished {
         /// What `DownloadStarted` named it, when that is not `path`: a name
         /// taken meanwhile has the file kept under another.
@@ -92,6 +97,19 @@ pub(crate) enum DevToolsLevel {
 pub(crate) struct PageEvents {
     sender: UnboundedSender<PageEvent>,
     pending: Arc<PendingEvents>,
+    tab_address: Arc<Mutex<String>>,
+    tab_file: Arc<OnceLock<String>>,
+    asked: Arc<Mutex<Asked>>,
+}
+
+/// What the tab has had the page load. The page's callbacks, and the tab's
+/// answer to them, go by this: where a web view says it is can be a blank page
+/// by then.
+#[derive(Default)]
+struct Asked {
+    address: String,
+    /// The last PDF, audio or video file among those addresses.
+    file: Option<std::path::PathBuf>,
 }
 
 #[derive(Default)]
@@ -113,8 +131,57 @@ impl PageEvents {
         let events = Self {
             sender,
             pending: Arc::default(),
+            tab_address: Arc::default(),
+            tab_file: Arc::default(),
+            asked: Arc::default(),
         };
         (events, receiver)
+    }
+
+    /// Where the tab is, which the page's callbacks have to know and cannot ask
+    /// the tab.
+    pub(crate) fn tab_address(&self) -> String {
+        let address = self.tab_address.lock();
+        address.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub(crate) fn set_tab_address(&self, address: &str) {
+        let held = self.tab_address.lock();
+        address.clone_into(&mut held.unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// The address of the file the tab was opened for, which it has for good.
+    pub(crate) fn tab_file(&self) -> Option<&str> {
+        self.tab_file.get().map(String::as_str)
+    }
+
+    pub(crate) fn set_tab_file(&self, address: &str) {
+        self.tab_file.get_or_init(|| address.to_string());
+    }
+
+    pub(crate) fn new_page_asked_for(&self, address: &str) {
+        *self.asked() = Asked::default();
+        self.page_asked_for(address);
+    }
+
+    pub(crate) fn page_asked_for(&self, address: &str) {
+        let mut asked = self.asked();
+        address.clone_into(&mut asked.address);
+        if let Some((file, _)) = crate::media_file::local_media(address) {
+            asked.file = Some(file);
+        }
+    }
+
+    pub(crate) fn asked_address(&self) -> String {
+        self.asked().address.clone()
+    }
+
+    pub(crate) fn asked_file(&self) -> Option<std::path::PathBuf> {
+        self.asked().file.clone()
+    }
+
+    fn asked(&self) -> MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn pending_flag(&self, event: &PageEvent) -> Option<&AtomicBool> {

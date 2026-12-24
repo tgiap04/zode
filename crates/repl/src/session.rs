@@ -4,7 +4,7 @@ use crate::{
     KernelStatus,
     kernels::{
         Kernel, KernelSession, KernelSpecification, NativeRunningKernel, RemoteRunningKernel,
-        SshRunningKernel, WslRunningKernel,
+        SshRunningKernel, WslRunningKernel, kernel_stopped_message,
     },
     outputs::{
         ExecutionStatus, ExecutionView, ExecutionViewFinishedEmpty, ExecutionViewFinishedSmall,
@@ -30,7 +30,8 @@ enum ReplExecutedRange {}
 
 use futures::FutureExt as _;
 use gpui::{
-    Context, Entity, EventEmitter, Render, Subscription, Task, WeakEntity, Window, div, prelude::*,
+    Context, Entity, EntityId, EventEmitter, Render, Subscription, Task, WeakEntity, Window, div,
+    prelude::*,
 };
 use language::Point;
 use project::Fs;
@@ -49,6 +50,8 @@ pub struct Session {
     editor: WeakEntity<Editor>,
     pub kernel: Kernel,
     pub kernel_specification: KernelSpecification,
+    /// What the current kernel, or its launch, reports to.
+    kernel_relay: Option<Entity<KernelRelay>>,
 
     blocks: HashMap<String, EditorBlock>,
     result_inlays: HashMap<String, (InlayId, Range<Anchor>, usize)>,
@@ -258,6 +261,7 @@ impl Session {
             result_inlays: HashMap::default(),
             next_inlay_id: 0,
             kernel_specification,
+            kernel_relay: None,
             _subscriptions: vec![subscription],
         };
 
@@ -267,7 +271,10 @@ impl Session {
 
     fn start_kernel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let kernel_language = self.kernel_specification.language();
-        let entity_id = self.editor.entity_id();
+        let session = cx.weak_entity();
+        let relay = cx.new(|_| KernelRelay { session });
+        let relay_id = relay.entity_id();
+        self.kernel_relay = Some(relay.clone());
 
         // For WSL Remote kernels, use project root instead of potentially temporary working directory
         // which causes .venv/bin/python checks to fail
@@ -304,24 +311,22 @@ impl Session {
             repl_session_id = cx.entity_id().to_string(),
         );
 
-        let session_view = cx.entity();
-
         let kernel = match self.kernel_specification.clone() {
             KernelSpecification::Jupyter(kernel_specification) => NativeRunningKernel::new(
                 kernel_specification,
-                entity_id,
+                relay_id,
                 working_directory,
                 self.fs.clone(),
-                session_view,
+                relay,
                 window,
                 cx,
             ),
             KernelSpecification::PythonEnv(env_specification) => NativeRunningKernel::new(
                 env_specification.as_local_spec(),
-                entity_id,
+                relay_id,
                 working_directory,
                 self.fs.clone(),
-                session_view,
+                relay,
                 window,
                 cx,
             ),
@@ -329,7 +334,7 @@ impl Session {
                 RemoteRunningKernel::new(
                     remote_kernel_specification,
                     working_directory,
-                    session_view,
+                    relay,
                     window,
                     cx,
                 )
@@ -340,32 +345,39 @@ impl Session {
                     .upgrade()
                     .and_then(|editor| editor.read(cx).project().cloned());
                 if let Some(project) = project {
-                    SshRunningKernel::new(
-                        spec,
-                        working_directory,
-                        project,
-                        session_view,
-                        window,
-                        cx,
-                    )
+                    SshRunningKernel::new(spec, working_directory, project, relay, window, cx)
                 } else {
                     Task::ready(Err(anyhow::anyhow!("No project associated with editor")))
                 }
             }
             KernelSpecification::WslRemote(spec) => WslRunningKernel::new(
                 spec,
-                entity_id,
+                relay_id,
                 working_directory,
                 self.fs.clone(),
-                session_view,
+                relay,
                 window,
                 cx,
             ),
         };
 
         let pending_kernel = cx
-            .spawn(async move |this, cx| {
+            .spawn_in(window, async move |this, cx| {
                 let kernel: anyhow::Result<Box<dyn crate::kernels::RunningKernel>> = kernel.await;
+
+                let is_current = this
+                    .read_with(cx, |session, _| session.is_current(Some(relay_id)))
+                    .unwrap_or(false);
+                if !is_current {
+                    // A queued run kept this launch going after another one replaced it.
+                    if let Ok(mut kernel) = kernel
+                        && let Some(stopped) =
+                            cx.update(|_, cx| kernel.force_shutdown(cx)).log_err()
+                    {
+                        stopped.await.log_err();
+                    }
+                    return;
+                }
 
                 match kernel {
                     Ok(kernel) => {
@@ -379,7 +391,7 @@ impl Session {
                     }
                     Err(err) => {
                         this.update(cx, |session, cx| {
-                            session.kernel_errored(err.to_string(), cx);
+                            session.kernel_errored(format!("{err:#}"), cx);
                         })
                         .ok();
                     }
@@ -391,7 +403,18 @@ impl Session {
         cx.notify();
     }
 
+    fn relay_id(&self) -> Option<EntityId> {
+        self.kernel_relay.as_ref().map(Entity::entity_id)
+    }
+
+    fn is_current(&self, relay_id: Option<EntityId>) -> bool {
+        self.relay_id() == relay_id
+    }
+
     pub fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
+        // What is left of the kernel has nothing to add, and must not be taken for
+        // the kernel that is started next.
+        self.kernel_relay = None;
         self.kernel(Kernel::ErroredLaunch(error_message.clone()), cx);
 
         self.blocks.values().for_each(|block| {
@@ -779,11 +802,15 @@ impl Session {
             Kernel::StartingKernel(task) => {
                 // Queue up the execution as a task to run after the kernel starts
                 let task = task.clone();
+                let relay_id = self.relay_id();
 
                 cx.spawn(async move |this, cx| {
                     task.await;
                     this.update(cx, |session, cx| {
-                        session.send(message, cx).ok();
+                        // Not for a kernel started since: a restart drops waiting runs.
+                        if session.is_current(relay_id) {
+                            session.send(message, cx).ok();
+                        }
                     })
                     .ok();
                 })
@@ -836,14 +863,15 @@ impl Session {
         self.kernel = kernel;
     }
 
-    pub fn shutdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn shutdown(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.kernel_relay = None;
         let kernel = std::mem::replace(&mut self.kernel, Kernel::ShuttingDown);
 
         match kernel {
             Kernel::RunningKernel(mut kernel) => {
                 let mut request_tx = kernel.request_tx();
 
-                let forced = kernel.force_shutdown(window, cx);
+                let forced = kernel.force_shutdown(cx);
 
                 cx.spawn(async move |this, cx| {
                     let message: JupyterMessage = ShutdownRequest { restart: false }.into();
@@ -855,6 +883,10 @@ impl Session {
                     cx.background_executor().timer(Duration::from_secs(3)).await;
 
                     this.update(cx, |session, cx| {
+                        // Something else was asked for in the meantime.
+                        if !matches!(session.kernel, Kernel::ShuttingDown) {
+                            return;
+                        }
                         session.clear_outputs(cx);
                         session.kernel(Kernel::Shutdown, cx);
                         cx.notify();
@@ -862,6 +894,9 @@ impl Session {
                     .ok();
                 })
                 .detach();
+            }
+            Kernel::ShuttingDown => {
+                // Do nothing if already shutting down
             }
             _ => {
                 self.kernel(Kernel::Shutdown, cx);
@@ -871,6 +906,7 @@ impl Session {
     }
 
     pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.kernel_relay = None;
         let kernel = std::mem::replace(&mut self.kernel, Kernel::Restarting);
 
         match kernel {
@@ -880,7 +916,9 @@ impl Session {
             Kernel::RunningKernel(mut kernel) => {
                 let mut request_tx = kernel.request_tx();
 
-                let forced = kernel.force_shutdown(window, cx);
+                // Not waited for: a host that never answers must not keep the next
+                // kernel from starting.
+                kernel.force_shutdown(cx).detach_and_log_err(cx);
 
                 cx.spawn_in(window, async move |this, cx| {
                     // Send shutdown request with restart flag
@@ -891,11 +929,12 @@ impl Session {
                     // Wait for kernel to shutdown
                     cx.background_executor().timer(Duration::from_secs(1)).await;
 
-                    // Force kill the kernel if it hasn't shut down
-                    forced.await.log_err();
-
                     // Start a new kernel
                     this.update_in(cx, |session, window, cx| {
+                        // Something else was asked for in the meantime.
+                        if !matches!(session.kernel, Kernel::Restarting) {
+                            return;
+                        }
                         // TODO: Differentiate between restart and restart+clear-outputs
                         session.clear_outputs(cx);
                         session.start_kernel(window, cx);
@@ -975,25 +1014,70 @@ impl Render for Session {
     }
 }
 
+/// Stands between one launch and the session, so that a kernel that was replaced
+/// is not taken for the current one.
+struct KernelRelay {
+    session: WeakEntity<Session>,
+}
+
+impl KernelRelay {
+    fn forward(
+        &self,
+        cx: &mut Context<Self>,
+        deliver: impl FnOnce(&mut Session, &mut Context<Session>),
+    ) {
+        let relay_id = cx.entity_id();
+        // Nothing to tell once the session is closed.
+        self.session
+            .update(cx, |session, cx| {
+                if session.is_current(Some(relay_id)) {
+                    deliver(session, cx);
+                }
+            })
+            .ok();
+    }
+}
+
+impl KernelSession for KernelRelay {
+    fn route(&mut self, message: &JupyterMessage, window: &mut Window, cx: &mut Context<Self>) {
+        self.forward(cx, |session, cx| session.route(message, window, cx));
+    }
+
+    fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
+        self.forward(cx, |session, cx| {
+            session.kernel_errored(error_message, cx);
+            cx.notify();
+        });
+    }
+}
+
 impl KernelSession for Session {
     fn route(&mut self, message: &JupyterMessage, window: &mut Window, cx: &mut Context<Self>) {
+        // Before the look for a parent: whoever watches the kernel reports its end,
+        // not the kernel in answer to a request.
+        if let JupyterMessageContent::Status(status) = &message.content {
+            if let Some(stopped) = kernel_stopped_message(&status.execution_state) {
+                self.kernel_errored(stopped, cx);
+                cx.notify();
+                return;
+            }
+            self.kernel.set_execution_state(&status.execution_state);
+            cx.notify();
+        }
+
         let parent_message_id = match message.parent_header.as_ref() {
             Some(header) => &header.msg_id,
             None => return,
         };
 
         match &message.content {
-            JupyterMessageContent::Status(status) => {
-                self.kernel.set_execution_state(&status.execution_state);
-
+            JupyterMessageContent::Status(_) => {
                 telemetry::event!(
                     "Kernel Status Changed",
                     kernel_language = self.kernel_specification.language(),
                     kernel_status = KernelStatus::from(&self.kernel).to_string(),
                     repl_session_id = cx.entity_id().to_string(),
                 );
-
-                cx.notify();
             }
             JupyterMessageContent::KernelInfoReply(reply) => {
                 self.kernel.set_kernel_info(reply);
@@ -1023,5 +1107,388 @@ impl KernelSession for Session {
 
     fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
         self.kernel_errored(error_message, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use futures::channel::{mpsc, oneshot};
+    use gpui::{TestAppContext, VisualTestContext};
+    use http_client::{FakeHttpClient, Response};
+    use jupyter_protocol::JupyterKernelspec;
+    use parking_lot::Mutex;
+    use project::{FakeFs, Project};
+    use settings::SettingsStore;
+    use std::{collections::VecDeque, path::PathBuf, sync::atomic::AtomicUsize};
+    use util::{path, rel_path::rel_path};
+    use workspace::MultiWorkspace;
+
+    use crate::kernels::{
+        RemoteKernelSpecification, RunningKernel, jupyter_server_test_support,
+        test_support::FakeKernel,
+    };
+    use jupyter_protocol::Status;
+    use std::sync::atomic::Ordering;
+
+    type Answers = Arc<Mutex<VecDeque<oneshot::Sender<u16>>>>;
+
+    /// A session whose kernels come from a Jupyter server. Each launch waits for
+    /// the test to send the status the server answers with.
+    async fn session_on_a_server(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Session>,
+        Entity<Editor>,
+        Answers,
+        &mut VisualTestContext,
+    ) {
+        let answers = Answers::default();
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            cx.set_http_client(FakeHttpClient::create({
+                let answers = answers.clone();
+                move |_| {
+                    let (answer_tx, answer_rx) = oneshot::channel();
+                    answers.lock().push_back(answer_tx);
+                    async move {
+                        let status = answer_rx.await?;
+                        Ok(Response::builder()
+                            .status(status)
+                            .body("no kernel".into())?)
+                    }
+                }
+            }));
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            serde_json::json!({ "main.py": "print(1)" }),
+        )
+        .await;
+        cx.update(|cx| crate::ReplStore::init(fs.clone(), cx));
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        let worktree_id = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().expect("a worktree");
+            worktree.read(cx).id()
+        });
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_path((worktree_id, rel_path("main.py")), None, true, window, cx)
+            })
+            .await
+            .expect("the file opens")
+            .downcast::<Editor>()
+            .expect("a Python file opens in an editor");
+        let specification = KernelSpecification::JupyterServer(RemoteKernelSpecification {
+            name: "python3".to_string(),
+            url: "http://jupyter.invalid".to_string(),
+            token: String::new(),
+            kernelspec: JupyterKernelspec {
+                argv: Vec::new(),
+                display_name: "python3".to_string(),
+                language: "python".to_string(),
+                interrupt_mode: None,
+                metadata: None,
+                env: None,
+            },
+        });
+        let weak_editor = editor.downgrade();
+        let session = cx.update(|window, cx| {
+            cx.new(|cx| Session::new(weak_editor, fs, specification, window, cx))
+        });
+        cx.run_until_parked();
+        (session, editor, answers, cx)
+    }
+
+    #[gpui::test]
+    async fn test_a_replaced_launch_does_not_touch_the_next_kernel(cx: &mut TestAppContext) {
+        let (session, editor, answers, cx) = session_on_a_server(cx).await;
+        // A run that waits for the kernel keeps its launch going after a restart.
+        let everything = everything(&editor, cx);
+        session.update_in(cx, |session, window, cx| {
+            session.execute("print(1)".to_string(), everything, None, false, window, cx);
+            assert_eq!(session.blocks.len(), 1, "the run waits for the kernel");
+            session.restart(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(answers.lock().len(), 2, "both launches are under way");
+
+        let stops = Arc::new(AtomicUsize::new(0));
+        let (request_tx, mut request_rx) = mpsc::channel(16);
+        session.update(cx, |session, cx| {
+            session.kernel(
+                Kernel::RunningKernel(Box::new(FakeKernel {
+                    stops,
+                    request_tx,
+                    working_directory: PathBuf::new(),
+                    execution_state: ExecutionState::Idle,
+                })),
+                cx,
+            );
+        });
+        let first_launch = answers.lock().pop_front().expect("the first launch");
+        first_launch.send(500).expect("the first launch waits");
+        cx.run_until_parked();
+
+        session.read_with(cx, |session, _| {
+            assert!(
+                matches!(session.kernel, Kernel::RunningKernel(_)),
+                "{:?}",
+                session.kernel
+            );
+        });
+        assert!(
+            request_rx.try_recv().is_err(),
+            "a run asked of the first kernel is not sent to the second"
+        );
+    }
+
+    fn everything(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Range<Anchor> {
+        editor.read_with(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            snapshot.anchor_before(Point::zero())..snapshot.anchor_after(snapshot.max_point())
+        })
+    }
+
+    /// Makes a kernel the current one, as a launch that ends well does. Returns how
+    /// often it was stopped, and what it is asked.
+    fn run_fake_kernel(
+        session: &Entity<Session>,
+        cx: &mut VisualTestContext,
+    ) -> (Arc<AtomicUsize>, mpsc::Receiver<JupyterMessage>) {
+        let stops = Arc::new(AtomicUsize::new(0));
+        let (request_tx, request_rx) = mpsc::channel(16);
+        let kernel = FakeKernel {
+            stops: stops.clone(),
+            request_tx,
+            working_directory: PathBuf::new(),
+            execution_state: ExecutionState::Idle,
+        };
+        session.update(cx, |session, cx| {
+            session.kernel(Kernel::RunningKernel(Box::new(kernel)), cx);
+        });
+        (stops, request_rx)
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_that_dies_behind_an_open_connection_ends_its_runs(
+        cx: &mut TestAppContext,
+    ) {
+        for execution_state in [
+            ExecutionState::Dead,
+            ExecutionState::Restarting,
+            ExecutionState::AutoRestarting,
+        ] {
+            let mut cx = cx.new_app();
+            let (session, editor, _answers, cx) = session_on_a_server(&mut cx).await;
+            let _kernel = run_fake_kernel(&session, cx);
+            let everything = everything(&editor, cx);
+            session.update_in(cx, |session, window, cx| {
+                session.execute("print(1)".to_string(), everything, None, false, window, cx);
+                let status: JupyterMessage = Status {
+                    execution_state: execution_state.clone(),
+                }
+                .into();
+                session.route(&status, window, cx);
+            });
+
+            session.read_with(cx, |session, cx| {
+                let block = session.blocks.values().next().expect("the run is shown");
+                match &block.execution_view.read(cx).status {
+                    ExecutionStatus::KernelErrored(error) => {
+                        assert!(error.contains("variables are lost"), "{error}")
+                    }
+                    other => panic!("{execution_state:?} leaves the run as {other:?}"),
+                }
+                assert!(matches!(session.kernel, Kernel::ErroredLaunch(_)));
+            });
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_started_during_a_shutdown_is_left_alone(cx: &mut TestAppContext) {
+        let (session, _editor, answers, cx) = session_on_a_server(cx).await;
+        let (old_stops, _old_requests) = run_fake_kernel(&session, cx);
+        answers.lock().clear();
+
+        session.update_in(cx, |session, window, cx| {
+            session.shutdown(window, cx);
+            session.restart(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(answers.lock().len(), 1, "the next kernel is being started");
+        let (stops, _requests) = run_fake_kernel(&session, cx);
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+
+        session.read_with(cx, |session, _| {
+            assert!(
+                matches!(session.kernel, Kernel::RunningKernel(_)),
+                "{:?}",
+                session.kernel
+            );
+        });
+        assert_eq!(old_stops.load(Ordering::SeqCst), 1);
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+    }
+
+    #[gpui::test]
+    async fn test_a_second_shutdown_does_not_cut_the_first_short(cx: &mut TestAppContext) {
+        let (session, editor, _answers, cx) = session_on_a_server(cx).await;
+        let _kernel = run_fake_kernel(&session, cx);
+        let everything = everything(&editor, cx);
+        session.update_in(cx, |session, window, cx| {
+            session.execute("print(1)".to_string(), everything, None, false, window, cx);
+            session.shutdown(window, cx);
+            session.shutdown(window, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+
+        session.read_with(cx, |session, _| {
+            assert!(matches!(session.kernel, Kernel::Shutdown));
+            assert!(session.blocks.is_empty(), "the outputs are still shown");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_a_shutdown_during_a_restart_is_the_last_word(cx: &mut TestAppContext) {
+        let (session, _editor, answers, cx) = session_on_a_server(cx).await;
+        let _kernel = run_fake_kernel(&session, cx);
+        answers.lock().clear();
+
+        session.update_in(cx, |session, window, cx| {
+            session.restart(window, cx);
+            session.shutdown(window, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+
+        session.read_with(cx, |session, _| {
+            assert!(
+                matches!(session.kernel, Kernel::Shutdown),
+                "{:?}",
+                session.kernel
+            );
+        });
+        assert_eq!(answers.lock().len(), 0, "no kernel is started");
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_that_is_being_stopped_is_not_heard(cx: &mut TestAppContext) {
+        for restart in [true, false] {
+            let mut cx = cx.new_app();
+            let (session, _editor, _answers, cx) = session_on_a_server(&mut cx).await;
+            let _kernel = run_fake_kernel(&session, cx);
+            let relay = session.read_with(cx, |session, _| {
+                session.kernel_relay.clone().expect("a kernel was started")
+            });
+
+            session.update_in(cx, |session, window, cx| {
+                if restart {
+                    session.restart(window, cx);
+                } else {
+                    session.shutdown(window, cx);
+                }
+            });
+            relay.update(cx, |relay, cx| {
+                relay.kernel_errored("its tunnel was closed".to_string(), cx);
+            });
+
+            session.read_with(cx, |session, _| {
+                assert!(
+                    session.kernel.is_shutting_down(),
+                    "restart: {restart}, {:?}",
+                    session.kernel
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_restart_does_not_wait_for_an_answer_about_the_old_kernel(
+        cx: &mut TestAppContext,
+    ) {
+        let (session, _editor, answers, cx) = session_on_a_server(cx).await;
+        answers.lock().clear();
+        session.update(cx, |session, cx| {
+            let kernel: Box<dyn RunningKernel> =
+                Box::new(jupyter_server_test_support::running_kernel(cx));
+            session.kernel(Kernel::RunningKernel(kernel), cx);
+        });
+
+        session.update_in(cx, |session, window, cx| session.restart(window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            answers.lock().len(),
+            1,
+            "the server is told, and says nothing"
+        );
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+
+        assert_eq!(answers.lock().len(), 2, "the next kernel is being started");
+        session.read_with(cx, |session, _| {
+            assert!(
+                matches!(session.kernel, Kernel::StartingKernel(_)),
+                "{:?}",
+                session.kernel
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_that_is_given_up_is_deleted_on_its_server(cx: &mut TestAppContext) {
+        let (session, _editor, answers, cx) = session_on_a_server(cx).await;
+        session.update(cx, |session, cx| {
+            let kernel: Box<dyn RunningKernel> =
+                Box::new(jupyter_server_test_support::running_kernel(cx));
+            session.kernel(Kernel::RunningKernel(kernel), cx);
+        });
+        let relay = session.read_with(cx, |session, _| {
+            session.kernel_relay.clone().expect("a kernel was started")
+        });
+        let requests_before = answers.lock().len();
+
+        // What the reading of its messages ends with.
+        relay.update(cx, |relay, cx| {
+            relay.kernel_errored("the kernel was given up".to_string(), cx);
+        });
+        cx.run_until_parked();
+
+        session.read_with(cx, |session, _| {
+            assert!(
+                matches!(session.kernel, Kernel::ErroredLaunch(_)),
+                "{:?}",
+                session.kernel
+            );
+        });
+        assert_eq!(
+            answers.lock().len(),
+            requests_before + 1,
+            "the server is asked to delete it"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_failed_launch_is_reported(cx: &mut TestAppContext) {
+        let (session, _editor, answers, cx) = session_on_a_server(cx).await;
+
+        let launch = answers.lock().pop_front().expect("the launch");
+        launch.send(500).expect("the launch waits");
+        cx.run_until_parked();
+
+        session.read_with(cx, |session, _| {
+            assert!(matches!(session.kernel, Kernel::ErroredLaunch(_)));
+        });
     }
 }

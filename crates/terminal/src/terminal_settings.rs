@@ -58,6 +58,11 @@ pub struct TerminalSettings {
     pub path_hyperlink_timeout_ms: u64,
     pub quick_commands: Vec<settings::QuickCommand>,
     pub show_count_badge: bool,
+    pub color_scheme: settings::TerminalColorSchemeSelection,
+    pub color_schemes: HashMap<String, settings::TerminalColorScheme>,
+    pub predictive_echo: settings::PredictiveEcho,
+    pub predictive_echo_style: settings::PredictiveEchoStyle,
+    pub inline_images: bool,
 }
 
 #[derive(Copy, Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -141,6 +146,11 @@ impl settings::Settings for TerminalSettings {
             path_hyperlink_timeout_ms: project_content.path_hyperlink_timeout_ms.unwrap(),
             quick_commands: user_content.quick_commands.unwrap_or_default(),
             show_count_badge: user_content.show_count_badge.unwrap(),
+            color_scheme: user_content.color_scheme.unwrap_or_default(),
+            color_schemes: user_content.color_schemes.unwrap_or_default(),
+            predictive_echo: user_content.predictive_echo.unwrap(),
+            predictive_echo_style: user_content.predictive_echo_style.unwrap(),
+            inline_images: user_content.inline_images.unwrap(),
         }
     }
 }

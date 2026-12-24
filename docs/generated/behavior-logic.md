@@ -288,7 +288,7 @@ Rules enforced by Wave 2b researcher and Wave 7a reviewer. Violations are critic
 
 ### Description
 
-`actions!(csv, [OpenPreview, OpenPreviewToTheSide])` opens a tabular-data preview of the active CSV buffer, either replacing the active pane item or splitting to the side. Gated behind the `tabular-data-preview` feature flag.
+`actions!(csv, [OpenPreview, OpenPreviewToTheSide])` opens a tabular-data preview of the active CSV buffer, either replacing the active pane item or splitting to the side.
 
 ### Related Modules
 

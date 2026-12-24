@@ -1,11 +1,15 @@
 use std::time::Instant;
 
+use editor::actions::{Copy, Redo, Undo};
 use ui::{div, prelude::*};
 
-use crate::{CsvPreviewView, settings::FontType};
+use crate::{CsvPreviewView, can_add_column, settings::FontType};
 
 impl Render for CsvPreviewView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.restore_focus) {
+            window.focus(&self.focus_handle, cx);
+        }
         let theme = cx.theme();
 
         self.performance_metrics.rendered_indices.clear();
@@ -15,6 +19,13 @@ impl Render for CsvPreviewView {
             .p_4()
             .bg(theme.colors().editor_background)
             .track_focus(&self.focus_handle)
+            .key_context("CsvPreview")
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_action(cx.listener(Self::handle_cancel))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| this.redo(window, cx)))
+            .children(self.render_hidden_columns_notice(cx))
             .child({
                 if self.engine.contents.number_of_cols == 0 {
                     div()
@@ -46,5 +57,32 @@ impl Render for CsvPreviewView {
             .w_full()
             .h_full()
             .child(table_with_settings)
+            .children(self.render_context_menu())
+    }
+}
+
+impl CsvPreviewView {
+    fn render_hidden_columns_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let (shown, total) = (
+            self.shown_column_count(),
+            self.engine.contents.number_of_cols,
+        );
+        (!can_add_column(total)).then(|| {
+            let notice = if shown < total {
+                format!(
+                    "Showing the first {shown} of {total} columns. Open the file as text to see the rest or to add a column."
+                )
+            } else {
+                format!(
+                    "The table shows no more than {shown} columns. Open the file as text to add another."
+                )
+            };
+            div()
+                .debug_selector(|| "csv-hidden-columns".into())
+                .pb_2()
+                .text_ui(cx)
+                .text_color(cx.theme().colors().text_muted)
+                .child(notice)
+        })
     }
 }

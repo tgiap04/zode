@@ -7,10 +7,12 @@ use gpui::{
     App, Entity, EventEmitter, Focusable, Hsla, InteractiveElement, RetainAllImageCache,
     StatefulInteractiveElement, Task, TextStyleRefinement, prelude::*,
 };
-use language::{Buffer, Language, LanguageRegistry};
-use markdown::{Markdown, MarkdownElement, MarkdownStyle};
+use jupyter_protocol::{Media, MediaType, Transient, UpdateDisplayData};
+use language::{Buffer, Language, LanguageRegistry, LineEnding, text_diff};
+use markdown::{DataImages, Markdown, MarkdownElement, MarkdownStyle};
 use nbformat::v4::{CellId, CellMetadata, CellType};
-use runtimelib::{JupyterMessage, JupyterMessageContent};
+use runtimelib::{JupyterMessage, JupyterMessageContent, Stdio};
+use serde_json::value::RawValue;
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
 use ui::{CommonAnimationExt, IconButtonShape, prelude::*};
@@ -18,7 +20,10 @@ use util::ResultExt;
 
 use crate::{
     notebook::{CODE_BLOCK_INSET, GUTTER_WIDTH},
-    outputs::{Output, plain, plain::TerminalOutput, user_error::ErrorView},
+    outputs::{
+        COST_OF_OUTPUT, NotMarkdown, Output, OutputLimits, Refusal, UNREADABLE, beginning_of_text,
+        new_markdown, plain,
+    },
     repl_settings::ReplSettings,
 };
 
@@ -103,31 +108,120 @@ pub(crate) enum MovementDirection {
     End,
 }
 
+/// Holds an output nbformat cannot read, so that it travels with its cell and
+/// is written back as it was.
+pub(crate) const UNREADABLE_OUTPUT_MIME: &str = "application/x-zode-unreadable-output";
+
+/// Parts of a cell exactly as the file holds them. Reading them and writing them
+/// again would lose keys nbformat does not know and digits a float cannot hold.
+#[derive(Clone, Default)]
+pub(super) struct CellOriginal {
+    /// A code cell's outputs, until they change.
+    pub(super) outputs: Option<Arc<RawValue>>,
+    /// The images attached to a raw cell, for which nbformat has no place.
+    pub(super) attachments: Option<Arc<RawValue>>,
+}
+
+fn is_unreadable_output(data: &Media) -> bool {
+    data.content.iter().any(|media_type| {
+        matches!(media_type, MediaType::Other((mime, _)) if mime == UNREADABLE_OUTPUT_MIME)
+    })
+}
+
+/// Splits a cell's text the way notebook files store it: each line keeps its
+/// own newline, and the last one gets none that the text did not have.
+pub(super) fn source_lines(source: &str) -> Vec<String> {
+    source.split_inclusive('\n').map(str::to_string).collect()
+}
+
+/// A cell's text as an editor holds it, with every line ending turned into `\n`.
+pub(super) fn normalized_source(source: &[String]) -> String {
+    let mut source = source.concat();
+    LineEnding::normalize(&mut source);
+    source
+}
+
+/// An untouched cell keeps the file's own lines.
+fn saved_source(original: &[String], current: &str) -> Vec<String> {
+    if normalized_source(original) == current {
+        original.to_vec()
+    } else {
+        source_lines(current)
+    }
+}
+
+/// Shows one output of a cell. What a kernel sent is always shown.
+fn convert_output(
+    output: &nbformat::v4::Output,
+    limits: &mut OutputLimits,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Output, Refusal> {
+    match output {
+        nbformat::v4::Output::DisplayData(display_data)
+            if limits.is_from_file() && is_unreadable_output(&display_data.data) =>
+        {
+            limits.take_drawn(COST_OF_OUTPUT)?;
+            Ok(Output::Message(UNREADABLE.to_string()))
+        }
+        nbformat::v4::Output::Stream { text, .. } => Output::stream(&text.0, limits, window, cx),
+        nbformat::v4::Output::DisplayData(display_data) => {
+            Output::build(&display_data.data, None, limits, window, cx)
+        }
+        nbformat::v4::Output::ExecuteResult(execute_result) => {
+            Output::build(&execute_result.data, None, limits, window, cx)
+        }
+        nbformat::v4::Output::Error(error) => Output::error(
+            &error.ename,
+            &error.evalue,
+            &error.traceback.join("\n"),
+            limits,
+            window,
+            cx,
+        ),
+    }
+}
+
+/// Shows an output that a kernel sent while it runs.
+fn live_output(output: &nbformat::v4::Output, window: &mut Window, cx: &mut App) -> Output {
+    convert_output(output, &mut OutputLimits::live_in_notebook(), window, cx)
+        .unwrap_or_else(|_| Output::Message("This output is too large to show.".to_string()))
+}
+
+/// Shows the outputs that a file holds for one cell.
 fn convert_outputs(
-    outputs: &Vec<nbformat::v4::Output>,
+    outputs: &[nbformat::v4::Output],
+    limits: &mut OutputLimits,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<Output> {
-    outputs
-        .iter()
-        .map(|output| match output {
-            nbformat::v4::Output::Stream { text, .. } => Output::Stream {
-                content: cx.new(|cx| TerminalOutput::from(&text.0, window, cx)),
-            },
-            nbformat::v4::Output::DisplayData(display_data) => {
-                Output::new(&display_data.data, None, window, cx)
-            }
-            nbformat::v4::Output::ExecuteResult(execute_result) => {
-                Output::new(&execute_result.data, None, window, cx)
-            }
-            nbformat::v4::Output::Error(error) => Output::ErrorOutput(ErrorView {
-                ename: error.ename.clone(),
-                evalue: error.evalue.clone(),
-                traceback: cx
-                    .new(|cx| TerminalOutput::from(&error.traceback.join("\n"), window, cx)),
-            }),
-        })
-        .collect()
+    Output::of_cell(outputs, limits, |output, limits| {
+        convert_output(output, limits, window, cx)
+    })
+}
+
+/// Puts `source` into a cell's editor as saved text. The cursor stays with the text
+/// around it, and the user can undo the change.
+fn reload_source(editor: &Entity<Editor>, source: &str, cx: &mut App) {
+    let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
+        return;
+    };
+    buffer.update(cx, |buffer, cx| {
+        let shown = buffer.text();
+        if shown != source {
+            // Not joined to what the user typed right before or types next.
+            buffer.finalize_last_transaction();
+            buffer.edit(text_diff(&shown, source), None, cx);
+            buffer.finalize_last_transaction();
+        }
+        if buffer.is_dirty() {
+            buffer.did_save(buffer.version(), None, cx);
+        }
+    });
+}
+
+fn display_id(transient: &Option<Transient>) -> Option<String> {
+    transient.as_ref()?.display_id.clone()
 }
 
 impl Cell {
@@ -155,6 +249,20 @@ impl Cell {
         }
     }
 
+    pub(super) fn original(&self, cx: &App) -> CellOriginal {
+        match self {
+            Cell::Code(code_cell) => CellOriginal {
+                outputs: code_cell.read(cx).original_outputs.clone(),
+                attachments: None,
+            },
+            Cell::Markdown(_) => CellOriginal::default(),
+            Cell::Raw(raw_cell) => CellOriginal {
+                outputs: None,
+                attachments: raw_cell.read(cx).attachments.clone(),
+            },
+        }
+    }
+
     pub fn is_dirty(&self, cx: &App) -> bool {
         match self {
             Cell::Code(code_cell) => code_cell.read(cx).is_dirty(cx),
@@ -163,10 +271,12 @@ impl Cell {
         }
     }
 
-    pub fn load(
+    pub(super) fn load(
         cell: &nbformat::v4::Cell,
+        original: CellOriginal,
         languages: &Arc<LanguageRegistry>,
         notebook_language: Shared<Task<Option<Arc<Language>>>>,
+        limits: &mut OutputLimits,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
@@ -175,19 +285,24 @@ impl Cell {
                 id,
                 metadata,
                 source,
-                ..
+                attachments,
             } => {
+                let original_source = source.clone();
                 let source = source.join("");
 
                 let entity = cx.new(|cx| {
-                    MarkdownCell::new(
+                    let mut markdown_cell = MarkdownCell::new(
                         id.clone(),
                         metadata.clone(),
                         source,
                         languages.clone(),
+                        limits,
                         window,
                         cx,
-                    )
+                    );
+                    markdown_cell.attachments = attachments.clone();
+                    markdown_cell.original_source = original_source;
+                    markdown_cell
                 });
 
                 Cell::Markdown(entity)
@@ -199,20 +314,26 @@ impl Cell {
                 source,
                 outputs,
             } => {
+                let original_source = source.clone();
                 let text = source.join("");
-                let outputs = convert_outputs(outputs, window, cx);
+                let nbformat_outputs = outputs.clone();
+                let outputs = convert_outputs(outputs, limits, window, cx);
 
                 Cell::Code(cx.new(|cx| {
-                    CodeCell::load(
+                    let mut code_cell = CodeCell::load(
                         id.clone(),
                         metadata.clone(),
                         *execution_count,
                         text,
                         outputs,
+                        nbformat_outputs,
                         notebook_language,
                         window,
                         cx,
-                    )
+                    );
+                    code_cell.original_source = original_source;
+                    code_cell.original_outputs = original.outputs;
+                    code_cell
                 }))
             }
             nbformat::v4::Cell::Raw {
@@ -223,10 +344,73 @@ impl Cell {
                 id: id.clone(),
                 metadata: metadata.clone(),
                 source: source.join(""),
+                original_source: source.clone(),
+                attachments: original.attachments,
                 selected: false,
                 cell_position: None,
             })),
         }
+    }
+
+    /// Takes over what the file now holds for this cell, and keeps its editor.
+    /// Returns false if that takes a new cell.
+    pub(super) fn reload(
+        &self,
+        cell: &nbformat::v4::Cell,
+        original: &CellOriginal,
+        limits: &mut OutputLimits,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        match (self, cell) {
+            (
+                Cell::Code(code_cell),
+                nbformat::v4::Cell::Code {
+                    metadata,
+                    execution_count,
+                    source,
+                    outputs,
+                    ..
+                },
+            ) => code_cell.update(cx, |cell, cx| {
+                cell.metadata = metadata.clone();
+                cell.execution_count = *execution_count;
+                cell.source = source.concat();
+                cell.original_source = source.clone();
+                reload_source(&cell.editor, &normalized_source(source), cx);
+
+                let same_outputs = match (&cell.original_outputs, &original.outputs) {
+                    (Some(shown), Some(outputs)) => shown.get() == outputs.get(),
+                    _ => false,
+                };
+                if !same_outputs {
+                    cell.clear_outputs();
+                    cell.outputs = convert_outputs(outputs, limits, window, cx);
+                    cell.nbformat_outputs = outputs.clone();
+                    cell.display_ids = vec![None; outputs.len()];
+                    cell.original_outputs = original.outputs.clone();
+                }
+                cx.notify();
+            }),
+            (
+                Cell::Markdown(markdown_cell),
+                nbformat::v4::Cell::Markdown {
+                    metadata,
+                    source,
+                    attachments,
+                    ..
+                },
+            ) => markdown_cell.update(cx, |cell, cx| {
+                cell.metadata = metadata.clone();
+                cell.original_source = source.clone();
+                cell.attachments = attachments.clone();
+                reload_source(&cell.editor, &normalized_source(source), cx);
+                cell.preview(source.concat(), limits, cx);
+                cx.notify();
+            }),
+            _ => return false,
+        }
+        true
     }
 
     pub(crate) fn move_to(&self, direction: MovementDirection, window: &mut Window, cx: &mut App) {
@@ -257,10 +441,8 @@ impl Cell {
             }
             Cell::Markdown(cell) => {
                 cell.update(cx, |cell, cx| {
-                    cell.set_editing(true);
+                    cell.set_editing(true, cx);
                     move_in_editor(&cell.editor, direction, window, cx);
-
-                    cx.notify();
                 });
             }
             _ => {}
@@ -367,27 +549,47 @@ pub trait RunnableCell: RenderableCell {
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ();
 }
 
+const TOO_LARGE_FOR_MARKDOWN: &str =
+    "This cell is too large to show as Markdown. Its text is kept in the file.";
+
+const ONLY_BEGINNING_SHOWN: &str = "This cell is too large to show as Markdown, and only its \
+    beginning is shown. Its text is kept in the file.";
+
+const NOT_SHOWN_AS_MARKDOWN: &str =
+    "This cell cannot be shown as Markdown. Its text is kept in the file.";
+
 pub struct MarkdownCell {
     id: CellId,
     metadata: CellMetadata,
     image_cache: Entity<RetainAllImageCache>,
     source: String,
+    /// The lines as the file holds them.
+    original_source: Vec<String>,
     editor: Entity<Editor>,
-    markdown: Entity<Markdown>,
+    /// `None` for a text that cannot be drawn as Markdown and is shown as it is.
+    markdown: Option<Entity<Markdown>>,
+    /// What is shown of such a text, and the line above it that says why.
+    as_written: SharedString,
+    note: Option<&'static str>,
+    /// What `markdown` does with the images written inside the text.
+    data_images: DataImages,
+    attachments: Option<serde_json::Value>,
+    /// Set and cleared by the notebook: the user decides when a cell is left, and
+    /// its editor losing the keyboard to a prompt or another window is not that.
     editing: bool,
     selected: bool,
     cell_position: Option<CellPosition>,
-    _editor_subscription: gpui::Subscription,
 }
 
 impl EventEmitter<MarkdownCellEvent> for MarkdownCell {}
 
 impl MarkdownCell {
-    pub fn new(
+    pub(crate) fn new(
         id: CellId,
         metadata: CellMetadata,
         source: String,
         languages: Arc<LanguageRegistry>,
+        limits: &mut OutputLimits,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -433,33 +635,24 @@ impl MarkdownCell {
             editor
         });
 
-        let markdown = cx.new(|cx| Markdown::new(source.clone().into(), None, None, cx));
-
-        let editor_subscription =
-            cx.subscribe(&editor, move |this, _editor, event, cx| match event {
-                editor::EditorEvent::Blurred => {
-                    if this.editing {
-                        this.editing = false;
-                        cx.emit(MarkdownCellEvent::FinishedEditing);
-                        cx.notify();
-                    }
-                }
-                _ => {}
-            });
-
-        let start_editing = source.is_empty();
-        Self {
+        let mut cell = Self {
             id,
             metadata,
             image_cache: RetainAllImageCache::new(cx),
-            source,
+            source: String::new(),
             editor,
-            markdown,
-            editing: start_editing,
+            markdown: None,
+            as_written: SharedString::default(),
+            note: None,
+            data_images: DataImages::Off,
+            attachments: None,
+            original_source: Vec::new(),
+            editing: false,
             selected: false,
             cell_position: None,
-            _editor_subscription: editor_subscription,
-        }
+        };
+        cell.preview(source, limits, cx);
+        cell
     }
 
     pub fn editor(&self) -> &Entity<Editor> {
@@ -480,14 +673,11 @@ impl MarkdownCell {
     }
 
     pub fn to_nbformat_cell(&self, cx: &App) -> nbformat::v4::Cell {
-        let source = self.current_source(cx);
-        let source_lines: Vec<String> = source.lines().map(|l| format!("{}\n", l)).collect();
-
         nbformat::v4::Cell::Markdown {
             id: self.id.clone(),
             metadata: self.metadata.clone(),
-            source: source_lines,
-            attachments: None,
+            source: saved_source(&self.original_source, &self.current_source(cx)),
+            attachments: self.attachments.clone(),
         }
     }
 
@@ -495,32 +685,90 @@ impl MarkdownCell {
         self.editing
     }
 
-    pub fn set_editing(&mut self, editing: bool) {
+    /// Shows the editor, or the rendered text again once the user has left the cell.
+    pub fn set_editing(&mut self, editing: bool, cx: &mut Context<Self>) {
+        if self.editing == editing {
+            return;
+        }
         self.editing = editing;
+        if !editing {
+            cx.emit(MarkdownCellEvent::FinishedEditing);
+        }
+        cx.notify();
     }
 
     pub fn reparse_markdown(&mut self, cx: &mut Context<Self>) {
-        let editor = self.editor.read(cx);
-        let buffer = editor.buffer().read(cx);
-        let source = buffer
-            .as_singleton()
-            .map(|b| b.read(cx).text())
-            .unwrap_or_default();
+        let source = self.current_source(cx);
+        // A text that the user has not changed is still the file's, and leaving the
+        // cell does not lift the file's limits from it.
+        let mut limits = if normalized_source(&self.original_source) == source {
+            OutputLimits::from_file()
+        } else {
+            OutputLimits::live_in_notebook()
+        };
+        self.preview(source, &mut limits, cx);
+    }
 
+    /// Shows `source` while the cell is not being edited.
+    fn preview(&mut self, source: String, limits: &mut OutputLimits, cx: &mut Context<Self>) {
         self.source = source.clone();
-        self.markdown.update(cx, |markdown, cx| {
-            markdown.reset(source.into(), cx);
-        });
+        limits.start_cell();
+        let data_images = match limits.markdown(&source) {
+            Ok(data_images) => data_images,
+            Err(reason) => {
+                // Text that is not drawn as Markdown is one element, and takes time
+                // for each of its lines in every frame.
+                let (shown, is_cut) = if limits.is_from_file() {
+                    beginning_of_text(&source)
+                } else {
+                    (source.as_str(), false)
+                };
+                self.note = limits.is_from_file().then_some(match reason {
+                    NotMarkdown::Refused(_) if is_cut => ONLY_BEGINNING_SHOWN,
+                    NotMarkdown::Refused(_) => TOO_LARGE_FOR_MARKDOWN,
+                    NotMarkdown::Unsafe => NOT_SHOWN_AS_MARKDOWN,
+                });
+                self.as_written = SharedString::new(shown);
+                self.markdown = None;
+                return;
+            }
+        };
+        match &self.markdown {
+            // Goes on showing the text from before until this one is parsed.
+            Some(markdown) if self.data_images == data_images => {
+                markdown.update(cx, |markdown, cx| markdown.reset(source.into(), cx));
+            }
+            _ => {
+                self.markdown = Some(cx.new(|cx| new_markdown(source, data_images, cx)));
+                self.data_images = data_images;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shows_plain_text(&self) -> bool {
+        self.markdown.is_none()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn decodes_data_images(&self) -> bool {
+        self.markdown.is_some() && self.data_images == DataImages::Decode
+    }
+
+    /// The line above a text that is shown as it is written, and that text.
+    #[cfg(test)]
+    pub(crate) fn shown_as_written(&self) -> Option<(Option<&'static str>, SharedString)> {
+        self.markdown
+            .is_none()
+            .then(|| (self.note, self.as_written.clone()))
     }
 
     /// Called when user presses Shift+Enter or Ctrl+Enter while editing.
     /// Finishes editing and signals to move to the next cell.
     pub fn run(&mut self, cx: &mut Context<Self>) {
         if self.editing {
-            self.editing = false;
-            cx.emit(MarkdownCellEvent::FinishedEditing);
+            self.set_editing(false, cx);
             cx.emit(MarkdownCellEvent::Run(self.id.clone()));
-            cx.notify();
         }
     }
 }
@@ -569,8 +817,8 @@ impl RenderableCell for MarkdownCell {
 
 impl Render for MarkdownCell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // If editing, show the editor
-        if self.editing {
+        // A text with nothing in it has nothing to render, and nothing to click on.
+        if self.editing || self.source.is_empty() {
             return v_flex()
                 .size_full()
                 .children(self.cell_position_spacer(true, window, cx))
@@ -631,11 +879,17 @@ impl Render for MarkdownCell {
                             .text_size(TextSize::Default.rems(cx))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _event, window, cx| {
-                                this.editing = true;
+                                this.set_editing(true, cx);
                                 window.focus(&this.editor.focus_handle(cx), cx);
-                                cx.notify();
                             }))
-                            .child(MarkdownElement::new(self.markdown.clone(), style)),
+                            .map(|this| match self.markdown.clone() {
+                                Some(markdown) => this.child(MarkdownElement::new(markdown, style)),
+                                None => this
+                                    .children(self.note.map(|note| {
+                                        div().text_color(cx.theme().colors().text_muted).child(note)
+                                    }))
+                                    .child(self.as_written.clone()),
+                            }),
                     ),
             )
             .children(self.cell_position_spacer(false, window, cx))
@@ -647,8 +901,19 @@ pub struct CodeCell {
     metadata: CellMetadata,
     execution_count: Option<i32>,
     source: String,
+    /// The lines as the file holds them.
+    original_source: Vec<String>,
     editor: Entity<editor::Editor>,
     outputs: Vec<Output>,
+    /// What gets written to the file. The rendered `outputs` cannot be turned
+    /// back into it: they keep one representation of each and drop the rest.
+    nbformat_outputs: Vec<nbformat::v4::Output>,
+    /// The outputs as the file holds them, until they change.
+    original_outputs: Option<Arc<RawValue>>,
+    /// What the kernel calls each output, to be able to update it later.
+    display_ids: Vec<Option<String>>,
+    /// Set when the kernel asked to clear the outputs once it sends another.
+    clear_before_next_output: bool,
     selected: bool,
     cell_position: Option<CellPosition>,
     _language_task: Task<()>,
@@ -660,10 +925,26 @@ pub struct CodeCell {
 impl EventEmitter<CellEvent> for CodeCell {}
 
 impl CodeCell {
-    pub fn new(
+    pub fn set_language(&mut self, language: Option<Arc<Language>>, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.buffer().update(cx, |buffer, cx| {
+                if let Some(buffer) = buffer.as_singleton() {
+                    buffer.update(cx, |buffer, cx| {
+                        buffer.set_language(language, cx);
+                    });
+                }
+            });
+        });
+    }
+
+    /// Load a code cell from notebook file data, including existing outputs and execution count
+    pub fn load(
         id: CellId,
         metadata: CellMetadata,
+        execution_count: Option<i32>,
         source: String,
+        outputs: Vec<Output>,
+        nbformat_outputs: Vec<nbformat::v4::Output>,
         notebook_language: Shared<Task<Option<Arc<Language>>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -671,7 +952,7 @@ impl CodeCell {
         let buffer = cx.new(|cx| Buffer::local(source.clone(), cx));
         let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
 
-        let editor = cx.new(|cx| {
+        let editor_view = cx.new(|cx| {
             let mut editor = Editor::new(
                 EditorMode::Full {
                     scale_ui_elements_with_buffer_font_size: false,
@@ -711,89 +992,15 @@ impl CodeCell {
         Self {
             id,
             metadata,
-            execution_count: None,
-            source,
-            editor,
-            outputs: Vec::new(),
-            selected: false,
-            cell_position: None,
-            execution_start_time: None,
-            execution_duration: None,
-            is_executing: false,
-            _language_task: language_task,
-        }
-    }
-
-    pub fn set_language(&mut self, language: Option<Arc<Language>>, cx: &mut Context<Self>) {
-        self.editor.update(cx, |editor, cx| {
-            editor.buffer().update(cx, |buffer, cx| {
-                if let Some(buffer) = buffer.as_singleton() {
-                    buffer.update(cx, |buffer, cx| {
-                        buffer.set_language(language, cx);
-                    });
-                }
-            });
-        });
-    }
-
-    /// Load a code cell from notebook file data, including existing outputs and execution count
-    pub fn load(
-        id: CellId,
-        metadata: CellMetadata,
-        execution_count: Option<i32>,
-        source: String,
-        outputs: Vec<Output>,
-        notebook_language: Shared<Task<Option<Arc<Language>>>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let buffer = cx.new(|cx| Buffer::local(source.clone(), cx));
-        let multi_buffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
-
-        let editor_view = cx.new(|cx| {
-            let mut editor = Editor::new(
-                EditorMode::Full {
-                    scale_ui_elements_with_buffer_font_size: false,
-                    show_active_line_background: false,
-                    sizing_behavior: SizingBehavior::SizeByContent,
-                },
-                multi_buffer,
-                None,
-                window,
-                cx,
-            );
-
-            let theme = ThemeSettings::get_global(cx);
-            let refinement = TextStyleRefinement {
-                font_family: Some(theme.buffer_font.family.clone()),
-                font_size: Some(theme.buffer_font_size(cx).into()),
-                color: Some(cx.theme().colors().editor_foreground),
-                background_color: Some(gpui::transparent_black()),
-                ..Default::default()
-            };
-
-            editor.disable_mouse_wheel_zoom();
-            editor.set_text(source.clone(), window, cx);
-            editor.set_show_gutter(false, cx);
-            editor.set_text_style_refinement(refinement);
-            editor.set_use_modal_editing(true);
-            editor
-        });
-
-        let language_task = cx.spawn_in(window, async move |_this, cx| {
-            let language = notebook_language.await;
-            buffer.update(cx, |buffer, cx| {
-                buffer.set_language(language.clone(), cx);
-            });
-        });
-
-        Self {
-            id,
-            metadata,
             execution_count,
             source,
+            original_source: Vec::new(),
             editor: editor_view,
+            original_outputs: None,
+            display_ids: vec![None; nbformat_outputs.len()],
+            clear_before_next_output: false,
             outputs,
+            nbformat_outputs,
             selected: false,
             cell_position: None,
             execution_start_time: None,
@@ -821,39 +1028,42 @@ impl CodeCell {
     }
 
     pub fn to_nbformat_cell(&self, cx: &App) -> nbformat::v4::Cell {
-        let source = self.current_source(cx);
-        let source_lines: Vec<String> = source.lines().map(|l| format!("{}\n", l)).collect();
-
-        let outputs = self.outputs_to_nbformat(cx);
-
         nbformat::v4::Cell::Code {
             id: self.id.clone(),
             metadata: self.metadata.clone(),
             execution_count: self.execution_count,
-            source: source_lines,
-            outputs,
+            source: saved_source(&self.original_source, &self.current_source(cx)),
+            outputs: self.nbformat_outputs.clone(),
         }
-    }
-
-    fn outputs_to_nbformat(&self, cx: &App) -> Vec<nbformat::v4::Output> {
-        self.outputs
-            .iter()
-            .filter_map(|output| output.to_nbformat(cx))
-            .collect()
     }
 
     pub fn has_outputs(&self) -> bool {
         !self.outputs.is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn shown_outputs(&self, cx: &App) -> Vec<String> {
+        self.outputs.iter().map(|output| output.shown(cx)).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn outputs(&self) -> &[Output] {
+        &self.outputs
+    }
+
     pub fn clear_outputs(&mut self) {
         self.outputs.clear();
+        self.nbformat_outputs.clear();
+        self.original_outputs = None;
+        self.display_ids.clear();
+        self.clear_before_next_output = false;
         self.execution_duration = None;
     }
 
     pub fn start_execution(&mut self) {
         self.execution_start_time = Some(Instant::now());
         self.execution_duration = None;
+        self.clear_before_next_output = false;
         self.is_executing = true;
     }
 
@@ -861,6 +1071,12 @@ impl CodeCell {
         if let Some(start_time) = self.execution_start_time.take() {
             self.execution_duration = Some(start_time.elapsed());
         }
+        self.is_executing = false;
+    }
+
+    /// Stops showing a run as in progress when its kernel can no longer answer.
+    pub fn cancel_execution(&mut self) {
+        self.execution_start_time = None;
         self.is_executing = false;
     }
 
@@ -885,46 +1101,158 @@ impl CodeCell {
         }
     }
 
+    fn push_output(
+        &mut self,
+        output: nbformat::v4::Output,
+        display_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prepare_for_output();
+        self.outputs.push(live_output(&output, window, cx));
+        self.nbformat_outputs.push(output);
+        self.display_ids.push(display_id);
+    }
+
+    fn prepare_for_output(&mut self) {
+        self.original_outputs = None;
+        if self.clear_before_next_output {
+            self.clear_outputs();
+        }
+    }
+
+    /// Replaces what every output with this id shows, and returns whether there
+    /// was any.
+    pub fn update_display(
+        &mut self,
+        display_id: &str,
+        update: &UpdateDisplayData,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut changed = false;
+        for ((id, nbformat_output), output) in self
+            .display_ids
+            .iter()
+            .zip(&mut self.nbformat_outputs)
+            .zip(&mut self.outputs)
+        {
+            if id.as_deref() != Some(display_id) {
+                continue;
+            }
+            let (data, metadata) = match nbformat_output {
+                nbformat::v4::Output::DisplayData(display) => {
+                    (&mut display.data, &mut display.metadata)
+                }
+                nbformat::v4::Output::ExecuteResult(result) => {
+                    (&mut result.data, &mut result.metadata)
+                }
+                nbformat::v4::Output::Stream { .. } | nbformat::v4::Output::Error(_) => continue,
+            };
+            *data = update.data.clone();
+            *metadata = update.metadata.clone();
+            *output = live_output(nbformat_output, window, cx);
+            changed = true;
+        }
+        if changed {
+            self.original_outputs = None;
+            cx.notify();
+        }
+        changed
+    }
+
+    /// Stops taking updates: the kernel that named these outputs is gone.
+    pub fn forget_display_ids(&mut self) {
+        self.display_ids.fill(None);
+    }
+
+    /// Applies a kernel reply, and returns whether it changed what a save writes.
     pub fn handle_message(
         &mut self,
         message: &JupyterMessage,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        match &message.content {
+    ) -> bool {
+        let changed = match &message.content {
             JupyterMessageContent::StreamContent(stream) => {
-                self.outputs.push(Output::Stream {
-                    content: cx.new(|cx| TerminalOutput::from(&stream.text, window, cx)),
-                });
+                let name = match stream.name {
+                    Stdio::Stdout => "stdout",
+                    Stdio::Stderr => "stderr",
+                };
+                self.prepare_for_output();
+                // As Jupyter does, one output holds what arrives in a row on a stream.
+                match (self.outputs.last(), self.nbformat_outputs.last_mut()) {
+                    (
+                        Some(Output::Stream { content }),
+                        Some(nbformat::v4::Output::Stream {
+                            name: last_name,
+                            text,
+                        }),
+                    ) if last_name == name => {
+                        text.0.push_str(&stream.text);
+                        content.update(cx, |content, cx| content.append_text(&stream.text, cx));
+                    }
+                    _ => {
+                        let output = nbformat::v4::Output::Stream {
+                            name: name.to_string(),
+                            text: nbformat::v4::MultilineString(stream.text.clone()),
+                        };
+                        self.push_output(output, None, window, cx);
+                    }
+                }
+                true
             }
             JupyterMessageContent::DisplayData(display_data) => {
-                self.outputs
-                    .push(Output::new(&display_data.data, None, window, cx));
+                let output = nbformat::v4::Output::DisplayData(nbformat::v4::DisplayData {
+                    data: display_data.data.clone(),
+                    metadata: display_data.metadata.clone(),
+                });
+                self.push_output(output, display_id(&display_data.transient), window, cx);
+                true
             }
             JupyterMessageContent::ExecuteResult(execute_result) => {
-                self.outputs
-                    .push(Output::new(&execute_result.data, None, window, cx));
+                let output = nbformat::v4::Output::ExecuteResult(nbformat::v4::ExecuteResult {
+                    execution_count: execute_result.execution_count,
+                    data: execute_result.data.clone(),
+                    metadata: execute_result.metadata.clone(),
+                });
+                self.push_output(output, display_id(&execute_result.transient), window, cx);
+                true
             }
             JupyterMessageContent::ExecuteInput(input) => {
                 self.execution_count = serde_json::to_value(&input.execution_count)
-                    .ok()
-                    .and_then(|v| v.as_i64())
-                    .map(|v| v as i32);
+                    .log_err()
+                    .and_then(|value| value.as_i64())
+                    .map(|count| count as i32);
+                true
             }
             JupyterMessageContent::ExecuteReply(_) => {
                 self.finish_execution();
+                false
             }
             JupyterMessageContent::ErrorOutput(error) => {
-                self.outputs.push(Output::ErrorOutput(ErrorView {
+                let output = nbformat::v4::Output::Error(nbformat::v4::ErrorOutput {
                     ename: error.ename.clone(),
                     evalue: error.evalue.clone(),
-                    traceback: cx
-                        .new(|cx| TerminalOutput::from(&error.traceback.join("\n"), window, cx)),
-                }));
+                    traceback: error.traceback.clone(),
+                });
+                self.push_output(output, None, window, cx);
+                true
             }
-            _ => {}
-        }
+            JupyterMessageContent::ClearOutput(clear) => {
+                if clear.wait {
+                    self.clear_before_next_output = true;
+                    false
+                } else {
+                    let had_outputs = self.has_outputs();
+                    self.clear_outputs();
+                    had_outputs
+                }
+            }
+            _ => false,
+        };
         cx.notify();
+        changed
     }
 
     pub fn gutter_output(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1247,9 +1575,14 @@ impl Render for CodeCell {
                                                 .when_some(output_max_height, |div, max_height| {
                                                     div.max_h(max_height).overflow_y_scroll()
                                                 })
-                                                .children(self.outputs.iter().map(|output| {
-                                                    div().children(output.content(window, cx))
-                                                })),
+                                                .children(
+                                                    self.outputs
+                                                        .iter()
+                                                        .filter_map(|output| {
+                                                            output.content(window, cx)
+                                                        })
+                                                        .map(|content| div().child(content)),
+                                                ),
                                         ),
                                 ),
                             ),
@@ -1265,18 +1598,19 @@ pub struct RawCell {
     id: CellId,
     metadata: CellMetadata,
     source: String,
+    /// The lines as the file holds them.
+    original_source: Vec<String>,
+    attachments: Option<Arc<RawValue>>,
     selected: bool,
     cell_position: Option<CellPosition>,
 }
 
 impl RawCell {
     pub fn to_nbformat_cell(&self) -> nbformat::v4::Cell {
-        let source_lines: Vec<String> = self.source.lines().map(|l| format!("{}\n", l)).collect();
-
         nbformat::v4::Cell::Raw {
             id: self.id.clone(),
             metadata: self.metadata.clone(),
-            source: source_lines,
+            source: self.original_source.clone(),
         }
     }
 }

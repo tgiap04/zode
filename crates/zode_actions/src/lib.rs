@@ -1101,8 +1101,6 @@ pub mod notebook {
     actions!(
         notebook,
         [
-            /// Opens a Jupyter notebook file.
-            OpenNotebook,
             /// Runs all cells in the notebook.
             RunAll,
             /// Runs the current cell and stays on it.

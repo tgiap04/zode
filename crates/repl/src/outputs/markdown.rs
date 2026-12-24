@@ -1,6 +1,8 @@
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, Window, div, prelude::*};
 use language::Buffer;
-use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
+use markdown::{
+    DataImages, Markdown, MarkdownElement, MarkdownFont, MarkdownOptions, MarkdownStyle,
+};
 
 use crate::outputs::OutputContent;
 
@@ -8,9 +10,23 @@ pub struct MarkdownView {
     markdown: Entity<Markdown>,
 }
 
+/// Markdown that came with a notebook, showing the images written inside it only if
+/// `data_images` allows that.
+pub(crate) fn new_markdown(
+    text: String,
+    data_images: DataImages,
+    cx: &mut Context<Markdown>,
+) -> Markdown {
+    let options = MarkdownOptions {
+        data_images,
+        ..Default::default()
+    };
+    Markdown::new_with_options(text.into(), None, None, options, cx)
+}
+
 impl MarkdownView {
-    pub fn from(text: String, cx: &mut Context<Self>) -> Self {
-        let markdown = cx.new(|cx| Markdown::new(text.clone().into(), None, None, cx));
+    pub fn from(text: String, data_images: DataImages, cx: &mut Context<Self>) -> Self {
+        let markdown = cx.new(|cx| new_markdown(text, data_images, cx));
 
         Self { markdown }
     }

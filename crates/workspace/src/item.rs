@@ -174,6 +174,15 @@ pub enum ItemBufferKind {
     None,
 }
 
+/// Asks which of two versions of an item to keep.
+pub struct ConflictPrompt {
+    pub message: &'static str,
+    /// The answer that saves the item over the other version.
+    pub overwrite: &'static str,
+    /// The answer that reloads the item, dropping its own changes.
+    pub discard: &'static str,
+}
+
 pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     type Event;
 
@@ -311,6 +320,11 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     }
     fn has_conflict(&self, _: &App) -> bool {
         false
+    }
+    /// What to ask before saving an item that has a conflict, if that is not a
+    /// change of its file on disk.
+    fn conflict_prompt(&self, _: &App) -> Option<ConflictPrompt> {
+        None
     }
     fn can_save(&self, _cx: &App) -> bool {
         false
@@ -556,6 +570,7 @@ pub trait ItemHandle: 'static + Send {
     fn toggle_read_only(&self, window: &mut Window, cx: &mut App);
     fn has_deleted_file(&self, cx: &App) -> bool;
     fn has_conflict(&self, cx: &App) -> bool;
+    fn conflict_prompt(&self, cx: &App) -> Option<ConflictPrompt>;
     fn can_save(&self, cx: &App) -> bool;
     fn can_save_as(&self, cx: &App) -> bool;
     fn save(
@@ -1093,6 +1108,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn has_conflict(&self, cx: &App) -> bool {
         self.read(cx).has_conflict(cx)
+    }
+
+    fn conflict_prompt(&self, cx: &App) -> Option<ConflictPrompt> {
+        self.read(cx).conflict_prompt(cx)
     }
 
     fn can_save(&self, cx: &App) -> bool {

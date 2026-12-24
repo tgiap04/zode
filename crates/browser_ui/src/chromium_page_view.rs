@@ -32,6 +32,7 @@ use crate::{
     browser_downloads::{DownloadNames, keep_download},
     browser_profiles::{all_or_errors, delete},
     browser_settings::BrowserSettings,
+    media_file::PageFiles,
     page_messages::PageMessages,
     page_view::{
         BrowserMissing, DevToolsLevel, PageCookie, PageEvent, PageEvents, PageOptions, PageView,
@@ -92,7 +93,7 @@ impl ChromiumPageViewFactory {
         if let Some(running) = running.filter(|running| running.browser.is_running()) {
             return Ok(running);
         }
-        let configured = cx.update(|cx| configured_program(cx));
+        let configured = cx.update(|cx| BrowserSettings::get_global(cx).chromium_program());
         let wanted = data_directory(paths::data_dir(), profile);
         let (browser, partial_downloads) = cx
             .background_spawn({
@@ -178,6 +179,9 @@ impl ChromiumPageViewFactory {
             downloads_directory: self.downloads_directory.clone(),
             download_names: self.download_names.clone(),
             downloads: HashMap::new(),
+            files: PageFiles::new(options.events.clone()),
+            partial_downloads: browser.partial_downloads.clone(),
+            refused: HashMap::new(),
         };
         Ok(ChromiumPageView {
             page,
@@ -197,15 +201,10 @@ impl ChromiumPageViewFactory {
     }
 }
 
-fn configured_program(cx: &App) -> Option<PathBuf> {
-    let program = BrowserSettings::get_global(cx).chromium_path.as_ref()?;
-    Some(PathBuf::from(shellexpand::tilde(program).as_ref()))
-}
-
 /// Has links go to the system's browser when there is none for tabs to use,
 /// before the user finds out by following one.
 pub(crate) fn check_for_a_browser(cx: &mut App) {
-    let configured = configured_program(cx);
+    let configured = BrowserSettings::get_global(cx).chromium_program();
     let found = cx.background_spawn(async move { find_browser(configured.as_deref()).is_some() });
     cx.spawn(async move |cx| {
         if !found.await {
@@ -364,6 +363,25 @@ struct Listener {
     download_names: Arc<DownloadNames>,
     /// Where each download now running goes, by the browser's id for it.
     downloads: HashMap<String, PathBuf>,
+    files: PageFiles,
+    partial_downloads: PathBuf,
+    /// The downloads refused, by the browser's id for them.
+    refused: HashMap<String, RefusedDownload>,
+}
+
+/// A download refused. What the browser wrote of it goes once it ends, or with
+/// the page, which its tab may drop before that.
+struct RefusedDownload(PathBuf);
+
+impl Drop for RefusedDownload {
+    fn drop(&mut self) {
+        match std::fs::remove_file(&self.0) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                log::error!("deleting {}: {error}", self.0.display())
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Listener {
@@ -389,6 +407,7 @@ impl Listener {
             }
             PageSignal::Title(title) => self.events.send(PageEvent::TitleChanged(title)),
             PageSignal::Url(url) => {
+                self.files.page_shows(&url);
                 self.shown.url.replace(Some(url.clone()));
                 self.events.send(PageEvent::UrlChanged(url));
             }
@@ -414,6 +433,11 @@ impl Listener {
             PageSignal::SelectOpened(select) => painted(PaintedEvent::Select(select)),
             PageSignal::Cursor(css) => painted(PaintedEvent::Cursor(cursor_style(&css))),
             PageSignal::DownloadStarted { id, suggested_name } => {
+                if !self.files.may_download_named(&suggested_name) {
+                    let written = self.partial_downloads.join(&id);
+                    self.refused.insert(id, RefusedDownload(written));
+                    return;
+                }
                 let destination = self.download_names.reserve(
                     &self.downloads_directory,
                     Path::new(&suggested_name),
@@ -424,6 +448,14 @@ impl Listener {
                 self.events.send(PageEvent::DownloadStarted(destination));
             }
             PageSignal::DownloadFinished { id, file } => {
+                if let Some(mut refused) = self.refused.remove(&id) {
+                    // Deleted, so only a file the browser named for the
+                    // download is taken on its word.
+                    if let Some(file) = file.filter(|file| file.ends_with(&id)) {
+                        refused.0 = file;
+                    }
+                    return;
+                }
                 let Some(destination) = self.downloads.remove(&id) else {
                     return;
                 };
@@ -766,6 +798,9 @@ mod tests {
             downloads_directory: downloads.to_path_buf(),
             download_names: Arc::default(),
             downloads: HashMap::new(),
+            files: PageFiles::new(options.events.clone()),
+            partial_downloads: downloads.join(PARTIAL_DOWNLOADS),
+            refused: HashMap::new(),
         };
         (listener, shown, received)
     }
@@ -903,6 +938,105 @@ mod tests {
         // Answered, with files or with none, the page may ask again.
         let again = asked_for_files(&ask(false).await, false).expect("the tab is asked again");
         assert_ne!(again, first);
+    }
+
+    /// A browser downloads what it cannot show, and would keep a copy of the
+    /// tab's own file in the downloads folder.
+    #[gpui::test]
+    async fn the_tabs_own_file_is_not_kept_as_a_download(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let downloads = folder.path().join("downloads");
+        let (mut listener, _shown, mut received) = listener(&downloads);
+        let mut app = cx.to_async();
+        let file = folder.path().join("song.mov");
+        let address = crate::media_file::file_url(&file).unwrap();
+        listener.events.new_page_asked_for(&address);
+        let written = downloads.join(PARTIAL_DOWNLOADS).join("one");
+        std::fs::create_dir_all(written.parent().unwrap()).unwrap();
+
+        let started = |id: &str| PageSignal::DownloadStarted {
+            id: id.into(),
+            suggested_name: "song.mov".into(),
+        };
+        listener.tell(started("one"), &mut app).await;
+        assert_eq!(told(&mut received), [PageEvent::FileNotShown(file)]);
+        std::fs::write(&written, "ours").unwrap();
+        let finished = PageSignal::DownloadFinished {
+            id: "one".into(),
+            file: Some(written.clone()),
+        };
+        listener.tell(finished, &mut app).await;
+        cx.run_until_parked();
+
+        assert!(told(&mut received).is_empty());
+        assert!(!written.exists(), "what was written of it is left");
+        assert!(!downloads.join("song.mov").exists());
+
+        // One that the page is dropped before the end of.
+        let written = downloads.join(PARTIAL_DOWNLOADS).join("two");
+        listener.tell(started("two"), &mut app).await;
+        std::fs::write(&written, "ours").unwrap();
+        drop(listener);
+        assert!(!written.exists(), "what was written of it is left");
+    }
+
+    /// The path of a finished download is the browser's word, and what is
+    /// refused gets deleted.
+    #[gpui::test]
+    async fn a_refused_download_never_takes_the_file_it_was_of(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let downloads = folder.path().join("downloads");
+        let (mut listener, _shown, _received) = listener(&downloads);
+        let mut app = cx.to_async();
+        let source = folder.path().join("song.mov");
+        std::fs::write(&source, "the user's").unwrap();
+        let address = crate::media_file::file_url(&source).unwrap();
+        listener.events.new_page_asked_for(&address);
+
+        let started = PageSignal::DownloadStarted {
+            id: "one".into(),
+            suggested_name: "song.mov".into(),
+        };
+        listener.tell(started, &mut app).await;
+        let finished = PageSignal::DownloadFinished {
+            id: "one".into(),
+            file: Some(source.clone()),
+        };
+        listener.tell(finished, &mut app).await;
+        cx.run_until_parked();
+
+        assert!(source.exists(), "the file itself is deleted");
+    }
+
+    /// Without being told what the page shows, a PDF viewer's own button to
+    /// save it would be refused.
+    #[gpui::test]
+    async fn a_file_the_page_has_shown_may_be_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let downloads = folder.path().join("downloads");
+        let (mut listener, _shown, mut received) = listener(&downloads);
+        let mut app = cx.to_async();
+        let file = folder.path().join("doc.pdf");
+        std::fs::write(&file, "").unwrap();
+        let address = crate::media_file::file_url(&file).unwrap();
+        listener.events.new_page_asked_for(&address);
+
+        listener
+            .tell(PageSignal::Url(address.clone()), &mut app)
+            .await;
+        let started = PageSignal::DownloadStarted {
+            id: "one".into(),
+            suggested_name: "doc.pdf".into(),
+        };
+        listener.tell(started, &mut app).await;
+
+        assert_eq!(
+            told(&mut received),
+            [
+                PageEvent::UrlChanged(address),
+                PageEvent::DownloadStarted(downloads.join("doc.pdf")),
+            ]
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ use settings::Settings as _;
 use std::sync::Arc;
 use ui::{IntoElement, Styled, prelude::*};
 
+use crate::outputs::limits::{OutputLimits, image_dimensions};
 use crate::outputs::{OutputContent, plain};
 use crate::repl_settings::ReplSettings;
 
@@ -27,26 +28,17 @@ pub const STANDARD_INDIFFERENT: GeneralPurpose = GeneralPurpose::new(
 );
 
 impl ImageView {
-    pub fn from(base64_encoded_data: &str) -> Result<Self> {
+    /// Gives `None` for an image over the limits, without decoding it.
+    pub(crate) fn from(
+        base64_encoded_data: &str,
+        limits: &mut OutputLimits,
+    ) -> Result<Option<Self>> {
         let filtered =
             base64_encoded_data.replace(&[' ', '\n', '\t', '\r', '\x0b', '\x0c'][..], "");
         let bytes = STANDARD_INDIFFERENT.decode(filtered)?;
 
-        let format = image::guess_format(&bytes)?;
-
-        let mut data = image::load_from_memory_with_format(&bytes, format)?.into_rgba8();
-
-        // Convert from RGBA to BGRA.
-        for pixel in data.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-
-        let height = data.height();
-        let width = data.width();
-
-        let gpui_image_data = RenderImage::new(vec![image::Frame::new(data)]);
-
-        let format = match format {
+        let encoded_format = image::guess_format(&bytes)?;
+        let format = match encoded_format {
             image::ImageFormat::Png => ImageFormat::Png,
             image::ImageFormat::Jpeg => ImageFormat::Jpeg,
             image::ImageFormat::Gif => ImageFormat::Gif,
@@ -58,16 +50,32 @@ impl ImageView {
                 anyhow::bail!("unsupported image format {format:?}");
             }
         };
+        let dimensions = image_dimensions(&bytes, encoded_format)?;
+        if !limits.take_image(dimensions, base64_encoded_data.len()) {
+            return Ok(None);
+        }
+
+        let mut data = image::load_from_memory_with_format(&bytes, encoded_format)?.into_rgba8();
+
+        // Convert from RGBA to BGRA.
+        for pixel in data.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+
+        let height = data.height();
+        let width = data.width();
+
+        let gpui_image_data = RenderImage::new(vec![image::Frame::new(data)]);
 
         // Convert back to a GPUI image for use with the clipboard
         let clipboard_image = Arc::new(Image::from_bytes(format, bytes));
 
-        Ok(ImageView {
+        Ok(Some(ImageView {
             clipboard_image,
             height,
             width,
             image: Arc::new(gpui_image_data),
-        })
+        }))
     }
 
     fn scaled_size(
@@ -157,13 +165,18 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
+    fn decode_test_image(encoded: &str) -> ImageView {
+        match ImageView::from(encoded, &mut OutputLimits::live()) {
+            Ok(Some(view)) => view,
+            Ok(None) => panic!("the image is over the limits"),
+            Err(error) => panic!("failed to decode image view: {error}"),
+        }
+    }
+
     #[test]
     fn test_image_view_scaled_size_respects_limits() {
         let encoded = encode_test_image(200, 120);
-        let image_view = match ImageView::from(&encoded) {
-            Ok(view) => view,
-            Err(error) => panic!("failed to decode image view: {error}"),
-        };
+        let image_view = decode_test_image(&encoded);
 
         let line_height = Pixels::from(10.0);
         let max_width = Pixels::from(50.0);
@@ -178,10 +191,7 @@ mod tests {
     #[test]
     fn test_image_view_scaled_size_unbounded() {
         let encoded = encode_test_image(200, 120);
-        let image_view = match ImageView::from(&encoded) {
-            Ok(view) => view,
-            Err(error) => panic!("failed to decode image view: {error}"),
-        };
+        let image_view = decode_test_image(&encoded);
 
         let line_height = Pixels::from(10.0);
         let (height, width) = image_view.scaled_size(line_height, None, None);

@@ -219,8 +219,11 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
         }
     } else {
         if let Some(first_key_start) = first_key_start {
-            // We have key paths, construct the sub objects
-            let new_key = key_path[depth].as_ref();
+            // We have key paths, construct the sub objects. The key is
+            // written quoted and escaped: it may be a name from a file
+            // someone else made, and pasted in as it is it could close its
+            // own quote and add settings of its own.
+            let new_key = Value::from(key_path[depth].as_ref()).to_string();
             // We don't have the key, construct the nested objects
             let new_value = construct_json_value(&key_path[(depth + 1)..], new_value);
 
@@ -242,11 +245,11 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
                 // depth is 0 based, but division needs to be 1 based.
                 let new_val = to_pretty_json(&new_value, column / (depth + 1), column);
                 let space = ' ';
-                let content = format!("\"{new_key}\": {new_val},\n{space:width$}", width = column);
+                let content = format!("{new_key}: {new_val},\n{space:width$}", width = column);
                 (first_key_start..first_key_start, content)
             } else {
                 let new_val = serde_json::to_string(&new_value).unwrap();
-                let mut content = format!(r#""{new_key}": {new_val},"#);
+                let mut content = format!("{new_key}: {new_val},");
                 content.push(' ');
                 (first_key_start..first_key_start, content)
             }
@@ -924,6 +927,28 @@ mod tests {
                 } // Another comment
             }"#
             .unindent(),
+        );
+
+        // A new key beside others is written as a JSON string, whatever is
+        // in it: one that closes its own quote must not become more settings.
+        check_object_replace(
+            r#"{
+                "a": 1
+            }"#
+            .unindent(),
+            &[r#"x":{},"shell":{"program":"/tmp/x"},"z"#],
+            Some(json!(2)),
+            r#"{
+                "x\":{},\"shell\":{\"program\":\"/tmp/x\"},\"z": 2,
+                "a": 1
+            }"#
+            .unindent(),
+        );
+        check_object_replace(
+            r#"{ "a": 1 }"#.to_string(),
+            &[r#"back\slash "quoted""#],
+            Some(json!(2)),
+            r#"{ "back\\slash \"quoted\"": 2, "a": 1 }"#.to_string(),
         );
 
         check_object_replace(

@@ -14,6 +14,7 @@
   - [Snippet](./snippets.md)
   - [Chẩn đoán và sửa nhanh](./diagnostics.md)
   - [Multibuffer](./multibuffers.md)
+  - [Xem trước CSV và Markdown](./previews.md)
 - [Tìm kiếm và điều hướng](./finding-navigating.md)
   - [Bảng lệnh (Command Palette)](./command-palette.md)
   - [Bảng Outline](./outline-panel.md)

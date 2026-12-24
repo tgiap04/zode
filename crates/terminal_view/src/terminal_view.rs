@@ -1,4 +1,8 @@
 mod agent_resume;
+mod color_scheme_discovery;
+mod color_scheme_picker;
+#[cfg(test)]
+mod color_scheme_tests;
 mod persistence;
 mod quick_commands;
 pub mod terminal_element;
@@ -42,6 +46,7 @@ use terminal::{
         term::{TermMode, point_to_viewport, search::RegexSearch},
     },
     terminal_settings::{CursorShape, TerminalSettings},
+    terminal_theme,
 };
 use terminal_element::TerminalElement;
 use terminal_panel::TerminalPanel;
@@ -161,6 +166,7 @@ pub struct RenameTerminal;
 
 pub fn init(cx: &mut App) {
     terminal_panel::init(cx);
+    color_scheme_picker::init(cx);
 
     register_serializable_item::<TerminalView>(cx);
 
@@ -472,9 +478,13 @@ impl TerminalView {
     /// Commits (sends) the given text to the PTY. Called by InputHandler::replace_text_in_range.
     pub(crate) fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if !text.is_empty() {
-            self.terminal.update(cx, |term, _| {
+            let predicts_typing = self.terminal.update(cx, |term, _| {
                 term.input(text.to_string().into_bytes());
+                term.predicts_typing()
             });
+            if predicts_typing {
+                cx.notify();
+            }
         }
     }
 
@@ -1344,14 +1354,16 @@ impl TerminalView {
     /// updates the cursor locally without sending data to the shell, so there's no
     /// shell output to automatically trigger a re-render.
     fn process_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
-        let (handled, vi_mode_enabled) = self.terminal.update(cx, |term, cx| {
+        let (handled, redraw) = self.terminal.update(cx, |term, cx| {
             (
                 term.try_keystroke(keystroke, TerminalSettings::get_global(cx).option_as_meta),
-                term.vi_mode_enabled(),
+                // A guess of what was typed is drawn now, not when output
+                // next arrives.
+                term.vi_mode_enabled() || term.predicts_typing(),
             )
         });
 
-        if handled && vi_mode_enabled {
+        if handled && redraw {
             cx.notify();
         }
 
@@ -1470,7 +1482,7 @@ impl Render for TerminalView {
                     .id("terminal-view-container")
                     .debug_selector(|| "terminal-view-container".into())
                     .size_full()
-                    .bg(cx.theme().colors().terminal_background)
+                    .bg(terminal_theme(cx).colors().terminal_background)
                     .when(self.dimmed, |container| {
                         container.opacity(INACTIVE_PANE_OPACITY)
                     })
@@ -1508,7 +1520,7 @@ impl Render for TerminalView {
                                 .show_along(ScrollAxes::Vertical)
                                 .with_track_along(
                                     ScrollAxes::Vertical,
-                                    cx.theme().colors().terminal_background,
+                                    terminal_theme(cx).colors().terminal_background,
                                 )
                                 .tracked_scroll_handle(&self.scroll_handle),
                             window,
@@ -3124,6 +3136,85 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_typing_redraws_at_once_only_when_it_is_drawn_ahead_of_its_echo(
+        cx: &mut TestAppContext,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use terminal::{RemoteBackedOptions, TerminalBuilder, terminal_settings::AlternateScroll};
+
+        let (project, workspace) = init_test(cx).await;
+        let (commands, _commands_rx) = futures::channel::mpsc::unbounded();
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_remote_backed(
+                commands,
+                RemoteBackedOptions::default(),
+                Default::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .expect("a terminal")
+            .subscribe(cx)
+        });
+        let terminal_view = cx
+            .add_window(|window, cx| {
+                TerminalView::new(
+                    terminal,
+                    workspace.downgrade(),
+                    None,
+                    project.downgrade(),
+                    window,
+                    cx,
+                )
+            })
+            .root(cx)
+            .unwrap();
+        cx.run_until_parked();
+
+        let redraws = Arc::new(AtomicUsize::new(0));
+        let _subscription = cx.update(|cx| {
+            cx.observe(&terminal_view, {
+                let redraws = redraws.clone();
+                move |_, _| {
+                    redraws.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        });
+        let backspace = Keystroke::parse("backspace").unwrap();
+        let type_both_ways = |cx: &mut TestAppContext| {
+            let before = redraws.load(Ordering::Relaxed);
+            terminal_view.update(cx, |view, cx| {
+                assert!(view.process_keystroke(&backspace, cx));
+            });
+            cx.run_until_parked();
+            let after_a_key = redraws.load(Ordering::Relaxed) - before;
+            terminal_view.update(cx, |view, cx| view.commit_text("a", cx));
+            cx.run_until_parked();
+            (
+                after_a_key,
+                redraws.load(Ordering::Relaxed) - before - after_a_key,
+            )
+        };
+
+        // The echo redraws the terminal when it arrives; nothing is drawn
+        // before it.
+        assert_eq!(type_both_ways(cx), (0, 0));
+
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.terminal.get_or_insert_default().predictive_echo =
+                        Some(settings::PredictiveEcho::Always);
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(type_both_ways(cx), (1, 1));
     }
 
     // Terminal rename tests

@@ -3,6 +3,7 @@ use ui::{Tooltip, prelude::*};
 
 use crate::{
     CsvPreviewView,
+    selection::CellPosition,
     settings::FontType,
     table_data_engine::sorting_by_column::{AppliedSorting, SortDirection},
     types::AnyColumn,
@@ -25,8 +26,22 @@ impl CsvPreviewView {
                 FontType::Ui => div.font_ui(cx),
                 FontType::Monospace => div.font_buffer(cx),
             })
-            .child(div().child(header_text))
-            .child(h_flex().gap_1().child(self.create_sort_button(cx, col_idx)))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(self.create_selectable_cell(
+                        CellPosition::new(None, col_idx),
+                        header_text,
+                        cx,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .debug_selector(move || format!("csv-sort-{}", col_idx.get()))
+                    .child(self.create_sort_button(cx, col_idx)),
+            )
             .into_any_element()
     }
 
@@ -64,7 +79,9 @@ impl CsvPreviewView {
             },
             _ => "Not sorted. Click to sort A-Z",
         }))
-        .on_click(cx.listener(move |this, _event, _window, cx| {
+        .on_click(cx.listener(move |this, _event, window, cx| {
+            // Sorting moves the rows out from under an open editor.
+            this.commit_edit(window, cx);
             let new_sorting = match this.engine.applied_sorting {
                 Some(ordering) if ordering.col_idx == col_idx => {
                     // Same column clicked - cycle through states

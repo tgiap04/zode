@@ -565,6 +565,7 @@ env_logger = "0.11"
 encoding_rs = "0.8"
 exec = "0.3.1"
 fancy-regex = "0.17.0"
+flate2 = "1"
 fork = "0.4.0"
 futures = "0.3.32"
 futures-concurrency = "7.7.1"
@@ -894,6 +895,11 @@ features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Media",
 ]
+
+# Until the output filter the terminal's inline images need is pushed to the
+# fork and the revision above is moved to it.
+[patch."https://github.com/tgiap04/alacritty"]
+alacritty_terminal = { path = "../alacritty/alacritty_terminal" }
 
 [patch.crates-io]
 async-task = { git = "https://github.com/smol-rs/async-task.git", rev = "b4486cd71e4e94fbda54ce6302444de14f4d190e" }

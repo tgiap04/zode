@@ -221,7 +221,7 @@ Opens a tabular-data preview of the active CSV buffer, either in place or split 
 
 ### Schedule / Trigger
 
-User-invoked via command palette or editor tab context menu on `.csv` files; gated behind the `tabular-data-preview` feature flag; no automatic schedule.
+User-invoked via command palette or editor tab context menu on `.csv` files; no automatic schedule.
 
 ### Data Touched
 

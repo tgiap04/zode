@@ -8,6 +8,7 @@ use lsp::LanguageServerId;
 use extension::ExtensionHostProxy;
 use extension_host::headless_host::HeadlessExtensionStore;
 use fs::Fs;
+use futures::FutureExt as _;
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, PromptLevel};
 use http_client::HttpClient;
 use language::{Buffer, BufferEvent, LanguageRegistry, proto::serialize_operation};
@@ -33,7 +34,6 @@ use rpc::{
     AnyProtoClient, TypedEnvelope,
     proto::{self, REMOTE_SERVER_PEER_ID, REMOTE_SERVER_PROJECT_ID},
 };
-use smol::process::Child;
 
 use settings::initial_server_settings_content;
 use std::{
@@ -43,7 +43,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use sysinfo::{ProcessRefreshKind, RefreshKind, System, UpdateKind};
 use util::{ResultExt, paths::PathStyle, rel_path::RelPath};
@@ -224,6 +224,12 @@ pub(crate) fn installed_answer(
     })
 }
 
+/// How long a kernel that was just started is watched before the client is told
+/// that it runs. A Python without `ipykernel` ends well within it. The client sees
+/// nothing of the process, and would otherwise wait out its whole time limit for a
+/// kernel that is gone.
+pub(crate) const KERNEL_EARLY_EXIT_WINDOW: Duration = Duration::from_secs(1);
+
 pub struct HeadlessProject {
     pub fs: Arc<dyn Fs>,
     pub session: AnyProtoClient,
@@ -246,7 +252,10 @@ pub struct HeadlessProject {
     // Used mostly to keep alive the toolchain store for RPC handlers.
     // Local variant is used within LSP store, but that's a separate entity.
     pub _toolchain_store: Entity<ToolchainStore>,
-    pub kernels: HashMap<String, Child>,
+    pub kernels: HashMap<String, util::process::Child>,
+    /// Set when the server quits: nobody would stop a kernel that is started after
+    /// that.
+    kernels_stopped: bool,
     pub(crate) terminals: HeadlessTerminals,
     pub(crate) database_drivers: Arc<HostDatabaseDrivers>,
     pub(crate) footprint_meters: Arc<parking_lot::Mutex<FootprintMeters>>,
@@ -543,6 +552,7 @@ impl HeadlessProject {
 
         session.add_request_handler(cx.weak_entity(), Self::handle_spawn_kernel);
         session.add_request_handler(cx.weak_entity(), Self::handle_kill_kernel);
+        cx.on_app_quit(Self::stop_kernels).detach();
         session.add_entity_request_handler(Self::handle_ensure_database_driver);
 
         BufferStore::init(&session);
@@ -582,6 +592,7 @@ impl HeadlessProject {
             profiling_collector: gpui::ProfilingCollector::new(startup_time),
             _toolchain_store: toolchain_store,
             kernels: Default::default(),
+            kernels_stopped: false,
             database_drivers: Arc::new(HostDatabaseDrivers::new(
                 database::install::store::root().to_path_buf(),
                 http_client,
@@ -1165,6 +1176,10 @@ impl HeadlessProject {
         })
     }
 
+    fn kernel_connection_file(kernel_id: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("kernel-{kernel_id}.json"))
+    }
+
     async fn handle_spawn_kernel(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::SpawnKernel>,
@@ -1195,14 +1210,6 @@ impl HeadlessProject {
         let connection_file_content = serde_json::to_string_pretty(&connection_info)?;
         let kernel_id = uuid::Uuid::new_v4().to_string();
 
-        let connection_file_path = std::env::temp_dir().join(format!("kernel-{}.json", kernel_id));
-        fs.save(
-            &connection_file_path,
-            &connection_file_content.as_str().into(),
-            language::LineEnding::Unix,
-        )
-        .await?;
-
         let working_directory = if envelope.payload.working_directory.is_empty() {
             std::env::current_dir()
                 .ok()
@@ -1210,17 +1217,65 @@ impl HeadlessProject {
         } else {
             Some(envelope.payload.working_directory)
         };
+        // Starting a program in a directory that is not there fails with the error of
+        // a program that is not there.
+        if let Some(working_directory) = &working_directory {
+            anyhow::ensure!(
+                fs.is_dir(Path::new(working_directory)).await,
+                "the kernel's working directory is not a directory on the host: {working_directory}"
+            );
+        }
 
+        // The temp directory may be shared and the file holds the key that signs the
+        // kernel's messages: an atomic write leaves it readable by its owner only.
+        let connection_file_path = Self::kernel_connection_file(&kernel_id);
+        fs.atomic_write(
+            connection_file_path.clone(),
+            connection_file_content.clone(),
+        )
+        .await?;
+
+        let started = Self::start_kernel(
+            &this,
+            &kernel_id,
+            &connection_file_path,
+            working_directory.as_deref(),
+            &envelope.payload.command,
+            &envelope.payload.args,
+            &cx,
+        )
+        .await;
+        if started.is_err() {
+            Self::remove_kernel_connection_file(fs.as_ref(), &kernel_id).await;
+        }
+        started?;
+
+        Ok(proto::SpawnKernelResponse {
+            kernel_id,
+            connection_file: connection_file_content,
+        })
+    }
+
+    /// Starts the kernel's process and keeps it, unless it ends while it is watched.
+    async fn start_kernel(
+        this: &Entity<Self>,
+        kernel_id: &str,
+        connection_file_path: &Path,
+        working_directory: Option<&str>,
+        command: &str,
+        args: &[String],
+        cx: &AsyncApp,
+    ) -> Result<()> {
         // Spawn kernel (Assuming python for now, or we'd need to parse kernelspec logic here or pass the command)
 
         // Spawn kernel
         let spawn_kernel = |binary: &str, args: &[String]| {
-            let mut command = smol::process::Command::new(binary);
+            let mut command = util::command::new_std_command(binary);
 
             if !args.is_empty() {
                 for arg in args {
                     if arg == "{connection_file}" {
-                        command.arg(&connection_file_path);
+                        command.arg(connection_file_path);
                     } else {
                         command.arg(arg);
                     }
@@ -1230,7 +1285,7 @@ impl HeadlessProject {
                     .arg("-m")
                     .arg("ipykernel_launcher")
                     .arg("-f")
-                    .arg(&connection_file_path);
+                    .arg(connection_file_path);
             }
 
             // This ensures subprocesses spawned from the kernel use the correct Python environment
@@ -1249,22 +1304,33 @@ impl HeadlessProject {
                 }
             }
 
-            if let Some(wd) = &working_directory {
+            if let Some(wd) = working_directory {
                 command.current_dir(wd);
             }
-            command.spawn()
+            // In a session of its own, so that what the kernel starts ends with it.
+            util::process::Child::spawn(
+                command,
+                std::process::Stdio::inherit(),
+                std::process::Stdio::inherit(),
+                std::process::Stdio::inherit(),
+            )
         };
 
+        // Nothing is awaited between this look and the kernel's entry in the table,
+        // so a server that quits finds either no kernel or one that it stops.
+        let is_quitting = this.read_with(cx, |this, _| this.kernels_stopped);
+        anyhow::ensure!(
+            !is_quitting,
+            "the server is shutting down, and starts no kernel"
+        );
+
         // We need to manage the child process lifecycle
-        let child = if !envelope.payload.command.is_empty() {
-            spawn_kernel(&envelope.payload.command, &envelope.payload.args).context(format!(
+        let mut child = if !command.is_empty() {
+            spawn_kernel(command, args).context(format!(
                 "failed to spawn kernel process (command: {})",
-                envelope.payload.command
+                command
             ))?
-        } else if let Some(venv_python) = working_directory
-            .as_ref()
-            .and_then(|wd| find_venv_python(wd))
-        {
+        } else if let Some(venv_python) = working_directory.and_then(find_venv_python) {
             let path_str = venv_python.to_string_lossy().to_string();
             spawn_kernel(&path_str, &[]).context(format!(
                 "failed to spawn kernel process (venv: {})",
@@ -1276,14 +1342,39 @@ impl HeadlessProject {
                 .context("failed to spawn kernel process (tried python3 and python)")?
         };
 
+        let exit = child.status();
         this.update(&mut cx.clone(), |this, _cx| {
-            this.kernels.insert(kernel_id.clone(), child);
+            this.kernels.insert(kernel_id.to_string(), child);
         });
 
-        Ok(proto::SpawnKernelResponse {
-            kernel_id,
-            connection_file: connection_file_content,
-        })
+        let window = cx.background_executor().timer(KERNEL_EARLY_EXIT_WINDOW);
+        let early_exit = futures::select_biased! {
+            status = exit.fuse() => Some(status),
+            () = window.fuse() => None,
+        };
+        let Some(status) = early_exit else {
+            return Ok(());
+        };
+        this.update(&mut cx.clone(), |this, _cx| this.kernels.remove(kernel_id));
+        let ended = match status {
+            Ok(status) => status.to_string(),
+            Err(error) => error.to_string(),
+        };
+        anyhow::bail!(
+            "the kernel ended as soon as it was started ({ended}). Is `ipykernel` installed in the remote environment? Try running `pip install ipykernel` on the remote host."
+        )
+    }
+
+    async fn remove_kernel_connection_file(fs: &dyn Fs, kernel_id: &str) {
+        fs.remove_file(
+            &Self::kernel_connection_file(kernel_id),
+            fs::RemoveOptions {
+                recursive: false,
+                ignore_if_not_exists: true,
+            },
+        )
+        .await
+        .log_err();
     }
 
     async fn handle_kill_kernel(
@@ -1292,11 +1383,41 @@ impl HeadlessProject {
         mut cx: AsyncApp,
     ) -> Result<proto::Ack> {
         let kernel_id = envelope.payload.kernel_id;
-        let child = this.update(&mut cx, |this, _| this.kernels.remove(&kernel_id));
+        let (child, fs) = this.update(&mut cx, |this, _| {
+            (this.kernels.remove(&kernel_id), this.fs.clone())
+        });
+        // Only an id handed out here may become part of a path.
         if let Some(mut child) = child {
-            child.kill().log_err();
+            Self::stop_kernel(&mut child);
+            Self::remove_kernel_connection_file(fs.as_ref(), &kernel_id).await;
         }
         Ok(proto::Ack {})
+    }
+
+    /// Ends the kernel together with what it started.
+    fn stop_kernel(kernel: &mut util::process::Child) {
+        // The number of a kernel that ended by itself, maybe long ago, can belong to
+        // an unrelated process by now.
+        if !matches!(kernel.try_status(), Ok(Some(_))) {
+            kernel.kill().log_err();
+        }
+    }
+
+    /// Nobody is left to stop the kernels once the server is gone. A server that
+    /// crashes still leaves them.
+    fn stop_kernels(&mut self, _cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        self.kernels_stopped = true;
+        for (kernel_id, mut kernel) in self.kernels.drain() {
+            Self::stop_kernel(&mut kernel);
+            let connection_file = Self::kernel_connection_file(&kernel_id);
+            // A kernel that ended by itself may have removed it.
+            if let Err(error) = std::fs::remove_file(connection_file)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log::error!("removing the connection file of kernel {kernel_id}: {error}");
+            }
+        }
+        std::future::ready(())
     }
 
     async fn handle_find_search_candidates(

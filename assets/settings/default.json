@@ -2068,6 +2068,30 @@
     "quick_commands": [],
     // Whether to show a badge on the terminal panel icon with the count of open terminals.
     "show_count_badge": false,
+    // Terminal colour schemes by name. `terminal: import color scheme` adds
+    // one from a Ghostty or Warp theme; a colour left out keeps the theme's.
+    //   "color_schemes": {
+    //     "Tokyo Night": { "background": "#1a1b26", "foreground": "#c0caf5", "red": "#f7768e" }
+    //   }
+    "color_schemes": {},
+    // Which of `color_schemes` the terminal draws with while Zode is dark and
+    // while it is light, by name. Without a name the theme's colours are used.
+    //   "color_scheme": { "dark": "Tokyo Night" }
+    "color_scheme": {},
+    // Draws what is typed at once, before the far side of a slow terminal
+    // (ssh, a remote project) echoes it, and corrects it when the echo arrives.
+    //  1. Never
+    //         "predictive_echo": "off",
+    //  2. Only while the connection is slow enough for the echo to lag
+    //         "predictive_echo": "auto",
+    //  3. In every terminal, slow or not
+    //         "predictive_echo": "always",
+    "predictive_echo": "off",
+    // How text drawn ahead of its echo is marked: "underline", "dim" or "none".
+    "predictive_echo_style": "underline",
+    // Whether images a program prints (Sixel, iTerm2 inline images, Kitty
+    // graphics) are drawn in the terminal.
+    "inline_images": true,
   },
   "code_actions_on_format": {},
   // Settings related to running tasks.

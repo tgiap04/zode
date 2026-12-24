@@ -15,8 +15,8 @@ impl Sidebar {
         workspace
             .read(cx)
             .items_of_type::<BrowserView>(cx)
-            .next()
-            .is_some()
+            // A tab showing a file of the project is that file, not the browser.
+            .any(|view| !view.read(cx).shows_file(cx))
     }
 
     /// The button that opens the in-IDE browser, a pane item like the database.
@@ -58,6 +58,7 @@ mod tests {
     use fs::FakeFs;
     use gpui::{AppContext as _, TestAppContext};
     use project::Project;
+    use util::path;
     use workspace::MultiWorkspace;
 
     /// The button lights from whether a tab exists, and pressing what it is wired
@@ -107,5 +108,47 @@ mod tests {
         multi_workspace.update(cx, |multi_workspace, cx| multi_workspace.open_sidebar(cx));
         cx.run_until_parked();
         assert!(view.read_with(cx, |view, _| view.shows_page()));
+    }
+
+    /// A tab showing a file of the project is that file, not the browser.
+    #[gpui::test]
+    async fn a_pdf_tab_does_not_light_the_browser_button(cx: &mut TestAppContext) {
+        init_test(cx);
+        // As in the app, where the browser is asked about a file before the
+        // editor is.
+        cx.update(workspace::register_project_item::<BrowserView>);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/root"), serde_json::json!({ "doc.pdf": "" }))
+            .await;
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let sidebar = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            let entity = cx.entity();
+            let sidebar = cx.new(|cx| Sidebar::new(entity, window, cx));
+            multi_workspace.register_sidebar(sidebar.clone(), cx);
+            sidebar
+        });
+        cx.run_until_parked();
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        let worktree_id = workspace.read_with(cx, |workspace, cx| {
+            let worktree = workspace.project().read(cx).worktrees(cx).next();
+            worktree.expect("a worktree").read(cx).id()
+        });
+
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                let path = (worktree_id, util::rel_path::rel_path("doc.pdf"));
+                workspace.open_path(path, None, true, window, cx)
+            })
+            .await
+            .expect("the file opens");
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.items_of_type::<BrowserView>(cx).count(), 1);
+        });
+        sidebar.read_with(cx, |sidebar, cx| assert!(!sidebar.browser_tab_open(cx)));
     }
 }

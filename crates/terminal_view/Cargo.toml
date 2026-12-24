@@ -25,12 +25,15 @@ db.workspace = true
 dirs.workspace = true
 editor.workspace = true
 execution_host.workspace = true
+fs.workspace = true
 futures.workspace = true
+fuzzy.workspace = true
 gpui.workspace = true
 itertools.workspace = true
 language.workspace = true
 log.workspace = true
 menu.workspace = true
+picker.workspace = true
 pretty_assertions.workspace = true
 project.workspace = true
 regex.workspace = true
@@ -51,8 +54,10 @@ zode_actions.workspace = true
 
 [dev-dependencies]
 editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 remote_connection = { workspace = true, features = ["test-support"] }
+paths.workspace = true
 project = { workspace = true, features = ["test-support"] }
 remote = { workspace = true, features = ["test-support"] }
 remote_relay_client.workspace = true

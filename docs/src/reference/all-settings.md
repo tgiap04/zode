@@ -4601,6 +4601,94 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 - Setting: `path_hyperlink_timeout_ms`
 - Default: `1`
 
+### Terminal: Inline Images
+
+- Description: Whether images a program prints (iTerm2 inline images, Sixel, Kitty graphics) are drawn in the terminal. See [Inline Images](../terminal.md#inline-images).
+- Setting: `inline_images`
+- Default: `true`
+
+```json [settings]
+{
+  "terminal": {
+    "inline_images": false
+  }
+}
+```
+
+### Terminal: Predictive Echo
+
+- Description: Draws what is typed at once, before the far side of a slow terminal (ssh, a remote project) echoes it, and corrects it when the echo arrives. See [Predictive Echo](../terminal.md#predictive-echo).
+- Setting: `predictive_echo`
+- Default: `off`
+
+**Options**
+
+1. `off`: Never draw ahead of the echo
+2. `auto`: Only while the echo is measurably slow
+3. `always`: In every terminal, slow or not
+
+```json [settings]
+{
+  "terminal": {
+    "predictive_echo": "auto"
+  }
+}
+```
+
+### Terminal: Predictive Echo Style
+
+- Description: How text drawn ahead of its echo is marked until the echo confirms it.
+- Setting: `predictive_echo_style`
+- Default: `underline`
+
+**Options**
+
+1. `underline`: Underlined
+2. `dim`: Dimmed
+3. `none`: Not marked
+
+```json [settings]
+{
+  "terminal": {
+    "predictive_echo_style": "dim"
+  }
+}
+```
+
+### Terminal: Color Schemes
+
+- Description: Terminal colour schemes by name, as `terminal: import color scheme` writes them from a Ghostty or Warp theme. Each colour is `#rrggbb` or `#rgb`; one left out keeps the theme's. The colours are `background`, `foreground`, `cursor`, `selection_background`, `selection_foreground`, the eight ANSI colours (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`) and their `bright_` variants. See [Color Schemes from Ghostty and Warp](../terminal.md#color-schemes-from-ghostty-and-warp).
+- Setting: `color_schemes`
+- Default: `{}`
+
+```json [settings]
+{
+  "terminal": {
+    "color_schemes": {
+      "Tokyo Night": {
+        "background": "#1a1b26",
+        "foreground": "#c0caf5",
+        "red": "#f7768e"
+      }
+    }
+  }
+}
+```
+
+### Terminal: Color Scheme
+
+- Description: Which of `color_schemes` the terminal draws with while Zode is dark and while it is light, by name. Without a name, or with one that is not in `color_schemes`, the theme's terminal colours are used.
+- Setting: `color_scheme`
+- Default: `{}`
+
+```json [settings]
+{
+  "terminal": {
+    "color_scheme": { "dark": "Tokyo Night" }
+  }
+}
+```
+
 ## REPL
 
 - Description: Repl settings.

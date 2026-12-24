@@ -1,7 +1,15 @@
 use gpui::{App, actions};
 use workspace::Workspace;
 
+mod block_editing;
+#[cfg(test)]
+mod block_editing_tests;
+mod formatting_guard;
+#[cfg(test)]
+mod formatting_random_tests;
+mod markdown_formatting;
 pub mod markdown_preview_view;
+mod markdown_toolbar;
 
 pub use zode_actions::preview::markdown::{OpenPreview, OpenPreviewToTheSide};
 
@@ -27,7 +35,19 @@ actions!(
         /// Scrolls to the bottom of the markdown preview.
         ScrollToBottom,
         /// Opens a following markdown preview that syncs with the editor.
-        OpenFollowingPreview
+        OpenFollowingPreview,
+        /// Makes the selection in the block being edited bold, or plain again.
+        ToggleBold,
+        /// Makes the selection in the block being edited italic, or plain again.
+        ToggleItalic,
+        /// Strikes through the selection in the block being edited, or removes the strike.
+        ToggleStrikethrough,
+        /// Formats the selection in the block being edited as inline code, or plain again.
+        ToggleInlineCode,
+        /// Turns the selection in the block being edited into a link, or removes the link.
+        InsertLink,
+        /// Closes the block being edited in the preview and renders it again.
+        FinishEditingBlock
     ]
 );
 

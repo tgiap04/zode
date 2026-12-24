@@ -181,6 +181,52 @@ Zode adjusts terminal colors to maintain readability. The default value of `45` 
 }
 ```
 
+### Color Schemes from Ghostty and Warp
+
+The terminal takes its colors from Zode's theme. If you would rather keep the colors you use in Ghostty or Warp, import them. A color scheme changes the terminal only: its background, text, cursor, selection and the 16 ANSI colors. The rest of Zode keeps its theme.
+
+Run `terminal: import color scheme` from the command palette. The list holds:
+
+- the theme your Ghostty config names, and the colors set in that config itself
+- the themes in Ghostty's and Warp's theme folders
+- **Choose a file…**, for a theme kept anywhere else
+
+Picking one saves it in your settings under its name and selects it. A dark scheme is selected for when Zode is dark and a light one for when Zode is light, so a light scheme imported while Zode is dark changes nothing until you switch; the notice that follows the import says which it was.
+
+Run `terminal: select color scheme` to change between the schemes you have imported, or to go back to the theme's colors.
+
+Both end up in your settings, where you can also write or edit a scheme by hand:
+
+```json [settings]
+{
+  "terminal": {
+    "color_schemes": {
+      "Tokyo Night": {
+        "background": "#1a1b26",
+        "foreground": "#c0caf5",
+        "red": "#f7768e"
+      }
+    },
+    "color_scheme": { "dark": "Tokyo Night" }
+  }
+}
+```
+
+A scheme may set `background`, `foreground`, `cursor`, `selection_background`, the eight colors `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, and their `bright_` versions. A color it leaves out keeps the theme's.
+
+Where themes are looked for:
+
+- **Ghostty** — `~/.config/ghostty/config` (or `config.ghostty`) and `~/.config/ghostty/themes`; on macOS also `~/Library/Application Support/com.mitchellh.ghostty` and the themes that ship inside `Ghostty.app`; on Linux also `/usr/share/ghostty/themes`.
+- **Warp** — `~/.warp/themes` on macOS, `~/.local/share/warp-terminal/themes` on Linux, `%APPDATA%\warp\Warp\data\themes` on Windows.
+
+What is not carried over:
+
+- The selection is drawn see-through, as Zode draws every selection, so it looks fainter than in Ghostty. The color of selected text is saved but not used.
+- A `#` at the start of a theme's name.
+- From Ghostty: colors given by name (`black`) instead of as hex, palette entries above 15, and files pulled in with `config-file`.
+- From Warp: background images, and gradients, of which only the first color is used (one written on a single line is skipped). Themes past the first 200 in a folder, or more than three folders deep, are not listed, and neither are those in a folder that is only linked into the themes folder.
+- An import is refused while the `terminal` section of your settings, or a color scheme already saved in it, cannot be read. The message says which; fix it and import again.
+
 ## Scrolling
 
 Navigate terminal history with these keybindings:
@@ -287,6 +333,85 @@ Common formats recognized:
 - `src/main.rs:42` — Opens at line 42
 - `src/main.rs:42:10` — Opens at line 42, column 10
 - `File "script.py", line 10` — Python tracebacks
+
+## Inline Images
+
+Programs can print pictures straight into the terminal, and Zode draws them in place, between the lines of text. Three protocols are understood:
+
+- **iTerm2 inline images** — `imgcat photo.png`
+- **Sixel** — `img2sixel photo.png`, `chafa -f sixel photo.png`
+- **Kitty graphics** — `kitten icat photo.png`, `chafa -f kitty photo.png`
+
+A picture takes up whole cells, scrolls with the text around it and is sized in cells, so it grows and shrinks with the terminal font. Text printed over part of a picture takes those cells back. It works the same in a local terminal and in one that runs on another machine.
+
+What is drawn:
+
+- PNG, JPEG, GIF (the first frame) and BMP files, and the raw pixels Sixel and Kitty send.
+- One picture of up to 8 megapixels, with no side longer than 8,192 pixels, sent in up to 8 MiB.
+- A picture covers at most 1,024 rows. The pictures in one burst of output scroll the terminal by at most 4,096 lines; the ones after that are left out.
+- Each terminal keeps up to 32 MB of decoded pictures and 1,024 pictures. Past that the oldest go, and where they were is left blank.
+
+What is not: WebP files, Kitty pictures sent as a file name or through shared memory (use `kitten icat --transfer-mode=stream`), animations, and Kitty's Unicode placeholders. A program that asks the terminal what it supports is told about Sixel.
+
+Good to know:
+
+- A picture taller than the screen of a full-screen program shows its last rows; the rows that scrolled off the top are gone, as text would be.
+- When a program has limited scrolling to part of the screen, a picture taller than that part shows only the rows that fit in it. A program that sets that limit, draws a picture and lifts the limit in one go can still have the picture cover lines outside it.
+- Text a program writes on top of a picture in the same burst of output as the picture is covered by it. Text written later takes the cells back, as said above.
+- A terminal that runs on another machine sizes a picture by the cells of the window you are looking at. When it is open in two places with different font sizes, the lines after a picture can sit a row or two apart between them.
+- A picture that was already on screen when you reopen or join such a terminal is left blank; the ones printed from then on are drawn.
+- A program that floods a terminal with pictures, or sends one that is slow to decode, has the next ones skipped for a moment, so that decoding them does not stall the terminal. This holds for local terminals too, so video played as a run of pictures loses frames.
+
+Turn it off to have these sequences ignored, as they were before:
+
+```json [settings]
+{
+  "terminal": {
+    "inline_images": false
+  }
+}
+```
+
+## Predictive Echo
+
+Over a slow connection, such as `ssh` to a far-away machine, every key you type shows up only after it has gone there and back. With predictive echo Zode draws what you type at once, and marks it until the real echo arrives.
+
+```json [settings]
+{
+  "terminal": {
+    "predictive_echo": "auto"
+  }
+}
+```
+
+- `"off"` — nothing is drawn ahead (default)
+- `"auto"` — only while the echo is measurably slow (about 30 ms on average, or a single echo of 50 ms), and it stops again once the echo comes back within 30 ms a few times in a row
+- `"always"` — on every terminal, slow or not
+
+Printable ASCII characters, `Backspace` and the left and right arrows are drawn ahead. A character that is still a guess is underlined; `predictive_echo_style` changes that to `"dim"` or `"none"`.
+
+Only what you typed is drawn ahead. Whatever follows it on the line, such as a suggestion your shell shows or the rest of a line you are editing in the middle of, is left for the shell to redraw, so for a moment it can be a character off.
+
+Zode draws ahead only on a line where the far side has shown that it echoes your typing. Waiting never counts as proof:
+
+- On every line, the first letter or digit you type is not drawn ahead. Drawing starts once it has come back, so a password prompt that is on the screen, which echoes nothing or only a mask such as `*`, stays blank. After fast typing it can take a few letters more, when the new line begins with the same letters as the one before.
+- A line you begin on an empty row, with nothing left of the cursor, is not drawn ahead: that is where you are while a command is still starting, and where a program reads without a prompt (`cat`). It stays so when a prompt appears after your first key.
+- A line you begin within a moment of its prompt appearing is not drawn ahead, and neither is the part of a long command that wraps onto the next row.
+- After `Tab`, the up or down arrow, a `Ctrl` key, a paste, or a key typed while scrolled back, the rest of that line is not drawn ahead: what the far side prints next is not an echo of your typing. Drawing starts again on the next line, or one line later when you pressed `Enter` before the answer was seen or the key put nothing in at the cursor (`Ctrl-C`, a `Tab` that only lists or beeps).
+- In a new terminal, and right after you turn the setting on, the first line or two are not drawn ahead.
+- Nothing is drawn in a full-screen program (`vim`, `htop`), while you are scrolled back in the history, or on a line that holds wide characters such as CJK text or emoji.
+- Nothing is drawn beside text a program asked to be hidden.
+- A guess that turns out wrong, or whose echo does not come within a few seconds, is taken off the screen and the real output shown.
+- `Enter` takes the guesses off as well: the line comes back as the far side echoes it.
+
+What is not caught: Zode cannot know that a program is about to stop echoing. Characters you type ahead of a password prompt, before it is on the screen, can show for a moment in these cases:
+
+- a program stops echoing in the middle of a line without printing anything first;
+- a question answered with one key is followed at once by a password prompt (`Continue? y`, then the password);
+- a program prints text without a line break, such as `Connecting `, and then asks for the password on that row;
+- another program prints the very letter you typed at a password prompt.
+
+Such a character shows only while its echo is awaited: it goes when the program prints something that does not fit, and after three seconds at the most. If you type passwords ahead of their prompts, wait for the prompt or leave predictive echo off.
 
 ## Panel Configuration
 

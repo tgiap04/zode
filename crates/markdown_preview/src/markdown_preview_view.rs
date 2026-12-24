@@ -7,22 +7,16 @@ use std::time::Duration;
 
 use anyhow::Result;
 use editor::scroll::Autoscroll;
-use editor::{Editor, EditorEvent, MultiBufferOffset, SelectionEffects};
+use editor::{Bias, Editor, EditorEvent, MultiBufferOffset, SelectionEffects};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageSource,
-    InteractiveElement, IntoElement, IsZero, Pixels, Render, Resource, RetainAllImageCache,
-    ScrollHandle, SharedString, SharedUri, Subscription, Task, WeakEntity, Window, point,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageSource, InteractiveElement,
+    IntoElement, IsZero, Pixels, Render, Resource, RetainAllImageCache, ScrollHandle, SharedString,
+    SharedUri, Subscription, Task, WeakEntity, Window, point,
 };
-use language::LanguageRegistry;
-use markdown::{
-    CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownOptions,
-    MarkdownStyle,
-};
+use language::{BufferEvent, LanguageRegistry};
+use markdown::{CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
 use project::search::SearchQuery;
-use ui::{
-    ContextMenu, WithScrollbar, design_metrics::markdown as markdown_metrics, prelude::*,
-    right_click_menu,
-};
+use ui::{WithScrollbar, design_metrics::markdown as markdown_metrics, prelude::*};
 use util::markdown::split_local_url_fragment;
 use util::normalize_path;
 use workspace::item::{Item, ItemBufferKind, ItemHandle};
@@ -31,6 +25,7 @@ use workspace::searchable::{
 };
 use workspace::{OpenOptions, OpenVisible, Pane, Workspace};
 
+use crate::block_editing::{BlockEdit, ClickedSource, preview_markdown};
 use crate::{
     OpenFollowingPreview, OpenPreview, OpenPreviewToTheSide, ScrollDown, ScrollDownByItem,
 };
@@ -38,14 +33,23 @@ use crate::{ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, ScrollUp,
 
 const REPARSE_DEBOUNCE: Duration = Duration::from_millis(200);
 
+/// Which part of the document a rendered element shows.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Piece {
+    Whole,
+    Before,
+    After,
+}
+
 pub struct MarkdownPreviewView {
-    workspace: WeakEntity<Workspace>,
-    active_editor: Option<EditorState>,
-    focus_handle: FocusHandle,
-    markdown: Entity<Markdown>,
+    pub(crate) workspace: WeakEntity<Workspace>,
+    pub(crate) active_editor: Option<EditorState>,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) markdown: Entity<Markdown>,
+    pub(crate) language_registry: Arc<LanguageRegistry>,
     _markdown_subscription: Subscription,
     active_source_index: Option<usize>,
-    scroll_handle: ScrollHandle,
+    pub(crate) scroll_handle: ScrollHandle,
     image_cache: Entity<RetainAllImageCache>,
     base_directory: Option<PathBuf>,
     pending_update_task: Option<Task<Result<()>>>,
@@ -57,7 +61,12 @@ pub struct MarkdownPreviewView {
     /// It deliberately does not claim the editor's file (`for_each_project_item`): `Pane::add_item`
     /// matches tabs by file, so opening the same file again would slot the new editor over this
     /// preview without ever removing it. Unclaimed, opening the file simply opens an editor tab.
-    replaces_editor: bool,
+    pub(crate) replaces_editor: bool,
+    /// The block whose source is being edited in place of its rendering.
+    pub(crate) block_edit: Option<BlockEdit>,
+    /// Where the last click on rendered text landed while a block was open. A double-click whose
+    /// first click closed the block uses it, since the page has moved by the second.
+    pub(crate) clicked_source: Option<ClickedSource>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,9 +77,10 @@ pub enum MarkdownPreviewMode {
     Follow,
 }
 
-struct EditorState {
-    editor: Entity<Editor>,
+pub(crate) struct EditorState {
+    pub(crate) editor: Entity<Editor>,
     _subscription: Subscription,
+    _capability_subscription: Option<Subscription>,
 }
 
 impl MarkdownPreviewView {
@@ -309,20 +319,12 @@ impl MarkdownPreviewView {
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
         cx.new(|cx| {
-            let markdown = cx.new(|cx| {
-                Markdown::new_with_options(
-                    SharedString::default(),
-                    Some(language_registry),
-                    None,
-                    MarkdownOptions {
-                        parse_html: true,
-                        render_mermaid_diagrams: true,
-                        parse_heading_slugs: true,
-                        ..Default::default()
-                    },
-                    cx,
-                )
-            });
+            let markdown = cx
+                .new(|cx| preview_markdown(SharedString::default(), language_registry.clone(), cx));
+            if let Some(workspace) = workspace.upgrade() {
+                cx.subscribe_in(&workspace, window, Self::close_block_when_left)
+                    .detach();
+            }
             let mut this = Self {
                 active_editor: None,
                 focus_handle: cx.focus_handle(),
@@ -334,12 +336,15 @@ impl MarkdownPreviewView {
                     },
                 ),
                 markdown,
+                language_registry,
                 active_source_index: None,
                 scroll_handle: ScrollHandle::new(),
                 image_cache: RetainAllImageCache::new(cx),
                 base_directory: None,
                 pending_update_task: None,
                 replaces_editor: false,
+                block_edit: None,
+                clicked_source: None,
                 mode,
             };
 
@@ -425,16 +430,30 @@ impl MarkdownPreviewView {
             },
         );
 
+        // The editor says nothing when its file turns read-only, which takes the toolbar away.
+        let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+        let capability_subscription = buffer.map(|buffer| {
+            cx.subscribe(&buffer, |_, _, event: &BufferEvent, cx| {
+                if matches!(event, BufferEvent::CapabilityChanged) {
+                    cx.notify();
+                }
+            })
+        });
+
+        // The open block belongs to the editor being left behind.
+        self.block_edit = None;
+        self.clicked_source = None;
         self.base_directory = Self::get_folder_for_active_editor(editor.read(cx), cx);
         self.active_editor = Some(EditorState {
             editor,
             _subscription: subscription,
+            _capability_subscription: capability_subscription,
         });
 
         self.update_markdown_from_active_editor(false, true, window, cx);
     }
 
-    fn update_markdown_from_active_editor(
+    pub(crate) fn update_markdown_from_active_editor(
         &mut self,
         wait_for_debounce: bool,
         should_reveal: bool,
@@ -532,21 +551,37 @@ impl MarkdownPreviewView {
         });
     }
 
-    fn move_cursor_to_source_index(
+    pub(crate) fn move_cursor_to_source_index(
+        editor: &Entity<Editor>,
+        source_index: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        Self::select_source_index(editor, source_index, window, cx);
+        window.focus(&editor.focus_handle(cx), cx);
+    }
+
+    pub(crate) fn select_source_index(
         editor: &Entity<Editor>,
         source_index: usize,
         window: &mut Window,
         cx: &mut App,
     ) {
         editor.update(cx, |editor, cx| {
-            let selection = MultiBufferOffset(source_index)..MultiBufferOffset(source_index);
+            // A click on rendered text counts in what was last parsed, which the buffer may have
+            // outrun.
+            let offset = editor
+                .buffer()
+                .read(cx)
+                .snapshot(cx)
+                .clip_offset(MultiBufferOffset(source_index), Bias::Left);
+            let selection = offset..offset;
             editor.change_selections(
                 SelectionEffects::scroll(Autoscroll::center()),
                 window,
                 cx,
                 |selections| selections.select_ranges(vec![selection]),
             );
-            window.focus(&editor.focus_handle(cx), cx);
         });
     }
 
@@ -681,16 +716,13 @@ impl MarkdownPreviewView {
         cx.notify();
     }
 
-    fn render_markdown_element(
+    pub(crate) fn render_markdown_element(
         &self,
+        markdown: Entity<Markdown>,
+        piece: Piece,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> MarkdownElement {
-        let active_editor = self
-            .active_editor
-            .as_ref()
-            .map(|state| state.editor.clone());
-
         let mut workspace_directory = None;
         if let Some(workspace_entity) = self.workspace.upgrade() {
             let project = workspace_entity.read(cx).project();
@@ -700,7 +732,7 @@ impl MarkdownPreviewView {
         }
 
         let mut markdown_element =
-            MarkdownElement::new(self.markdown.clone(), MarkdownStyle::document(window, cx))
+            MarkdownElement::new(markdown, MarkdownStyle::document(window, cx))
                 .code_block_renderer(CodeBlockRenderer::Default {
                     copy_button_visibility: CopyButtonVisibility::VisibleOnHover,
                     border: false,
@@ -733,33 +765,36 @@ impl MarkdownPreviewView {
                     }
                 });
 
-        if let Some(active_editor) = active_editor {
-            let editor_for_checkbox = active_editor.clone();
+        if self.active_editor.is_some() {
             let view_handle = cx.entity().downgrade();
             markdown_element = markdown_element
-                .on_source_click(move |source_index, click_count, window, cx| {
-                    if click_count == 2 {
-                        Self::move_cursor_to_source_index(&active_editor, source_index, window, cx);
-                        true
-                    } else {
-                        false
+                .on_source_click({
+                    let view_handle = view_handle.clone();
+                    move |source_index, click_count, window, cx| {
+                        let view_handle = view_handle.clone();
+                        // The clicked element's markdown is being updated while this runs.
+                        window.defer(cx, move |window, cx| {
+                            if let Some(view) = view_handle.upgrade() {
+                                view.update(cx, |this, cx| {
+                                    this.source_clicked(
+                                        piece,
+                                        source_index,
+                                        click_count,
+                                        window,
+                                        cx,
+                                    )
+                                });
+                            }
+                        });
+                        click_count == 2
                     }
                 })
                 .on_checkbox_toggle(move |source_range, new_checked, window, cx| {
-                    let task_marker = if new_checked { "[x]" } else { "[ ]" };
-                    editor_for_checkbox.update(cx, |editor, cx| {
-                        editor.edit(
-                            [(
-                                MultiBufferOffset(source_range.start)
-                                    ..MultiBufferOffset(source_range.end),
-                                task_marker,
-                            )],
-                            cx,
-                        );
-                    });
+                    // Toggling a task is not a click that dismisses the open block.
+                    cx.stop_propagation();
                     if let Some(view) = view_handle.upgrade() {
-                        cx.update_entity(&view, |this, cx| {
-                            this.update_markdown_from_active_editor(false, false, window, cx);
+                        view.update(cx, |this, cx| {
+                            this.checkbox_clicked(piece, source_range, new_checked, window, cx);
                         });
                     }
                 });
@@ -769,7 +804,7 @@ impl MarkdownPreviewView {
     }
 }
 
-fn handle_url_click(
+pub(crate) fn handle_url_click(
     url: SharedString,
     view: &WeakEntity<MarkdownPreviewView>,
     base_directory: Option<PathBuf>,
@@ -785,6 +820,8 @@ fn handle_url_click(
             let slug = SharedString::from(fragment.to_string());
             window.defer(cx, move |window, cx| {
                 if let Some(view) = view.upgrade() {
+                    // The heading is found, and scrolled to, in the whole document.
+                    view.update(cx, |view, cx| view.close_block(window, cx));
                     let markdown = view.read(cx).markdown.clone();
                     let active_editor = view
                         .read(cx)
@@ -797,12 +834,9 @@ fn handle_url_click(
 
                     if let Some(source_index) = source_index {
                         if let Some(editor) = active_editor {
-                            MarkdownPreviewView::move_cursor_to_source_index(
-                                &editor,
-                                source_index,
-                                window,
-                                cx,
-                            );
+                            view.update(cx, |view, cx| {
+                                view.go_to_source_index(&editor, source_index, window, cx)
+                            });
                         }
                     }
                 }
@@ -1098,7 +1132,16 @@ fn swap_tab(
 
 impl Render for MarkdownPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let toolbar = self
+            .editable_source(cx)
+            .is_some()
+            .then(|| self.render_toolbar(cx));
+        let document = match self.render_open_block(window, cx) {
+            Some(open_block) => open_block,
+            None => self.render_piece(self.markdown.clone(), Piece::Whole, window, cx),
+        };
+
+        Self::block_editing_actions(v_flex(), cx)
             .image_cache(self.image_cache.clone())
             .id("MarkdownPreview")
             .key_context("MarkdownPreview")
@@ -1116,40 +1159,27 @@ impl Render for MarkdownPreviewView {
             // document keeps the view at the pane's full height and its bottom is cut off.
             .min_h_0()
             .bg(cx.theme().colors().editor_background)
+            .children(toolbar)
             .child(
                 div()
-                    .id("markdown-preview-scroll-container")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .child({
-                        let markdown_element = self.render_markdown_element(window, cx);
-                        let markdown = self.markdown.clone();
-                        let article = right_click_menu("markdown-preview-context-menu")
-                            .trigger(move |_, _, _| markdown_element)
-                            .menu(move |window, cx| {
-                                let focus = window.focused(cx);
-                                let context_menu_link =
-                                    markdown.read(cx).context_menu_link().cloned();
-                                ContextMenu::build(window, cx, move |menu, _, _cx| {
-                                    menu.when_some(focus, |menu, focus| menu.context(focus))
-                                        .when_some(context_menu_link, |menu, url| {
-                                            menu.entry("Copy Link", None, move |_, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    url.to_string(),
-                                                ));
-                                            })
-                                        })
-                                })
-                            });
+                    .flex_1()
+                    .min_h_0()
+                    .child(
                         div()
-                            .mx_auto()
-                            .max_w(px(markdown_metrics::ARTICLE_MAX_WIDTH))
-                            .p(px(markdown_metrics::ARTICLE_PADDING))
-                            .child(article)
-                    }),
+                            .id("markdown-preview-scroll-container")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(
+                                div()
+                                    .mx_auto()
+                                    .max_w(px(markdown_metrics::ARTICLE_MAX_WIDTH))
+                                    .p(px(markdown_metrics::ARTICLE_PADDING))
+                                    .child(document),
+                            ),
+                    )
+                    .vertical_scrollbar_for(&self.scroll_handle, window, cx),
             )
-            .vertical_scrollbar_for(&self.scroll_handle, window, cx)
     }
 }
 
@@ -1222,9 +1252,14 @@ impl SearchableItem for MarkdownPreviewView {
     ) {
         if let Some(match_range) = matches.get(index) {
             let start = match_range.start;
+            // Asked of the whole document while a block is open, the scroll would wait until the
+            // document is back and move the page then.
+            let on_screen = self.block_edit.is_none();
             self.markdown.update(cx, |markdown, cx| {
                 markdown.set_active_search_highlight(Some(index), cx);
-                markdown.request_autoscroll_to_source_index(start, cx);
+                if on_screen {
+                    markdown.request_autoscroll_to_source_index(start, cx);
+                }
             });
             cx.emit(SearchEvent::ActiveMatchChanged);
         }
@@ -1680,8 +1715,8 @@ mod tab_replacement_tests {
         let viewport = preview.read_with(below, |preview, _| preview.scroll_handle.bounds());
         assert_eq!(
             viewport.origin.y,
-            gpui::px(36.),
-            "the preview starts below the toolbar"
+            gpui::px(36.) + crate::markdown_toolbar::TOOLBAR_HEIGHT,
+            "the page starts below the pane's toolbar and the preview's own"
         );
         assert_eq!(
             viewport.bottom(),

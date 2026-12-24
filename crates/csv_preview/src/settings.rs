@@ -14,6 +14,7 @@ pub enum VerticalAlignment {
     #[default]
     Top,
     /// Center text vertically in cells
+    #[allow(dead_code)] // Will be used when settings ui is added
     Center,
 }
 
@@ -23,6 +24,7 @@ pub enum FontType {
     #[default]
     Ui,
     /// Use monospace font (same as buffer/editor font)
+    #[allow(dead_code)] // Will be used when settings ui is added
     Monospace,
 }
 

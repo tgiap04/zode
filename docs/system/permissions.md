@@ -64,8 +64,8 @@ mechanism tracks state separately per remote host (a local folder, an SSH host, 
 distribution are each tracked independently) — Docker-based projects are explicitly exempted since
 Docker manages its own isolation.
 
-**4. Feature flags** — a small number of in-development features (notebooks, an "ACP beta"
-program, agent-sharing, diff review, a streaming edit-file tool) are gated behind flags that
+**4. Feature flags** — a small number of in-development features (an "ACP beta" program,
+agent-sharing, diff review, a streaming edit-file tool) are gated behind flags that
 default to visible for Zode staff accounts and hidden for everyone else, unless a flag has been
 explicitly marked as rolled out to all users. This is a rollout mechanism, not a security boundary.
 

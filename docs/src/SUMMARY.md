@@ -14,6 +14,7 @@
   - [Snippets](./snippets.md)
   - [Diagnostics & Quick Fixes](./diagnostics.md)
   - [Multibuffers](./multibuffers.md)
+  - [CSV and Markdown Previews](./previews.md)
 - [Finding & Navigating](./finding-navigating.md)
   - [Command Palette](./command-palette.md)
   - [Outline Panel](./outline-panel.md)

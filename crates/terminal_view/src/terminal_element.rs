@@ -1,28 +1,31 @@
 use editor::{CursorLayout, EditorSettings, HighlightedRange, HighlightedRangeLine};
 use gpui::{
-    AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, DispatchPhase,
-    Element, ElementId, Entity, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId,
-    HighlightStyle, Hitbox, Hsla, InputHandler, InteractiveElement, Interactivity, IntoElement,
-    LayoutId, Length, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Pixels, Point,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, TextRun, TextStyle, UTF16Selection,
-    UnderlineStyle, WeakEntity, WhiteSpace, Window, div, fill, point, px, relative, size,
+    AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Corners,
+    DispatchPhase, Element, ElementId, Entity, FocusHandle, Font, FontStyle, FontWeight,
+    GlobalElementId, HighlightStyle, Hitbox, Hsla, InputHandler, InteractiveElement, Interactivity,
+    IntoElement, LayoutId, Length, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Pixels,
+    Point, RenderImage, StatefulInteractiveElement, StrikethroughStyle, Styled, TextRun, TextStyle,
+    UTF16Selection, UnderlineStyle, WeakEntity, WhiteSpace, Window, div, fill, point, px, relative,
+    size,
 };
 use itertools::Itertools;
 use language::CursorShape;
-use settings::Settings;
+use settings::{PredictiveEchoStyle, Settings};
 use std::time::Instant;
 use terminal::{
-    IndexedCell, Terminal, TerminalBounds, TerminalContent,
+    IndexedCell, PredictionOverlay, Terminal, TerminalBounds, TerminalContent,
     alacritty_terminal::{
         grid::Dimensions,
-        index::Point as AlacPoint,
-        term::{TermMode, cell::Flags},
+        index::{Column, Point as AlacPoint},
+        term::{RenderableCursor, TermMode, cell::Flags},
         vte::ansi::{
             Color::{self as AnsiColor, Named},
             CursorShape as AlacCursorShape, NamedColor,
         },
     },
+    terminal_images::{ImageCell, TerminalImages, image_slices},
     terminal_settings::{TerminalFont, TerminalSettings},
+    terminal_theme,
 };
 use theme::{ActiveTheme, Theme};
 use theme_settings::ThemeSettings;
@@ -32,7 +35,7 @@ use util::ResultExt;
 use workspace::Workspace;
 
 use std::mem;
-use std::{fmt::Debug, ops::RangeInclusive, rc::Rc};
+use std::{borrow::Cow, fmt::Debug, ops::RangeInclusive, rc::Rc, sync::Arc};
 
 use crate::{BlockContext, BlockProperties, ContentMode, TerminalMode, TerminalView};
 
@@ -41,6 +44,7 @@ pub struct LayoutState {
     hitbox: Hitbox,
     batched_text_runs: Vec<BatchedTextRun>,
     rects: Vec<LayoutRect>,
+    images: Vec<LayoutImage>,
     relative_highlighted_ranges: Vec<(RangeInclusive<AlacPoint>, Hsla)>,
     cursor: Option<CursorLayout>,
     ime_cursor_bounds: Option<Bounds<Pixels>>,
@@ -52,6 +56,96 @@ pub struct LayoutState {
     block_below_cursor_element: Option<AnyElement>,
     base_text_style: TextStyle,
     content_mode: ContentMode,
+}
+
+/// A piece of a picture a program printed, placed from the terminal's top
+/// left corner.
+#[derive(Debug)]
+struct LayoutImage {
+    image: Arc<RenderImage>,
+    /// Where the whole picture would be drawn.
+    bounds: Bounds<Pixels>,
+    /// The cells that still show it: text printed since covers the rest.
+    visible: Bounds<Pixels>,
+}
+
+/// The screen as it is drawn while something typed waits for its echo: the
+/// guesses in their cells, told apart as the setting says, and the cursor
+/// after them. Nothing changes when there is no guess, or the row it is for
+/// is not on screen.
+fn with_typing_drawn_ahead<'a>(
+    cells: &'a [IndexedCell],
+    prediction: Option<&PredictionOverlay>,
+    style: PredictiveEchoStyle,
+    mut cursor: RenderableCursor,
+    mut cursor_char: char,
+) -> (Cow<'a, [IndexedCell]>, RenderableCursor, char) {
+    let mut cells = Cow::Borrowed(cells);
+    if let Some(prediction) = prediction {
+        let typed = match style {
+            PredictiveEchoStyle::Underline => Flags::UNDERLINE,
+            PredictiveEchoStyle::Dim => Flags::DIM,
+            PredictiveEchoStyle::None => Flags::empty(),
+        };
+        let mut drawn = cells.to_vec();
+        if let Some(character) = prediction.apply(&mut drawn, typed) {
+            cells = Cow::Owned(drawn);
+            cursor.point.column = Column(prediction.cursor_column);
+            cursor_char = character;
+        }
+    }
+    (cells, cursor, cursor_char)
+}
+
+/// Finds the pictures among the cells on screen, which hold a row at a time.
+fn layout_images(
+    cells: &[IndexedCell],
+    images: &TerminalImages,
+    dimensions: &TerminalBounds,
+) -> Vec<LayoutImage> {
+    let Some(first_line) = cells.first().map(|cell| cell.point.line.0) else {
+        return Vec::new();
+    };
+    if images.is_empty() {
+        return Vec::new();
+    }
+    let cell_width = dimensions.cell_width;
+    let line_height = dimensions.line_height;
+    image_slices(cells.iter().map(|cell| {
+        (
+            cell.point.line.0 - first_line,
+            cell.point.column.0,
+            &cell.cell,
+        )
+    }))
+    .into_iter()
+    .filter_map(|slice| {
+        let placed = images.placement_to_draw(slice.placement)?;
+        let visible = Bounds::new(
+            point(
+                cell_width * slice.column as f32,
+                line_height * slice.line as f32,
+            ),
+            size(
+                cell_width * slice.columns as f32,
+                line_height * slice.rows as f32,
+            ),
+        );
+        let bounds = Bounds::new(
+            visible.origin
+                - point(
+                    cell_width * slice.image_column as f32,
+                    line_height * slice.image_row as f32,
+                ),
+            size(cell_width * placed.columns, line_height * placed.rows),
+        );
+        Some(LayoutImage {
+            image: placed.image,
+            bounds,
+            visible,
+        })
+    })
+    .collect()
 }
 
 /// Helper struct for converting data between Alacritty's cursor points, and displayed cursor points.
@@ -472,6 +566,9 @@ impl TerminalElement {
 
     //Vec<Range<AlacPoint>> -> Clip out the parts of the ranges
 
+    /// Lays out a grid in the app theme's colours, for output drawn on the
+    /// editor's ground rather than a terminal's, such as a REPL's: a terminal
+    /// colour scheme is picked against its own background.
     pub fn layout_grid(
         grid: impl Iterator<Item = IndexedCell>,
         start_line_offset: i32,
@@ -480,8 +577,25 @@ impl TerminalElement {
         minimum_contrast: f32,
         cx: &App,
     ) -> (Vec<LayoutRect>, Vec<BatchedTextRun>) {
+        Self::layout_grid_in_theme(
+            grid,
+            start_line_offset,
+            text_style,
+            hyperlink,
+            minimum_contrast,
+            cx.theme(),
+        )
+    }
+
+    fn layout_grid_in_theme(
+        grid: impl Iterator<Item = IndexedCell>,
+        start_line_offset: i32,
+        text_style: &TextStyle,
+        hyperlink: Option<(HighlightStyle, &RangeInclusive<AlacPoint>)>,
+        minimum_contrast: f32,
+        theme: &Theme,
+    ) -> (Vec<LayoutRect>, Vec<BatchedTextRun>) {
         let start_time = Instant::now();
-        let theme = cx.theme();
 
         // Pre-allocate with estimated capacity to reduce reallocations
         let estimated_cells = grid.size_hint().0;
@@ -511,6 +625,12 @@ impl TerminalElement {
             let mut previous_cell_had_extras = false;
 
             for cell in line {
+                // A picture is drawn over this cell. What it holds says where
+                // in the picture it is; none of it is a colour or a style.
+                if ImageCell::of(&cell).is_some() {
+                    previous_cell_had_extras = false;
+                    continue;
+                }
                 let mut fg = cell.fg;
                 let mut bg = cell.bg;
                 if cell.flags.contains(Flags::INVERSE) {
@@ -1043,6 +1163,7 @@ impl Element for TerminalElement {
                 let hitbox = hitbox.unwrap();
                 let terminal_settings = TerminalSettings::get_global(cx);
                 let minimum_contrast = terminal_settings.minimum_contrast;
+                let predictive_echo_style = terminal_settings.predictive_echo_style;
 
                 let TerminalFont {
                     family: font_family,
@@ -1060,7 +1181,7 @@ impl Element for TerminalElement {
                     TerminalMode::Standalone => standalone_font_size,
                 };
 
-                let theme = cx.theme().clone();
+                let theme = terminal_theme(cx);
 
                 let link_style = HighlightStyle {
                     color: Some(theme.colors().link_text_hover),
@@ -1185,6 +1306,7 @@ impl Element for TerminalElement {
                     element
                 });
 
+                let terminal = self.terminal.read(cx);
                 let TerminalContent {
                     cells,
                     mode,
@@ -1192,10 +1314,19 @@ impl Element for TerminalElement {
                     cursor_char,
                     selection,
                     cursor,
+                    prediction,
                     ..
-                } = &self.terminal.read(cx).last_content;
+                } = &terminal.last_content;
                 let mode = *mode;
                 let display_offset = *display_offset;
+                let (cells, cursor, cursor_char) = with_typing_drawn_ahead(
+                    cells,
+                    prediction.as_ref(),
+                    predictive_echo_style,
+                    *cursor,
+                    *cursor_char,
+                );
+                let images = layout_images(&cells, terminal.images(), &dimensions);
 
                 // searches, highlights to a single range representations
                 let mut relative_highlighted_ranges = Vec::new();
@@ -1233,7 +1364,7 @@ impl Element for TerminalElement {
                 } else if intersection == bounds {
                     // Fast path: terminal fully visible, no clipping needed.
                     // Avoid grouping/allocation overhead by streaming cells directly.
-                    TerminalElement::layout_grid(
+                    TerminalElement::layout_grid_in_theme(
                         cells.iter().cloned(),
                         0,
                         &text_style,
@@ -1241,7 +1372,7 @@ impl Element for TerminalElement {
                             .as_ref()
                             .map(|last_hovered_word| (link_style, &last_hovered_word.word_match)),
                         minimum_contrast,
-                        cx,
+                        &theme,
                     )
                 } else {
                     // Calculate which screen rows are visible based on pixel positions.
@@ -1255,7 +1386,7 @@ impl Element for TerminalElement {
                     let visible_row_count =
                         f32::from((intersection.size.height / line_height_px).ceil()) as usize + 1;
 
-                    TerminalElement::layout_grid(
+                    TerminalElement::layout_grid_in_theme(
                         // Group cells by line and filter to only the visible screen rows.
                         // skip() and take() work on enumerated line groups (screen position),
                         // making this work regardless of the actual cell.point.line values.
@@ -1273,7 +1404,7 @@ impl Element for TerminalElement {
                             .as_ref()
                             .map(|last_hovered_word| (link_style, &last_hovered_word.word_match)),
                         minimum_contrast,
-                        cx,
+                        &theme,
                     )
                 };
 
@@ -1378,6 +1509,7 @@ impl Element for TerminalElement {
                     background_color,
                     dimensions,
                     rects,
+                    images,
                     relative_highlighted_ranges,
                     mode,
                     display_offset,
@@ -1462,6 +1594,23 @@ impl Element for TerminalElement {
 
                     for rect in &layout.rects {
                         rect.paint(origin, &layout.dimensions, window);
+                    }
+
+                    for image in &layout.images {
+                        let visible = ContentMask {
+                            bounds: image.visible + origin,
+                        };
+                        window.with_content_mask(Some(visible), |window| {
+                            window
+                                .paint_image(
+                                    image.bounds + origin,
+                                    Corners::default(),
+                                    image.image.clone(),
+                                    0,
+                                    false,
+                                )
+                                .log_err();
+                        });
                     }
 
                     for (relative_highlighted_range, color) in &layout.relative_highlighted_ranges {
@@ -1843,7 +1992,7 @@ pub fn convert_color(fg: &terminal::alacritty_terminal::vte::ansi::Color, theme:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AbsoluteLength, Hsla, font};
+    use gpui::{AbsoluteLength, BorrowAppContext as _, Hsla, font};
     use ui::utils::apca_contrast;
 
     fn block_cell(character: char, column: i32) -> LayoutRect {
@@ -1872,6 +2021,221 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// REPL output borrows this layout but draws on the editor's ground, where
+    /// a terminal colour scheme's text could be unreadable.
+    #[gpui::test]
+    fn a_grid_that_is_not_a_terminal_keeps_the_app_theme(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.update_global(|store: &mut settings::SettingsStore, cx| {
+                store.update_user_settings(cx, |content| {
+                    let terminal = content.terminal.get_or_insert_default();
+                    terminal.color_schemes.get_or_insert_default().insert(
+                        "Test".to_string(),
+                        settings::TerminalColorScheme {
+                            red: Some("#123456".to_string()),
+                            ..Default::default()
+                        },
+                    );
+                    let selection = terminal.color_scheme.get_or_insert_default();
+                    selection.dark = Some("Test".to_string());
+                    selection.light = Some("Test".to_string());
+                });
+            });
+        });
+        cx.update(|cx| {
+            let cell = IndexedCell {
+                point: AlacPoint::default(),
+                cell: terminal::alacritty_terminal::term::cell::Cell {
+                    bg: AnsiColor::Indexed(1),
+                    ..Default::default()
+                },
+            };
+            let (rects, _) = TerminalElement::layout_grid(
+                std::iter::once(cell),
+                0,
+                &TextStyle::default(),
+                None,
+                1.,
+                cx,
+            );
+            let app_red = cx.theme().colors().terminal_ansi_red;
+            assert_ne!(
+                terminal_theme(cx).colors().terminal_ansi_red,
+                app_red,
+                "the scheme is selected"
+            );
+            assert_eq!(
+                rects.iter().map(|rect| rect.color).collect::<Vec<_>>(),
+                [app_red]
+            );
+        });
+    }
+
+    /// A sixel picture of one colour, `width` pixels by six for each band.
+    fn sixel(width: usize, bands: usize) -> String {
+        let band = format!("!{width}~");
+        format!("\x1bPq#0;2;100;50;0#0{}\x1b\\", vec![band; bands].join("-"))
+    }
+
+    #[test]
+    fn what_is_typed_ahead_is_drawn_in_its_style_with_the_cursor_after_it() {
+        use terminal::PredictedCell;
+        use terminal::alacritty_terminal::index::Line;
+        use terminal::alacritty_terminal::term::cell::Cell;
+
+        let cells: Vec<IndexedCell> = "$ l  "
+            .chars()
+            .enumerate()
+            .map(|(column, character)| IndexedCell {
+                point: AlacPoint::new(Line(0), Column(column)),
+                cell: Cell {
+                    c: character,
+                    ..Cell::default()
+                },
+            })
+            .collect();
+        let mut cursor = TerminalContent::default().cursor;
+        cursor.point = AlacPoint::new(Line(0), Column(3));
+        let typed_s = PredictionOverlay {
+            line: 0,
+            cells: vec![(3, PredictedCell::Typed('s'))],
+            cursor_column: 4,
+        };
+
+        for (style, flags) in [
+            (PredictiveEchoStyle::Underline, Flags::UNDERLINE),
+            (PredictiveEchoStyle::Dim, Flags::DIM),
+            (PredictiveEchoStyle::None, Flags::empty()),
+        ] {
+            let (drawn, drawn_cursor, cursor_char) =
+                with_typing_drawn_ahead(&cells, Some(&typed_s), style, cursor, 'x');
+            assert_eq!(drawn[3].cell.c, 's');
+            assert_eq!(drawn[3].cell.flags, flags);
+            assert_eq!(drawn[2].cell.flags, Flags::empty());
+            assert_eq!(drawn_cursor.point, AlacPoint::new(Line(0), Column(4)));
+            assert_eq!(cursor_char, ' ');
+        }
+        // What the terminal holds is left as it is.
+        assert_eq!(cells[3].cell.c, ' ');
+
+        // A guess for a row that is not on screen moves nothing.
+        let elsewhere = PredictionOverlay { line: 7, ..typed_s };
+        for prediction in [Some(&elsewhere), None] {
+            let (drawn, drawn_cursor, cursor_char) = with_typing_drawn_ahead(
+                &cells,
+                prediction,
+                PredictiveEchoStyle::Underline,
+                cursor,
+                'x',
+            );
+            assert!(matches!(drawn, Cow::Borrowed(_)));
+            assert_eq!(drawn_cursor.point, cursor.point);
+            assert_eq!(cursor_char, 'x');
+        }
+    }
+
+    #[gpui::test]
+    fn a_picture_is_laid_out_over_its_cells_and_nothing_else_is_drawn_there(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        use terminal::{RemoteBackedOptions, TerminalBuilder, terminal_settings::AlternateScroll};
+
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let window = cx.add_empty_window();
+        let (commands, _commands_rx) = futures::channel::mpsc::unbounded();
+        let terminal = window.new(|cx| {
+            TerminalBuilder::new_remote_backed(
+                commands,
+                RemoteBackedOptions::default(),
+                Default::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                util::paths::PathStyle::local(),
+            )
+            .expect("a terminal")
+            .subscribe(cx)
+        });
+        // Cells of 5 by 10 pixels, 20 columns by 4 rows.
+        let dimensions = TerminalBounds::new(
+            px(10.),
+            px(5.),
+            Bounds::new(point(px(0.), px(0.)), size(px(100.), px(40.))),
+        );
+        let feed = |output: String, window: &mut gpui::VisualTestContext| {
+            terminal.update_in(window, |terminal, window, cx| {
+                terminal.set_size(dimensions);
+                terminal.sync(window, cx);
+                terminal.feed_remote_output(output.as_bytes(), cx);
+                terminal.sync(window, cx);
+                (
+                    layout_images(
+                        &terminal.last_content().cells,
+                        terminal.images(),
+                        &dimensions,
+                    ),
+                    TerminalElement::layout_grid(
+                        terminal.last_content().cells.iter().cloned(),
+                        0,
+                        &TextStyle::default(),
+                        None,
+                        0.,
+                        cx,
+                    ),
+                )
+            })
+        };
+        let cells = |left: f32, top: f32, width: f32, height: f32| {
+            Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+        };
+
+        assert!(feed("ab".to_string(), window).0.is_empty());
+
+        // 20 by 18 pixels: four columns, and two rows of which the second is
+        // not filled to its bottom.
+        let (images, (rects, runs)) = feed(format!("{}\r\nxy", sixel(20, 3)), window);
+        assert_eq!(
+            images
+                .iter()
+                .map(|image| (image.visible, image.bounds))
+                .collect::<Vec<_>>(),
+            [(cells(10., 0., 20., 20.), cells(10., 0., 20., 18.))]
+        );
+        assert!(rects.is_empty(), "a picture's cells have no background");
+        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(text, "abxy", "and no text");
+        assert!(
+            runs.iter().all(|run| run.style.underline.is_none()),
+            "nor an underline"
+        );
+
+        // A letter printed into the picture takes its cell back, and the rest
+        // is still the one picture, in the same place.
+        let (images, (_, runs)) = feed("\x1b[1;3HZ".to_string(), window);
+        assert_eq!(
+            images
+                .iter()
+                .map(|image| (image.visible, image.bounds))
+                .collect::<Vec<_>>(),
+            [
+                (cells(15., 0., 15., 10.), cells(10., 0., 20., 18.)),
+                (cells(10., 10., 20., 10.), cells(10., 0., 20., 18.))
+            ]
+        );
+        assert!(Arc::ptr_eq(&images[0].image, &images[1].image));
+        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(text, "abZxy");
     }
 
     #[test]

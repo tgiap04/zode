@@ -206,6 +206,122 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: false
     pub show_count_badge: Option<bool>,
+    /// The colour scheme the terminal draws with in place of the theme's
+    /// terminal colours, one per appearance. Each names an entry of
+    /// `color_schemes`; a name that is not there keeps the theme's colours.
+    ///
+    /// Default: no scheme
+    pub color_scheme: Option<TerminalColorSchemeSelection>,
+    /// Terminal colour schemes by name, as `terminal: import color scheme`
+    /// writes them from a Ghostty or Warp theme. A colour left out keeps the
+    /// theme's.
+    ///
+    /// Default: {}
+    pub color_schemes: Option<HashMap<String, TerminalColorScheme>>,
+    /// Draws what is typed at once, before the far side of a slow terminal
+    /// (ssh, a remote project) echoes it, and corrects it when the echo
+    /// arrives.
+    ///
+    /// Default: off
+    pub predictive_echo: Option<PredictiveEcho>,
+    /// How text that is drawn ahead of its echo is marked.
+    ///
+    /// Default: underline
+    pub predictive_echo_style: Option<PredictiveEchoStyle>,
+    /// Whether images a program prints (Sixel, iTerm2 inline images, Kitty
+    /// graphics) are drawn in the terminal.
+    ///
+    /// Default: true
+    pub inline_images: Option<bool>,
+}
+
+/// Which terminal colour scheme is used for each appearance.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct TerminalColorSchemeSelection {
+    /// The scheme used while Zode is dark.
+    pub dark: Option<String>,
+    /// The scheme used while Zode is light.
+    pub light: Option<String>,
+}
+
+/// The colours of one terminal colour scheme, as `#rrggbb` or `#rgb`.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct TerminalColorScheme {
+    pub background: Option<String>,
+    pub foreground: Option<String>,
+    pub cursor: Option<String>,
+    pub selection_background: Option<String>,
+    pub selection_foreground: Option<String>,
+    pub black: Option<String>,
+    pub red: Option<String>,
+    pub green: Option<String>,
+    pub yellow: Option<String>,
+    pub blue: Option<String>,
+    pub magenta: Option<String>,
+    pub cyan: Option<String>,
+    pub white: Option<String>,
+    pub bright_black: Option<String>,
+    pub bright_red: Option<String>,
+    pub bright_green: Option<String>,
+    pub bright_yellow: Option<String>,
+    pub bright_blue: Option<String>,
+    pub bright_magenta: Option<String>,
+    pub bright_cyan: Option<String>,
+    pub bright_white: Option<String>,
+}
+
+/// When typing in a terminal is drawn before its echo.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PredictiveEcho {
+    /// Never.
+    #[default]
+    Off,
+    /// Only while the connection is slow enough for the echo to lag.
+    Auto,
+    /// In every terminal, slow or not.
+    Always,
+}
+
+/// How predicted text is marked until the remote side confirms it.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PredictiveEchoStyle {
+    /// Underlined.
+    #[default]
+    Underline,
+    /// Dimmed.
+    Dim,
+    /// Drawn like any other text.
+    None,
 }
 
 /// Shell configuration to open the terminal with.

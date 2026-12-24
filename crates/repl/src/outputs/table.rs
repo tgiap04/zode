@@ -64,6 +64,7 @@ use ui::{IntoElement, Styled, div, prelude::*, v_flex};
 use util::markdown::MarkdownEscaped;
 
 use crate::outputs::OutputContent;
+use crate::outputs::limits::{MAX_TEXT_LENGTH, OutputLimits, Refusal, cost_of_table};
 
 /// TableView renders a static table inline in a buffer.
 ///
@@ -90,6 +91,33 @@ fn cell_content(row: &Value, field: &str) -> String {
 const TABLE_Y_PADDING_MULTIPLE: f32 = 0.5;
 
 impl TableView {
+    /// What a table from a file costs to draw, if the cell being built has room for
+    /// it. Columns can share one name, and with it one text, so that neither their
+    /// number nor the text is bound by the length of the JSON; the names themselves
+    /// are drawn as well.
+    pub(crate) fn cost(
+        table: &TabularDataResource,
+        limits: &OutputLimits,
+    ) -> Result<usize, Refusal> {
+        let fields = &table.schema.fields;
+        let rows = table.data.as_deref().unwrap_or_default();
+        // Before the text is read, which takes time for every cell.
+        limits.check_drawn(cost_of_table(rows.len(), fields.len(), 0))?;
+        let mut text_length = fields.iter().fold(0usize, |length, field| {
+            length.saturating_add(field.name.len())
+        });
+        let is_within_limit = rows.iter().all(|row| {
+            fields.iter().all(|field| {
+                text_length = text_length.saturating_add(cell_content(row, &field.name).len());
+                text_length <= MAX_TEXT_LENGTH
+            })
+        });
+        if !is_within_limit || text_length > MAX_TEXT_LENGTH {
+            return Err(Refusal::TooLarge);
+        }
+        Ok(cost_of_table(rows.len(), fields.len(), text_length))
+    }
+
     pub fn new(table: &TabularDataResource, window: &mut Window, cx: &mut App) -> Self {
         let mut widths = Vec::with_capacity(table.schema.fields.len());
 
@@ -286,5 +314,64 @@ impl OutputContent for TableView {
 
     fn has_clipboard_content(&self, _window: &Window, _cx: &App) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outputs::limits::MAX_TEXT_LENGTH;
+    use serde_json::json;
+
+    fn table(names: &[&str], rows: Vec<serde_json::Value>) -> TabularDataResource {
+        let fields: Vec<_> = names
+            .iter()
+            .map(|name| json!({ "name": name, "type": "string" }))
+            .collect();
+        serde_json::from_value(json!({ "schema": { "fields": fields }, "data": rows }))
+            .expect("a table")
+    }
+
+    fn cost(table: &TabularDataResource) -> Result<usize, Refusal> {
+        TableView::cost(table, &OutputLimits::from_file())
+    }
+
+    #[test]
+    fn test_a_table_is_measured_by_rows_columns_and_text() {
+        let usual = table(&["a", "b"], vec![json!({ "a": "one", "b": "two" }); 100]);
+        assert!(cost(&usual).is_ok_and(|cost| cost < 2000));
+
+        // Each is too much whatever the other is.
+        let no_columns = table(&[], vec![json!({}); 10_000]);
+        assert_eq!(cost(&no_columns), Err(Refusal::TooLarge));
+        let no_rows = table(&["a"; 10_000], Vec::new());
+        assert_eq!(cost(&no_rows), Err(Refusal::TooLarge));
+        let both = table(&["a"; 200], vec![json!({}); 200]);
+        assert_eq!(cost(&both), Err(Refusal::TooLarge));
+
+        // Columns of one name show one text, as often as there are columns.
+        let text = "x".repeat(MAX_TEXT_LENGTH / 50);
+        let repeated = table(&["a"; 50], vec![json!({ "a": text })]);
+        assert_eq!(cost(&repeated), Err(Refusal::TooLarge));
+        let once = table(&["a"; 49], vec![json!({ "a": text })]);
+        assert!(cost(&once).is_ok());
+
+        // The names are drawn too.
+        let long_name = "n".repeat(MAX_TEXT_LENGTH / 2);
+        let named = table(&[long_name.as_str(), long_name.as_str()], Vec::new());
+        assert!(cost(&named).is_ok());
+        let named = table(&[long_name.as_str(), long_name.as_str(), "c"], Vec::new());
+        assert_eq!(cost(&named), Err(Refusal::TooLarge));
+    }
+
+    #[test]
+    fn test_a_table_takes_the_room_its_cell_has_left() {
+        let rows = table(&["a", "b"], vec![json!({ "a": "one", "b": "two" }); 2000]);
+        let mut limits = OutputLimits::from_file();
+        let cost_of_rows = TableView::cost(&rows, &limits).expect("the table fits a cell");
+        assert_eq!(limits.take_drawn(cost_of_rows), Ok(()));
+        assert_eq!(TableView::cost(&rows, &limits), Err(Refusal::CellFull));
+
+        assert!(TableView::cost(&rows, &OutputLimits::live()).is_ok());
     }
 }

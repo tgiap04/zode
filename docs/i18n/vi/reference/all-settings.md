@@ -4571,6 +4571,94 @@ Giá trị `boolean`
 - Cài đặt: `path_hyperlink_timeout_ms`
 - Mặc định: `1`
 
+### Terminal: Ảnh trong terminal
+
+- Mô tả: Có vẽ ảnh mà chương trình in ra (ảnh inline của iTerm2, Sixel, Kitty graphics) trong terminal hay không. Xem [Ảnh trong terminal](../terminal.md#ảnh-trong-terminal).
+- Cài đặt: `inline_images`
+- Mặc định: `true`
+
+```json [settings]
+{
+  "terminal": {
+    "inline_images": false
+  }
+}
+```
+
+### Terminal: Đoán trước chữ gõ
+
+- Mô tả: Vẽ ngay thứ bạn gõ, trước khi đầu kia của một terminal chậm (ssh, dự án từ xa) phản hồi, rồi sửa lại khi phản hồi về tới. Xem [Đoán trước chữ gõ](../terminal.md#đoán-trước-chữ-gõ).
+- Cài đặt: `predictive_echo`
+- Mặc định: `off`
+
+**Tuỳ chọn**
+
+1. `off`: Không bao giờ vẽ trước phản hồi
+2. `auto`: Chỉ khi đo được phản hồi chậm
+3. `always`: Ở mọi terminal, nhanh hay chậm
+
+```json [settings]
+{
+  "terminal": {
+    "predictive_echo": "auto"
+  }
+}
+```
+
+### Terminal: Kiểu đánh dấu chữ đoán trước
+
+- Mô tả: Cách đánh dấu chữ được vẽ trước cho tới khi phản hồi xác nhận nó.
+- Cài đặt: `predictive_echo_style`
+- Mặc định: `underline`
+
+**Tuỳ chọn**
+
+1. `underline`: Gạch chân
+2. `dim`: Làm mờ
+3. `none`: Không đánh dấu
+
+```json [settings]
+{
+  "terminal": {
+    "predictive_echo_style": "dim"
+  }
+}
+```
+
+### Terminal: Các bảng màu
+
+- Mô tả: Các bảng màu terminal theo tên, đúng như lệnh `terminal: import color scheme` ghi ra từ theme của Ghostty hoặc Warp. Mỗi màu có dạng `#rrggbb` hoặc `#rgb`; màu nào bỏ trống thì giữ màu của theme. Các màu gồm `background`, `foreground`, `cursor`, `selection_background`, `selection_foreground`, tám màu ANSI (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`) và bản `bright_` của chúng. Xem [Bảng màu từ Ghostty và Warp](../terminal.md#bảng-màu-từ-ghostty-và-warp).
+- Cài đặt: `color_schemes`
+- Mặc định: `{}`
+
+```json [settings]
+{
+  "terminal": {
+    "color_schemes": {
+      "Tokyo Night": {
+        "background": "#1a1b26",
+        "foreground": "#c0caf5",
+        "red": "#f7768e"
+      }
+    }
+  }
+}
+```
+
+### Terminal: Bảng màu đang dùng
+
+- Mô tả: Terminal vẽ bằng bảng màu nào trong `color_schemes` khi Zode ở giao diện tối và khi ở giao diện sáng, theo tên. Không có tên, hoặc tên không có trong `color_schemes`, thì dùng màu terminal của theme.
+- Cài đặt: `color_scheme`
+- Mặc định: `{}`
+
+```json [settings]
+{
+  "terminal": {
+    "color_scheme": { "dark": "Tokyo Night" }
+  }
+}
+```
+
 ## REPL
 
 - Mô tả: Cài đặt Repl.

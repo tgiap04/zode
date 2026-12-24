@@ -1,7 +1,7 @@
 //! This module defines core operations and config of tabular data view (CSV table)
 //! It operates in 2 coordinate systems:
-//! - `DataCellId` - indices of src data cells
-//! - `DisplayCellId` - indices of data after applied transformations like sorting/filtering, which is used to render cell on the screen
+//! - `DataRow` - rows as they are in the source
+//! - `DisplayRow` - rows after transformations like sorting/filtering, as rendered on the screen
 //!
 //! It's designed to contain core logic of operations without relying on `CsvPreviewView`, context or window handles.
 
@@ -26,12 +26,6 @@ pub(crate) struct TableDataEngine {
 impl TableDataEngine {
     pub(crate) fn d2d_mapping(&self) -> &DisplayToDataMapping {
         &self.d2d_mapping
-    }
-
-    pub(crate) fn apply_sort(&mut self) {
-        self.d2d_mapping
-            .apply_sorting(self.applied_sorting, &self.contents.rows);
-        self.d2d_mapping.merge_mappings();
     }
 
     /// Applies sorting and filtering to the data and produces display to data mapping

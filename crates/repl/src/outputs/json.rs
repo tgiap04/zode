@@ -4,6 +4,7 @@
 //! It supports collapsible/expandable tree views for objects and arrays, with syntax
 //! highlighting for different value types.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -18,9 +19,87 @@ use crate::outputs::OutputContent;
 pub struct JsonView {
     root: Value,
     expanded_paths: HashMap<String, bool>,
+    /// The lines a frame draws at most, however much of the tree is open. All of
+    /// them, for what a kernel sent.
+    most_entries: usize,
+    /// The lines of the last frame, and what its lines for entries left out count.
+    #[cfg(test)]
+    last_frame: (usize, Vec<usize>),
+}
+
+/// What a frame may still draw of a tree.
+struct EntriesLeft {
+    count: Cell<usize>,
+    /// What each line that counts entries left out says.
+    #[cfg(test)]
+    not_shown: std::cell::RefCell<Vec<usize>>,
+}
+
+impl EntriesLeft {
+    fn new(count: usize) -> Self {
+        Self {
+            count: Cell::new(count),
+            #[cfg(test)]
+            not_shown: Default::default(),
+        }
+    }
+
+    fn take(&self, lines: usize) -> bool {
+        match self.count.get().checked_sub(lines) {
+            Some(left) => {
+                self.count.set(left);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// What an object or a list with something in it takes to draw, in lines that
+/// cannot be opened: it comes with a control that opens it, and took 92 units of
+/// `DRAWN_BUDGET` where a number took 13.
+const LINES_OF_AN_OPENABLE_ENTRY: usize = 8;
+
+fn lines_of_entry(value: &Value) -> usize {
+    match value {
+        Value::Array(items) if !items.is_empty() => LINES_OF_AN_OPENABLE_ENTRY,
+        Value::Object(fields) if !fields.is_empty() => LINES_OF_AN_OPENABLE_ENTRY,
+        _ => 1,
+    }
+}
+
+/// The line under the entries that a tree from a file has no room for.
+pub(crate) fn entries_not_shown(count: usize) -> String {
+    if count == 1 {
+        "1 more entry is not shown. It is kept in the file.".to_string()
+    } else {
+        format!("{count} more entries are not shown. They are kept in the file.")
+    }
 }
 
 impl JsonView {
+    /// The lines that a value takes with all of it open, those of its first entry
+    /// alone, and the bytes of text in its names and strings.
+    pub(crate) fn measure(value: &Value) -> (usize, usize, usize) {
+        let (mut lines, mut text_length) = (0usize, 0usize);
+        let mut values = vec![value];
+        while let Some(value) = values.pop() {
+            lines = lines.saturating_add(lines_of_entry(value));
+            match value {
+                Value::Array(items) => values.extend(items),
+                Value::Object(fields) => {
+                    for (name, value) in fields {
+                        text_length = text_length.saturating_add(name.len());
+                        values.push(value);
+                    }
+                }
+                Value::String(text) => text_length = text_length.saturating_add(text.len()),
+                Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            }
+        }
+        (lines, lines_of_entry(value), text_length)
+    }
+
     pub fn from_value(value: Value) -> anyhow::Result<Self> {
         let mut expanded_paths = HashMap::new();
         expanded_paths.insert("root".to_string(), true);
@@ -28,7 +107,58 @@ impl JsonView {
         Ok(Self {
             root: value,
             expanded_paths,
+            most_entries: usize::MAX,
+            #[cfg(test)]
+            last_frame: Default::default(),
         })
+    }
+
+    /// Draws `most_entries` lines at most in a frame, counting as `measure` does,
+    /// and says how many more entries there are where it stops.
+    pub(crate) fn limited_to(mut self, most_entries: usize) -> Self {
+        self.most_entries = most_entries;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_frame(&self) -> (usize, Vec<usize>) {
+        self.last_frame.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expand(&mut self, path: &str) {
+        self.expanded_paths.insert(path.to_string(), true);
+    }
+
+    /// The entries of an open object or list that there is room for, and under
+    /// them a line that counts the rest.
+    fn render_entries<'a>(
+        &self,
+        entries: impl ExactSizeIterator<Item = (String, Option<&'a str>, &'a Value)>,
+        depth: usize,
+        left: &EntriesLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let count = entries.len();
+        let mut shown = Vec::new();
+        for (path, key, value) in entries {
+            if !left.take(lines_of_entry(value)) {
+                #[cfg(test)]
+                left.not_shown.borrow_mut().push(count - shown.len());
+                shown.push(
+                    div()
+                        .pl(px((depth * 16) as f32))
+                        .child(
+                            Label::new(entries_not_shown(count - shown.len())).color(Color::Muted),
+                        )
+                        .into_any_element(),
+                );
+                break;
+            }
+            shown.push(self.render_value(path, key, value, depth, left, window, cx));
+        }
+        shown
     }
 
     fn toggle_path(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -53,6 +183,7 @@ impl JsonView {
         key: Option<&str>,
         value: &Value,
         depth: usize,
+        left: &EntriesLeft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -108,14 +239,10 @@ impl JsonView {
                             ),
                     )
                     .when(is_expanded, |this| {
-                        this.children(
-                            map.iter()
-                                .map(|(k, v)| {
-                                    let child_path = format!("{}.{}", path, k);
-                                    self.render_value(child_path, Some(k), v, depth + 1, window, cx)
-                                })
-                                .collect::<Vec<_>>(),
-                        )
+                        let entries = map
+                            .iter()
+                            .map(|(k, v)| (format!("{}.{}", path, k), Some(k.as_str()), v));
+                        this.children(self.render_entries(entries, depth + 1, left, window, cx))
                     })
                     .into_any_element()
             }
@@ -168,15 +295,11 @@ impl JsonView {
                             ),
                     )
                     .when(is_expanded, |this| {
-                        this.children(
-                            arr.iter()
-                                .enumerate()
-                                .map(|(i, v)| {
-                                    let child_path = format!("{}[{}]", path, i);
-                                    self.render_value(child_path, None, v, depth + 1, window, cx)
-                                })
-                                .collect::<Vec<_>>(),
-                        )
+                        let entries = arr
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| (format!("{}[{}]", path, i), None, v));
+                        this.children(self.render_entries(entries, depth + 1, left, window, cx))
                     })
                     .into_any_element()
             }
@@ -221,8 +344,14 @@ impl JsonView {
 
 impl Render for JsonView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root_clone = self.root.clone();
-        let root_element = self.render_value("root".to_string(), None, &root_clone, 0, window, cx);
+        let left = EntriesLeft::new(self.most_entries);
+        left.take(lines_of_entry(&self.root));
+        let root_element =
+            self.render_value("root".to_string(), None, &self.root, 0, &left, window, cx);
+        #[cfg(test)]
+        {
+            self.last_frame = (self.most_entries - left.count.get(), left.not_shown.take());
+        }
         div().w_full().child(root_element)
     }
 }
@@ -292,5 +421,88 @@ mod tests {
             view.toggle_path("root.nested", cx);
             assert!(!view.is_expanded("root.nested"));
         });
+    }
+
+    #[test]
+    fn test_a_value_is_measured_with_all_of_it_open() {
+        let value = serde_json::json!({
+            "name": "text",
+            "list": [1, null, true, { "inner": [[], {}] }],
+        });
+        // What can be opened counts as eight lines: the root, the list, the object
+        // in it and that object's list. Six lines cannot.
+        let text_length = "name".len() * 2 + "list".len() + "inner".len();
+        assert_eq!(JsonView::measure(&value), (4 * 8 + 6, 8, text_length));
+        assert_eq!(JsonView::measure(&serde_json::json!(7)), (1, 1, 0));
+        assert_eq!(JsonView::measure(&serde_json::json!([])), (1, 1, 0));
+
+        let mut deep = serde_json::json!(0);
+        for _ in 0..100 {
+            deep = serde_json::json!([deep]);
+        }
+        assert_eq!(JsonView::measure(&deep), (801, 8, 0));
+    }
+
+    /// The lines of a frame of `view`, and what its lines for entries left out count.
+    fn frame(
+        view: &gpui::Entity<JsonView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (usize, Vec<usize>) {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.render(window, cx);
+                view.last_frame()
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn test_a_tree_draws_the_lines_it_was_given_at_every_depth(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let cx = cx.add_empty_window();
+        let rows: Vec<_> = (0..300)
+            .map(|row| serde_json::json!({ "values": vec![row; 300], "label": "x" }))
+            .collect();
+        let tree = |most_entries: usize| {
+            let view = JsonView::from_value(serde_json::json!(rows.clone())).unwrap();
+            view.limited_to(most_entries)
+        };
+
+        // A tree from a kernel draws all that is open: the root and its rows, each
+        // of which can be opened.
+        let view = cx.new(|_| tree(usize::MAX));
+        assert_eq!(frame(&view, cx), (301 * 8, vec![]));
+
+        // One from a file draws the lines it was given, and counts the rest.
+        let view = cx.new(|_| tree(1000));
+        assert_eq!(frame(&view, cx), (1000, vec![300 - 124]));
+
+        // Open, the rows share the lines with what is inside them.
+        view.update(cx, |view, _| {
+            for row in 0..300 {
+                view.expand(&format!("root[{row}]"));
+                view.expand(&format!("root[{row}].values"));
+            }
+        });
+        // Three rows of 317 lines each, and of the fourth its list with 25 items.
+        // Each place where it stops counts what it leaves out.
+        assert_eq!(frame(&view, cx), (1000, vec![300 - 25, 1, 300 - 4]));
+
+        let view = cx.new(|_| tree(8 + 11 * 8 + 5));
+        assert_eq!(frame(&view, cx), (8 + 11 * 8, vec![300 - 11]));
+        let view = cx.new(|_| tree(8));
+        assert_eq!(frame(&view, cx), (8, vec![300]));
+        assert_eq!(
+            entries_not_shown(300),
+            "300 more entries are not shown. They are kept in the file."
+        );
+        assert_eq!(
+            entries_not_shown(1),
+            "1 more entry is not shown. It is kept in the file."
+        );
     }
 }

@@ -1,37 +1,45 @@
 use editor::{Editor, EditorEvent};
-use feature_flags::{FeatureFlag, FeatureFlagAppExt as _, PresenceFlag, register_feature_flag};
-use gpui::{
-    AppContext, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, Task, actions,
-};
+use gpui::{AppContext, Entity, FocusHandle, ListAlignment, Task, WeakEntity, actions};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
-
-use crate::table_data_engine::TableDataEngine;
 use ui::{
-    AbsoluteLength, ResizableColumnsState, SharedString, TableInteractionState,
-    TableResizeBehavior, prelude::*,
+    AbsoluteLength, ResizableColumnsState, TableInteractionState, TableResizeBehavior, prelude::*,
 };
-use workspace::{Item, SplitDirection, Workspace};
+use workspace::{Pane, SplitDirection, Workspace, item::ItemEvent};
 
-use crate::{parser::EditorState, settings::CsvPreviewSettings, types::TableLikeContent};
+use crate::{
+    cell_editor::CellEditor, parser::EditorState, renderer::TableContextMenu,
+    selection::CellPosition, settings::CsvPreviewSettings, table_data_engine::TableDataEngine,
+    table_writes::OwnWrite, targets::Aim, types::TableLikeContent,
+};
 
+mod cell_editor;
+mod delimiter;
+mod editing;
+mod item;
 mod parser;
 mod renderer;
+mod selection;
 mod settings;
 mod table_data_engine;
+mod table_writes;
+mod targets;
+#[cfg(test)]
+mod tests;
 mod types;
 
 actions!(csv, [OpenPreview, OpenPreviewToTheSide]);
 
-pub struct TabularDataPreviewFeatureFlag;
+/// Each shown column is an element in every row on screen, so a line with very many delimiters is
+/// not drawn in full.
+const MAX_SHOWN_COLUMNS: usize = 500;
 
-impl FeatureFlag for TabularDataPreviewFeatureFlag {
-    const NAME: &'static str = "tabular-data-preview";
-    type Value = PresenceFlag;
+/// A column added to a file this wide would push one out of the shown ones.
+fn can_add_column(column_count: usize) -> bool {
+    column_count < MAX_SHOWN_COLUMNS
 }
-register_feature_flag!(TabularDataPreviewFeatureFlag);
 
 pub struct CsvPreviewView {
     pub(crate) engine: TableDataEngine,
@@ -47,6 +55,20 @@ pub struct CsvPreviewView {
     pub(crate) list_state: gpui::ListState,
     /// Time when the last parsing operation ended, used for smart debouncing
     pub(crate) last_parse_end_time: Option<std::time::Instant>,
+    /// Set once the table has pointed at something to write: what the columns mean must not
+    /// change under the user's own edits.
+    pub(crate) pinned_delimiter: Option<delimiter::Delimiter>,
+    pub(crate) selected: Option<CellPosition>,
+    pub(crate) aim: Option<Aim>,
+    /// What the table wrote last, until it shows it.
+    pub(crate) own_write: Option<OwnWrite>,
+    pub(crate) cell_editor: Option<CellEditor>,
+    pub(crate) context_menu: Option<TableContextMenu>,
+    /// Set when the cell editor is dropped where there is no window to move the focus with.
+    pub(crate) restore_focus: bool,
+    /// Where a change that could not be made is reported.
+    pub(crate) workspace: WeakEntity<Workspace>,
+    pub(crate) unwritten_values: usize,
 }
 
 pub fn init(cx: &mut App) {
@@ -57,9 +79,13 @@ pub fn init(cx: &mut App) {
 }
 
 impl CsvPreviewView {
+    pub(crate) fn shown_column_count(&self) -> usize {
+        self.engine.contents.number_of_cols.min(MAX_SHOWN_COLUMNS)
+    }
+
     pub(crate) fn sync_column_widths(&self, cx: &mut Context<Self>) {
         // plus 1 for the row identifier column
-        let cols = self.engine.contents.headers.cols() + 1;
+        let cols = self.shown_column_count() + 1;
         let line_number_width = self.calculate_row_identifier_column_width();
 
         let mut widths: Vec<AbsoluteLength> = vec![AbsoluteLength::Pixels(px(150.)); cols];
@@ -82,74 +108,61 @@ impl CsvPreviewView {
     }
 
     pub fn register(workspace: &mut Workspace) {
-        workspace.register_action_renderer(|div, _, _, cx| {
-            div.when(cx.has_flag::<TabularDataPreviewFeatureFlag>(), |div| {
-                div.on_action(cx.listener(|workspace, _: &OpenPreview, window, cx| {
-                    if let Some(editor) = workspace
-                        .active_item(cx)
-                        .and_then(|item| item.act_as::<Editor>(cx))
-                        .filter(|editor| Self::is_csv_file(editor, cx))
-                    {
-                        let csv_preview = Self::new(&editor, cx);
-                        workspace.active_pane().update(cx, |pane, cx| {
-                            let existing = pane
-                                .items_of_type::<CsvPreviewView>()
-                                .find(|view| view.read(cx).active_editor_state.editor == editor);
-                            if let Some(idx) = existing.and_then(|e| pane.index_for_item(&e)) {
-                                pane.activate_item(idx, true, true, window, cx);
-                            } else {
-                                pane.add_item(Box::new(csv_preview), true, true, None, window, cx);
-                            }
-                        });
-                        cx.notify();
-                    }
-                }))
-                .on_action(cx.listener(
-                    |workspace, _: &OpenPreviewToTheSide, window, cx| {
-                        if let Some(editor) = workspace
-                            .active_item(cx)
-                            .and_then(|item| item.act_as::<Editor>(cx))
-                            .filter(|editor| Self::is_csv_file(editor, cx))
-                        {
-                            let csv_preview = Self::new(&editor, cx);
-                            let pane = workspace
-                                .find_pane_in_direction(SplitDirection::Right, cx)
-                                .unwrap_or_else(|| {
-                                    workspace.split_pane(
-                                        workspace.active_pane().clone(),
-                                        SplitDirection::Right,
-                                        window,
-                                        cx,
-                                    )
-                                });
-                            pane.update(cx, |pane, cx| {
-                                let existing =
-                                    pane.items_of_type::<CsvPreviewView>().find(|view| {
-                                        view.read(cx).active_editor_state.editor == editor
-                                    });
-                                if let Some(idx) = existing.and_then(|e| pane.index_for_item(&e)) {
-                                    pane.activate_item(idx, true, true, window, cx);
-                                } else {
-                                    pane.add_item(
-                                        Box::new(csv_preview),
-                                        false,
-                                        false,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            });
-                            cx.notify();
-                        }
-                    },
-                ))
+        workspace
+            .register_action(|workspace, _: &OpenPreview, window, cx| {
+                let Some(editor) = Self::resolve_active_item_as_csv_editor(workspace, cx) else {
+                    return;
+                };
+                let pane = workspace.active_pane().clone();
+                Self::open_in_pane(&pane, &editor, true, window, cx);
             })
-        });
+            .register_action(|workspace, _: &OpenPreviewToTheSide, window, cx| {
+                let Some(editor) = Self::resolve_active_item_as_csv_editor(workspace, cx) else {
+                    return;
+                };
+                let pane = workspace
+                    .find_pane_in_direction(SplitDirection::Right, cx)
+                    .unwrap_or_else(|| {
+                        workspace.split_pane(
+                            workspace.active_pane().clone(),
+                            SplitDirection::Right,
+                            window,
+                            cx,
+                        )
+                    });
+                Self::open_in_pane(&pane, &editor, false, window, cx);
+            });
+    }
+
+    /// Goes to the table of `editor` in `pane`, or adds one there.
+    fn open_in_pane(
+        pane: &Entity<Pane>,
+        editor: &Entity<Editor>,
+        focus_new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let existing = pane
+            .read(cx)
+            .items_of_type::<CsvPreviewView>()
+            .find(|view| view.read(cx).active_editor_state.editor == *editor);
+        let index = existing.and_then(|view| pane.read(cx).index_for_item(&view));
+        if let Some(index) = index {
+            pane.update(cx, |pane, cx| {
+                pane.activate_item(index, true, true, window, cx);
+            });
+        } else {
+            let csv_preview = Box::new(Self::new(editor, cx));
+            pane.update(cx, |pane, cx| {
+                pane.add_item(csv_preview, focus_new_tab, focus_new_tab, None, window, cx);
+            });
+        }
+        cx.notify();
     }
 
     fn new(editor: &Entity<Editor>, cx: &mut Context<Workspace>) -> Entity<Self> {
         let contents = TableLikeContent::default();
+        let workspace = cx.weak_entity();
         let table_interaction_state = cx.new(|cx| {
             TableInteractionState::new(cx).with_custom_scrollbar(ui::Scrollbars::for_settings::<
                 editor::EditorSettingsScrollbarProxy,
@@ -159,13 +172,20 @@ impl CsvPreviewView {
         cx.new(|cx| {
             let subscription = cx.subscribe(
                 editor,
-                |this: &mut CsvPreviewView, _editor, event: &EditorEvent, cx| {
-                    match event {
-                        EditorEvent::Edited { .. } | EditorEvent::DirtyChanged => {
-                            this.parse_csv_from_active_editor(true, cx);
-                        }
-                        _ => {}
-                    };
+                |this: &mut CsvPreviewView, _editor, event: &EditorEvent, cx| match event {
+                    // `Edited` is only this editor's own typing; another view of the same
+                    // buffer shows up as `BufferEdited`.
+                    EditorEvent::Edited { .. } | EditorEvent::BufferEdited => {
+                        this.parse_csv_from_active_editor(true, cx);
+                    }
+                    EditorEvent::DirtyChanged => {
+                        this.parse_csv_from_active_editor(true, cx);
+                        cx.emit(ItemEvent::UpdateTab);
+                    }
+                    EditorEvent::Saved
+                    | EditorEvent::TitleChanged
+                    | EditorEvent::FileHandleChanged => cx.emit(ItemEvent::UpdateTab),
+                    _ => {}
                 },
             );
 
@@ -182,6 +202,15 @@ impl CsvPreviewView {
                 list_state: gpui::ListState::new(contents.rows.len(), ListAlignment::Top, px(1.)),
                 settings: CsvPreviewSettings::default(),
                 last_parse_end_time: None,
+                pinned_delimiter: None,
+                selected: None,
+                aim: None,
+                own_write: None,
+                cell_editor: None,
+                context_menu: None,
+                restore_focus: false,
+                workspace,
+                unwritten_values: 0,
                 engine: TableDataEngine::default(),
             };
 
@@ -194,9 +223,11 @@ impl CsvPreviewView {
         &self.active_editor_state
     }
     pub(crate) fn apply_sort(&mut self) {
+        let selected = self.selected_place();
         self.performance_metrics.record("Sort", || {
-            self.engine.apply_sort();
+            self.engine.calculate_d2d_mapping();
         });
+        self.selected = selected.map(|(record_index, column)| self.cell_at(record_index, column));
     }
 
     /// Update ordered indices when ordering or content changes
@@ -231,43 +262,12 @@ impl CsvPreviewView {
                     .read(cx)
                     .file()
                     .and_then(|file| file.path().extension())
-                    .map(|ext| ext.eq_ignore_ascii_case("csv"))
+                    .map(|extension| {
+                        extension.eq_ignore_ascii_case("csv")
+                            || extension.eq_ignore_ascii_case("tsv")
+                    })
             })
             .unwrap_or(false)
-    }
-}
-
-impl Focusable for CsvPreviewView {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl EventEmitter<()> for CsvPreviewView {}
-
-impl Item for CsvPreviewView {
-    type Event = ();
-
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::FileDoc))
-    }
-
-    fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
-        self.editor_state()
-            .editor
-            .read(cx)
-            .buffer()
-            .read(cx)
-            .as_singleton()
-            .and_then(|b| {
-                let file = b.read(cx).file()?;
-                let local_file = file.as_local()?;
-                local_file
-                    .abs_path(cx)
-                    .file_name()
-                    .map(|name| format!("Preview {}", name.to_string_lossy()).into())
-            })
-            .unwrap_or_else(|| SharedString::from("CSV Preview"))
     }
 }
 

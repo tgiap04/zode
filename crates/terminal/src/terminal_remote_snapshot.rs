@@ -42,6 +42,8 @@ use alacritty_terminal::{
 use parking_lot::Mutex;
 use smol::channel::{self, Receiver, RecvError, Sender, TryRecvError, TrySendError};
 
+use crate::terminal_images::ImageCell;
+
 /// How many raw chunks may wait for the foreground before the tap starts
 /// dropping them. Dropping is safe: the gap is visible in the sequence numbers
 /// and the consumer answers it with a fresh snapshot.
@@ -278,6 +280,7 @@ pub(crate) fn render_snapshot<T: EventListener>(term: &Term<T>, history_limit: u
     let last_line = rows as i32 - 1;
 
     let mut pen = Pen::default();
+    let blank = Cell::default();
     for line in first_line..=last_line {
         let row = &grid[Line(line)];
         let wrapped = columns > 0 && row[Column(columns - 1)].flags.contains(Flags::WRAPLINE);
@@ -295,6 +298,13 @@ pub(crate) fn render_snapshot<T: EventListener>(term: &Term<T>, history_limit: u
             {
                 continue;
             }
+            // The pixels of a picture are not in the grid, so the other end
+            // gets the blank that is under it.
+            let cell = if ImageCell::of(cell).is_some() {
+                &blank
+            } else {
+                cell
+            };
             pen.move_to(cell, &mut out);
             push_cell_text(&mut out, cell);
         }
@@ -536,11 +546,12 @@ fn push_character(out: &mut Vec<u8>, character: char) {
 }
 
 fn is_trailing_blank(cell: &Cell) -> bool {
-    cell.c == ' '
-        && cell.bg == Color::Named(NamedColor::Background)
-        && !cell
-            .flags
-            .intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+    ImageCell::of(cell).is_some()
+        || cell.c == ' '
+            && cell.bg == Color::Named(NamedColor::Background)
+            && !cell
+                .flags
+                .intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
 }
 
 /// The attributes currently in force on the emulator being written to.
@@ -1303,6 +1314,52 @@ mod tests {
         assert_same_screen(&original, &replayed);
         assert_eq!(replayed.grid()[Line(0)][Column(0)].c, '─');
         assert_eq!(replayed.grid()[Line(0)][Column(1)].c, '│');
+    }
+
+    #[test]
+    fn the_cells_of_a_picture_reach_the_other_end_as_blanks() {
+        let mut original = term(6, 2);
+        feed(&mut original, b"ab\r\ncd");
+        for (line, column) in [(0, 2), (0, 3), (1, 2), (1, 3)] {
+            original.grid_mut()[Line(line)][Column(column)] = ImageCell {
+                placement: 7,
+                column: column as u32 - 2,
+                row: line as u32,
+            }
+            .to_cell();
+        }
+        feed(&mut original, b"\x1b[1;5He");
+
+        let snapshot = render_snapshot(&original, REMOTE_SNAPSHOT_HISTORY_LINES);
+        let mut replayed = term(6, 2);
+        feed(&mut replayed, &snapshot);
+
+        let text = |line: i32| -> String {
+            (0..6)
+                .map(|column| replayed.grid()[Line(line)][Column(column)].c)
+                .collect()
+        };
+        assert_eq!(
+            (text(0), text(1)),
+            ("ab  e ".to_string(), "cd    ".to_string())
+        );
+        for line in 0..2 {
+            for column in 0..6 {
+                let cell = &replayed.grid()[Line(line)][Column(column)];
+                assert_eq!(
+                    (cell.fg, cell.bg, cell.flags),
+                    (
+                        Color::Named(NamedColor::Foreground),
+                        Color::Named(NamedColor::Background),
+                        Flags::empty()
+                    ),
+                    "cell at line {line}, column {column}"
+                );
+            }
+        }
+        // The picture at the end of the second row is left out, not sent as
+        // blanks with colours.
+        assert!(snapshot.ends_with(b"cd") || !snapshot.windows(4).any(|bytes| bytes == b"cd  "));
     }
 
     #[test]

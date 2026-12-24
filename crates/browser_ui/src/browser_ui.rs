@@ -23,6 +23,7 @@ mod chromium_page_view;
 mod design_mode;
 mod devtools;
 mod devtools_window;
+mod media_file;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 mod page_messages;
 mod page_screenshot;
@@ -33,6 +34,8 @@ mod wry_page_view;
 
 #[cfg(test)]
 mod browser_view_tests;
+#[cfg(test)]
+mod media_file_tests;
 #[cfg(test)]
 mod painted_page_tests;
 
@@ -66,6 +69,8 @@ pub fn init(cx: &mut App) {
             .log_err()
     })
     .detach();
+    cx.background_spawn(async { media_file::delete_old_copies() })
+        .detach();
     init_without_platform_factory(cx);
     #[cfg(target_os = "linux")]
     chromium_page_view::check_for_a_browser(cx);
@@ -91,6 +96,8 @@ pub(crate) fn init_without_platform_factory(cx: &mut App) {
         browser_profiles::init(None, cx);
     }
     workspace::register_serializable_item::<BrowserView>(cx);
+    // Asked before the editor's, which was registered first.
+    workspace::register_project_item::<BrowserView>(cx);
     agent_tools::init(cx);
     sync_link_routing(cx);
     cx.observe_global::<SettingsStore>(sync_link_routing)
@@ -98,10 +105,16 @@ pub(crate) fn init_without_platform_factory(cx: &mut App) {
 
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(|workspace, _: &ToggleBrowser, window, cx| {
-            if workspace.step_back_from_active_item::<BrowserView>(window, cx) {
+            // A tab showing a file is that file's, not "the browser".
+            let on_a_file = workspace
+                .active_item_as::<BrowserView>(cx)
+                .is_some_and(|view| view.read(cx).shows_file(cx));
+            if !on_a_file && workspace.step_back_from_active_item::<BrowserView>(window, cx) {
                 return;
             }
-            let existing = workspace.items_of_type::<BrowserView>(cx).next();
+            let existing = workspace
+                .items_of_type::<BrowserView>(cx)
+                .find(|view| !view.read(cx).shows_file(cx));
             if let Some(existing) = existing {
                 workspace.activate_item(&existing, true, true, window, cx);
             } else {
@@ -123,17 +136,22 @@ pub(crate) fn init_without_platform_factory(cx: &mut App) {
         // A focused browser tab answers this itself with its own page; this is
         // the command palette's road when none is focused.
         workspace.register_action(|workspace, _: &OpenInFloatingWindow, _window, cx| {
-            let (url, zoom, profile) = workspace
+            let (url, zoom, profile, media_file) = workspace
                 .active_item_as::<BrowserView>(cx)
                 .map(|view| {
                     let view = view.read(cx);
-                    (view.url().to_string(), view.zoom, view.profile.clone())
+                    (
+                        view.url().to_string(),
+                        view.zoom,
+                        view.profile.clone(),
+                        view.media_file.clone(),
+                    )
                 })
                 .unwrap_or_else(|| {
                     let profile = browser_profiles::for_new_tab(workspace, cx);
-                    (BLANK_URL.to_string(), 1.0, profile)
+                    (BLANK_URL.to_string(), 1.0, profile, None)
                 });
-            browser_window::open_in_floating_window(url, zoom, profile, cx);
+            browser_window::open_in_floating_window(url, zoom, profile, media_file, cx);
         });
         browser_manager::register(workspace);
     })

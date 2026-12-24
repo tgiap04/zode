@@ -1,5 +1,6 @@
 pub use settings::OpenLinksIn;
 use settings::{RegisterSetting, Settings};
+use std::path::PathBuf;
 
 /// The settings for the in-IDE browser.
 #[derive(Clone, Debug, RegisterSetting)]
@@ -13,6 +14,14 @@ pub struct BrowserSettings {
     pub devtools_capture: bool,
     pub password_manager: bool,
     pub chromium_path: Option<String>,
+}
+
+impl BrowserSettings {
+    /// The `chromium_path` setting, with `~` spelled out.
+    pub(crate) fn chromium_program(&self) -> Option<PathBuf> {
+        let program = self.chromium_path.as_ref()?;
+        Some(PathBuf::from(shellexpand::tilde(program).as_ref()))
+    }
 }
 
 impl Settings for BrowserSettings {

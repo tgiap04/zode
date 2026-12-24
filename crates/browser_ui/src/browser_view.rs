@@ -6,6 +6,7 @@ use crate::browser_viewport::{ViewportPreset, viewport_bounds};
 use crate::design_mode::DesignNotes;
 use crate::devtools::devtools_panels::{DevtoolsPanels, PanelKind};
 use crate::devtools::devtools_store::DevtoolsStore;
+use crate::media_file::{self, MediaFile};
 use crate::page_view::PageCookie;
 use crate::page_view::{
     BrowserMissing, DevToolsLevel, PageEvent, PageEvents, PageOptions, PageView, ScreenshotArea,
@@ -23,7 +24,7 @@ use gpui::{
 use settings::Settings as _;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
@@ -38,6 +39,8 @@ pub enum BrowserViewEvent {
     TabChanged,
     /// The page closed itself, as one opened to sign in does when it is done.
     Closed,
+    /// The tab has gone from the file it was opened to show.
+    LeftFile,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +138,9 @@ pub struct BrowserView {
     pub(crate) save_offer: Option<SaveOffer>,
     /// Something that did not work, shown until it is dismissed.
     pub(crate) notice: Option<SharedString>,
+    /// The file this tab was opened for. Kept when the tab goes elsewhere: the
+    /// copy of a remote file lasts as long as the tab, which may go back to it.
+    pub(crate) media_file: Option<Entity<MediaFile>>,
     /// For a page the tab draws itself.
     pub(crate) painting: Painting,
     page: Option<Rc<dyn PageView>>,
@@ -220,6 +226,7 @@ impl BrowserView {
         .detach();
 
         let (events, mut receiver) = PageEvents::channel();
+        events.set_tab_address(&url);
         let event_loop = cx.spawn_in(window, {
             let events = events.clone();
             async move |this, cx| {
@@ -261,6 +268,7 @@ impl BrowserView {
             picking: None,
             save_offer: None,
             notice: None,
+            media_file: None,
             painting: Painting::default(),
             page: None,
             native_view_id: NativeViewId::new(),
@@ -285,6 +293,36 @@ impl BrowserView {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The file the tab is for, while it is at that file's address.
+    pub(crate) fn shown_file(&self, cx: &App) -> Option<&Entity<MediaFile>> {
+        self.media_file
+            .as_ref()
+            .filter(|file| file.read(cx).is_at(&self.url))
+    }
+
+    pub fn shows_file(&self, cx: &App) -> bool {
+        self.shown_file(cx).is_some()
+    }
+
+    fn set_url(&mut self, url: String, cx: &mut Context<Self>) {
+        let showed_file = self.shows_file(cx);
+        self.url = url;
+        self.events.set_tab_address(&self.url);
+        if showed_file && !self.shows_file(cx) {
+            cx.emit(BrowserViewEvent::LeftFile);
+        }
+    }
+
+    /// What a restart is to load.
+    pub(crate) fn url_to_save(&self, cx: &App) -> String {
+        match self.shown_file(cx) {
+            Some(file) if file.read(cx).is_temporary_copy() => {
+                crate::browser_item::REMOTE_COPY_URL.to_string()
+            }
+            _ => self.url.clone(),
+        }
     }
 
     pub fn has_live_page(&self) -> bool {
@@ -532,6 +570,10 @@ impl BrowserView {
             return None;
         }
         let state = self.native_state.filter(|state| state.visible)?;
+        if let Some(file) = &self.media_file {
+            self.events.set_tab_file(file.read(cx).url());
+        }
+        self.events.new_page_asked_for(&self.url);
         Some(PageOptions {
             url: self.url.clone(),
             bounds: self.page_bounds(state),
@@ -575,6 +617,9 @@ impl BrowserView {
             load_url: (request.url != self.url).then(|| self.url.clone()),
             focus: self.page_focus.is_focused(window),
         };
+        if let Some(url) = &calls.load_url {
+            self.events.page_asked_for(url);
+        }
         if (self.zoom - 1.0).abs() > f64::EPSILON {
             page.set_zoom(self.zoom);
         }
@@ -618,8 +663,10 @@ impl BrowserView {
         if self.page.is_none() {
             return;
         }
-        // Dropping the page would cancel its downloads, so wait for them.
-        if !self.downloads_running.is_empty() {
+        // A song or a film may be playing in a tab out of sight, and dropping
+        // the page would cancel its downloads. Both are looked at again later,
+        // as the page may have moved on by then.
+        if media_file::is_audio_or_video(&self.url) || !self.downloads_running.is_empty() {
             self.schedule_page_release(cx);
             return;
         }
@@ -698,7 +745,9 @@ impl BrowserView {
                 }
             }
             PageEvent::LoadStarted => {
-                self.loading = true;
+                // WebKit ends the load of audio and video in a failure nothing
+                // reports, so it would seem to load for ever.
+                self.loading = !media_file::is_audio_or_video(&self.url);
                 self.close_page_popups(window, cx);
                 self.devtools.update(cx, |store, cx| {
                     store.navigated();
@@ -721,6 +770,12 @@ impl BrowserView {
                 if !self.watching_for_menu {
                     self.watch_devtools(DEVTOOLS_MENU_CHECKS, true, cx);
                 }
+            }
+            PageEvent::FileNotShown(file) => self.file_not_shown(&file, window, cx),
+            PageEvent::FileNotOpened(name) => {
+                let message =
+                    format!("{name} was not opened: a tab showing a file goes to no other file");
+                self.notice = Some(message.into());
             }
             PageEvent::DownloadStarted(path) => {
                 self.downloads_running.insert(path.clone());
@@ -779,6 +834,31 @@ impl BrowserView {
         cx.notify();
     }
 
+    /// The web view was about to save `file` as it does with one it cannot
+    /// show, and was refused.
+    fn file_not_shown(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // The tab may have sent the page elsewhere since.
+        let asked = self.events.asked_address();
+        if media_file::local_media(&asked).is_none_or(|(asked, _)| asked != file) {
+            return;
+        }
+        // Dropping the page would cancel the downloads it still runs.
+        if !self.downloads_running.is_empty() {
+            self.notice = Some(media_file::CANNOT_SHOW_FILE.into());
+            return;
+        }
+        self.drop_page(cx);
+        self.error = Some(media_file::CANNOT_SHOW_FILE.into());
+        // The page may have reported being somewhere else as it gave up.
+        if asked != self.url {
+            self.set_url(asked, cx);
+            if !self.address_bar.focus_handle(cx).is_focused(window) {
+                self.show_url_in_address_bar(window, cx);
+            }
+            cx.emit(BrowserViewEvent::TabChanged);
+        }
+    }
+
     /// Whether `url` is a page of an extension this tab's profile has.
     fn is_extension_page(&self, url: &str, cx: &App) -> bool {
         let Some(id) = crate::browser_url::extension_of(url) else {
@@ -794,10 +874,20 @@ impl BrowserView {
     /// The address a page reports being at. Only the web, a blank page and the
     /// profile's extensions are shown; anything else a page reports is ignored.
     fn page_url_changed(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !(is_page_url(&url) || self.is_extension_page(&url, cx)) || url == self.url {
+        // What a page dropped for an error still had queued says nothing of
+        // where the tab is.
+        if self.error.is_some() && self.page.is_none() {
             return;
         }
-        self.url = url;
+        // The one local file a page may say it is at, as going back to it does.
+        let own_file = self
+            .media_file
+            .as_ref()
+            .is_some_and(|file| file.read(cx).is_at(&url));
+        if !(is_page_url(&url) || own_file || self.is_extension_page(&url, cx)) || url == self.url {
+            return;
+        }
+        self.set_url(url, cx);
         self.sync_page(cx);
         if !self.address_bar.focus_handle(cx).is_focused(window) {
             self.show_url_in_address_bar(window, cx);
@@ -867,12 +957,13 @@ impl BrowserView {
             self.show_url_in_address_bar(window, cx);
             return;
         }
-        self.url = url;
+        self.set_url(url, cx);
         self.error = None;
         self.sync_page(cx);
         self.show_url_in_address_bar(window, cx);
         if let Some(page) = &self.page {
             let url = self.url.clone();
+            self.events.page_asked_for(&url);
             call_page_outside_update(page, cx, move |page| page.load_url(&url));
         } else if self.native_state.is_some_and(|state| state.visible) {
             self.create_page(window, cx);

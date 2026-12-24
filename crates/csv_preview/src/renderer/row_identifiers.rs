@@ -1,3 +1,4 @@
+use gpui::{InteractiveElement as _, MouseButton, MouseDownEvent};
 use ui::{
     ActiveTheme as _, AnyElement, Button, ButtonCommon as _, ButtonSize, ButtonStyle,
     Clickable as _, Context, ElementId, FluentBuilder as _, IntoElement as _, ParentElement as _,
@@ -170,6 +171,7 @@ impl CsvPreviewView {
         };
 
         let value = div()
+            .debug_selector(move || format!("csv-row-{}", *display_row))
             .flex()
             .px_1()
             .border_b_1()
@@ -183,6 +185,14 @@ impl CsvPreviewView {
                 FontType::Ui => div.font_ui(cx),
                 FontType::Monospace => div.font_buffer(cx),
             })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.deploy_context_menu(event.position, Some(display_row), None, window, cx);
+                }),
+            )
             .child(row_identifier)
             .into_any_element();
         Some(value)

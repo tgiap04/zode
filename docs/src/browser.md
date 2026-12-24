@@ -179,6 +179,27 @@ On Windows and Linux a profile can have Chrome extensions, such as React DevTool
 
 The extensions button in the toolbar lists the ones in use and opens their page or options. Extensions do not update by themselves; add one again to get its newest version. Parts of Chrome that Zode does not have, such as an extension's own toolbar popup, open as a page, and an extension that depends on them may not work.
 
+## PDF, audio and video files
+
+Opening one of these files from the project panel or the file finder shows it in a browser tab, in place of the unreadable text it used to open as:
+
+- **PDF** — `.pdf`
+- **Audio** — `.mp3`, `.wav`, `.m4a`, `.aac`, `.ogg`, `.oga`, `.flac`, `.opus`
+- **Video** — `.mp4`, `.m4v`, `.mov`, `.webm`
+
+The tab carries the file's name, and opening the file again goes back to its tab. The file is shown by the same engine as web pages, so what it can play is what that engine can play.
+
+Good to know:
+
+- Audio and video start playing as soon as their tab is shown.
+- A tab that plays audio or video is not [released while hidden](#memory), so that it does not stop.
+- A file the engine cannot show stays in its tab with a message saying so. It is not saved to your downloads folder.
+- A file's tab shows that file only: a link or a dropped file does not take it to another file on your machine.
+- In a remote project the file is copied to your machine first, which takes a moment. Files over 100 MiB are refused, and so is a fourth file while three are still being copied. The copy is deleted when the tab is closed, and such a tab is not reopened after a restart.
+- If the connection to the remote machine is lost, a copy that is under way stops and the tab says why. Open the file again once you are reconnected.
+- A guest in a shared project gets the file as before, not in a browser tab.
+- Renaming or moving the file leaves its tab on the old path.
+
 ## Cookies, downloads and permissions
 
 Cookies and site data are shared by every browser tab of a [profile](#profiles), in every project, and kept when you quit. **Clear browsing data** deletes those of the tab's profile.

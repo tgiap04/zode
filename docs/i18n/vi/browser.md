@@ -112,6 +112,27 @@ Trang chỉ xin mở cửa sổ mới được với địa chỉ web (`http`, `
 
 Menu cỡ trên thanh công cụ hiện trang theo cỡ điện thoại, máy tính bảng hoặc laptop, đặt giữa tab. Cỡ điện thoại và iPad còn gửi user agent di động, để trang nào dựa vào đó sẽ trả bản mobile; chuyển sang hoặc ra khỏi các cỡ này thì trang tải lại. Nút xoay đổi chiều thiết bị.
 
+## File PDF, âm thanh và video
+
+Mở một trong các loại file dưới đây từ bảng dự án hoặc trình tìm file thì file hiện trong một tab trình duyệt, thay cho mớ chữ không đọc được như trước:
+
+- **PDF** — `.pdf`
+- **Âm thanh** — `.mp3`, `.wav`, `.m4a`, `.aac`, `.ogg`, `.oga`, `.flac`, `.opus`
+- **Video** — `.mp4`, `.m4v`, `.mov`, `.webm`
+
+Tab mang tên file, và mở lại file đó sẽ quay về tab cũ. File được hiển thị bằng chính engine dùng cho trang web, nên engine phát được định dạng nào thì Zode phát được định dạng đó.
+
+Vài điều nên biết:
+
+- Âm thanh và video phát ngay khi tab được hiện.
+- Tab đang phát âm thanh hoặc video không bị [giải phóng khi ẩn](#bộ-nhớ), để khỏi bị ngắt.
+- File mà engine không hiển thị được vẫn nằm trong tab của nó kèm một thông báo. File không bị lưu vào thư mục tải xuống.
+- Tab của file chỉ hiện đúng file đó: bấm link hay thả một file khác vào không đưa tab sang file khác trên máy bạn.
+- Với dự án ở xa, file được chép về máy bạn trước nên mở chậm hơn một chút. File trên 100 MiB bị từ chối, và file thứ tư cũng bị từ chối khi ba file khác còn đang chép. Bản chép bị xoá khi đóng tab, và tab như vậy không tự mở lại sau khi khởi động lại.
+- Mất kết nối tới máy ở xa thì bản chép đang dở dừng lại và tab cho biết lý do. Kết nối lại rồi mở file lần nữa.
+- Khách trong một dự án chia sẻ vẫn nhận file như trước, không phải trong tab trình duyệt.
+- Đổi tên hoặc chuyển file thì tab vẫn trỏ tới đường dẫn cũ.
+
 ## Cookie, tải xuống và quyền
 
 Cookie và dữ liệu trang dùng chung cho mọi tab trình duyệt của mọi project, và còn giữ khi bạn thoát app. **Clear browsing data** xoá hết.

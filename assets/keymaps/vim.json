@@ -1121,6 +1121,8 @@
   {
     "context": "NotebookEditor && notebook_mode == command",
     "bindings": {
+      "o": "notebook::AddCodeBlock",
+      "shift-o": "notebook::AddCodeBlockAbove",
       "j": "menu::SelectNext",
       "k": "menu::SelectPrevious",
       "g g": "menu::SelectFirst",

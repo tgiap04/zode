@@ -5,9 +5,9 @@ use crate::{
     focus_follows_mouse::FocusFollowsMouse as _,
     invalid_item_view::InvalidItemView,
     item::{
-        ActivateOnClose, ClosePosition, Item, ItemBufferKind, ItemHandle, ItemSettings,
-        PreviewTabsSettings, ProjectItemKind, SaveOptions, ShowCloseButton, ShowDiagnostics,
-        TabContentParams, TabTooltipContent, WeakItemHandle,
+        ActivateOnClose, ClosePosition, ConflictPrompt, Item, ItemBufferKind, ItemHandle,
+        ItemSettings, PreviewTabsSettings, ProjectItemKind, SaveOptions, ShowCloseButton,
+        ShowDiagnostics, TabContentParams, TabTooltipContent, WeakItemHandle,
     },
     move_item,
     notifications::NotifyResultExt,
@@ -2327,7 +2327,11 @@ impl Pane {
         save_intent: SaveIntent,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
-        const CONFLICT_MESSAGE: &str = "This file has changed on disk since you started editing it. Do you want to overwrite it?";
+        const CHANGED_ON_DISK: ConflictPrompt = ConflictPrompt {
+            message: "This file has changed on disk since you started editing it. Do you want to overwrite it?",
+            overwrite: "Overwrite",
+            discard: "Discard",
+        };
 
         const DELETED_MESSAGE: &str = "This file has been deleted on disk since you started editing it. Do you want to recreate it?";
 
@@ -2429,11 +2433,12 @@ impl Pane {
             } else {
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
+                    let prompt = item.conflict_prompt(cx).unwrap_or(CHANGED_ON_DISK);
                     window.prompt(
                         PromptLevel::Warning,
-                        CONFLICT_MESSAGE,
+                        prompt.message,
                         None,
-                        &["Overwrite", "Discard", "Cancel"],
+                        &[prompt.overwrite, prompt.discard, "Cancel"],
                         cx,
                     )
                 })?;

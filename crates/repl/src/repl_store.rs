@@ -4,13 +4,14 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
 use command_palette_hooks::CommandPaletteFilter;
+use futures::{FutureExt as _, future::Shared};
 use gpui::{App, Context, Entity, EntityId, Global, SharedString, Subscription, Task, prelude::*};
 use jupyter_websocket_client::RemoteServer;
 use language::{Language, LanguageName};
 use project::{Fs, Project, ProjectPath, WorktreeId};
 use remote::RemoteConnectionOptions;
 use settings::{Settings, SettingsStore};
-use util::rel_path::RelPath;
+use util::{ResultExt as _, rel_path::RelPath};
 
 use crate::kernels::{
     Kernel, PythonEnvKernelSpecification, list_remote_kernelspecs, local_kernel_specifications,
@@ -27,12 +28,14 @@ pub struct ReplStore {
     enabled: bool,
     sessions: HashMap<EntityId, Entity<Session>>,
     kernel_specifications: Vec<KernelSpecification>,
-    kernelspecs_initialized: bool,
+    /// Set once the machine's kernels have been looked for, so that anyone who
+    /// needs them can wait for the one search.
+    kernelspec_discovery: Option<Shared<Task<()>>>,
     selected_kernel_for_worktree: HashMap<WorktreeId, KernelSpecification>,
     kernel_specifications_for_worktree: HashMap<WorktreeId, Vec<KernelSpecification>>,
     active_python_toolchain_for_worktree: HashMap<WorktreeId, SharedString>,
     remote_worktrees: HashSet<WorktreeId>,
-    fetching_python_kernelspecs: HashSet<WorktreeId>,
+    fetching_python_kernelspecs: HashMap<WorktreeId, Shared<Task<()>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,13 +64,13 @@ impl ReplStore {
             enabled: JupyterSettings::enabled(cx),
             sessions: HashMap::default(),
             kernel_specifications: Vec::new(),
-            kernelspecs_initialized: false,
+            kernelspec_discovery: None,
             _subscriptions: subscriptions,
             kernel_specifications_for_worktree: HashMap::default(),
             selected_kernel_for_worktree: HashMap::default(),
             active_python_toolchain_for_worktree: HashMap::default(),
             remote_worktrees: HashSet::default(),
-            fetching_python_kernelspecs: HashSet::default(),
+            fetching_python_kernelspecs: HashMap::default(),
         };
         this.on_enabled_changed(cx);
         this
@@ -159,8 +162,12 @@ impl ReplStore {
         project: &Entity<Project>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        if !self.fetching_python_kernelspecs.insert(worktree_id) {
-            return Task::ready(Ok(()));
+        if let Some(fetch) = self.fetching_python_kernelspecs.get(&worktree_id) {
+            let fetch = fetch.clone();
+            return cx.background_spawn(async move {
+                fetch.await;
+                Ok(())
+            });
         }
 
         let is_remote = project.read(cx).is_remote();
@@ -182,33 +189,47 @@ impl ReplStore {
             cx,
         );
 
-        cx.spawn(async move |this, cx| {
-            let kernel_specifications_res = kernel_specifications_task.await;
+        // Held by the store, so that it finishes even if this caller stops waiting.
+        let fetch = cx.spawn(async move |this, cx| {
+            let fetched: Result<()> = async {
+                let kernel_specifications_res = kernel_specifications_task.await;
 
+                let kernel_specifications =
+                    kernel_specifications_res.context("getting python kernelspecs")?;
+
+                let active_toolchain_path = active_toolchain.await.map(|toolchain| toolchain.path);
+
+                this.update(cx, |this, cx| {
+                    this.kernel_specifications_for_worktree
+                        .insert(worktree_id, kernel_specifications);
+                    if let Some(path) = active_toolchain_path {
+                        this.active_python_toolchain_for_worktree
+                            .insert(worktree_id, path);
+                    }
+                    if is_remote && !is_wsl_remote {
+                        this.remote_worktrees.insert(worktree_id);
+                    } else {
+                        this.remote_worktrees.remove(&worktree_id);
+                    }
+                    cx.notify();
+                })
+            }
+            .await;
+            fetched.log_err();
+
+            // Nothing to update once the store is gone.
             this.update(cx, |this, _cx| {
                 this.fetching_python_kernelspecs.remove(&worktree_id);
             })
             .ok();
+        });
+        let fetch = fetch.shared();
+        self.fetching_python_kernelspecs
+            .insert(worktree_id, fetch.clone());
 
-            let kernel_specifications =
-                kernel_specifications_res.context("getting python kernelspecs")?;
-
-            let active_toolchain_path = active_toolchain.await.map(|toolchain| toolchain.path);
-
-            this.update(cx, |this, cx| {
-                this.kernel_specifications_for_worktree
-                    .insert(worktree_id, kernel_specifications);
-                if let Some(path) = active_toolchain_path {
-                    this.active_python_toolchain_for_worktree
-                        .insert(worktree_id, path);
-                }
-                if is_remote && !is_wsl_remote {
-                    this.remote_worktrees.insert(worktree_id);
-                } else {
-                    this.remote_worktrees.remove(&worktree_id);
-                }
-                cx.notify();
-            })
+        cx.background_spawn(async move {
+            fetch.await;
+            Ok(())
         })
     }
 
@@ -242,11 +263,40 @@ impl ReplStore {
     }
 
     pub fn ensure_kernelspecs(&mut self, cx: &mut Context<Self>) {
-        if self.kernelspecs_initialized {
-            return;
+        // The store keeps the search; nothing here waits for it.
+        drop(self.discover_kernelspecs(cx));
+    }
+
+    /// Looks for the machine's kernels the first time, and resolves once they
+    /// are known.
+    pub(crate) fn discover_kernelspecs(&mut self, cx: &mut Context<Self>) -> Shared<Task<()>> {
+        if let Some(discovery) = &self.kernelspec_discovery {
+            return discovery.clone();
         }
-        self.kernelspecs_initialized = true;
-        self.refresh_kernelspecs(cx).detach_and_log_err(cx);
+        let refresh = self.refresh_kernelspecs(cx);
+        let discovery = cx
+            .spawn(async move |_, _| {
+                refresh.await.log_err();
+            })
+            .shared();
+        self.kernelspec_discovery = Some(discovery.clone());
+        discovery
+    }
+
+    /// Stands in for the search, which would read the machine's kernels and run
+    /// its `python`.
+    #[cfg(test)]
+    pub(crate) fn set_kernel_specifications_for_test(
+        &mut self,
+        specifications: Vec<KernelSpecification>,
+    ) {
+        self.kernel_specifications = specifications;
+        self.kernelspec_discovery = Some(Task::ready(()).shared());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_looked_for_kernels(&self) -> bool {
+        self.kernelspec_discovery.is_some()
     }
 
     pub fn refresh_kernelspecs(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
@@ -261,12 +311,19 @@ impl ReplStore {
                 .map(KernelSpecification::Jupyter)
                 .collect::<Vec<_>>();
 
-            if let Ok(wsl_specs) = wsl_kernel_specifications.await {
+            if let Some(wsl_specs) = wsl_kernel_specifications
+                .await
+                .context("looking for kernels in WSL")
+                .log_err()
+            {
                 all_specs.extend(wsl_specs);
             }
 
             if let Some(remote_task) = remote_kernel_specifications
-                && let Ok(remote_specs) = remote_task.await
+                && let Some(remote_specs) = remote_task
+                    .await
+                    .context("looking for kernels on the Jupyter server")
+                    .log_err()
             {
                 all_specs.extend(remote_specs);
             }
@@ -275,15 +332,13 @@ impl ReplStore {
         });
 
         cx.spawn(async move |this, cx| {
-            let all_specs = all_specs.await;
-
-            if let Ok(specs) = all_specs {
-                this.update(cx, |this, cx| {
-                    this.kernel_specifications = specs;
-                    cx.notify();
-                })
-                .ok();
-            }
+            let specs = all_specs.await?;
+            // Nothing to update once the store is gone.
+            this.update(cx, |this, cx| {
+                this.kernel_specifications = specs;
+                cx.notify();
+            })
+            .ok();
 
             anyhow::Ok(())
         })
@@ -414,17 +469,20 @@ impl ReplStore {
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl Future<Output = ()> + use<> {
+        let mut stopped = Vec::new();
         for session in self.sessions.values() {
             session.update(cx, |session, _cx| {
                 if let Kernel::RunningKernel(mut kernel) =
                     std::mem::replace(&mut session.kernel, Kernel::Shutdown)
                 {
-                    kernel.kill();
+                    stopped.push(kernel.kill());
                 }
             });
         }
         self.sessions.clear();
-        futures::future::ready(())
+        async move {
+            futures::future::join_all(stopped).await;
+        }
     }
 
     #[cfg(test)]

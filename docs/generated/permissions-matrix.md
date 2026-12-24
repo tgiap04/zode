@@ -207,7 +207,7 @@ is the interactive prompt that lets the user grant or decline trust for a restri
 
 **Type**: feature-flag
 **Enforced At**: `crates/feature_flags/src/feature_flags.rs:114-132` (`trait FeatureFlag`, `enabled_for_staff`/`enabled_for_all`), individual flags in `crates/feature_flags/src/flags.rs`
-**source**: `crates/feature_flags/src/flags.rs` (e.g. `NotebookFeatureFlag`, `AcpBetaFeatureFlag`, `AgentSharingFeatureFlag`, `DiffReviewFeatureFlag`, `StreamingEditFileToolFeatureFlag`)
+**source**: `crates/feature_flags/src/flags.rs` (e.g. `AcpBetaFeatureFlag`, `AgentSharingFeatureFlag`, `DiffReviewFeatureFlag`, `StreamingEditFileToolFeatureFlag`)
 
 ### Description
 

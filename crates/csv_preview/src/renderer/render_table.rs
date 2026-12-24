@@ -1,12 +1,12 @@
-use crate::types::TableCell;
 use gpui::{AnyElement, Entity};
 use std::ops::Range;
 use ui::{ColumnWidthConfig, ResizableColumnsState, Table, UncheckedTableRow, div, prelude::*};
 
 use crate::{
     CsvPreviewView,
+    selection::CellPosition,
     settings::RowRenderMechanism,
-    types::{AnyColumn, DisplayCellId, DisplayRow},
+    types::{AnyColumn, DisplayRow},
 };
 
 impl CsvPreviewView {
@@ -120,20 +120,18 @@ impl CsvPreviewView {
         elements.push(this.create_row_identifier_cell(display_row, data_row, cx)?);
 
         // Remaining columns: actual CSV data
-        for col in (0..this.engine.contents.number_of_cols).map(AnyColumn) {
-            let table_cell = row.expect_get(col);
-
+        for col in (0..this.shown_column_count()).map(AnyColumn) {
             // TODO: Introduce `<null>` cell type
-            let cell_content = table_cell.display_value().cloned().unwrap_or_default();
-
-            let display_cell_id = DisplayCellId::new(display_row, col);
+            let cell_content = row
+                .get(col)
+                .and_then(|table_cell| table_cell.display_value())
+                .cloned()
+                .unwrap_or_default();
 
             let cell = div().size_full().whitespace_nowrap().text_ellipsis().child(
-                CsvPreviewView::create_selectable_cell(
-                    display_cell_id,
+                this.create_selectable_cell(
+                    CellPosition::new(Some(display_row), col),
                     cell_content,
-                    this.settings.vertical_alignment,
-                    this.settings.font_type,
                     cx,
                 ),
             );
@@ -142,16 +140,19 @@ impl CsvPreviewView {
                 div()
                     .size_full()
                     .when(this.settings.show_debug_info, |parent| {
+                        // The header is record 0.
+                        let field = this
+                            .engine
+                            .contents
+                            .records
+                            .get(*data_row + 1)
+                            .and_then(|record| record.fields.get(col.0));
                         parent.child(div().text_color(row_identifier_text_color).child(
-                            match table_cell {
-                                TableCell::Real { position: pos, .. } => {
-                                    let slv = pos.start.timestamp().value;
-                                    let so = pos.start.offset;
-                                    let elv = pos.end.timestamp().value;
-                                    let eo = pos.end.offset;
-                                    format!("Pos {so}(L{slv})-{eo}(L{elv})")
+                            match field {
+                                Some(field) => {
+                                    format!("Bytes {}-{}", field.range.start, field.range.end)
                                 }
-                                TableCell::Virtual => "Virtual cell".into(),
+                                None => "Virtual cell".into(),
                             },
                         ))
                     })

@@ -67,6 +67,61 @@ from matplotlib import style
 style.use('ggplot')
 ```
 
+## Notebooks {#notebooks}
+
+An `.ipynb` file opens as a notebook: a column of code and Markdown cells, each code cell with the output saved in the file. A notebook uses the same kernels as the REPL, so the installation steps above apply to it too.
+
+Opening a notebook runs nothing. A kernel starts the first time you run a cell: the one the notebook names if you have it, otherwise one for the notebook's language, otherwise Zode asks you to pick one. It runs in the notebook's own folder and is stopped when the notebook is closed. If a kernel cannot start, or stops by itself, a notice says why.
+
+As in Jupyter there are two modes. In **command mode** keys act on whole cells; `Enter` puts the cursor into the selected cell, which is **edit mode**, and `Escape` leaves it again. Only what you do leaves edit mode: `Escape`, running the cell with `shift-enter`, or a click beside the cells. Answering a prompt, switching tabs, or leaving the window and coming back keeps you typing in the same cell, and a Markdown cell you are editing stays open until then.
+
+| Key (macOS)           | Key (Linux, Windows)  | What it does                      |
+| --------------------- | --------------------- | --------------------------------- |
+| `shift-enter`         | `shift-enter`         | Run the cell and move to the next |
+| `cmd-enter`           | `ctrl-enter`          | Run the cell                      |
+| `cmd-shift-enter`     | `ctrl-shift-enter`    | Run every cell                    |
+| `alt-up` / `alt-down` | `alt-up` / `alt-down` | Move the cell up or down          |
+| `cmd-m`               | `ctrl-m`              | Add a code cell below             |
+| `cmd-shift-m`         | `ctrl-shift-m`        | Add a Markdown cell below         |
+| `cmd-shift-r`         | `ctrl-shift-r`        | Restart the kernel                |
+
+In command mode only:
+
+| Key                       | What it does                                            |
+| ------------------------- | ------------------------------------------------------- |
+| `up` / `down`             | Select the cell above or below                          |
+| `a` / `b`                 | Add a code cell above or below, and start typing in it  |
+| `d d`                     | Delete the cell                                         |
+| `m` / `y`                 | Turn the cell into Markdown or into code                |
+| `cmd-c` (macOS), `ctrl-c` | Interrupt the kernel; inside a cell the same key copies |
+
+With Vim mode on, `a` enters edit mode instead, and `o` and `shift-o` add a cell below and above. The buttons beside the cells do the same things, and `notebook: clear outputs` empties every output.
+
+Saving writes the `.ipynb` file back with the outputs it has. A notebook you did not change is left byte for byte as it was. The file keeps its indentation and line endings, and an output you did not run again is written back exactly as the file had it. If the file changes on disk while the notebook has unsaved changes, Zode asks before overwriting it, and a notebook without unsaved changes reloads. A reload leaves the keyboard where it was: when you were typing in a cell you go on typing in it (or, if that cell is gone, in the cell now in its place), and in command mode you stay in command mode. A file that is not the one the notebook was read from is not overwritten unasked, also when Zode has not noticed the change yet: the save is refused, and saving again asks which version to keep. One gap remains: a change that reaches the file in the instant between Zode's last look at it and the write is overwritten. Closing a notebook you did not change asks nothing.
+
+When another tab holds unsaved changes to the same file, saving the notebook asks first and autosave waits. **Overwrite Them** writes the notebook over that text. **Discard Mine** drops the notebook's own changes and shows the other tab's text, which stays unsaved there. When the file has changed on disk as well, the prompt says so and the first button is **Overwrite Both**.
+
+What to know before relying on it:
+
+- Deleting a cell and converting one cannot be undone. Closing the notebook without saving is the way back.
+- Once you have changed a notebook, a save sorts the keys of the file's JSON, leaves out fields that are not part of the notebook format, and upgrades an old notebook (nbformat 3, and 4.0 to 4.4) to the current format. The first save after a change can therefore show a large diff.
+- A read-only file opens as a read-only notebook: its cells cannot be edited, added, moved or deleted. They can still be run, which marks the notebook as changed, and saving then offers to save a copy. The lock on the tab makes it editable.
+- A raw cell can be turned into code or Markdown, but not back.
+- A text output shows its last lines only: 32 by default, set by `repl.max_lines`. A notebook has no control yet to open or copy the whole of an output; the file keeps all of it.
+- What a notebook's file holds is drawn within limits, so that a large or damaged file cannot stall Zode. What a kernel sends while a cell runs is shown as before, without them. Saving writes every output back unchanged, whether it was shown or not.
+  - A text output longer than 1 MiB shows its end, under the line "The beginning of this output is left out. It is kept in the file."
+  - An output too large to draw in its richest form is shown in a smaller one, usually its plain text, under the line "A richer form of this output is not shown. It is kept in the file." This is what happens to HTML with more than about 8,000 tags and to images over 16,384 pixels a side or 128 MiB once decoded. When no form fits, the line is "This output is too large to show. It is kept in the file."
+  - A cell draws a bounded amount, and then one line says how many more of its outputs are not shown. As a guide, one cell has room for about a hundred full text outputs, a Markdown list of 2,500 items, a data table of 10 columns and 590 rows, or 3,400 lines of a JSON tree. A pandas table of 100 rows and 20 columns fits; a second one of that size in the same cell is shown as text.
+  - Saved text keeps its colours and the carriage returns of progress bars. Other terminal sequences, such as cursor movement, clearing the screen and window titles, are dropped.
+  - An animated GIF or WebP written into Markdown as a `data:` address shows its alt text.
+  - A Markdown cell that is too large is shown as its text with a line above it. Once you change its text, all of it is drawn as Markdown again. Markdown nested more than 64 levels deep is always shown as it is written.
+- A file that is not valid notebook JSON, for example one with merge conflict markers in it, shows the error instead of its cells. Fix it in another editor.
+- Notebook tabs are not reopened after a restart.
+- Closing a notebook, its window or Zode stops the notebook's kernel. A kernel on a Jupyter server or an SSH host can still be left running when Zode quits while that kernel is being started, or when the server or host does not answer in time.
+- When a kernel dies, or the connection to it is lost, the cells that were running stop with a message. The variables of that kernel are gone: run the cells again to rebuild them. Two cases are not noticed on an SSH host: a kernel that dies while the connection to the host stays up, and, on macOS and Linux, a connection to the host that is lost while the kernel runs (the project itself shows that its connection is gone). The cells go on showing as running until you interrupt or restart the kernel.
+- On an SSH host the first run waits up to two minutes for the kernel to start. A host without `ipykernel` says so within about a second, and a working directory that does not exist on the host is named in the error.
+- From a Jupyter server, Zode refuses a redirect when a kernel is started or deleted (a login page, for example) and any message over 64 MiB. A message that cannot be read ends that kernel with a notice and deletes it on the server. An `https` server is checked against the system's trusted certificates.
+
 ## Language specific instructions
 
 ### Python {#python}

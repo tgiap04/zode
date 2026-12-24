@@ -499,14 +499,26 @@ impl BrowserView {
                 .gap_2()
                 .items_center()
                 .child(Label::new(error.clone()).color(Color::Error))
-                .child(
-                    Button::new("browser-error-open-external", "Open in Default Browser")
-                        .start_icon(Icon::new(IconName::ArrowUpRight))
-                        .on_click({
-                            let tab = self.focus_handle.clone();
-                            move |_, window, cx| act_on_tab(&tab, &OpenInSystemBrowser, window, cx)
-                        }),
-                )
+                // The system's browser is handed web addresses only.
+                .when(crate::browser_url::is_web_url(&self.url), |this| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "browser-error-open-external".into())
+                            .child(
+                                Button::new(
+                                    "browser-error-open-external",
+                                    "Open in Default Browser",
+                                )
+                                .start_icon(Icon::new(IconName::ArrowUpRight))
+                                .on_click({
+                                    let tab = self.focus_handle.clone();
+                                    move |_, window, cx| {
+                                        act_on_tab(&tab, &OpenInSystemBrowser, window, cx)
+                                    }
+                                }),
+                            ),
+                    )
+                })
                 .into_any_element()
         } else if self.url == BLANK_URL {
             v_flex()
@@ -675,6 +687,7 @@ impl Render for BrowserView {
                     this.url.clone(),
                     this.zoom,
                     this.profile.clone(),
+                    this.media_file.clone(),
                     cx,
                 )
             }))

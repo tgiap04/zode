@@ -7321,7 +7321,7 @@ fn terminal_page() -> SettingsPage {
         ]
     }
 
-    fn behavior_settings_section() -> [SettingsPageItem; 4] {
+    fn behavior_settings_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("Behavior Settings"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -7377,6 +7377,64 @@ fn terminal_page() -> SettingsPage {
                             .terminal
                             .get_or_insert_default()
                             .keep_selection_on_copy = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Inline Images",
+                description: "Whether images a program prints (Sixel, iTerm2 inline images, Kitty graphics) are drawn in the terminal.",
+                field: Box::new(SettingField {
+                    json_path: Some("terminal.inline_images"),
+                    pick: |settings_content| {
+                        settings_content.terminal.as_ref()?.inline_images.as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .terminal
+                            .get_or_insert_default()
+                            .inline_images = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Predictive Echo",
+                description: "Draws what is typed at once, before the far side of a slow terminal (ssh, a remote project) echoes it, and corrects it when the echo arrives.",
+                field: Box::new(SettingField {
+                    json_path: Some("terminal.predictive_echo"),
+                    pick: |settings_content| {
+                        settings_content.terminal.as_ref()?.predictive_echo.as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .terminal
+                            .get_or_insert_default()
+                            .predictive_echo = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Predictive Echo Style",
+                description: "How text drawn ahead of its echo is marked until the echo confirms it.",
+                field: Box::new(SettingField {
+                    json_path: Some("terminal.predictive_echo_style"),
+                    pick: |settings_content| {
+                        settings_content
+                            .terminal
+                            .as_ref()?
+                            .predictive_echo_style
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .terminal
+                            .get_or_insert_default()
+                            .predictive_echo_style = value;
                     },
                 }),
                 metadata: None,

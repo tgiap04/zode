@@ -1,10 +1,9 @@
 use anyhow::{Context as _, Result};
 use futures::{
-    AsyncBufReadExt as _, StreamExt as _,
+    AsyncRead, FutureExt as _, StreamExt as _,
     channel::mpsc::{self},
-    io::BufReader,
 };
-use gpui::{App, Entity, EntityId, Task, Window};
+use gpui::{App, AppContext as _, Entity, EntityId, Task, Window};
 use jupyter_protocol::{
     ExecutionState, JupyterKernelspec, JupyterMessage, KernelInfoReply,
     connection_info::{ConnectionInfo, Transport},
@@ -22,7 +21,11 @@ use std::{
 
 use uuid::Uuid;
 
-use super::{KernelSession, RunningKernel, start_kernel_tasks};
+use super::{
+    ConnectionFile, KERNEL_CONNECT_TIMEOUT, KernelOutputTail, KernelSession, KernelSockets,
+    RunningKernel, StartingProcess, connect_unless_exited, read_output_lines, start_kernel_tasks,
+    watch_kernel_exit,
+};
 
 #[derive(Debug, Clone)]
 pub struct LocalKernelSpecification {
@@ -90,10 +93,28 @@ async fn peek_ports(ip: IpAddr) -> Result<[u16; 5]> {
     Ok(ports)
 }
 
+async fn log_kernel_output(
+    stderr: Option<impl AsyncRead + Unpin>,
+    stdout: Option<impl AsyncRead + Unpin>,
+    tail: KernelOutputTail,
+) {
+    futures::join!(
+        read_output_lines(stderr, |line| {
+            log::error!("kernel: {line}");
+            tail.push(line);
+        }),
+        read_output_lines(stdout, |line| {
+            log::info!("kernel: {line}");
+            tail.push(line);
+        }),
+    );
+}
+
 pub struct NativeRunningKernel {
     pub process: util::process::Child,
-    connection_path: PathBuf,
+    _connection_file: ConnectionFile,
     _process_status_task: Option<Task<()>>,
+    _kernel_tasks: Task<()>,
     pub working_directory: PathBuf,
     pub request_tx: mpsc::Sender<JupyterMessage>,
     pub stdin_tx: mpsc::Sender<JupyterMessage>,
@@ -115,11 +136,14 @@ impl NativeRunningKernel {
         entity_id: EntityId,
         working_directory: PathBuf,
         fs: Arc<dyn Fs>,
-        // todo: convert to weak view
         session: Entity<S>,
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Box<dyn RunningKernel>>> {
+        // Weak from the start, so that a launch does not keep alive what asked for
+        // the kernel. The launch itself ends when its task is dropped, which may be
+        // later: a run that waits for the kernel holds on to it too.
+        let session = session.downgrade();
         window.spawn(cx, async move |cx| {
             let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
             let ports = peek_ports(ip).await?;
@@ -142,10 +166,10 @@ impl NativeRunningKernel {
                 .await
                 .with_context(|| format!("Failed to create jupyter runtime dir {runtime_dir:?}"))?;
             let connection_path = runtime_dir.join(format!("kernel-zed-{entity_id}.json"));
-            let content = serde_json::to_string(&connection_info)?;
-            fs.atomic_write(connection_path.clone(), content).await?;
+            let connection_file =
+                ConnectionFile::write(connection_path, &connection_info, fs.as_ref()).await?;
 
-            let mut cmd = kernel_specification.command(&connection_path)?;
+            let mut cmd = kernel_specification.command(connection_file.path())?;
             cmd.current_dir(&working_directory);
 
             let mut process = util::process::Child::spawn(
@@ -155,91 +179,48 @@ impl NativeRunningKernel {
                 std::process::Stdio::piped(),
             )?;
 
-            let session_id = Uuid::new_v4().to_string();
-
-            let iopub_socket =
-                runtimelib::create_client_iopub_connection(&connection_info, "", &session_id)
-                    .await?;
-            let control_socket =
-                runtimelib::create_client_control_connection(&connection_info, &session_id).await?;
-
-            let peer_identity = runtimelib::peer_identity_for_session(&session_id)?;
-            let shell_socket = runtimelib::create_client_shell_connection_with_identity(
-                &connection_info,
-                &session_id,
-                peer_identity.clone(),
-            )
-            .await?;
-            let stdin_socket = runtimelib::create_client_stdin_connection_with_identity(
-                &connection_info,
-                &session_id,
-                peer_identity,
-            )
-            .await?;
-
-            let (request_tx, stdin_tx) = start_kernel_tasks(
-                session.clone(),
-                iopub_socket,
-                shell_socket,
-                control_socket,
-                stdin_socket,
+            // Read from the start, so that a kernel that fails can say why.
+            let output = KernelOutputTail::default();
+            let output_task = cx.background_spawn(log_kernel_output(
+                process.stderr.take(),
+                process.stdout.take(),
+                output.clone(),
+            ));
+            // `status` closes the input it finds, so keep it out of the way until
+            // the kernel is up.
+            let input = process.stdin.take();
+            let mut exit = Box::pin(process.status()).fuse();
+            // It has usually exited already when the launch failed.
+            let process = StartingProcess::new(
+                process,
+                |process| {
+                    process.kill().ok();
+                },
                 cx,
             );
 
-            let stderr = process.stderr.take();
-            let stdout = process.stdout.take();
-
-            cx.spawn(async move |_cx| {
-                use futures::future::Either;
-
-                let stderr_lines = match stderr {
-                    Some(s) => Either::Left(
-                        BufReader::new(s)
-                            .lines()
-                            .map(|line| (log::Level::Error, line)),
-                    ),
-                    None => Either::Right(futures::stream::empty()),
-                };
-                let stdout_lines = match stdout {
-                    Some(s) => Either::Left(
-                        BufReader::new(s)
-                            .lines()
-                            .map(|line| (log::Level::Info, line)),
-                    ),
-                    None => Either::Right(futures::stream::empty()),
-                };
-                let mut lines = futures::stream::select(stderr_lines, stdout_lines);
-                while let Some((level, Ok(line))) = lines.next().await {
-                    log::log!(level, "kernel: {}", line);
+            let session_id = Uuid::new_v4().to_string();
+            let connect = KernelSockets::connect(&connection_info, &session_id);
+            let timeout = cx.background_executor().timer(KERNEL_CONNECT_TIMEOUT);
+            let sockets = connect_unless_exited(connect, &mut exit, timeout).await;
+            let sockets = match sockets {
+                Ok(sockets) => sockets,
+                Err(error) => {
+                    return Err(output
+                        .explain_exit(error, output_task, cx.background_executor())
+                        .await);
                 }
-            })
-            .detach();
+            };
+            output_task.detach();
+            drop(input);
 
-            let status = process.status();
+            let (request_tx, stdin_tx, kernel_tasks) =
+                start_kernel_tasks(session.clone(), sockets, cx);
 
-            let process_status_task = cx.spawn(async move |cx| {
-                let error_message = match status.await {
-                    Ok(status) => {
-                        if status.success() {
-                            log::info!("kernel process exited successfully");
-                            return;
-                        }
-
-                        format!("kernel process exited with status: {:?}", status)
-                    }
-                    Err(err) => {
-                        format!("kernel process exited with error: {:?}", err)
-                    }
-                };
-
-                log::error!("{}", error_message);
-
-                session.update(cx, |session, cx| {
-                    session.kernel_errored(error_message, cx);
-
-                    cx.notify();
-                });
-            });
+            let process_status_task = watch_kernel_exit(exit, session, cx);
+            let process = process
+                .into_running()
+                .context("the kernel process is gone")?;
 
             anyhow::Ok(Box::new(Self {
                 process,
@@ -247,11 +228,21 @@ impl NativeRunningKernel {
                 stdin_tx,
                 working_directory,
                 _process_status_task: Some(process_status_task),
-                connection_path,
+                _kernel_tasks: kernel_tasks,
+                _connection_file: connection_file,
                 execution_state: ExecutionState::Idle,
                 kernel_info: None,
             }) as Box<dyn RunningKernel>)
         })
+    }
+}
+
+impl NativeRunningKernel {
+    fn stop(&mut self) {
+        self._process_status_task.take();
+        self.request_tx.close_channel();
+        self.stdin_tx.close_channel();
+        self.process.kill().ok();
     }
 }
 
@@ -284,23 +275,20 @@ impl RunningKernel for NativeRunningKernel {
         self.kernel_info = Some(info);
     }
 
-    fn force_shutdown(&mut self, _window: &mut Window, _cx: &mut App) -> Task<anyhow::Result<()>> {
-        self.kill();
+    fn force_shutdown(&mut self, _cx: &mut App) -> Task<anyhow::Result<()>> {
+        self.stop();
         Task::ready(Ok(()))
     }
 
-    fn kill(&mut self) {
-        self._process_status_task.take();
-        self.request_tx.close_channel();
-        self.stdin_tx.close_channel();
-        self.process.kill().ok();
+    fn kill(&mut self) -> Task<()> {
+        self.stop();
+        Task::ready(())
     }
 }
 
 impl Drop for NativeRunningKernel {
     fn drop(&mut self) {
-        std::fs::remove_file(&self.connection_path).ok();
-        self.kill();
+        self.stop();
     }
 }
 
@@ -402,9 +390,38 @@ mod test {
     use super::*;
     use std::path::PathBuf;
 
+    use crate::kernels::MAX_OUTPUT_LINE_LENGTH;
+
     use gpui::TestAppContext;
     use project::FakeFs;
     use serde_json::json;
+
+    /// What a kernel that printed `output` is explained with.
+    async fn explained_with(output: &[u8]) -> String {
+        let tail = KernelOutputTail::default();
+        let stdout = None::<&[u8]>;
+        log_kernel_output(Some(output), stdout, tail.clone()).await;
+        tail.explain(anyhow::anyhow!("error")).to_string()
+    }
+
+    #[gpui::test]
+    async fn test_output_is_read_to_its_end(_cx: &mut TestAppContext) {
+        assert_eq!(
+            explained_with(b"first\r\nnot \xff text\n\nlast").await,
+            "error\nfirst\nnot \u{fffd} text\n\nlast"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_line_that_never_ends_is_split(_cx: &mut TestAppContext) {
+        let mut output = vec![b'x'; 2 * MAX_OUTPUT_LINE_LENGTH];
+        output.push(b'y');
+
+        let explained = explained_with(&output).await;
+
+        let lengths = explained.lines().skip(1).map(str::len).collect::<Vec<_>>();
+        assert_eq!(lengths, [MAX_OUTPUT_LINE_LENGTH, MAX_OUTPUT_LINE_LENGTH, 1]);
+    }
 
     #[gpui::test]
     async fn test_get_kernelspecs(cx: &mut TestAppContext) {
@@ -452,5 +469,182 @@ mod test {
             kernels.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
             vec!["deno", "python"]
         );
+    }
+}
+
+/// These start `/bin/sh` in place of a kernel: no Python and no Jupyter.
+#[cfg(all(test, unix))]
+// Real processes end in real time, which the test executor's clock does not follow.
+#[allow(clippy::disallowed_methods)]
+mod start_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::ExitStatus;
+    use std::time::Duration;
+
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::FakeFs;
+
+    use crate::kernels::test_support::{Listener, ThreadDispatcher, is_running, wait_until};
+
+    fn shell_kernel(script: String) -> LocalKernelSpecification {
+        LocalKernelSpecification {
+            name: "shell".to_string(),
+            path: PathBuf::from("/bin/sh"),
+            kernelspec: JupyterKernelspec {
+                argv: vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    script,
+                    "{connection_file}".to_string(),
+                ],
+                display_name: "shell".to_string(),
+                language: "python".to_string(),
+                interrupt_mode: None,
+                metadata: None,
+                env: None,
+            },
+        }
+    }
+
+    /// The id that a `shell_kernel` script writes to `file` when it starts.
+    async fn started_process_id(file: &std::path::Path, cx: &VisualTestContext) -> u32 {
+        let read = || std::fs::read_to_string(file).ok()?.trim().parse().ok();
+        cx.run_until_parked();
+        assert!(wait_until(|| read().is_some()).await, "the process starts");
+        read().expect("a process id")
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_that_exits_while_starting_says_why(cx: &mut TestAppContext) {
+        async_dispatcher::set_dispatcher(ThreadDispatcher);
+        cx.executor().allow_parking();
+        let fs = FakeFs::new(cx.executor());
+        let cx = cx.add_empty_window();
+        let session = cx.new(|_| Listener::default());
+
+        let launch = cx.update(|window, cx| {
+            NativeRunningKernel::new(
+                shell_kernel("echo no module named ipykernel >&2; exit 3".to_string()),
+                session.entity_id(),
+                std::env::temp_dir(),
+                fs,
+                session.clone(),
+                window,
+                cx,
+            )
+        });
+        let mut launch = launch.fuse();
+        let deadline = async {
+            smol::Timer::after(Duration::from_secs(20)).await;
+        }
+        .fuse();
+        futures::pin_mut!(deadline);
+        let result = futures::select_biased! {
+            result = launch => result,
+            _ = deadline => panic!("the kernel is still starting"),
+        };
+
+        let error = match result {
+            Ok(_) => panic!("a kernel that exited is not running"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("exited before it was ready"), "{error}");
+        assert!(error.contains("no module named ipykernel"), "{error}");
+    }
+
+    #[gpui::test]
+    async fn test_a_cancelled_launch_leaves_nothing_behind(cx: &mut TestAppContext) {
+        async_dispatcher::set_dispatcher(ThreadDispatcher);
+        cx.executor().allow_parking();
+        let fs = FakeFs::new(cx.executor());
+        let cx = cx.add_empty_window();
+        let session = cx.new(|_| Listener::default());
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let process_id_file = directory.path().join("process-id");
+
+        let launch = cx.update(|window, cx| {
+            NativeRunningKernel::new(
+                shell_kernel(format!(
+                    "echo $$ > '{}'; exec sleep 30",
+                    process_id_file.display()
+                )),
+                session.entity_id(),
+                std::env::temp_dir(),
+                fs,
+                session.clone(),
+                window,
+                cx,
+            )
+        });
+        let process_id = started_process_id(&process_id_file, cx).await;
+
+        let weak_session = session.downgrade();
+        drop(session);
+        cx.update(|_, _| {});
+        assert!(
+            weak_session.upgrade().is_none(),
+            "a starting kernel does not keep its session alive"
+        );
+
+        drop(launch);
+        cx.run_until_parked();
+        assert!(
+            wait_until(|| !is_running(process_id)).await,
+            "the process is killed"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_quitting_stops_a_starting_kernel(cx: &mut TestAppContext) {
+        async_dispatcher::set_dispatcher(ThreadDispatcher);
+        cx.executor().allow_parking();
+        let fs = FakeFs::new(cx.executor());
+        // Quitting frees the window's context, so it has to go through the other one.
+        let app = cx.clone();
+        let cx = cx.add_empty_window();
+        let session = cx.new(|_| Listener::default());
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let process_id_file = directory.path().join("process-id");
+        // Held to the end, as quitting does not run what dropping it would.
+        let _launch = cx.update(|window, cx| {
+            NativeRunningKernel::new(
+                shell_kernel(format!(
+                    "echo $$ > '{}'; exec sleep 30",
+                    process_id_file.display()
+                )),
+                session.entity_id(),
+                std::env::temp_dir(),
+                fs,
+                session.clone(),
+                window,
+                cx,
+            )
+        });
+        let process_id = started_process_id(&process_id_file, cx).await;
+
+        app.quit();
+
+        assert!(
+            wait_until(|| !is_running(process_id)).await,
+            "the process is killed"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_that_exits_cleanly_is_reported(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let session = cx.new(|_| Listener::default());
+        let weak_session = session.downgrade();
+
+        cx.update(|window, cx| {
+            window.spawn(cx, async move |cx| {
+                let exit = futures::future::ready(Ok(ExitStatus::from_raw(0)));
+                watch_kernel_exit(exit, weak_session, cx).await;
+            })
+        })
+        .await;
+
+        session.read_with(cx, |session, _| assert_eq!(session.errors.len(), 1));
     }
 }

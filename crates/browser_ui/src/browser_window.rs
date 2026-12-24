@@ -2,6 +2,7 @@
 //! way the database opens in one.
 
 use crate::browser_view::{BrowserView, BrowserViewEvent};
+use crate::media_file::MediaFile;
 use browser_data::profiles::ProfileId;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, Render, TitlebarOptions, Window,
@@ -54,13 +55,21 @@ impl Focusable for BrowserWindow {
 }
 
 /// Opens `url` in a new floating window with a page of its own; the tab it
-/// came from, if any, stays where it is.
-pub(crate) fn open_in_floating_window(url: String, zoom: f64, profile: ProfileId, cx: &mut App) {
+/// came from, if any, stays where it is. `media_file` is that tab's, so that a
+/// copy of a remote file outlives the tab while this window shows it.
+pub(crate) fn open_in_floating_window(
+    url: String,
+    zoom: f64,
+    profile: ProfileId,
+    media_file: Option<Entity<MediaFile>>,
+    cx: &mut App,
+) {
     let options = window_options(cx);
     let opened = cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| {
             let mut view = BrowserView::new(url, zoom, window, cx).in_profile(profile);
             view.in_floating_window = true;
+            view.media_file = media_file;
             view
         });
         window

@@ -1170,6 +1170,9 @@
       "ctrl-end": "markdown::ScrollToBottom",
       "find": "buffer_search::Deploy",
       "ctrl-f": "buffer_search::Deploy",
+      "ctrl-z": "editor::Undo",
+      "ctrl-y": "editor::Redo",
+      "ctrl-shift-z": "editor::Redo",
     },
   },
   {
@@ -1327,6 +1330,11 @@
       "enter": "notebook::EnterEditMode",
       "down": "menu::SelectNext",
       "up": "menu::SelectPrevious",
+      "a": "notebook::AddCodeBlockAbove",
+      "b": "notebook::AddCodeBlock",
+      "d d": "notebook::DeleteCell",
+      "m": "notebook::ConvertToMarkdown",
+      "y": "notebook::ConvertToCode",
     },
   },
   {
@@ -1341,7 +1349,6 @@
       "ctrl-m": "notebook::AddCodeBlock",
       "ctrl-shift-m": "notebook::AddMarkdownBlock",
       "ctrl-shift-r": "notebook::RestartKernel",
-      "ctrl-c": "notebook::InterruptKernel",
       "escape": "notebook::EnterCommandMode",
     },
   },
@@ -1421,5 +1428,15 @@
     "bindings": {
       "alt-ctrl-\\": "floating_pane::SplitRight",
     },
-  }
+  },
+  {
+    // The editor the Markdown preview opens over one block. Last, so these win
+    // over the bindings of editors in general.
+    "context": "MarkdownBlockEditor > Editor",
+    "bindings": {
+      "ctrl-b": "markdown::ToggleBold",
+      "ctrl-i": "markdown::ToggleItalic",
+      "escape": "markdown::FinishEditingBlock",
+    },
+  },
 ]

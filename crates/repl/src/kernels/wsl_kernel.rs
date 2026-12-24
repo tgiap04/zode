@@ -1,12 +1,13 @@
 use super::{
-    KernelSession, KernelSpecification, RunningKernel, WslKernelSpecification,
-    build_python_exec_shell_script, start_kernel_tasks,
+    ConnectionFile, KERNEL_CONNECT_TIMEOUT, KernelOutputTail, KernelSession, KernelSockets,
+    KernelSpecification, RunningKernel, StartingProcess, WslKernelSpecification,
+    build_python_exec_shell_script, connect_unless_exited, describe_json_error, read_output_lines,
+    start_kernel_tasks, watch_kernel_exit,
 };
 use anyhow::{Context as _, Result};
 use futures::{
-    AsyncBufReadExt as _, StreamExt as _,
+    FutureExt as _, TryFutureExt as _,
     channel::mpsc::{self},
-    io::BufReader,
 };
 use gpui::{App, BackgroundExecutor, Entity, EntityId, Task, Window};
 use jupyter_protocol::{
@@ -41,8 +42,9 @@ async fn peek_ports(ip: IpAddr) -> Result<[u16; 5]> {
 
 pub struct WslRunningKernel {
     pub process: util::command::Child,
-    connection_path: PathBuf,
+    _connection_file: ConnectionFile,
     _process_status_task: Option<Task<()>>,
+    _kernel_tasks: Task<()>,
     pub working_directory: PathBuf,
     pub request_tx: mpsc::Sender<JupyterMessage>,
     pub stdin_tx: mpsc::Sender<JupyterMessage>,
@@ -77,6 +79,7 @@ impl WslRunningKernel {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Box<dyn RunningKernel>>> {
+        let session = session.downgrade();
         window.spawn(cx, async move |cx| {
             // For WSL2, we need to get the WSL VM's IP address to connect to it
             // because WSL2 runs in a lightweight VM with its own network namespace.
@@ -108,8 +111,8 @@ impl WslRunningKernel {
                 .await
                 .with_context(|| format!("Failed to create jupyter runtime dir {runtime_dir:?}"))?;
             let connection_path = runtime_dir.join(format!("kernel-zed-wsl-{entity_id}.json"));
-            let content = serde_json::to_string(&connection_info)?;
-            fs.atomic_write(connection_path.clone(), content).await?;
+            let connection_file =
+                ConnectionFile::write(connection_path, &connection_info, fs.as_ref()).await?;
 
             // Convert connection_path to WSL path
             // yeah we can't assume this is available on WSL.
@@ -119,7 +122,7 @@ impl WslRunningKernel {
             // On Windows, passing paths with backslashes to wsl.exe can sometimes cause
             // escaping issues or be misinterpreted. Converting to forward slashes is safer
             // and often accepted by wslpath.
-            let connection_path_str = connection_path.to_string_lossy().replace('\\', "/");
+            let connection_path_str = connection_file.path().to_string_lossy().replace('\\', "/");
 
             wslpath_cmd
                 .arg("-d")
@@ -271,13 +274,14 @@ impl WslRunningKernel {
                 .arg("-c")
                 .arg(&shell_command);
 
-            let mut process = cmd
+            let process = cmd
                 .stdout(util::command::Stdio::piped())
                 .stderr(util::command::Stdio::piped())
                 .stdin(util::command::Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
                 .context("failed to start the kernel process")?;
+            let process = StartingProcess::new(process, |process| { process.kill().ok(); }, cx);
 
             let session_id = Uuid::new_v4().to_string();
 
@@ -290,6 +294,9 @@ impl WslRunningKernel {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(2))
                 .await;
+            let mut process = process
+                .into_running()
+                .context("the kernel process is gone")?;
 
             match process.try_status() {
                 Ok(Some(status)) => {
@@ -322,86 +329,46 @@ impl WslRunningKernel {
                 Err(_) => {}
             }
 
-            let output_socket = runtimelib::create_client_iopub_connection(
-                &client_connection_info,
-                "",
-                &session_id,
-            )
-            .await
-            .context("Failed to create iopub connection. Is `ipykernel` installed in the WSL environment? Try running `pip install ipykernel` inside your WSL distribution.")?;
-
-            let peer_identity = runtimelib::peer_identity_for_session(&session_id)?;
-            let shell_socket = runtimelib::create_client_shell_connection_with_identity(
-                &client_connection_info,
-                &session_id,
-                peer_identity.clone(),
-            )
-            .await?;
-
-            let control_socket =
-                runtimelib::create_client_control_connection(&client_connection_info, &session_id)
-                    .await?;
-
-            let stdin_socket = runtimelib::create_client_stdin_connection_with_identity(
-                &client_connection_info,
-                &session_id,
-                peer_identity,
-            )
-            .await?;
-
-            let (request_tx, stdin_tx) = start_kernel_tasks(
-                session.clone(),
-                output_socket,
-                shell_socket,
-                control_socket,
-                stdin_socket,
-                cx,
-            );
-
             let stderr = process.stderr.take();
-            cx.spawn(async move |_cx| {
-                if let Some(stderr) = stderr {
-                    let reader = BufReader::new(stderr);
-                    let mut lines = reader.lines();
-                    while let Some(Ok(line)) = lines.next().await {
-                        log::warn!("wsl kernel stderr: {}", line);
-                    }
+            let output = KernelOutputTail::default();
+            cx.spawn({
+                let output = output.clone();
+                async move |_cx| {
+                    read_output_lines(stderr, |line| {
+                        log::warn!("wsl kernel stderr: {line}");
+                        output.push(line);
+                    })
+                    .await
                 }
             })
             .detach();
 
+            // `status` closes the input it finds, so keep it out of the way until
+            // the kernel is up.
+            let input = process.stdin.take();
+            let mut exit = Box::pin(process.status()).fuse();
             let stdout = process.stdout.take();
-            cx.spawn(async move |_cx| {
-                if let Some(stdout) = stdout {
-                    let reader = BufReader::new(stdout);
-                    let mut lines = reader.lines();
-                    while let Some(Ok(_line)) = lines.next().await {}
-                }
-            })
-            .detach();
-
-            let status = process.status();
-
-            let process_status_task = cx.spawn(async move |cx| {
-                let error_message = match status.await {
-                    Ok(status) => {
-                        if status.success() {
-                            return;
-                        }
-
-                        format!("WSL kernel: kernel process exited with status: {:?}", status)
-                    }
-                    Err(err) => {
-                        format!("WSL kernel: kernel process exited with error: {:?}", err)
-                    }
-                };
-
-                session.update(cx, |session, cx| {
-                    session.kernel_errored(error_message, cx);
-
-                    cx.notify();
+            let process = StartingProcess::new(process, |process| { process.kill().ok(); }, cx);
+            let timeout = cx.background_executor().timer(KERNEL_CONNECT_TIMEOUT);
+            let connect = KernelSockets::connect(&client_connection_info, &session_id)
+                .map_err(|error| {
+                    error.context("Is `ipykernel` installed in the WSL environment? Try running `pip install ipykernel` inside your WSL distribution.")
                 });
-            });
+            let sockets = connect_unless_exited(connect, &mut exit, timeout)
+                .await
+                .map_err(|error| output.explain(error))?;
+            drop(input);
+
+            let (request_tx, stdin_tx, kernel_tasks) =
+                start_kernel_tasks(session.clone(), sockets, cx);
+
+            cx.spawn(async move |_cx| read_output_lines(stdout, drop).await)
+                .detach();
+
+            let process_status_task = watch_kernel_exit(exit, session, cx);
+            let process = process
+                .into_running()
+                .context("the kernel process is gone")?;
 
             anyhow::Ok(Box::new(Self {
                 process,
@@ -409,11 +376,20 @@ impl WslRunningKernel {
                 stdin_tx,
                 working_directory,
                 _process_status_task: Some(process_status_task),
-                connection_path,
+                _kernel_tasks: kernel_tasks,
+                _connection_file: connection_file,
                 execution_state: ExecutionState::Idle,
                 kernel_info: None,
             }) as Box<dyn RunningKernel>)
         })
+    }
+}
+
+impl WslRunningKernel {
+    fn stop(&mut self) {
+        self._process_status_task.take();
+        self.request_tx.close_channel();
+        self.process.kill().ok();
     }
 }
 
@@ -446,25 +422,20 @@ impl RunningKernel for WslRunningKernel {
         self.kernel_info = Some(info);
     }
 
-    fn force_shutdown(&mut self, _window: &mut Window, _cx: &mut App) -> Task<anyhow::Result<()>> {
-        self._process_status_task.take();
-        self.request_tx.close_channel();
-        self.process.kill().ok();
+    fn force_shutdown(&mut self, _cx: &mut App) -> Task<anyhow::Result<()>> {
+        self.stop();
         Task::ready(Ok(()))
     }
 
-    fn kill(&mut self) {
-        self._process_status_task.take();
-        self.request_tx.close_channel();
-        self.process.kill().ok();
+    fn kill(&mut self) -> Task<()> {
+        self.stop();
+        Task::ready(())
     }
 }
 
 impl Drop for WslRunningKernel {
     fn drop(&mut self) {
-        std::fs::remove_file(&self.connection_path).ok();
-        self.request_tx.close_channel();
-        self.process.kill().ok();
+        self.stop();
     }
 }
 
@@ -486,6 +457,38 @@ struct LocalKernelSpecContent {
     interrupt_mode: Option<String>,
     env: Option<std::collections::HashMap<String, String>>,
     metadata: Option<std::collections::HashMap<String, serde_json::Value>>,
+}
+
+/// The kernels that `jupyter kernelspec list --json` printed in a distribution, or
+/// what to log when that cannot be read. The text itself stays out of the log: a
+/// kernel's `env` can hold tokens.
+fn kernelspecs_from_json(distro: &str, json_str: &str) -> Result<Vec<KernelSpecification>, String> {
+    // Use local permissive struct instead of strict KernelSpecsResponse from jupyter-protocol
+    let specs_response =
+        serde_json::from_str::<LocalKernelSpecsResponse>(json_str).map_err(|error| {
+            format!(
+                "wsl_kernel_specifications: the list of kernels cannot be read: {}",
+                describe_json_error(&error)
+            )
+        })?;
+    Ok(specs_response
+        .kernelspecs
+        .into_iter()
+        .map(|(name, spec)| {
+            KernelSpecification::WslRemote(WslKernelSpecification {
+                name,
+                kernelspec: jupyter_protocol::JupyterKernelspec {
+                    argv: spec.spec.argv,
+                    display_name: spec.spec.display_name,
+                    language: spec.spec.language,
+                    interrupt_mode: spec.spec.interrupt_mode,
+                    env: spec.spec.env,
+                    metadata: spec.spec.metadata,
+                },
+                distro: distro.to_string(),
+            })
+        })
+        .collect())
 }
 
 pub async fn wsl_kernel_specifications(
@@ -546,36 +549,9 @@ pub async fn wsl_kernel_specifications(
             if let Ok(output) = output {
                 if output.status.success() {
                     let json_str = String::from_utf8_lossy(&output.stdout);
-                    // Use local permissive struct instead of strict KernelSpecsResponse from jupyter-protocol
-                    if let Ok(specs_response) =
-                        serde_json::from_str::<LocalKernelSpecsResponse>(&json_str)
-                    {
-                        return specs_response
-                            .kernelspecs
-                            .into_iter()
-                            .map(|(name, spec)| {
-                                KernelSpecification::WslRemote(WslKernelSpecification {
-                                    name,
-                                    kernelspec: jupyter_protocol::JupyterKernelspec {
-                                        argv: spec.spec.argv,
-                                        display_name: spec.spec.display_name,
-                                        language: spec.spec.language,
-                                        interrupt_mode: spec.spec.interrupt_mode,
-                                        env: spec.spec.env,
-                                        metadata: spec.spec.metadata,
-                                    },
-                                    distro: distro.clone(),
-                                })
-                            })
-                            .collect::<Vec<_>>();
-                    } else if let Err(e) =
-                        serde_json::from_str::<LocalKernelSpecsResponse>(&json_str)
-                    {
-                        log::error!(
-                            "wsl_kernel_specifications parse error: {} \nJSON: {}",
-                            e,
-                            json_str
-                        );
+                    match kernelspecs_from_json(&distro, &json_str) {
+                        Ok(specifications) => return specifications,
+                        Err(description) => log::error!("{description}"),
                     }
                 } else {
                     log::error!("wsl_kernel_specifications command failed");
@@ -595,4 +571,31 @@ pub async fn wsl_kernel_specifications(
         .collect();
 
     Ok(specs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_kernelspecs_that_cannot_be_read_are_not_logged() {
+        let kernelspecs = r#"{"kernelspecs": {"python3": {"spec": {
+            "argv": ["python3", "-m", "ipykernel_launcher", "-f", "{connection_file}"],
+            "display_name": "Python 3",
+            "language": "python",
+            "env": {"API_TOKEN": "the user's secret"}
+        }}}}"#;
+
+        let specifications =
+            kernelspecs_from_json("Ubuntu", kernelspecs).expect("the kernels are read");
+        assert_eq!(specifications.len(), 1);
+        assert_eq!(specifications[0].name(), "Python 3");
+
+        // What a login shell prints before the command's own output.
+        let description = kernelspecs_from_json("Ubuntu", &format!("Welcome!\n{kernelspecs}"))
+            .expect_err("a greeting is not JSON");
+        assert!(!description.contains("secret"), "{description}");
+        assert!(!description.contains("Welcome"), "{description}");
+        assert!(description.contains("line 1 column 1"), "{description}");
+    }
 }

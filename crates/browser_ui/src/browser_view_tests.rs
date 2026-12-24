@@ -59,7 +59,7 @@ pub(crate) fn add_tab(
     view
 }
 
-fn set_unload_minutes(cx: &mut VisualTestContext, minutes: u64) {
+pub(crate) fn set_unload_minutes(cx: &mut VisualTestContext, minutes: u64) {
     cx.update(|_, cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |settings| {

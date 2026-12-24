@@ -181,6 +181,52 @@ Zode điều chỉnh màu terminal để giữ độ dễ đọc. Giá trị m�
 }
 ```
 
+### Bảng màu từ Ghostty và Warp
+
+Terminal lấy màu từ giao diện (theme) của Zode. Nếu bạn muốn giữ bộ màu đang dùng ở Ghostty hoặc Warp, hãy nhập chúng vào. Bảng màu chỉ đổi riêng terminal: nền, chữ, con trỏ, vùng chọn và 16 màu ANSI. Phần còn lại của Zode vẫn theo giao diện.
+
+Chạy `terminal: import color scheme` từ command palette. Danh sách gồm:
+
+- theme mà file cấu hình Ghostty của bạn chỉ tới, cùng các màu đặt ngay trong file đó
+- các theme trong thư mục theme của Ghostty và Warp
+- **Choose a file…**, dành cho theme bạn để ở chỗ khác
+
+Chọn một mục thì Zode lưu nó vào settings theo tên và dùng luôn. Bảng màu tối được chọn cho lúc Zode ở chế độ tối, bảng màu sáng cho lúc Zode ở chế độ sáng. Vì vậy nhập một bảng màu sáng khi Zode đang tối thì chưa thấy gì đổi cho tới khi bạn chuyển chế độ; thông báo hiện sau khi nhập cho biết nó được gán cho chế độ nào.
+
+Chạy `terminal: select color scheme` để đổi giữa các bảng màu đã nhập, hoặc quay về màu của giao diện.
+
+Cả hai lệnh đều ghi vào settings, nơi bạn cũng có thể tự viết hay sửa một bảng màu:
+
+```json [settings]
+{
+  "terminal": {
+    "color_schemes": {
+      "Tokyo Night": {
+        "background": "#1a1b26",
+        "foreground": "#c0caf5",
+        "red": "#f7768e"
+      }
+    },
+    "color_scheme": { "dark": "Tokyo Night" }
+  }
+}
+```
+
+Một bảng màu có thể đặt `background`, `foreground`, `cursor`, `selection_background`, tám màu `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white` và các bản `bright_` của chúng. Màu nào không đặt thì giữ màu của giao diện.
+
+Zode tìm theme ở:
+
+- **Ghostty** — `~/.config/ghostty/config` (hoặc `config.ghostty`) và `~/.config/ghostty/themes`; trên macOS còn có `~/Library/Application Support/com.mitchellh.ghostty` và các theme đi kèm trong `Ghostty.app`; trên Linux còn có `/usr/share/ghostty/themes`.
+- **Warp** — `~/.warp/themes` trên macOS, `~/.local/share/warp-terminal/themes` trên Linux, `%APPDATA%\warp\Warp\data\themes` trên Windows.
+
+Những thứ không mang sang được:
+
+- Vùng chọn được vẽ trong suốt như mọi vùng chọn khác của Zode, nên trông nhạt hơn ở Ghostty. Màu chữ của vùng chọn được lưu nhưng chưa dùng.
+- Dấu `#` ở đầu tên theme.
+- Từ Ghostty: màu ghi bằng tên (`black`) thay vì mã hex, các ô palette trên 15, và file được kéo vào bằng `config-file`.
+- Từ Warp: ảnh nền, và gradient, vốn chỉ lấy được màu đầu tiên (gradient viết trên một dòng thì bị bỏ qua). Theme nằm sau 200 theme đầu của một thư mục, hoặc sâu quá ba cấp thư mục, không được liệt kê; theme trong thư mục chỉ được link vào thư mục theme cũng vậy.
+- Việc nhập bị từ chối khi mục `terminal` trong settings, hoặc một bảng màu đã lưu trong đó, không đọc được. Thông báo cho biết chỗ nào; sửa xong rồi nhập lại.
+
 ## Cuộn
 
 Duyệt lịch sử terminal bằng các phím tắt sau:
@@ -287,6 +333,85 @@ Các định dạng thường gặp được nhận diện:
 - `src/main.rs:42` — Mở tại dòng 42
 - `src/main.rs:42:10` — Mở tại dòng 42, cột 10
 - `File "script.py", line 10` — Traceback của Python
+
+## Ảnh trong terminal
+
+Chương trình có thể in ảnh thẳng vào terminal, và Zode vẽ ảnh ngay tại chỗ, xen giữa các dòng chữ. Zode hiểu ba giao thức:
+
+- **Ảnh inline của iTerm2** — `imgcat photo.png`
+- **Sixel** — `img2sixel photo.png`, `chafa -f sixel photo.png`
+- **Kitty graphics** — `kitten icat photo.png`, `chafa -f kitty photo.png`
+
+Ảnh chiếm trọn các ô, cuộn theo phần chữ xung quanh và có kích thước tính bằng ô, nên to nhỏ theo cỡ chữ của terminal. Chữ in đè lên một phần ảnh sẽ lấy lại các ô đó. Terminal trên máy bạn và terminal chạy ở máy khác đều hiện ảnh như nhau.
+
+Những gì được vẽ:
+
+- File PNG, JPEG, GIF (khung hình đầu) và BMP, cùng dữ liệu điểm ảnh thô mà Sixel và Kitty gửi.
+- Mỗi ảnh tối đa 8 megapixel, không cạnh nào dài quá 8.192 điểm ảnh, gửi trong tối đa 8 MiB.
+- Một ảnh chiếm tối đa 1.024 dòng. Các ảnh trong cùng một đợt output làm terminal cuộn tối đa 4.096 dòng; những ảnh sau đó bị bỏ qua.
+- Mỗi terminal giữ tối đa 32 MB ảnh đã giải mã và 1.024 ảnh. Vượt mức đó thì ảnh cũ nhất bị bỏ, chỗ của nó để trống.
+
+Những gì chưa hỗ trợ: file WebP, ảnh Kitty gửi bằng tên file hoặc qua bộ nhớ dùng chung (hãy dùng `kitten icat --transfer-mode=stream`), ảnh động, và Unicode placeholder của Kitty. Chương trình hỏi terminal hỗ trợ gì sẽ được báo là có Sixel.
+
+Vài điều nên biết:
+
+- Ảnh cao hơn màn hình của một chương trình toàn màn hình thì hiện các hàng cuối; những hàng đã cuộn khỏi mép trên mất luôn, giống như chữ.
+- Khi chương trình chỉ cho cuộn trong một phần màn hình, ảnh cao hơn phần đó chỉ hiện các hàng nằm vừa trong nó. Chương trình đặt giới hạn đó, vẽ ảnh rồi bỏ giới hạn trong cùng một lần ghi thì ảnh vẫn có thể đè lên các dòng nằm ngoài.
+- Chữ mà chương trình ghi đè lên ảnh trong cùng một đợt đầu ra với ảnh sẽ bị ảnh che. Chữ ghi sau đó thì lấy lại các ô, như đã nói ở trên.
+- Terminal chạy ở máy khác tính kích thước ảnh theo ô của cửa sổ bạn đang nhìn. Khi nó mở ở hai nơi với cỡ chữ khác nhau, các dòng sau ảnh có thể lệch nhau một hai hàng giữa hai nơi.
+- Ảnh đã có sẵn trên màn hình lúc bạn mở lại hoặc tham gia một terminal như vậy sẽ để trống; ảnh in ra từ lúc đó thì được vẽ.
+- Chương trình dội quá nhiều ảnh vào terminal, hoặc gửi một ảnh giải mã chậm, sẽ bị bỏ qua các ảnh kế tiếp trong chốc lát, để việc giải mã không làm đứng terminal. Terminal trên máy bạn cũng vậy, nên video phát bằng một chuỗi ảnh sẽ mất khung hình.
+
+Tắt đi nếu bạn muốn terminal bỏ qua các chuỗi này như trước:
+
+```json [settings]
+{
+  "terminal": {
+    "inline_images": false
+  }
+}
+```
+
+## Đoán trước chữ gõ
+
+Khi kết nối chậm, chẳng hạn `ssh` tới một máy ở xa, mỗi phím bạn gõ chỉ hiện ra sau khi đã đi tới máy kia rồi quay về. Bật đoán trước chữ gõ thì Zode vẽ ngay thứ bạn gõ, và đánh dấu nó cho tới khi phản hồi thật về tới.
+
+```json [settings]
+{
+  "terminal": {
+    "predictive_echo": "auto"
+  }
+}
+```
+
+- `"off"` — không vẽ trước gì cả (mặc định)
+- `"auto"` — chỉ vẽ trước khi đo được phản hồi chậm (trung bình khoảng 30 ms, hoặc một lần phản hồi mất 50 ms), và ngừng khi phản hồi về trong vòng 30 ms vài lần liên tiếp
+- `"always"` — vẽ trước ở mọi terminal, nhanh hay chậm
+
+Zode vẽ trước ký tự ASCII in được, `Backspace` và hai phím mũi tên trái, phải. Ký tự còn là phỏng đoán được gạch chân; `predictive_echo_style` đổi kiểu đánh dấu sang `"dim"` (làm mờ) hoặc `"none"` (không đánh dấu).
+
+Zode chỉ vẽ trước phần bạn gõ. Những gì đứng sau nó trên dòng, như gợi ý của shell hay phần còn lại của dòng bạn đang sửa ở giữa, được để cho shell vẽ lại, nên có thể lệch một ký tự trong chốc lát.
+
+Zode chỉ vẽ trước trên dòng mà máy kia đã cho thấy nó phản hồi chữ bạn gõ. Chờ lâu không được tính là bằng chứng:
+
+- Trên mỗi dòng, chữ cái hoặc chữ số đầu tiên bạn gõ không được vẽ trước. Zode bắt đầu vẽ khi nó đã quay về, nên dấu nhắc mật khẩu đã hiện trên màn hình, vốn không phản hồi gì hoặc chỉ phản hồi ký tự che như `*`, vẫn trống. Sau khi gõ nhanh có thể phải thêm vài chữ nữa, nếu dòng mới bắt đầu bằng đúng những chữ của dòng trước.
+- Dòng bạn bắt đầu gõ trên một hàng trống, không có gì bên trái con trỏ, không được vẽ trước: đó là chỗ bạn đứng khi một lệnh còn đang khởi động, và khi chương trình đọc mà không có dấu nhắc (`cat`). Dấu nhắc có hiện ra sau phím đầu tiên của bạn thì dòng đó vẫn không được vẽ trước.
+- Dòng bạn bắt đầu gõ ngay sau khi dấu nhắc hiện ra không được vẽ trước, phần của một lệnh dài tràn xuống hàng kế tiếp cũng vậy.
+- Sau `Tab`, mũi tên lên hoặc xuống, một phím `Ctrl`, một lần dán, hoặc một phím gõ lúc đang cuộn ngược, phần còn lại của dòng đó không được vẽ trước: thứ máy kia in ra tiếp theo không phải là phản hồi cho chữ bạn gõ. Zode vẽ lại từ dòng kế tiếp, hoặc chậm thêm một dòng nếu bạn nhấn `Enter` trước khi thấy kết quả hoặc phím đó không đưa gì vào chỗ con trỏ (`Ctrl-C`, `Tab` chỉ liệt kê hoặc kêu bíp).
+- Trong terminal mới, và ngay sau khi bạn bật cài đặt này, một hai dòng đầu không được vẽ trước.
+- Không vẽ trong chương trình toàn màn hình (`vim`, `htop`), khi bạn đang cuộn ngược lịch sử, hay trên dòng có ký tự rộng như chữ CJK hoặc emoji.
+- Không vẽ gì cạnh phần chữ mà chương trình yêu cầu giấu đi.
+- Phỏng đoán sai, hoặc không có phản hồi sau vài giây, sẽ bị gỡ khỏi màn hình và đầu ra thật được hiện.
+- `Enter` cũng gỡ các phỏng đoán: dòng hiện lại khi máy kia phản hồi.
+
+Những gì chưa chặn được: Zode không thể biết một chương trình sắp ngừng phản hồi. Ký tự bạn gõ trước dấu nhắc mật khẩu, khi nó chưa hiện trên màn hình, có thể hiện ra trong chốc lát ở các trường hợp sau:
+
+- chương trình ngừng phản hồi giữa dòng mà không in gì ra trước;
+- một câu hỏi trả lời bằng một phím được nối ngay bằng dấu nhắc mật khẩu (`Continue? y`, rồi tới mật khẩu);
+- chương trình in chữ không xuống dòng, như `Connecting `, rồi hỏi mật khẩu ngay trên hàng đó;
+- một chương trình khác in ra đúng chữ bạn vừa gõ ở dấu nhắc mật khẩu.
+
+Ký tự như vậy chỉ hiện trong lúc chờ phản hồi: nó biến mất khi chương trình in ra thứ không khớp, và muộn nhất sau ba giây. Nếu bạn hay gõ mật khẩu trước khi dấu nhắc hiện ra, hãy chờ dấu nhắc hoặc để tính năng đoán trước ở chế độ tắt.
 
 ## Cấu hình bảng
 

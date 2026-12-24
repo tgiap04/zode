@@ -1,6 +1,11 @@
+use text::BufferSnapshot;
 use ui::table_row::TableRow;
 
-use crate::types::{DataRow, LineNumber, TableCell};
+use crate::{
+    delimiter::Delimiter,
+    parser::ParsedRecord,
+    types::{DataRow, LineNumber, TableCell},
+};
 
 /// Generic container struct of table-like data (CSV, TSV, etc)
 #[derive(Clone)]
@@ -12,6 +17,11 @@ pub struct TableLikeContent {
     pub rows: Vec<TableRow<TableCell>>,
     /// Follows the same indices as `rows`
     pub line_numbers: Vec<LineNumber>,
+    /// Where everything sits in `source`. The header is record 0 and data row `n` is record `n + 1`.
+    pub(crate) records: Vec<ParsedRecord>,
+    pub(crate) delimiter: Delimiter,
+    /// The buffer as it was parsed; `None` before the first parse.
+    pub(crate) source: Option<BufferSnapshot>,
 }
 
 impl Default for TableLikeContent {
@@ -21,6 +31,9 @@ impl Default for TableLikeContent {
             headers: TableRow::<TableCell>::from_vec(vec![], 0),
             rows: vec![],
             line_numbers: vec![],
+            records: vec![],
+            delimiter: Delimiter::default(),
+            source: None,
         }
     }
 }

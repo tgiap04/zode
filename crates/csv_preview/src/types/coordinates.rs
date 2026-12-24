@@ -16,11 +16,6 @@ impl DisplayRow {
     pub fn new(row: usize) -> Self {
         Self(row)
     }
-
-    /// Get the inner row value
-    pub fn get(self) -> usize {
-        self.0
-    }
 }
 
 impl Deref for DisplayRow {
@@ -100,28 +95,5 @@ impl From<usize> for AnyColumn {
 impl From<AnyColumn> for usize {
     fn from(value: AnyColumn) -> Self {
         *value
-    }
-}
-
-///// Cells /////
-/// Visual cell position in rendered table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DisplayCellId {
-    pub row: DisplayRow,
-    pub col: AnyColumn,
-}
-
-impl DisplayCellId {
-    /// Create a new display cell ID
-    pub fn new(row: impl Into<DisplayRow>, col: impl Into<AnyColumn>) -> Self {
-        Self {
-            row: row.into(),
-            col: col.into(),
-        }
-    }
-
-    /// Returns (row, column)
-    pub fn to_raw(&self) -> (usize, usize) {
-        (self.row.0, self.col.0)
     }
 }

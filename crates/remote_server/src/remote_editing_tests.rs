@@ -6646,3 +6646,322 @@ mod host_processes {
         }
     }
 }
+
+/// `/bin/sh` stands in for the kernel: no Python and no Jupyter.
+#[cfg(unix)]
+mod kernels {
+    use super::*;
+    use crate::headless_project::KERNEL_EARLY_EXIT_WINDOW;
+    use futures::FutureExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn shell_kernel(script: impl Into<String>) -> proto::SpawnKernel {
+        proto::SpawnKernel {
+            kernel_name: uuid::Uuid::new_v4().to_string(),
+            working_directory: String::new(),
+            project_id: proto::REMOTE_SERVER_PROJECT_ID,
+            command: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), script.into()],
+        }
+    }
+
+    /// Asks the host for a kernel that stays. The host watches a new kernel for a
+    /// moment before it answers, and the clock is moved past that moment here.
+    async fn start_kernel(
+        client: &client::AnyProtoClient,
+        request: proto::SpawnKernel,
+        cx: &mut TestAppContext,
+    ) -> proto::SpawnKernelResponse {
+        let mut starting = Box::pin(client.request(request));
+        let mut started = None;
+        wait_until(|| {
+            cx.executor().advance_clock(KERNEL_EARLY_EXIT_WINDOW);
+            cx.run_until_parked();
+            started = (&mut starting).now_or_never();
+            started.is_some()
+        })
+        .await;
+        started.expect("the host answers").unwrap()
+    }
+
+    /// The connection files in the host's temporary directory that belong to the
+    /// kernel of this name. Other tests keep theirs there too.
+    fn connection_files_of(kernel_name: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|file| {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                name.starts_with("kernel-")
+                    && name.ends_with(".json")
+                    && std::fs::read_to_string(file)
+                        .is_ok_and(|content| content.contains(kernel_name))
+            })
+            .collect()
+    }
+
+    /// Removes what a failed test would otherwise leave behind, and says whether
+    /// there was anything.
+    fn remove_connection_files_of(kernel_name: &str) -> bool {
+        let files = connection_files_of(kernel_name);
+        for file in &files {
+            std::fs::remove_file(file).ok();
+        }
+        !files.is_empty()
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_that_ends_as_soon_as_it_is_started_is_reported(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let fs = Arc::new(fs::RealFs::new(None, server_cx.executor()));
+        let (project, headless) = init_test(&fs, cx, server_cx).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        // What a Python without `ipykernel` does.
+        let request = shell_kernel("exit 3");
+        let kernel_name = request.kernel_name.clone();
+
+        let started = client.request(request).await;
+
+        let is_left_behind = remove_connection_files_of(&kernel_name);
+        let error = match started {
+            Ok(_) => panic!("a kernel that ended is reported as started"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(error.contains("as soon as it was started"), "{error}");
+        assert!(error.contains("exit status: 3"), "{error}");
+        assert!(error.contains("ipykernel"), "{error}");
+        assert!(!is_left_behind, "its connection file is still there");
+        headless.read_with(server_cx, |headless, _| {
+            assert!(headless.kernels.is_empty(), "the kernel is still known")
+        });
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_that_cannot_be_started_leaves_no_connection_file(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let fs = Arc::new(fs::RealFs::new(None, server_cx.executor()));
+        let (project, _headless) = init_test(&fs, cx, server_cx).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing");
+
+        let mut no_program = shell_kernel("exec sleep 30");
+        no_program.command = missing.to_string_lossy().into_owned();
+        let mut no_working_directory = shell_kernel("exec sleep 30");
+        no_working_directory.working_directory = missing.to_string_lossy().into_owned();
+
+        for (name, request, names_the_directory) in [
+            ("no program", no_program, false),
+            ("no working directory", no_working_directory, true),
+        ] {
+            let kernel_name = request.kernel_name.clone();
+
+            let started = client.request(request).await;
+
+            let is_left_behind = remove_connection_files_of(&kernel_name);
+            let error = match started {
+                Ok(_) => panic!("{name}: a kernel is reported as started"),
+                Err(error) => format!("{error:#}"),
+            };
+            assert_eq!(
+                error.contains("working directory"),
+                names_the_directory,
+                "{name}: {error}"
+            );
+            assert!(
+                !is_left_behind,
+                "{name}: its connection file is still there"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_server_that_is_quitting_starts_no_kernel(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let fs = Arc::new(fs::RealFs::new(None, server_cx.executor()));
+        let (project, headless) = init_test(&fs, cx, server_cx).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("started");
+        // Ends by itself, should it be started after all.
+        let request = shell_kernel(format!("echo > '{}'; exec sleep 2", file.display()));
+        let kernel_name = request.kernel_name.clone();
+
+        server_cx.update(|cx| cx.shutdown());
+        let mut starting = Box::pin(client.request(request));
+        let mut started = None;
+        wait_until(|| {
+            cx.executor().advance_clock(KERNEL_EARLY_EXIT_WINDOW);
+            cx.run_until_parked();
+            started = (&mut starting).now_or_never();
+            started.is_some()
+        })
+        .await;
+
+        let is_left_behind = remove_connection_files_of(&kernel_name);
+        let error = match started.expect("the host answers") {
+            Ok(_) => panic!("a kernel is started by a server that quits"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(error.contains("shutting down"), "{error}");
+        assert!(!file.exists(), "the kernel was started");
+        assert!(!is_left_behind, "its connection file is still there");
+        headless.read_with(server_cx, |headless, _| {
+            assert!(headless.kernels.is_empty())
+        });
+    }
+
+    #[gpui::test]
+    async fn test_a_connection_file_is_private_and_goes_with_its_kernel(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let fs = Arc::new(fs::RealFs::new(None, server_cx.executor()));
+        let (project, _headless) = init_test(&fs, cx, server_cx).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+
+        let started = start_kernel(&client, shell_kernel("exec sleep 30"), cx).await;
+        let connection_file =
+            std::env::temp_dir().join(format!("kernel-{}.json", started.kernel_id));
+        let mode = std::fs::metadata(&connection_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+
+        client
+            .request(proto::KillKernel {
+                kernel_id: started.kernel_id,
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+            })
+            .await
+            .unwrap();
+        let is_left_behind = connection_file.exists();
+        std::fs::remove_file(&connection_file).ok();
+
+        assert_eq!(
+            format!("{mode:o}"),
+            "600",
+            "only the owner may read the signing key"
+        );
+        assert!(!is_left_behind, "the file is still there");
+    }
+
+    /// Waits for something a real process does, in real time: for up to a minute,
+    /// which a machine that is busy with other tests may need, and which a test that
+    /// passes never waits out.
+    #[allow(clippy::disallowed_methods)]
+    async fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+        for _ in 0..6000 {
+            if done() {
+                return true;
+            }
+            smol::Timer::after(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    fn is_running(process_id: i32) -> bool {
+        // SAFETY: signal 0 only asks whether the process exists.
+        unsafe { libc::kill(process_id, 0) == 0 }
+    }
+
+    /// Starts `/bin/sh` in place of a kernel, with a process of its own. Returns the
+    /// kernel's id and both process ids.
+    async fn start_kernel_with_a_child(
+        client: &client::AnyProtoClient,
+        directory: &Path,
+        cx: &mut TestAppContext,
+    ) -> (String, [i32; 2]) {
+        let file = directory.join("process-ids");
+        let script = format!(
+            "sleep 30 & echo $$ $! > '{0}.new'; mv '{0}.new' '{0}'; wait",
+            file.display()
+        );
+        let started = start_kernel(client, shell_kernel(script), cx).await;
+        assert!(wait_until(|| file.exists()).await, "the kernel starts");
+        let process_ids = std::fs::read_to_string(&file)
+            .unwrap()
+            .split_whitespace()
+            .map(|process_id| process_id.parse().unwrap())
+            .collect::<Vec<i32>>()
+            .try_into()
+            .unwrap();
+        (started.kernel_id, process_ids)
+    }
+
+    #[gpui::test]
+    async fn test_a_stopped_kernel_takes_its_children_along(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let fs = Arc::new(fs::RealFs::new(None, server_cx.executor()));
+        let (project, _headless) = init_test(&fs, cx, server_cx).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let (kernel_id, process_ids) =
+            start_kernel_with_a_child(&client, directory.path(), cx).await;
+
+        client
+            .request(proto::KillKernel {
+                kernel_id,
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+            })
+            .await
+            .unwrap();
+
+        let [kernel, child] = process_ids;
+        assert!(wait_until(|| !is_running(kernel)).await, "the kernel ends");
+        assert!(wait_until(|| !is_running(child)).await, "its child ends");
+    }
+
+    #[gpui::test]
+    async fn test_no_kernel_outlives_the_server(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let fs = Arc::new(fs::RealFs::new(None, server_cx.executor()));
+        let (project, _headless) = init_test(&fs, cx, server_cx).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let (kernel_id, [kernel, _]) =
+            start_kernel_with_a_child(&client, directory.path(), cx).await;
+        let connection_file = std::env::temp_dir().join(format!("kernel-{kernel_id}.json"));
+        assert!(connection_file.exists());
+
+        client
+            .request(proto::ShutdownRemoteServer {})
+            .await
+            .unwrap();
+        server_cx.run_until_parked();
+
+        assert!(wait_until(|| !is_running(kernel)).await, "the kernel ends");
+        let is_left_behind = connection_file.exists();
+        std::fs::remove_file(&connection_file).ok();
+        assert!(!is_left_behind, "its connection file is still there");
+    }
+}
