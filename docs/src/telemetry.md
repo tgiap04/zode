@@ -67,17 +67,34 @@ its own section below.
 
 ## Agent subscription quota
 
-The status bar can show your Claude Code and/or Codex subscription usage — see
-[Agent Usage Indicator](./agent-usage.md) for the full picture. Unlike the
-requests above, this one is not triggered by an explicit action: it polls
-automatically every 60 seconds while the window is focused.
+The status bar can show how much of each coding agent's subscription quota is
+used — see [Agent Usage Indicator](./agent-usage.md) for the full picture.
+Unlike the requests above, this one is not triggered by an explicit action: the
+agents that are shown are read every 60 seconds while a window is focused. An
+agent you switch off, or one that is not set up on your machine, is not read.
 
 It carries no editor telemetry and never touches this build's (removed)
-telemetry pipeline. What it does send: your Claude OAuth access token, read
-fresh from the keychain or `~/.claude/.credentials.json` for each request to
-Anthropic's own usage endpoint. For Codex, nothing credential-shaped leaves
-this editor at all — a separate `codex app-server` subprocess holds its own
-session.
+telemetry pipeline. Each agent's own credential goes to that agent's own
+service and nowhere else:
+
+- **Claude Code**: your Claude OAuth access token, read fresh from the keychain
+  or `~/.claude/.credentials.json` for each request to Anthropic's usage
+  endpoint.
+- **OpenCode Go**, **Gemini CLI** and **Cursor**: the key or sign-in that CLI
+  keeps on your machine, sent to `opencode.ai`, Google's
+  `cloudcode-pa.googleapis.com` and `cursor.com` respectively.
+- **Codex**, **GitHub Copilot** and **Antigravity**: nothing credential-shaped
+  leaves this editor. Zode runs `codex app-server`, `gh` and `agy`, and each
+  holds its own session.
+
+While a Claude Code tab runs, Zode also takes the percentages Claude Code
+reports in that tab. That is a file on your machine and makes no request.
+
+The last numbers for Claude Code and Codex are kept in `agent_usage.json` in
+Zode's state folder so that they show at the next start. It holds percentages
+and times, and the account only as hashes keyed to this installation: no token,
+email address or account id. See
+[Numbers kept between runs](./agent-usage.md#numbers-kept-between-runs).
 
 ## Verifying this yourself
 

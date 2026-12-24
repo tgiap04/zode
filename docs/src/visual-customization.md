@@ -313,7 +313,7 @@ TBD: Centered layout related settings
 
 ### Status Bar
 
-`claude_usage_button` and `codex_usage_button` are also reachable by right-clicking the status bar's usage indicator; `agent_usage_display` is reachable from the Detailed/Compact switch in the usage panel (left-click the indicator to open it) — see [Agent Usage Indicator](./agent-usage.md) for the panel and menu that go with them.
+The seven `*_usage_button` settings are also reachable by right-clicking the status bar's usage indicator; `agent_usage_display` is reachable from the Detailed/Compact switch in the usage panel (left-click the indicator to open it) — see [Agent Usage Indicator](./agent-usage.md) for the panel and menu that go with them.
 
 Right-clicking an _empty_ part of the status bar (not on any button) opens a menu of every switchable item below, plus five more that live outside `status_bar` — the search, language-server, diagnostics, project-footprint and keep-display-awake buttons. See [All Settings § Status Bar](./reference/all-settings.md#status-bar) for the full list, how the menu groups them by side, and what hiding an item through it actually does (it drops the item's entity, not just its render).
 
@@ -346,6 +346,17 @@ Hiding **Keep Display Awake** this way turns both of its switches off, `keep_dis
     // Show/hide Codex's subscription quota in the status bar.
     // Defaults to true.
     "codex_usage_button": true,
+    // The same for GitHub Copilot, Antigravity, OpenCode Go, Gemini CLI and
+    // Cursor. Each defaults to true, and an agent that is not set up on your
+    // machine takes no space.
+    "copilot_usage_button": true,
+    "antigravity_usage_button": true,
+    "opencode_go_usage_button": true,
+    "gemini_usage_button": true,
+    "cursor_usage_button": true,
+    // Let Zode read Cursor Agent's token from the macOS keychain, which asks
+    // you to allow it. Defaults to false.
+    "cursor_usage_from_keychain": false,
     // How much of an agent's quota the status bar and usage panel show.
     // "detailed" shows every window the agent reports; "compact" shows only
     // the window closest to running out. Defaults to "detailed".

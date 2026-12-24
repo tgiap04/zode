@@ -10,10 +10,18 @@
 //! temporary directory, growing without bound.
 
 use crate::turn_tracker::TurnEvent;
+use status_line_launch::Launch;
 use std::{
     io::{Read as _, Seek as _, SeekFrom},
     path::{Path, PathBuf},
 };
+
+#[path = "agent_status_line.rs"]
+pub(crate) mod status_line;
+#[path = "agent_status_line_launch.rs"]
+pub(crate) mod status_line_launch;
+#[path = "agent_status_line_ownership.rs"]
+mod status_line_ownership;
 
 /// Events every Claude Code version Zode supports knows. A name Claude does
 /// not know is dropped with a warning printed into the tab, so a newer event
@@ -125,12 +133,23 @@ pub(crate) struct AgentHooks {
     just_settled: bool,
     turn_running: bool,
     turn_events: Vec<TurnEvent>,
+    /// Set for a Claude tab that was given a status line.
+    status_line: Option<status_line::Reports>,
 }
 
 impl AgentHooks {
-    /// Writes what `agent` reads its hooks from into a directory of this tab's
-    /// own and returns the hooks with what hands them to the launch.
+    #[cfg(test)]
     pub(crate) fn create(agent: HookedAgent) -> anyhow::Result<(Self, HookLaunch)> {
+        Self::create_with_status_line(agent, None)
+    }
+
+    /// Writes what `agent` reads its hooks from into a directory of this tab's
+    /// own and returns the hooks with what hands them to the launch, with a
+    /// status line for a Claude one where `status_line` allows it.
+    pub(crate) fn create_with_status_line(
+        agent: HookedAgent,
+        status_line: Option<Launch>,
+    ) -> anyhow::Result<(Self, HookLaunch)> {
         // `tempdir` creates the directory 0700 on Unix: only this user can
         // read what the hooks write or swap the files they run.
         let dir = tempfile::Builder::new()
@@ -138,8 +157,13 @@ impl AgentHooks {
             .tempdir()?;
         let events = dir.path().join("events");
         std::fs::write(&events, "")?;
+        let status_line = status_line.filter(|_| agent == HookedAgent::Claude);
+        let entry = status_line
+            .as_ref()
+            .map(|_| status_line::settings_entry(dir.path()));
+        let status_line = status_line.map(|launch| status_line::Reports::new(dir.path(), launch));
         let launch = match agent {
-            HookedAgent::Claude => claude_launch(dir.path(), &events)?,
+            HookedAgent::Claude => claude_launch(dir.path(), &events, entry)?,
             HookedAgent::Codex => crate::agent_hooks_launch::codex_launch(&events),
             HookedAgent::Copilot => crate::agent_hooks_launch::copilot_launch(dir.path(), &events)?,
             HookedAgent::OpenCode => crate::agent_hooks_launch::opencode_launch(
@@ -159,6 +183,7 @@ impl AgentHooks {
                 just_settled: false,
                 turn_running: false,
                 turn_events: Vec::new(),
+                status_line,
             },
             launch,
         ))
@@ -209,6 +234,11 @@ impl AgentHooks {
         std::mem::take(&mut self.turn_events)
     }
 
+    /// What the status line reported since the last call.
+    pub(crate) fn take_status_line(&mut self) -> Option<status_line::Report> {
+        self.status_line.as_mut()?.take_new()
+    }
+
     #[cfg(test)]
     pub(crate) fn events_path(&self) -> &Path {
         &self.events
@@ -253,9 +283,13 @@ impl AgentHooks {
     }
 }
 
-fn claude_launch(dir: &Path, events: &Path) -> anyhow::Result<HookLaunch> {
+fn claude_launch(
+    dir: &Path,
+    events: &Path,
+    status_line: Option<serde_json::Value>,
+) -> anyhow::Result<HookLaunch> {
     let settings = dir.join("settings.json");
-    std::fs::write(&settings, settings_json(events))?;
+    std::fs::write(&settings, settings_json(events, status_line))?;
     Ok(HookLaunch {
         args: vec![format!("--settings={}", shell_path(&settings))],
         env: Vec::new(),
@@ -263,13 +297,13 @@ fn claude_launch(dir: &Path, events: &Path) -> anyhow::Result<HookLaunch> {
 }
 
 /// The `--settings` file: one hook per event, each appending its event's name
-/// to `events`.
+/// to `events`, and the tab's status line where it gets one.
 ///
 /// The first `"hook_event_name": "…"` is the payload's own: the same text
 /// inside a string the payload carries has its quotes escaped, so it never
 /// matches. Everything the group prints goes to the file, since Claude would
 /// take a `UserPromptSubmit` hook's output as context for the model.
-fn settings_json(events: &Path) -> String {
+fn settings_json(events: &Path, status_line: Option<serde_json::Value>) -> String {
     let command = format!(
         r#"{{ grep -o '"hook_event_name" *: *"[A-Za-z]*"' | head -n 1 | sed 's/.*"\([A-Za-z]*\)"$/\1/'; }} >> {} 2>/dev/null || true"#,
         shell_quote(&shell_path(events))
@@ -283,7 +317,11 @@ fn settings_json(events: &Path) -> String {
             )
         })
         .collect();
-    serde_json::json!({ "hooks": hooks }).to_string()
+    let mut settings = serde_json::json!({ "hooks": hooks });
+    if let Some(status_line) = status_line {
+        settings["statusLine"] = status_line;
+    }
+    settings.to_string()
 }
 
 /// A path as the shell Claude runs hooks in reads it. On Windows that is Git
@@ -319,3 +357,7 @@ fn parse_events(agent: HookedAgent, bytes: &[u8]) -> (Vec<HookEvent>, usize) {
 #[cfg(test)]
 #[path = "agent_hooks_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "agent_status_line_tests.rs"]
+mod status_line_tests;

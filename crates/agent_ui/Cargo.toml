@@ -64,6 +64,7 @@ workspace.workspace = true
 zode_actions.workspace = true
 
 [dev-dependencies]
+agent_usage = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 terminal = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

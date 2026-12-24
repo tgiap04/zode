@@ -1,9 +1,16 @@
 //! How Codex, Copilot and OpenCode take hooks for one launch, without a write
 //! to their user configuration. See `agent_hooks` for what the hooks record.
 
-use crate::agent_hooks::{AgentHooks, HookLaunch, HookedAgent};
+use crate::agent_hooks::{
+    AgentHooks, HookLaunch, HookedAgent, status_line::takes_status_line, status_line_launch::Launch,
+};
 use gpui::BackgroundExecutor;
-use std::{path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex, PoisonError},
+    time::{Duration, SystemTime},
+};
 
 /// Where a Codex or Copilot hook appends its event's name. An environment
 /// variable rather than a path in the command, so the command is the same for
@@ -16,6 +23,11 @@ const CODEX_MIN_VERSION: (u64, u64, u64) = (0, 179, 0);
 const COPILOT_MIN_VERSION: (u64, u64, u64) = (1, 0, 82);
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What each CLI answered, by its path, with when its file was written then: an
+/// update writes it again. One entry for each agent CLI installed.
+static VERSIONS: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, (u64, u64, u64))>>> =
+    LazyLock::new(Default::default);
 
 /// Codex's hook payload names its own event. The first `"hook_event_name"`
 /// is the payload's; the same text inside a string it carries has escaped
@@ -72,10 +84,12 @@ const COPILOT_EVENTS: [&str; 6] = [
 ];
 
 /// The hooks for a local `agent` launch, or `None` when it goes without:
-/// its CLI is older than the mechanism, or preparing them failed.
+/// its CLI is older than the mechanism, or preparing them failed. `status_line`
+/// is what a Claude launch could be given one by.
 pub(crate) async fn prepare(
     agent: HookedAgent,
     binary: &Path,
+    status_line: Option<Launch>,
     executor: &BackgroundExecutor,
 ) -> Option<(AgentHooks, HookLaunch)> {
     let minimum = match agent {
@@ -96,17 +110,66 @@ pub(crate) async fn prepare(
             }
         }
     }
-    AgentHooks::create(agent)
+    let status_line = match status_line {
+        Some(launch) => free_status_line(launch, binary, executor).await,
+        None => None,
+    };
+    AgentHooks::create_with_status_line(agent, status_line)
         .inspect_err(|error| log::warn!("preparing {agent:?}'s hooks failed: {error:#}"))
         .ok()
 }
 
+/// `launch` back when nobody else's status line is in the way of Zode's and its
+/// CLI is new enough to report through one.
+async fn free_status_line(
+    launch: Launch,
+    binary: &Path,
+    executor: &BackgroundExecutor,
+) -> Option<Launch> {
+    let places = launch.places.clone();
+    if executor
+        .spawn(async move { places.holds_a_status_line() })
+        .await
+    {
+        return None;
+    }
+    takes_status_line(probe_version(binary, executor).await).then_some(launch)
+}
+
+/// The version `binary` says it is, asked of it once for each time its file is
+/// written.
 async fn probe_version(
     binary: &Path,
     executor: &BackgroundExecutor,
 ) -> anyhow::Result<(u64, u64, u64)> {
+    let written = executor
+        .spawn({
+            let binary = binary.to_path_buf();
+            async move { std::fs::metadata(binary).and_then(|metadata| metadata.modified()) }
+        })
+        .await
+        .ok();
+    let versions = || VERSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(written) = written
+        && let Some((then, version)) = versions().get(binary)
+        && *then == written
+    {
+        return Ok(*version);
+    }
+    let version = ask_version(binary, executor).await?;
+    if let Some(written) = written {
+        versions().insert(binary.to_path_buf(), (written, version));
+    }
+    Ok(version)
+}
+
+async fn ask_version(
+    binary: &Path,
+    executor: &BackgroundExecutor,
+) -> anyhow::Result<(u64, u64, u64)> {
     let mut command = util::command::new_command(binary);
-    command.arg("--version");
+    // A CLI given up on must not be left running.
+    command.arg("--version").kill_on_drop(true);
     // Copilot is a Node script started through `env node`; the `node` beside
     // it (nvm, Homebrew) is the one its own shell would find.
     if let Some(dir) = binary.parent() {
@@ -311,6 +374,93 @@ export default {{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A CLI that runs `script` when asked anything.
+    #[cfg(unix)]
+    fn fake_cli(directory: &Path, script: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = directory.join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn a_version_is_asked_once_until_the_cli_changes(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let executor = cx.executor();
+        let directory = tempfile::tempdir().unwrap();
+        let asked = directory.path().join("asked");
+        let binary = fake_cli(
+            directory.path(),
+            &format!(
+                "echo asked >> '{}'\necho '2.1.80 (Claude Code)'",
+                asked.display()
+            ),
+        );
+        let times = || std::fs::read_to_string(&asked).unwrap().lines().count();
+
+        for _ in 0..2 {
+            let version = probe_version(&binary, &executor).await.unwrap();
+            assert_eq!(version, (2, 1, 80));
+        }
+        assert_eq!(times(), 1, "a second tab asked again");
+
+        // An update writes the file again.
+        std::fs::File::options()
+            .write(true)
+            .open(&binary)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        probe_version(&binary, &executor).await.unwrap();
+        assert_eq!(times(), 2);
+    }
+
+    /// A wrapper that hangs on `--version` must not be left running.
+    #[cfg(unix)]
+    // Blocking is what a test making its own pipe wants.
+    #[allow(clippy::disallowed_methods)]
+    #[gpui::test]
+    async fn a_probe_given_up_on_is_killed(cx: &mut gpui::TestAppContext) {
+        use std::{io::Read as _, sync::mpsc};
+
+        cx.executor().allow_parking();
+        let executor = cx.executor();
+        let directory = tempfile::tempdir().unwrap();
+        let running = directory.path().join("running");
+        let made = std::process::Command::new("mkfifo").arg(&running).status();
+        assert!(made.unwrap().success());
+        // The pipe stays open for as long as the process lives.
+        let binary = fake_cli(
+            directory.path(),
+            &format!("exec 3> '{}'\nexec sleep 30", running.display()),
+        );
+        let (opened, open) = mpsc::channel();
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut pipe = std::fs::File::open(running).unwrap();
+            opened.send(()).unwrap();
+            pipe.read_to_end(&mut Vec::new()).unwrap();
+            ended.send(()).ok();
+        });
+        let probe = executor.spawn({
+            let executor = executor.clone();
+            async move { probe_version(&binary, &executor).await }
+        });
+        cx.run_until_parked();
+        open.recv_timeout(Duration::from_secs(10))
+            .expect("the probe started");
+
+        cx.executor().advance_clock(VERSION_PROBE_TIMEOUT);
+        assert!(probe.await.is_err());
+        assert!(
+            end.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "still running after it was given up on"
+        );
+    }
 
     #[test]
     fn versions_are_read_from_each_clis_output() {

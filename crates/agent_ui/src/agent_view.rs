@@ -1208,6 +1208,9 @@ impl AgentView {
                         this.set_approval(false, cx);
                     }
                     if working {
+                        if let Some(hooks) = this.agent_hooks.as_mut() {
+                            crate::agent_hooks::status_line::report(hooks, cx);
+                        }
                         this.follow_limit_menu(cx);
                         this.look_for_limit_on_screen(cx);
                         this.hear_news(cx);
@@ -3266,8 +3269,29 @@ impl AgentView {
                     });
             let agent_hooks = match hooked {
                 Some(hooked) => {
-                    crate::agent_hooks_launch::prepare(hooked, &binary, cx.background_executor())
-                        .await
+                    // What the CLI is already passed may name settings of its own.
+                    let arguments: Vec<String> = session
+                        .iter()
+                        .flat_map(|session| &session.args)
+                        .chain(&extra_args)
+                        .cloned()
+                        .collect();
+                    let status_line = crate::agent_hooks::status_line_launch::launch(
+                        hooked,
+                        &project,
+                        cwd.as_deref(),
+                        account_home.as_deref(),
+                        &arguments,
+                        cx,
+                    )
+                    .await;
+                    crate::agent_hooks_launch::prepare(
+                        hooked,
+                        &binary,
+                        status_line,
+                        cx.background_executor(),
+                    )
+                    .await
                 }
                 None => None,
             }
@@ -4978,6 +5002,9 @@ fn prompt_as_pasted(prompt: &str, bracketed: bool) -> String {
             .join(" ")
     }
 }
+
+#[cfg(test)]
+mod status_line_tests;
 
 #[cfg(test)]
 mod tests {

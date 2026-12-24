@@ -19,6 +19,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -29,7 +30,7 @@ use serde::Deserialize;
 use util::command::{CommandHost, Stdio};
 use zeroize::Zeroizing;
 
-use crate::{UsageWindow, WindowKind};
+use crate::{UsageWindow, WindowKind, usage_keychain::KeychainPrompts};
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
@@ -63,7 +64,7 @@ const RETRYABLE_STATUSES: [u16; 2] = [408, 425];
 /// credential, so whatever the subscription's quota says has nothing to do with
 /// what the user is spending. Showing it anyway would be showing a number about
 /// the wrong account.
-const RUNTIME_OVERRIDES: [&str; 3] = [
+pub const RUNTIME_OVERRIDES: [&str; 3] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
@@ -97,6 +98,26 @@ const CREDENTIAL_BUFFER_CAPACITY: usize = MAX_CREDENTIALS_BYTES + 1 + 32;
 /// a stopped WSL distro, which takes seconds.
 const HOST_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long a whole read gets: the credentials, then every attempt and the
+/// waits between them. The store asks again only once a read has ended, so one
+/// that never ends stops every read after it.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the keychain's prompt is waited for: short of [`READ_TIMEOUT`], so
+/// that the file can still serve the read.
+const KEYCHAIN_TIMEOUT: Duration = READ_TIMEOUT.saturating_sub(Duration::from_secs(5));
+
+// `security` exits with the low byte of the `OSStatus` it failed with, so these
+// are the codes of Apple's `SecBase.h` modulo 256.
+/// `errSecItemNotFound`, -25300.
+const ITEM_NOT_FOUND: i32 = 44;
+/// `errSecInteractionNotAllowed`, -25308: locked, or no prompt may be shown.
+const NO_PROMPT_ALLOWED: i32 = 36;
+/// `errSecAuthFailed`, -25293.
+const AUTHORIZATION_FAILED: i32 = 51;
+/// `userCanceledErr`, -128.
+const CANCELLED_BY_THE_PERSON: i32 = 128;
+
 /// Why there is nothing to show, when there is nothing to show.
 ///
 /// Carried rather than collapsed to `None` so the indicator's tooltip can say
@@ -115,6 +136,9 @@ pub enum Unavailable {
     /// output from the user's shell startup files, or more than one could
     /// hold. Not proof of being signed out, so it is not said as such.
     CredentialsUnreadable,
+    /// The time ran out while this machine's sign-in was still awaited: on
+    /// macOS, a keychain prompt nobody answered.
+    CredentialsUnanswered,
     /// Signed in, but on a plan with no quota windows to report.
     UnsupportedPlan,
     /// The request or the parse failed. Carries a short reason, never a token.
@@ -319,62 +343,106 @@ pub fn parse_windows(body: &str) -> Result<Vec<UsageWindow>, Unavailable> {
         .collect())
 }
 
+/// Said for a keychain that is locked where there is no file to read instead.
+/// Short: it shares a panel row with the agent's name.
+const KEYCHAIN_LOCKED: &str = "the keychain is locked";
+
+/// What the keychain gave for Claude Code's item.
+enum Keychain {
+    Holds(Credentials),
+    Empty,
+    /// It could not show its prompt, so nobody has said no, and whether it
+    /// has the item is not known either.
+    Locked,
+    /// It has the item, or cannot say, and did not give it: its prompt was
+    /// refused or left unanswered.
+    Refused,
+}
+
+/// Reads what `security` exited with and printed.
+fn keychain_answer(code: Option<i32>, stdout: &[u8]) -> Keychain {
+    match code {
+        Some(0) => serde_json::from_slice(stdout).map_or(Keychain::Empty, Keychain::Holds),
+        // There is no such item, or `security` did not run to an end.
+        Some(ITEM_NOT_FOUND) | None => Keychain::Empty,
+        Some(NO_PROMPT_ALLOWED) => Keychain::Locked,
+        Some(AUTHORIZATION_FAILED | CANCELLED_BY_THE_PERSON) => Keychain::Refused,
+        // A code nobody has named counts as a no, so that it cannot raise a
+        // prompt every minute.
+        Some(_) => Keychain::Refused,
+    }
+}
+
+/// The credentials to use: the keychain's, else those of the file.
+fn kept_credentials(
+    keychain: Keychain,
+    file: Option<Credentials>,
+) -> Result<Credentials, Unavailable> {
+    match keychain {
+        Keychain::Holds(credentials) => Ok(credentials),
+        Keychain::Empty => file.ok_or(Unavailable::NoCredentials),
+        // A failure that passes, and not a sign-out: the numbers on screen stay
+        // and the next read asks again.
+        Keychain::Locked => file.ok_or_else(|| Unavailable::Request(KEYCHAIN_LOCKED.into())),
+        Keychain::Refused => file.ok_or(Unavailable::CredentialsUnanswered),
+    }
+}
+
 /// Reads Claude Code's credentials, without holding on to them.
 ///
 /// macOS keeps them in the keychain as a *generic* password, which the editor's
 /// own `read_credentials` cannot reach — that reads internet passwords keyed by
-/// server URL, a different keychain class. So this shells out to `security`, the
-/// same way Claude Code's own tooling does. Every other platform, and macOS when
-/// the keychain has nothing, falls back to the file.
+/// server URL, a different keychain class. So this asks `security`, the same way
+/// Claude Code's own tooling does. Every other platform, and macOS when the
+/// keychain gives nothing, falls back to the file.
 async fn read_credentials(
     executor: &BackgroundExecutor,
     home: Option<&Path>,
-) -> Option<Credentials> {
-    let from_keychain = if cfg!(target_os = "macos") {
+    own_home: &Path,
+    prompts: &KeychainPrompts,
+) -> Result<Credentials, Unavailable> {
+    let ask = || async {
         let moved = std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|home| !home.is_empty())
             .map(std::path::PathBuf::from);
         let service = agent_toolkit::accounts::claude_keychain_service(home.or(moved.as_deref()));
-        executor
-            .spawn(async move {
-                let output = util::command::new_command("security")
-                    .args(["find-generic-password", "-s", &service, "-w"])
-                    .output()
-                    .await
-                    .ok()?;
-                let stdout = Zeroizing::new(output.stdout);
-                if !output.status.success() {
-                    return None;
-                }
-                serde_json::from_slice::<Credentials>(&stdout).ok()
-            })
-            .await
-    } else {
-        None
+        let answer = async {
+            let (code, stdout) = prompts.security(executor, service).await;
+            keychain_answer(code, &stdout)
+        };
+        let unanswered = async {
+            executor.timer(KEYCHAIN_TIMEOUT).await;
+            Keychain::Refused
+        };
+        smol::future::or(answer, unanswered).await
     };
+    // A no is remembered even where the file serves, and while it is the
+    // keychain is not asked.
+    let keychain = prompts
+        .ask(home, own_home, executor, ask, |keychain| {
+            matches!(keychain, Keychain::Refused)
+        })
+        .await
+        .unwrap_or(Keychain::Refused);
 
-    if from_keychain.is_some() {
-        return from_keychain;
+    if matches!(keychain, Keychain::Holds(_)) {
+        return kept_credentials(keychain, None);
     }
 
-    let path = home
-        .map_or_else(
-            || agent_toolkit::accounts::Provider::Claude.default_home(),
-            Path::to_path_buf,
-        )
-        .join(".credentials.json");
-    executor
+    let path = home.unwrap_or(own_home).join(".credentials.json");
+    let file = executor
         .spawn(async move {
             let contents = Zeroizing::new(smol::fs::read(path).await.ok()?);
             serde_json::from_slice::<Credentials>(&contents).ok()
         })
-        .await
+        .await;
+    kept_credentials(keychain, file)
 }
 
 /// The whole path: eligibility, credentials, request, parse.
 ///
 /// `home` is the config home of an account kept by Zode, or `None` for the one
-/// Claude Code uses by itself. Overrides in this process's environment are
+/// Claude Code uses by itself, which is at `own_home`. Overrides in this process's environment are
 /// cleared for a session run under such an account, so they do not count.
 ///
 /// Ordered so the cheapest disqualification runs first — an override means the
@@ -383,22 +451,60 @@ async fn read_credentials(
 ///
 /// `refused` is the token the endpoint last refused. While Claude Code still
 /// holds that one, no request is made: the answer would be the same 401.
-pub async fn fetch(
+pub(crate) async fn fetch(
     http_client: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
     home: Option<&Path>,
+    own_home: &Path,
     refused: Option<TokenFingerprint>,
+    prompts: &KeychainPrompts,
 ) -> Result<Vec<UsageWindow>, Unavailable> {
     if home.is_none() && runtime_override_present(|key| std::env::var(key).ok()) {
         return Err(Unavailable::RuntimeOverride);
     }
 
-    let credentials = read_credentials(&executor, home)
-        .await
-        .ok_or(Unavailable::NoCredentials)?;
-    let token = access_token(credentials)?;
+    read_then_ask(
+        &executor,
+        read_credentials(&executor, home, own_home, prompts),
+        |credentials| {
+            let executor = executor.clone();
+            async move {
+                let token = access_token(credentials)?;
+                fetch_unless_refused(http_client, executor, &token, refused).await
+            }
+        },
+    )
+    .await
+}
 
-    fetch_unless_refused(http_client, executor, &token, refused).await
+/// Reads the credentials and then asks with them, within [`READ_TIMEOUT`].
+async fn read_then_ask<Asked>(
+    executor: &BackgroundExecutor,
+    credentials: impl Future<Output = Result<Credentials, Unavailable>>,
+    ask: impl FnOnce(Credentials) -> Asked,
+) -> Result<Vec<UsageWindow>, Unavailable>
+where
+    Asked: Future<Output = Result<Vec<UsageWindow>, Unavailable>>,
+{
+    // Atomic because the read runs on the background executor.
+    let signed_in = AtomicBool::new(false);
+    let read = async {
+        let credentials = credentials.await?;
+        signed_in.store(true, Ordering::Relaxed);
+        ask(credentials).await
+    };
+    within_deadline(executor, read, || {
+        if signed_in.load(Ordering::Relaxed) {
+            timed_out()
+        } else {
+            Unavailable::CredentialsUnanswered
+        }
+    })
+    .await
+}
+
+fn timed_out() -> Unavailable {
+    Unavailable::Request("the usage read timed out".into())
 }
 
 /// [`fetch`] for the account Claude Code is signed into on `host`.
@@ -416,15 +522,32 @@ pub async fn fetch_on_host(
         return Err(Unavailable::RuntimeOverride);
     }
 
-    let deadline = async {
-        executor.timer(HOST_READ_TIMEOUT).await;
-        log::warn!("claude usage: the project's host did not print its credentials in time");
-        Err(Unavailable::HostUnavailable)
+    let read = async {
+        let deadline = async {
+            executor.timer(HOST_READ_TIMEOUT).await;
+            log::warn!("claude usage: the project's host did not print its credentials in time");
+            Err(Unavailable::HostUnavailable)
+        };
+        let credentials =
+            smol::future::or(read_credentials_on_host(host.as_ref()), deadline).await?;
+        let token = access_token(credentials)?;
+        fetch_unless_refused(http_client, executor.clone(), &token, refused).await
     };
-    let credentials = smol::future::or(read_credentials_on_host(host.as_ref()), deadline).await?;
-    let token = access_token(credentials)?;
+    within_deadline(&executor, read, timed_out).await
+}
 
-    fetch_unless_refused(http_client, executor, &token, refused).await
+/// Bounds `read` by [`READ_TIMEOUT`]. Giving up drops it, which also stops the
+/// command it may be waiting on.
+async fn within_deadline(
+    executor: &BackgroundExecutor,
+    read: impl std::future::Future<Output = Result<Vec<UsageWindow>, Unavailable>>,
+    given_up: impl FnOnce() -> Unavailable,
+) -> Result<Vec<UsageWindow>, Unavailable> {
+    let timeout = async {
+        executor.timer(READ_TIMEOUT).await;
+        Err(given_up())
+    };
+    smol::future::or(read, timeout).await
 }
 
 async fn fetch_unless_refused(
@@ -720,10 +843,16 @@ mod tests {
         }
         let home = tempfile::tempdir().unwrap();
         cx.executor().allow_parking();
-        assert!(
-            read_credentials(&cx.executor(), Some(home.path()))
-                .await
-                .is_none(),
+        assert_eq!(
+            read_credentials(
+                &cx.executor(),
+                Some(home.path()),
+                home.path(),
+                &KeychainPrompts::default()
+            )
+            .await
+            .err(),
+            Some(Unavailable::NoCredentials),
             "an account that is signed out never reads as another"
         );
         std::fs::write(
@@ -731,15 +860,21 @@ mod tests {
             r#"{"claudeAiOauth":{"accessToken":"of-the-account","subscriptionType":"max"}}"#,
         )
         .unwrap();
-        let credentials = read_credentials(&cx.executor(), Some(home.path()))
-            .await
-            .unwrap();
+        let credentials = read_credentials(
+            &cx.executor(),
+            Some(home.path()),
+            home.path(),
+            &KeychainPrompts::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             credentials.oauth.unwrap().access_token.unwrap().as_str(),
             "of-the-account"
         );
     }
 
+    use futures::{FutureExt as _, StreamExt as _};
     use http_client::{FakeHttpClient, Response};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1430,6 +1565,253 @@ mod tests {
             *seen.lock().unwrap(),
             vec![format!("Bearer {REMOTE_TOKEN}")]
         );
+    }
+
+    /// A client whose requests are never answered, and a signal for each one
+    /// sent.
+    fn unanswering_client() -> (
+        Arc<dyn HttpClient>,
+        futures::channel::mpsc::UnboundedReceiver<()>,
+    ) {
+        let (sent, requests) = futures::channel::mpsc::unbounded();
+        let client = FakeHttpClient::create(move |_| {
+            sent.unbounded_send(()).unwrap();
+            std::future::pending::<anyhow::Result<Response<AsyncBody>>>()
+        });
+        (client as Arc<dyn HttpClient>, requests)
+    }
+
+    /// Lets `read`, whose request is already out, run up to the limit and past it.
+    fn assert_given_up_on(
+        mut read: gpui::Task<Result<Vec<UsageWindow>, Unavailable>>,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.run_until_parked();
+        // Parking for real I/O moves the test clock too, so the margin is wider
+        // than a slow machine takes to get the request out.
+        let margin = Duration::from_secs(5);
+        cx.executor().advance_clock(READ_TIMEOUT - margin);
+        assert_eq!(
+            (&mut read).now_or_never(),
+            None,
+            "given up on before the limit"
+        );
+        cx.executor().advance_clock(margin);
+        assert_eq!(
+            read.now_or_never(),
+            Some(Err(Unavailable::Request("the usage read timed out".into()))),
+            "the read is still waiting past its limit"
+        );
+    }
+
+    /// On macOS the time runs out on a keychain prompt nobody answers, which
+    /// is not the same as an endpoint that does not answer.
+    #[gpui::test]
+    async fn time_that_runs_out_on_the_sign_in_is_told_apart(cx: &mut gpui::TestAppContext) {
+        let executor = cx.executor();
+        let unanswered = cx.executor().spawn({
+            let executor = executor.clone();
+            async move {
+                read_then_ask(
+                    &executor,
+                    std::future::pending::<Result<Credentials, Unavailable>>(),
+                    |_| std::future::pending(),
+                )
+                .await
+            }
+        });
+        let silent = cx.executor().spawn(async move {
+            let credentials =
+                serde_json::from_str::<Credentials>("{}").map_err(|_| Unavailable::NoCredentials);
+            read_then_ask(&executor, std::future::ready(credentials), |_| {
+                std::future::pending()
+            })
+            .await
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(READ_TIMEOUT);
+
+        assert_eq!(
+            unanswered.await,
+            Err(Unavailable::CredentialsUnanswered),
+            "asking again would raise the prompt again"
+        );
+        assert_eq!(
+            silent.await,
+            Err(Unavailable::Request("the usage read timed out".into()))
+        );
+    }
+
+    #[test]
+    fn a_refused_prompt_is_not_taken_for_being_signed_out() {
+        // 128 is what `security` exits with when the person says no, 44 when
+        // there is no such item.
+        let given_up = |code| kept_credentials(keychain_answer(Some(code), b""), None).err();
+        assert_eq!(given_up(128), Some(Unavailable::CredentialsUnanswered));
+        assert_eq!(given_up(44), Some(Unavailable::NoCredentials));
+
+        let file = serde_json::from_str::<Credentials>("{}").ok();
+        let kept = kept_credentials(keychain_answer(Some(128), b""), file);
+        assert!(kept.is_ok(), "a file still serves");
+    }
+
+    #[test]
+    fn only_a_keychain_that_could_not_show_its_prompt_is_not_taken_for_a_no() {
+        let without_a_file =
+            |code| kept_credentials(keychain_answer(Some(code), b"{}"), None).err();
+        assert_eq!(without_a_file(0), None);
+        // Locked is neither signed out nor a no: the numbers stay, and the next
+        // read asks again.
+        assert_eq!(
+            without_a_file(36),
+            Some(Unavailable::Request("the keychain is locked".into()))
+        );
+        let file = serde_json::from_str::<Credentials>("{}").ok();
+        assert!(kept_credentials(keychain_answer(Some(36), b""), file).is_ok());
+        assert_eq!(without_a_file(44), Some(Unavailable::NoCredentials));
+        for refused in [51, 128, 1] {
+            assert_eq!(
+                without_a_file(refused),
+                Some(Unavailable::CredentialsUnanswered),
+                "exit {refused}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn a_prompt_nobody_answers_is_not_raised_again_while_the_file_serves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let home = signed_in_home();
+        let home = home.path().to_path_buf();
+        let (prompts, asked) = KeychainPrompts::stand_in(None);
+        let (client, requests) = scripted(vec![200], None);
+        let read = |cx: &mut gpui::TestAppContext| {
+            let (client, prompts, home) = (client.clone(), prompts.clone(), home.clone());
+            let executor = cx.executor();
+            cx.executor().spawn(async move {
+                fetch(client, executor, Some(&home), &home, None, &prompts).await
+            })
+        };
+
+        let first = read(cx);
+        cx.run_until_parked();
+        // Not as far as the whole read's limit: the file is read off the fake
+        // clock, which would reach that limit first.
+        cx.executor().advance_clock(KEYCHAIN_TIMEOUT);
+        assert_eq!(first.await, Ok(Vec::new()), "the file serves");
+
+        assert_eq!(read(cx).await, Ok(Vec::new()));
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            1,
+            "the prompt was raised again"
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+    }
+
+    /// A signed-in account's home, holding a made-up token.
+    fn signed_in_home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"made-up","subscriptionType":"max"}}"#,
+        )
+        .unwrap();
+        home
+    }
+
+    #[gpui::test]
+    async fn a_read_the_endpoint_never_answers_ends_at_the_limit(cx: &mut gpui::TestAppContext) {
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        cx.executor().allow_parking();
+        let home = signed_in_home();
+        let (client, mut requests) = unanswering_client();
+        let executor = cx.executor();
+        let read = cx.executor().spawn(async move {
+            let prompts = KeychainPrompts::default();
+            fetch(
+                client,
+                executor,
+                Some(home.path()),
+                home.path(),
+                None,
+                &prompts,
+            )
+            .await
+        });
+        requests.next().await;
+
+        assert_given_up_on(read, cx);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn a_host_read_the_endpoint_never_answers_ends_at_the_limit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (client, mut requests) = unanswering_client();
+        let host = Arc::new(host_printing(&credential_file(REMOTE_TOKEN)));
+        let read = cx
+            .executor()
+            .spawn(fetch_on_host(client, cx.executor(), host, None));
+        requests.next().await;
+
+        assert_given_up_on(read, cx);
+    }
+
+    /// The limit is there for a read that hangs, not to cut short one that is
+    /// waiting as long as it was told to.
+    #[gpui::test]
+    async fn the_limit_leaves_room_for_every_attempt_and_the_longest_waits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        cx.executor().allow_parking();
+        let home = signed_in_home();
+        let (sent, mut requests) = futures::channel::mpsc::unbounded();
+        let calls = AtomicUsize::new(0);
+        let client: Arc<dyn HttpClient> = FakeHttpClient::create(move |_| {
+            let status = if calls.fetch_add(1, Ordering::SeqCst) + 1 < MAX_ATTEMPTS {
+                408
+            } else {
+                200
+            };
+            sent.unbounded_send(()).unwrap();
+            async move {
+                Ok(Response::builder()
+                    .status(status)
+                    .header("retry-after", "600")
+                    .body(r#"{"limits": []}"#.to_string().into())
+                    .unwrap())
+            }
+        });
+        let executor = cx.executor();
+        let read = cx.executor().spawn(async move {
+            let prompts = KeychainPrompts::default();
+            fetch(
+                client,
+                executor,
+                Some(home.path()),
+                home.path(),
+                None,
+                &prompts,
+            )
+            .await
+        });
+        for _ in 1..MAX_ATTEMPTS {
+            requests.next().await;
+            cx.run_until_parked();
+            cx.executor().advance_clock(MAX_WAIT);
+        }
+
+        assert_eq!(read.await, Ok(Vec::new()));
     }
 
     /// The error paths a token is likeliest to leak on: the endpoint refusing

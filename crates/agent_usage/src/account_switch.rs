@@ -14,7 +14,7 @@ use futures::{FutureExt as _, future::LocalBoxFuture};
 use gpui::BackgroundExecutor;
 use http_client::HttpClient;
 
-use crate::{UsageWindow, claude, codex};
+use crate::{UsageWindow, claude, codex, usage_keychain::KeychainPrompts};
 
 /// The config home of the account new sessions use, or `None` for the CLI's
 /// own sign-in. Blocking.
@@ -22,7 +22,11 @@ pub(crate) fn selected_home(provider: Provider) -> Result<Option<PathBuf>> {
     selected_home_in(provider, &accounts::file(), &accounts::root())
 }
 
-fn selected_home_in(provider: Provider, file: &Path, root: &Path) -> Result<Option<PathBuf>> {
+pub(crate) fn selected_home_in(
+    provider: Provider,
+    file: &Path,
+    root: &Path,
+) -> Result<Option<PathBuf>> {
     let accounts: Accounts = agent_toolkit::store::load(file)?;
     accounts
         .selected(provider)
@@ -42,16 +46,50 @@ struct Sources {
 }
 
 impl Sources {
-    fn of_the_user(http_client: Arc<dyn HttpClient>, executor: BackgroundExecutor) -> Self {
+    fn of_the_user(
+        prompts: KeychainPrompts,
+        http_client: Arc<dyn HttpClient>,
+        executor: BackgroundExecutor,
+    ) -> Self {
+        Self::reading(
+            accounts::file(),
+            accounts::root(),
+            Provider::Claude.default_home(),
+            prompts,
+            http_client,
+            executor,
+        )
+    }
+
+    /// Asks the CLIs' own endpoints, for the accounts listed in `file`.
+    fn reading(
+        file: PathBuf,
+        root: PathBuf,
+        own_claude_home: PathBuf,
+        prompts: KeychainPrompts,
+        http_client: Arc<dyn HttpClient>,
+        executor: BackgroundExecutor,
+    ) -> Self {
         Self {
-            file: accounts::file(),
-            root: accounts::root(),
+            file,
+            root,
             read: Rc::new({
                 let executor = executor.clone();
                 move |provider, home| {
                     let (http_client, executor) = (http_client.clone(), executor.clone());
-                    async move { read(provider, home.as_deref(), &http_client, &executor).await }
-                        .boxed_local()
+                    let (own_claude_home, prompts) = (own_claude_home.clone(), prompts.clone());
+                    async move {
+                        read(
+                            provider,
+                            home.as_deref(),
+                            &own_claude_home,
+                            &prompts,
+                            &http_client,
+                            &executor,
+                        )
+                        .await
+                    }
+                    .boxed_local()
                 }
             }),
             executor,
@@ -112,11 +150,12 @@ pub struct AccountWithRoom {
 pub(crate) async fn account_with_room(
     provider: Provider,
     spent_home: Option<PathBuf>,
+    prompts: KeychainPrompts,
     http_client: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
     now: DateTime<Utc>,
 ) -> Result<(Option<AccountWithRoom>, Option<Switched>)> {
-    let sources = Sources::of_the_user(http_client, executor);
+    let sources = Sources::of_the_user(prompts, http_client, executor);
     find_account_with_room(&sources, provider, spent_home, now).await
 }
 
@@ -177,13 +216,23 @@ enum Read {
 
 async fn read(
     provider: Provider,
-    home: Option<&std::path::Path>,
+    home: Option<&Path>,
+    own_claude_home: &Path,
+    prompts: &KeychainPrompts,
     http_client: &Arc<dyn HttpClient>,
     executor: &BackgroundExecutor,
 ) -> Read {
     match provider {
         Provider::Claude => {
-            match claude::fetch(http_client.clone(), executor.clone(), home, None).await {
+            let answer = claude::fetch(
+                http_client.clone(),
+                executor.clone(),
+                home,
+                own_claude_home,
+                None,
+                prompts,
+            );
+            match answer.await {
                 Ok(windows) => Read::Quota(quota(&windows)),
                 Err(claude::Unavailable::Unauthorized(_)) => Read::Lapsed,
                 Err(_) => Read::Unavailable,
@@ -215,6 +264,7 @@ pub(crate) async fn switch_if_spent(
     provider: Provider,
     read_from: Option<PathBuf>,
     current: Vec<UsageWindow>,
+    prompts: KeychainPrompts,
     http_client: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
     now: DateTime<Utc>,
@@ -222,7 +272,7 @@ pub(crate) async fn switch_if_spent(
     let Some(current) = quota(&current).filter(|quota| quota.exhausted(now)) else {
         return Ok(None);
     };
-    let sources = Sources::of_the_user(http_client, executor);
+    let sources = Sources::of_the_user(prompts, http_client, executor);
     switch_from(&sources, provider, read_from, current, now).await
 }
 
@@ -453,6 +503,71 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(nothing, (None, None));
+    }
+
+    #[gpui::test]
+    async fn a_refused_prompt_is_not_raised_again_while_the_file_serves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let setup = Setup::new(Some(0), true);
+        let own_home = setup.root.join("own-claude-home");
+        for home in [own_home.clone(), setup.home(0), setup.home(1)] {
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(
+                home.join(".credentials.json"),
+                r#"{"claudeAiOauth":{"accessToken":"made-up","subscriptionType":"max"}}"#,
+            )
+            .unwrap();
+        }
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = requests.clone();
+        let client = http_client::FakeHttpClient::create(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async {
+                Ok(http_client::Response::builder().status(200).body(
+                    r#"{"limits":[{"kind":"session","percent":100,"resets_at":null}]}"#
+                        .to_string()
+                        .into(),
+                )?)
+            }
+        });
+        let (prompts, asked) = KeychainPrompts::stand_in(Some(128));
+        let sources = Sources::reading(
+            setup.file.clone(),
+            setup.root.clone(),
+            own_home,
+            prompts.clone(),
+            client,
+            cx.executor(),
+        );
+        let look = async || {
+            find_account_with_room(&sources, PROVIDER, Some(setup.home(0)), now())
+                .await
+                .unwrap();
+        };
+        // How often each item was asked for.
+        let times = || {
+            let mut times = std::collections::BTreeMap::new();
+            for service in asked.lock().unwrap().iter() {
+                *times.entry(service.clone()).or_insert(0) += 1;
+            }
+            times.into_values().collect::<Vec<_>>()
+        };
+
+        look().await;
+        look().await;
+        let asked_once = times();
+        assert!(requests.load(std::sync::atomic::Ordering::SeqCst) > 0);
+        assert!(asked_once.len() >= 2);
+        assert!(
+            asked_once.iter().all(|times| *times == 1),
+            "a prompt was raised again: {asked_once:?}"
+        );
+
+        prompts.clear();
+        look().await;
+        assert!(times().iter().all(|times| *times == 2), "a person asked");
     }
 
     #[gpui::test]

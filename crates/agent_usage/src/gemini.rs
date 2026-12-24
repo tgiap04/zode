@@ -268,10 +268,21 @@ mod tests {
             credentials_path(home, |_| None),
             PathBuf::from("/home/someone/.gemini/oauth_creds.json")
         );
+        // `/elsewhere` names no drive, so Windows does not take it for absolute.
+        let elsewhere = if cfg!(windows) {
+            r"C:\elsewhere"
+        } else {
+            "/elsewhere"
+        };
         let moved = credentials_path(home, |name| {
-            (name == "GEMINI_CLI_HOME").then(|| "/elsewhere".to_string())
+            (name == "GEMINI_CLI_HOME").then(|| elsewhere.to_string())
         });
-        assert_eq!(moved, PathBuf::from("/elsewhere/.gemini/oauth_creds.json"));
+        assert_eq!(
+            moved,
+            Path::new(elsewhere)
+                .join(".gemini")
+                .join("oauth_creds.json")
+        );
         let relative = credentials_path(home, |_| Some("relative".to_string()));
         assert_eq!(
             relative,

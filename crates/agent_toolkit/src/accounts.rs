@@ -8,6 +8,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
@@ -290,7 +291,8 @@ pub fn prepare_home(provider: Provider, source: &Path, home: &Path) -> Result<()
     crate::store::save(&copied_path, &copied)?;
 
     if provider == Provider::Claude {
-        seed_claude_state(source, home)?;
+        let moved = std::env::var_os(provider.home_variable());
+        seed_claude_state(source, home, moved.as_deref())?;
     }
     Ok(())
 }
@@ -374,13 +376,16 @@ fn remove_base_urls(table: &mut dyn toml_edit::TableLike) {
 
 /// `.claude.json` is where Claude keeps who is signed in beside what the user
 /// set up. A new account starts with the latter only, and once.
-fn seed_claude_state(source: &Path, home: &Path) -> Result<()> {
+fn seed_claude_state(source: &Path, home: &Path, moved: Option<&OsStr>) -> Result<()> {
     let target = home.join(".claude.json");
     if target.exists() {
         return Ok(());
     }
-    // Beside `.claude` for the default home, inside one that was moved.
+    // The one Claude itself reads comes first: a file left in the default home
+    // by a run that named it is out of date. The others are for a home this
+    // cannot place.
     let candidates = [
+        Some(claude_state_file(source, moved)),
         Some(source.join(".claude.json")),
         source.parent().map(|parent| parent.join(".claude.json")),
     ];
@@ -588,18 +593,33 @@ fn delete_from_keychain(service: &str) -> Result<()> {
 /// Who a home is signed in as, for telling accounts apart. `None` when nobody
 /// is, or when the CLI keeps it somewhere this cannot see.
 pub fn signed_in_as(provider: Provider, home: &Path) -> Option<String> {
-    let read = |name: &str| -> Option<Value> {
-        serde_json::from_slice(without_mark(&std::fs::read(home.join(name)).ok()?)).ok()
+    let moved = std::env::var_os(Provider::Claude.home_variable());
+    signed_in_where(provider, home, moved.as_deref())
+}
+
+/// The file Claude Code keeps who is signed in under `home` in. `moved` is what
+/// `CLAUDE_CONFIG_DIR` holds.
+///
+/// Claude's rule is `join(CLAUDE_CONFIG_DIR || user home, ".claude.json")`: the
+/// default home keeps it beside the directory, and a file left inside it by a
+/// run that named it is out of date.
+pub fn claude_state_file(home: &Path, moved: Option<&OsStr>) -> PathBuf {
+    let moved = moved.is_some_and(|moved| !moved.is_empty());
+    match home.parent() {
+        Some(parent) if !moved && home.file_name().is_some_and(|name| name == ".claude") => {
+            parent.join(".claude.json")
+        }
+        _ => home.join(".claude.json"),
+    }
+}
+
+fn signed_in_where(provider: Provider, home: &Path, moved: Option<&OsStr>) -> Option<String> {
+    let read = |path: PathBuf| -> Option<Value> {
+        serde_json::from_slice(without_mark(&std::fs::read(path).ok()?)).ok()
     };
     match provider {
         Provider::Claude => {
-            // The default home keeps it beside the directory, not in it.
-            let beside = || {
-                (home.file_name()? == ".claude")
-                    .then(|| read("../.claude.json"))
-                    .flatten()
-            };
-            let state = read(".claude.json").or_else(beside)?;
+            let state = read(claude_state_file(home, moved))?;
             Some(
                 state
                     .get("oauthAccount")?
@@ -609,7 +629,7 @@ pub fn signed_in_as(provider: Provider, home: &Path) -> Option<String> {
             )
         }
         Provider::Codex => {
-            let auth = read("auth.json")?;
+            let auth = read(home.join("auth.json"))?;
             let token = auth.get("tokens")?.get("id_token")?.as_str()?;
             let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
                 .decode(token.split('.').nth(1)?)
@@ -756,6 +776,24 @@ mod tests {
     }
 
     #[test]
+    fn a_new_account_starts_from_the_state_claude_itself_reads() {
+        for (moved, theme) in [(None, "beside"), (Some(OsStr::new("named")), "inside")] {
+            let dir = tempfile::tempdir().unwrap();
+            let own = dir.path().join(".claude");
+            write(&own.join(".claude.json"), r#"{"theme":"inside"}"#);
+            write(&dir.path().join(".claude.json"), r#"{"theme":"beside"}"#);
+            let home = dir.path().join("account");
+            std::fs::create_dir_all(&home).unwrap();
+
+            seed_claude_state(&own, &home, moved).unwrap();
+
+            let state: Value =
+                serde_json::from_slice(&std::fs::read(home.join(".claude.json")).unwrap()).unwrap();
+            assert_eq!(state, serde_json::json!({ "theme": theme }), "{moved:?}");
+        }
+    }
+
+    #[test]
     fn settings_come_along_without_the_users_own_sign_in() {
         let homes = homes(Provider::Claude);
         let settings = homes.own.join("settings.json");
@@ -891,11 +929,53 @@ mod tests {
             let home = dir.path().join(name);
             std::fs::create_dir_all(&home).unwrap();
             assert_eq!(
-                signed_in_as(Provider::Claude, &home).is_some(),
+                signed_in_where(Provider::Claude, &home, None).is_some(),
                 found,
                 "{name}"
             );
         }
+    }
+
+    fn state_of(email: &str) -> String {
+        format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#)
+    }
+
+    /// A run with `CLAUDE_CONFIG_DIR` set to the default home leaves a file in
+    /// it, which a `/login` without the variable does not write.
+    #[test]
+    fn a_leftover_file_in_the_default_home_hides_no_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".claude");
+        write(&home.join(".claude.json"), &state_of("before@example.com"));
+        write(
+            &dir.path().join(".claude.json"),
+            &state_of("now@example.com"),
+        );
+        assert_eq!(
+            signed_in_where(Provider::Claude, &home, None).as_deref(),
+            Some("now@example.com")
+        );
+        for moved in [None, Some(OsStr::new(""))] {
+            assert_eq!(
+                claude_state_file(&home, moved),
+                dir.path().join(".claude.json")
+            );
+        }
+    }
+
+    #[test]
+    fn a_config_home_that_was_moved_keeps_its_sign_in_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".claude");
+        write(&home.join(".claude.json"), &state_of("moved@example.com"));
+        write(
+            &dir.path().join(".claude.json"),
+            &state_of("own@example.com"),
+        );
+        assert_eq!(
+            signed_in_where(Provider::Claude, &home, Some(home.as_os_str())).as_deref(),
+            Some("moved@example.com")
+        );
     }
 
     fn quota(percent: u8, resets_in_hours: Option<i64>) -> Option<Quota> {

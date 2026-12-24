@@ -80,7 +80,7 @@ fn invalid_utf8_does_not_wedge_the_reader() {
 #[test]
 fn the_settings_append_only_the_event_name_to_the_tab_file() {
     let settings: serde_json::Value =
-        serde_json::from_str(&settings_json(Path::new("/tmp/it's here/events"))).unwrap();
+        serde_json::from_str(&settings_json(Path::new("/tmp/it's here/events"), None)).unwrap();
     let hooks = settings["hooks"].as_object().unwrap();
     assert_eq!(hooks.len(), CLAUDE_EVENTS.len());
     let command = hooks["PermissionRequest"][0]["hooks"][0]["command"]
@@ -100,7 +100,7 @@ fn the_settings_append_only_the_event_name_to_the_tab_file() {
 fn the_hook_keeps_the_event_name_and_drops_the_payload() {
     let dir = tempfile::tempdir().unwrap();
     let events = dir.path().join("it's events");
-    let settings: serde_json::Value = serde_json::from_str(&settings_json(&events)).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&settings_json(&events, None)).unwrap();
     let command = settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap()

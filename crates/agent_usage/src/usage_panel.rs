@@ -516,9 +516,9 @@ impl Render for UsagePanel {
         let settings = StatusBarSettings::get_global(cx);
         let display = settings.agent_usage_display;
         let indicator = self.indicator.clone();
-        let fetching = self
+        let spinning = self
             .indicator
-            .read_with(cx, |indicator, cx| indicator.is_fetching(cx))
+            .read_with(cx, |indicator, cx| indicator.is_spinning(cx))
             .unwrap_or(false);
 
         // Read once and clone, rather than holding the borrow across the render:
@@ -562,8 +562,8 @@ impl Render for UsagePanel {
                                     // it. Colour alone said "working" only to
                                     // someone who already knew what the two
                                     // colours meant.
-                                    .loading(fetching)
-                                    .icon_color(if fetching {
+                                    .loading(spinning)
+                                    .icon_color(if spinning {
                                         Color::Accent
                                     } else {
                                         Color::Muted

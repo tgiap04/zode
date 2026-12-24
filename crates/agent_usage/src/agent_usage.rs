@@ -19,10 +19,23 @@ pub mod codex;
 pub mod copilot;
 pub mod cursor;
 pub mod gemini;
+mod live_claude;
+#[cfg(test)]
+mod live_claude_tests;
 pub mod opencode_go;
 mod status_bar_items;
+mod usage_bar_marks;
+mod usage_bar_slide;
+mod usage_cache;
+#[cfg(test)]
+mod usage_cache_tests;
+mod usage_keychain;
+mod usage_local_reads;
 pub mod usage_panel;
+mod usage_parts;
+mod usage_sign_in;
 mod usage_store;
+mod usage_window_ages;
 
 use std::time::Duration;
 
@@ -31,17 +44,25 @@ use gpui::{Anchor, App, Context, Entity, Hsla, IntoElement, Render, Subscription
 use project::AgentId;
 
 pub use crate::account_switch::AccountWithRoom;
+pub use crate::live_claude::MAX_STATUS_LINE_BYTES;
+pub use crate::usage_sign_in::SignIn;
 use crate::usage_store::AgentUsageStore;
-pub use crate::usage_store::{account_changed, account_with_room};
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::usage_store::install_unread_store;
+pub use crate::usage_store::{
+    account_changed, account_with_room, claude_sign_in, claude_status_line,
+};
 use settings::AgentUsageDisplay;
 use ui::design_metrics::overlay;
 use ui::prelude::*;
 use ui::{
     ButtonLike, CommonAnimationExt as _, ContextMenu, IconPosition, PopoverMenu, PopoverMenuHandle,
-    ProgressBar, right_click_menu,
+    right_click_menu,
 };
 use workspace::{ItemHandle, StatusBarSettings, StatusItemView, item::Settings as _};
 
+use crate::usage_bar_marks::{awaiting_first_answer, render_placeholder, render_stale_mark};
+use crate::usage_bar_slide::{BarKey, BarSlides, render_bar};
 use crate::usage_panel::UsagePanel;
 
 gpui::actions!(
@@ -62,7 +83,7 @@ gpui::actions!(
 /// `Unknown` exists so an unrecognised kind costs a *label* and never a row: the
 /// percentage is still true, and dropping the window would under-report the quota
 /// silently.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WindowKind {
     /// Claude's `kind: "session"` — the rolling window that fills up fastest.
     Session,
@@ -240,6 +261,9 @@ impl Outcome {
             Err(claude::Unavailable::HostUnavailable) => {
                 Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())
             }
+            Err(claude::Unavailable::CredentialsUnanswered) => {
+                Outcome::Keep("sign-in not read; refresh to retry".into())
+            }
             Err(claude::Unavailable::CredentialsUnreadable) => Outcome::Clear(match host {
                 Some(host) => format!("sign-in on {host} is unreadable").into(),
                 None => "the sign-in is unreadable".into(),
@@ -350,6 +374,9 @@ enum Drawing {
     Nothing,
     /// The numbers of every source that has some.
     Numbers,
+    /// No numbers yet: a place held for each agent whose first answer is on its
+    /// way.
+    Loading,
     /// The agents' marks alone, muted: every source the user wants has only a
     /// reason, and the panel behind the click says it.
     Reasons,
@@ -374,6 +401,10 @@ pub struct AgentUsageIndicator {
     /// The panel's open/closed state, held here so an action can toggle it from
     /// outside the render.
     panel_handle: PopoverMenuHandle<UsagePanel>,
+    /// What each usage bar last showed, to slide from.
+    bar_slides: BarSlides,
+    #[cfg(test)]
+    frames_requested: usize,
 }
 
 impl AgentUsageIndicator {
@@ -413,6 +444,9 @@ impl AgentUsageIndicator {
             store: store.clone(),
             _activation: None,
             panel_handle: PopoverMenuHandle::default(),
+            bar_slides: BarSlides::default(),
+            #[cfg(test)]
+            frames_requested: 0,
         };
 
         // Polling follows the application's attention. Nothing about quota is
@@ -480,22 +514,24 @@ impl AgentUsageIndicator {
     /// and the bar has never mentioned it. For another machine it hides why a
     /// window that runs its agents there shows no numbers, and the reason --
     /// which host, signed out or unreachable -- is the one thing to say.
+    /// `says_why` is the store's word on which of the two holds.
     fn drawing(
         sources: &[SourceState],
         settings: &StatusBarSettings,
-        another_machine: bool,
+        says_why: bool,
+        fetching: bool,
     ) -> Drawing {
         if Self::has_anything_to_show(sources, settings) {
             return Drawing::Numbers;
+        }
+        if fetching && awaiting_first_answer(sources, settings).next().is_some() {
+            return Drawing::Loading;
         }
         let mut wanted = sources
             .iter()
             .filter(|source| !source.absent && Self::agent_is_enabled(&source.agent, settings))
             .peekable();
-        if another_machine
-            && wanted.peek().is_some()
-            && wanted.all(|source| source.reason.is_some())
-        {
+        if says_why && wanted.peek().is_some() && wanted.all(|source| source.reason.is_some()) {
             Drawing::Reasons
         } else {
             Drawing::Nothing
@@ -514,9 +550,9 @@ impl AgentUsageIndicator {
         self.panel_handle.clone()
     }
 
-    /// Whether a read is in flight, for the panel's refresh glyph.
-    pub(crate) fn is_fetching(&self, cx: &App) -> bool {
-        self.store.read(cx).is_fetching()
+    /// Whether to show a read as under way, for the panel's refresh glyph.
+    pub(crate) fn is_spinning(&self, cx: &App) -> bool {
+        self.store.read(cx).is_spinning()
     }
 
     /// The state as it stands, for the panel to render.
@@ -539,7 +575,8 @@ impl AgentUsageIndicator {
 }
 
 impl Render for AgentUsageIndicator {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.bar_slides.next_draw();
         // An empty `div()` and not `h_flex()`: the latter is still a flex box
         // that the status bar's own gap applies to, so an "empty" item would
         // still push its neighbours over by one gap.
@@ -548,15 +585,26 @@ impl Render for AgentUsageIndicator {
         // the element tree is built.
         let store = self.store.read(cx);
         let sources = store.source_states();
-        let drawing = Self::drawing(&sources, settings, store.speaks_for_another_machine());
+        let drawing = Self::drawing(
+            &sources,
+            settings,
+            store.says_why_nothing_is_shown(),
+            store.is_fetching(),
+        );
         if drawing == Drawing::Nothing {
             return div();
         }
 
         let now = Utc::now();
-        let fetching = store.is_fetching();
+        let spinning = store.is_spinning();
+        let frame_at = cx.background_executor().now();
+        let mut sliding = false;
         let compact = settings.agent_usage_display == AgentUsageDisplay::Compact;
-        let groups = if drawing == Drawing::Reasons {
+        let groups = if drawing == Drawing::Loading {
+            awaiting_first_answer(&sources, settings)
+                .map(|source| render_placeholder(&source.agent))
+                .collect::<Vec<_>>()
+        } else if drawing == Drawing::Reasons {
             sources
                 .iter()
                 .filter(|source| !source.absent && Self::agent_is_enabled(&source.agent, settings))
@@ -586,19 +634,53 @@ impl Render for AgentUsageIndicator {
                             .size(IconSize::Small)
                             .color(Color::Muted),
                     );
-                    for (index, window) in windows.into_iter().enumerate() {
+                    for (index, window) in windows.iter().copied().enumerate() {
                         if index > 0 {
                             row = row.child(
                                 Label::new("·").size(LabelSize::Caption).color(Color::Muted),
                             );
                         }
-                        row = row.child(render_window_item(window, now, position, cx));
+                        let key = BarKey {
+                            agent: source.agent.clone(),
+                            kind: window.kind,
+                            label: window.label.clone(),
+                            nth: windows[..index]
+                                .iter()
+                                .filter(|earlier| {
+                                    earlier.kind == window.kind && earlier.label == window.label
+                                })
+                                .count(),
+                        };
+                        let (percent, moving) = self.bar_slides.percent(
+                            &key,
+                            f32::from(window.percent.min(100)),
+                            frame_at,
+                        );
+                        sliding |= moving;
+                        let fill = format!("agent-usage-fill-{}-{index}", source.agent.as_ref());
+                        row =
+                            row.child(render_window_item(window, now, percent, position, fill, cx));
                         position += 1;
+                    }
+                    // A reason beside numbers means they are kept from before
+                    // a read that failed.
+                    if source.reason.is_some() {
+                        row = row.child(render_stale_mark(&source.agent));
                     }
                     row
                 })
                 .collect::<Vec<_>>()
         };
+
+        // Asked only while a fill is on its way, so that nothing is drawn
+        // again for bars that stand still.
+        if sliding {
+            window.request_animation_frame();
+            #[cfg(test)]
+            {
+                self.frames_requested += 1;
+            }
+        }
 
         let indicator = cx.weak_entity();
         let panel_handle = self.panel_handle.clone();
@@ -616,20 +698,21 @@ impl Render for AgentUsageIndicator {
                 .anchor(Anchor::BottomLeft)
                 .attach(Anchor::TopLeft)
                 .trigger(move |_open, _window, _cx| {
-                    Self::render_trigger(indicator, groups, fetching, panel_handle)
+                    Self::render_trigger(indicator, groups, spinning, panel_handle)
                 }),
         )
     }
 }
 
-/// Which glyph the refresh affordance draws while a read is or is not running.
+/// Which glyph the refresh affordance draws while a read is or is not shown as
+/// running.
 ///
 /// Pulled out of the render so the choice has somewhere to be tested. It has to
 /// agree with what `IconButton::loading` picks for the panel's own refresh
 /// button -- the status bar and the panel are two views of one fact, and a
 /// glyph that drifts on one of them is how that stops being true.
-fn refresh_glyph(fetching: bool) -> IconName {
-    if fetching {
+fn refresh_glyph(spinning: bool) -> IconName {
+    if spinning {
         IconName::LoadCircle
     } else {
         REFRESH_ICON
@@ -646,7 +729,7 @@ impl AgentUsageIndicator {
     fn render_trigger(
         indicator: gpui::WeakEntity<Self>,
         groups: Vec<impl IntoElement + 'static>,
-        fetching: bool,
+        spinning: bool,
         panel_handle: PopoverMenuHandle<UsagePanel>,
     ) -> impl IntoElement {
         // Read before the handle is moved into the menu closure below.
@@ -684,19 +767,19 @@ impl AgentUsageIndicator {
                                 // The same two states the panel's own refresh
                                 // button draws, in the same vocabulary: the
                                 // glyph becomes `LoadCircle` and turns while a
-                                // read is in flight. Colour alone said
+                                // read is shown as running. Colour alone said
                                 // "working" only to someone who already knew
                                 // what the two colours meant, and saying it
                                 // one way here and another way there is how a
                                 // mark stops carrying information.
-                                let icon = Icon::new(refresh_glyph(fetching))
+                                let icon = Icon::new(refresh_glyph(spinning))
                                     .size(IconSize::Small)
-                                    .color(if fetching {
+                                    .color(if spinning {
                                         Color::Accent
                                     } else {
                                         Color::Muted
                                     });
-                                if fetching {
+                                if spinning {
                                     // Keyed by the entity rather than by this
                                     // call site's location. A window keeps its
                                     // own element state, so two windows would
@@ -899,7 +982,9 @@ pub(crate) fn usage_bar_colors(level: UsageLevel, cx: &App) -> UsageBarColors {
 fn render_window_item(
     window: &UsageWindow,
     now: DateTime<Utc>,
+    shown_percent: f32,
     position: usize,
+    fill_selector: String,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let colors = usage_bar_colors(usage_level(window.percent), cx);
@@ -909,17 +994,7 @@ fn render_window_item(
             div()
                 .debug_selector(move || format!("agent-usage-bar-{position}"))
                 .w(px(overlay::USAGE_BAR_WIDTH))
-                .child(
-                    ProgressBar::new(
-                        ("agent-usage-bar", position),
-                        f32::from(window.percent.min(100)),
-                        100.,
-                        cx,
-                    )
-                    .compact()
-                    .bg_color(colors.track)
-                    .fg_color(colors.fill),
-                ),
+                .child(render_bar(shown_percent, colors, fill_selector)),
         )
         .child(
             Label::new(render_window(window, now))
@@ -1007,6 +1082,7 @@ pub fn format_countdown(remaining: Duration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage_parts::Part;
     use crate::usage_store::{AgentUsageStore, PollReason};
 
     /// The countdown thresholds, including the one that produces nothing.
@@ -1567,6 +1643,7 @@ mod tests {
             Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::CredentialsUnreadable)),
             Outcome::from(Err::<Vec<_>, _>(codex::Unavailable::NotInstalled)),
             Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
+            Outcome::Keep(crate::usage_cache::RESTORED_REASON.into()),
         ];
         for host in HOSTS {
             for unavailable in [
@@ -1775,24 +1852,266 @@ mod tests {
         );
     }
 
+    /// The indicator of `store`, drawn in a window nobody focused, so it
+    /// starts no read.
+    fn drawn(
+        store: &Entity<AgentUsageStore>,
+        cx: &mut gpui::TestAppContext,
+    ) -> gpui::VisualTestContext {
+        let store = store.clone();
+        let (_indicator, cx) = cx
+            .add_window_view(move |window, cx| AgentUsageIndicator::with_store(store, window, cx));
+        cx.run_until_parked();
+        cx.clone()
+    }
+
+    const CLAUDE_PLACEHOLDER: &str = "agent-usage-loading-claude-acp";
+    const CODEX_PLACEHOLDER: &str = "agent-usage-loading-codex-acp";
+    const CLAUDE_STALE: &str = "agent-usage-stale-claude-acp";
+    const CODEX_STALE: &str = "agent-usage-stale-codex-acp";
+
+    fn change(
+        store: &Entity<AgentUsageStore>,
+        cx: &mut gpui::VisualTestContext,
+        change: impl FnOnce(&mut AgentUsageStore),
+    ) {
+        store.update(cx, |store, cx| {
+            change(store);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_first_read_under_way_holds_the_agents_places(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        assert!(
+            cx.debug_bounds(CLAUDE_PLACEHOLDER).is_none(),
+            "nothing is under way, so there is nothing to wait for"
+        );
+
+        change(&store, cx, |store| store.mark_fetching());
+        assert!(cx.debug_bounds(CLAUDE_PLACEHOLDER).is_some());
+        assert!(cx.debug_bounds(CODEX_PLACEHOLDER).is_some());
+
+        change(&store, cx, |store| {
+            store.apply_part(
+                Part::Codex {
+                    outcome: Outcome::Clear("the codex CLI is not installed".into()),
+                    home: None,
+                    sign_in: None,
+                },
+                Utc::now(),
+            )
+        });
+        assert!(cx.debug_bounds(CLAUDE_PLACEHOLDER).is_some());
+        assert!(
+            cx.debug_bounds(CODEX_PLACEHOLDER).is_none(),
+            "it has answered"
+        );
+
+        change(&store, cx, |store| {
+            store.apply_part(
+                Part::Claude {
+                    outcome: Outcome::Windows(vec![a_window()]),
+                    answer: None,
+                    home: None,
+                    sign_in: None,
+                },
+                Utc::now(),
+            )
+        });
+        assert!(cx.debug_bounds(CLAUDE_PLACEHOLDER).is_none());
+        assert!(cx.debug_bounds("agent-usage-bar-0").is_some());
+    }
+
+    fn percent_of(percent: u8) -> UsageWindow {
+        UsageWindow {
+            percent,
+            ..a_window()
+        }
+    }
+
+    fn answered(windows: Vec<UsageWindow>) -> Part {
+        Part::Claude {
+            outcome: Outcome::Windows(windows),
+            answer: None,
+            home: None,
+            sign_in: None,
+        }
+    }
+
+    fn fill_width(cx: &mut gpui::VisualTestContext, selector: &'static str) -> gpui::Pixels {
+        cx.debug_bounds(selector)
+            .expect("the fill is drawn")
+            .size
+            .width
+    }
+
+    /// Moves the clock on and draws the frame the slide would have asked for.
+    fn later(store: &Entity<AgentUsageStore>, milliseconds: u64, cx: &mut gpui::VisualTestContext) {
+        cx.executor()
+            .advance_clock(Duration::from_millis(milliseconds));
+        change(store, cx, |_| {});
+    }
+
+    const CLAUDE_FILL: &str = "agent-usage-fill-claude-acp-0";
+    const CODEX_FILL: &str = "agent-usage-fill-codex-acp-0";
+
+    #[gpui::test]
+    fn a_fill_slides_to_a_new_percentage_over_300_ms(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        change(&store, cx, |store| {
+            store.apply_part(answered(vec![percent_of(25)]), Utc::now())
+        });
+        let old = fill_width(cx, CLAUDE_FILL);
+        assert_eq!(old, px(7.), "the first showing is not a slide");
+
+        change(&store, cx, |store| {
+            store.apply_part(answered(vec![percent_of(75)]), Utc::now())
+        });
+        assert_eq!(fill_width(cx, CLAUDE_FILL), old, "it starts where it was");
+
+        later(&store, 150, cx);
+        let midway = fill_width(cx, CLAUDE_FILL);
+        assert!(midway > old && midway < px(21.), "{midway:?}");
+
+        later(&store, 150, cx);
+        assert_eq!(fill_width(cx, CLAUDE_FILL), px(21.));
+    }
+
+    #[gpui::test]
+    fn an_agent_appearing_before_another_does_not_move_its_fill(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        change(&store, cx, |store| {
+            store.apply_part(
+                Part::Codex {
+                    outcome: Outcome::Windows(vec![percent_of(75)]),
+                    home: None,
+                    sign_in: None,
+                },
+                Utc::now(),
+            )
+        });
+        assert_eq!(fill_width(cx, CODEX_FILL), px(21.));
+
+        change(&store, cx, |store| {
+            store.apply_part(answered(vec![percent_of(25)]), Utc::now())
+        });
+        assert_eq!(fill_width(cx, CLAUDE_FILL), px(7.));
+        assert_eq!(fill_width(cx, CODEX_FILL), px(21.));
+    }
+
+    /// A frame asked for while nothing moves is a status bar drawn for ever.
+    #[gpui::test]
+    fn frames_are_asked_for_only_while_a_fill_is_moving(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let (indicator, cx) = cx.add_window_view({
+            let store = store.clone();
+            move |window, cx| AgentUsageIndicator::with_store(store, window, cx)
+        });
+        let frames = |cx: &mut gpui::VisualTestContext| {
+            indicator.read_with(cx, |indicator, _| indicator.frames_requested)
+        };
+        // Two windows nothing but their order tells apart.
+        let twins = |first: u8, second: u8| {
+            let unnamed = |percent| UsageWindow {
+                kind: WindowKind::Unknown,
+                ..percent_of(percent)
+            };
+            answered(vec![unnamed(first), unnamed(second)])
+        };
+
+        change(&store, cx, |store| {
+            store.apply_part(twins(10, 60), Utc::now())
+        });
+        later(&store, 10, cx);
+        assert_eq!(frames(cx), 0, "nothing has changed since it was shown");
+
+        change(&store, cx, |store| {
+            store.apply_part(twins(20, 60), Utc::now())
+        });
+        assert!(frames(cx) > 0, "one is on its way");
+
+        later(&store, 300, cx);
+        let after_the_slide = frames(cx);
+        later(&store, 10, cx);
+        later(&store, 1000, cx);
+        assert_eq!(frames(cx), after_the_slide, "it has arrived");
+    }
+
+    #[gpui::test]
+    fn numbers_kept_after_a_failed_read_are_marked_until_a_fresh_answer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_theme(cx);
+        let fresh = || Outcome::Windows(vec![a_window()]);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+
+        change(&store, cx, |store| {
+            store.apply(fresh(), fresh(), Utc::now())
+        });
+        assert!(cx.debug_bounds(CLAUDE_STALE).is_none());
+
+        change(&store, cx, |store| {
+            store.apply(
+                Outcome::Keep("the request timed out".into()),
+                fresh(),
+                Utc::now(),
+            )
+        });
+        assert!(cx.debug_bounds(CLAUDE_STALE).is_some());
+        assert!(cx.debug_bounds(CODEX_STALE).is_none());
+
+        change(&store, cx, |store| {
+            store.apply(fresh(), fresh(), Utc::now())
+        });
+        assert!(cx.debug_bounds(CLAUDE_STALE).is_none());
+    }
+
     /// Applying always ends the in-flight state, however it turned out.
     ///
     /// Left set, the click would be disabled for good and the poll loop would skip
     /// every tick from then on — a single failure would silently stop all refreshes.
-    #[test]
-    fn applying_a_result_always_clears_the_in_flight_flag() {
-        let now = Utc::now();
+    #[gpui::test]
+    fn applying_a_result_always_clears_the_in_flight_flag(cx: &mut gpui::TestAppContext) {
         for outcome in [
             Outcome::Windows(vec![a_window()]),
             Outcome::Windows(Vec::new()),
             Outcome::Keep("blink".into()),
             Outcome::Clear("gone".into()),
         ] {
-            let mut store = AgentUsageStore::test_new();
-            store.mark_fetching();
-            store.apply(outcome, nothing(), now);
+            let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+            store.update(cx, |store, cx| {
+                store.mark_fetching();
+                store.apply_parts(
+                    futures::stream::iter([
+                        Part::Claude {
+                            outcome,
+                            answer: None,
+                            home: None,
+                            sign_in: None,
+                        },
+                        Part::Codex {
+                            outcome: nothing(),
+                            home: None,
+                            sign_in: None,
+                        },
+                    ]),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
             assert!(
-                !store.is_fetching(),
+                !store.read_with(cx, |store, _| store.is_fetching()),
                 "a stuck flag disables the click and mutes the poll loop for ever"
             );
         }
@@ -1942,6 +2261,7 @@ mod tests {
                     &store.source_states(),
                     settings,
                     store.speaks_for_another_machine(),
+                    store.is_fetching(),
                 )
             })
         };
@@ -1952,6 +2272,34 @@ mod tests {
             drawing_of(&this_machine, &shown, cx),
             Drawing::Nothing,
             "no sign-in on this machine is most installs, and says nothing"
+        );
+
+        // The panel opens from the bar, and its refresh is the only way on.
+        let not_given = cx.new(|_| {
+            let mut store = AgentUsageStore::test_new();
+            store.apply(
+                Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::CredentialsUnanswered)),
+                Outcome::from(Err::<Vec<_>, _>(codex::Unavailable::NotInstalled)),
+                Utc::now(),
+            );
+            store.set_claude_polling(crate::usage_store::ClaudePolling::Unanswered);
+            store
+        });
+        let says_why = |store: &Entity<AgentUsageStore>, cx: &mut gpui::TestAppContext| {
+            store.read_with(cx, |store, _| {
+                AgentUsageIndicator::drawing(
+                    &store.source_states(),
+                    &all_agents_shown(),
+                    store.says_why_nothing_is_shown(),
+                    store.is_fetching(),
+                )
+            })
+        };
+        assert_eq!(says_why(&this_machine, cx), Drawing::Nothing);
+        assert_eq!(
+            says_why(&not_given, cx),
+            Drawing::Reasons,
+            "a sign-in that was not given can only be asked for again from the panel"
         );
         assert_eq!(
             drawing_of(&not_yet_read, &shown, cx),
@@ -2085,7 +2433,12 @@ mod tests {
         });
         remote.read_with(cx, |store, _| {
             assert_eq!(
-                AgentUsageIndicator::drawing(&store.source_states(), &all_agents_shown(), true),
+                AgentUsageIndicator::drawing(
+                    &store.source_states(),
+                    &all_agents_shown(),
+                    true,
+                    false,
+                ),
                 Drawing::Reasons,
                 "an absent agent has no reason to give, and does not stop the others giving theirs"
             );
@@ -2153,7 +2506,7 @@ mod tests {
                 label: None,
                 kind: WindowKind::Session,
             };
-            render_window_item(&window, Utc::now(), 0, cx)
+            render_window_item(&window, Utc::now(), 53., 0, "fill".into(), cx)
         }
     }
 
