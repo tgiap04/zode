@@ -284,6 +284,7 @@ dependencies = [
 [[package]]
 name = "alacritty_terminal"
 version = "0.25.1"
+source = "git+https://github.com/tgiap04/alacritty?rev=45b12175208c78a574544b213dc9c6157b51dc8d#45b12175208c78a574544b213dc9c6157b51dc8d"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.10.0",

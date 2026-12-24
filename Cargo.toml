@@ -485,7 +485,7 @@ ztracing_macro = { path = "crates/ztracing_macro" }
 #
 
 aho-corasick = "1.1"
-alacritty_terminal = { git = "https://github.com/tgiap04/alacritty", rev = "27357e7701f8f68aa1ae564812e1b271de927c65" }
+alacritty_terminal = { git = "https://github.com/tgiap04/alacritty", rev = "45b12175208c78a574544b213dc9c6157b51dc8d" }
 any_vec = "0.14"
 anyhow = "1.0.86"
 ashpd = { version = "0.13", default-features = false, features = [
@@ -895,11 +895,6 @@ features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Media",
 ]
-
-# Until the output filter the terminal's inline images need is pushed to the
-# fork and the revision above is moved to it.
-[patch."https://github.com/tgiap04/alacritty"]
-alacritty_terminal = { path = "../alacritty/alacritty_terminal" }
 
 [patch.crates-io]
 async-task = { git = "https://github.com/smol-rs/async-task.git", rev = "b4486cd71e4e94fbda54ce6302444de14f4d190e" }
