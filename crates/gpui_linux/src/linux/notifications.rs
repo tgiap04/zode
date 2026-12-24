@@ -25,6 +25,7 @@ static DESKTOP_ENTRY: OnceLock<String> = OnceLock::new();
 
 /// Records the app id windows are given. Every window of a process gets the
 /// same one, so the first is kept.
+#[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) fn remember_desktop_entry(app_id: &str) {
     DESKTOP_ENTRY.get_or_init(|| app_id.to_owned());
 }

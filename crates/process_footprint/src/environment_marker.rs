@@ -65,8 +65,12 @@ mod tests {
             .into_iter()
             .find(|path| std::path::Path::new(path).exists())
             .expect("sleep is on every unix test machine");
-        let copy = std::env::temp_dir().join(format!("zode-marker-sleep-{}", std::process::id()));
+        // Named `sleep`, in a folder of its own: where one binary is every
+        // coreutils program, its name is what says which one to be.
+        let folder = sleeper_folder();
+        let copy = folder.join("sleep");
         if !copy.exists() {
+            std::fs::create_dir_all(&folder).expect("making the folder must succeed");
             std::fs::copy(system_sleep, &copy).expect("copying sleep must succeed");
         }
         let mut command = std::process::Command::new(&copy);
@@ -77,6 +81,11 @@ mod tests {
         command
             .spawn()
             .expect("sleep is on every unix test machine")
+    }
+
+    #[cfg(unix)]
+    fn sleeper_folder() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("zode-marker-test-{}", std::process::id()))
     }
 
     #[cfg(unix)]
@@ -103,6 +112,7 @@ mod tests {
             child.kill().ok();
             child.wait().ok();
         }
+        std::fs::remove_dir_all(sleeper_folder()).ok();
         assert!(found.contains(&marked.id()), "{found:?}");
         assert!(!found.contains(&other.id()), "another project's marker");
         assert!(!found.contains(&unmarked.id()), "no marker at all");

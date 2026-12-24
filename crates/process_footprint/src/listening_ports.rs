@@ -10,6 +10,7 @@ use crate::Pid;
 
 /// How long a scan waits on `lsof` before giving up on it. It stats every
 /// open file of the user's, and one on a hung network mount blocks it.
+#[cfg(any(unix, test))]
 const LSOF_DEADLINE: Duration = Duration::from_secs(10);
 
 /// What tells a process apart from a later one given the same pid.
@@ -528,6 +529,29 @@ mod tests {
 
     /// The OS reports a process's directory with symlinks resolved (macOS's
     /// `/tmp` is `/private/tmp`), while a checkout is listed as it was opened.
+    /// Windows lets only an elevated process, or one in Developer Mode, make a
+    /// symlink. A junction needs neither and resolves the same way.
+    #[cfg(windows)]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a synchronous test with no executor for the command to block"
+    )]
+    fn link_directory(real: &std::path::Path, link: &std::path::Path) {
+        if std::os::windows::fs::symlink_dir(real, link).is_ok() {
+            return;
+        }
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(real)
+            .output()
+            .expect("run mklink");
+        assert!(
+            made.status.success(),
+            "link to the checkout's parent: {made:?}"
+        );
+    }
+
     #[test]
     fn a_checkout_opened_through_a_symlink_still_finds_its_processes() {
         let root = std::env::temp_dir().join(format!(
@@ -542,7 +566,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&real, &link).expect("link to the checkout's parent");
         #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&real, &link).expect("link to the checkout's parent");
+        link_directory(&real, &link);
         let resolved = std::fs::canonicalize(&checkout).expect("resolve the checkout");
         let opened_as = link.join("repo");
 
