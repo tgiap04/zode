@@ -3,6 +3,7 @@ mod color_scheme_discovery;
 mod color_scheme_picker;
 #[cfg(test)]
 mod color_scheme_tests;
+mod kitty_config;
 mod persistence;
 mod quick_commands;
 pub mod terminal_element;
@@ -1518,7 +1519,11 @@ impl Render for TerminalView {
                         div.custom_scrollbars(
                             Scrollbars::for_settings::<TerminalScrollbarSettingsWrapper>()
                                 .show_along(ScrollAxes::Vertical)
-                                .with_track_along(
+                                // Room taken only once a line had scrolled
+                                // away would resize the terminal then, and
+                                // Windows draws its screen again on a resize,
+                                // without the pictures on it.
+                                .with_stable_track_along(
                                     ScrollAxes::Vertical,
                                     terminal_theme(cx).colors().terminal_background,
                                 )
@@ -3511,11 +3516,67 @@ mod tests {
         );
     }
 
+    /// The scrollbar's room is kept from the start. Taken only once a line has
+    /// scrolled away, it resizes the terminal at that moment, and Windows
+    /// answers a resize by drawing its screen again, without the pictures on it.
+    #[gpui::test]
+    async fn a_terminal_is_as_wide_before_its_first_line_scrolls_away_as_after(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace) = init_test(cx).await;
+        let (terminal_view, cx) = cx.add_window_view(|window, cx| {
+            let terminal = cx.new(|cx| {
+                terminal::TerminalBuilder::new_display_only(
+                    CursorShape::default(),
+                    terminal::terminal_settings::AlternateScroll::On,
+                    None,
+                    0,
+                    cx.background_executor(),
+                    PathStyle::local(),
+                )
+                .unwrap()
+                .subscribe(cx)
+            });
+            TerminalView::new(
+                terminal,
+                workspace.downgrade(),
+                None,
+                project.downgrade(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let terminal = terminal_view.read_with(cx, |view, _| view.terminal().clone());
+        let columns = |cx: &mut gpui::VisualTestContext| {
+            terminal.read_with(cx, |terminal, _| {
+                terminal.last_content().terminal_bounds.num_columns()
+            })
+        };
+        let before = columns(cx);
+        assert!(before > 0);
+
+        terminal.update(cx, |terminal, cx| {
+            let output: String = (0..400).map(|line| format!("line {line}\n")).collect();
+            terminal.write_output(output.as_bytes(), cx);
+        });
+        cx.run_until_parked();
+        assert!(terminal.read_with(cx, |terminal, _| {
+            terminal.total_lines() > terminal.viewport_lines()
+        }));
+        assert_eq!(columns(cx), before);
+    }
+
     /// A terminal pane keeps its cells 4 in on every side, the way Orca does:
     /// enough to keep text off the pane's edge, little enough that a terminal in
-    /// a narrow pane keeps its columns.
+    /// a narrow pane keeps its columns. On the right the scrollbar's 16 come
+    /// before the 4, from the start and not only once there is something to
+    /// scroll.
     #[gpui::test]
-    async fn a_standalone_terminal_is_inset_4_on_every_side(cx: &mut TestAppContext) {
+    async fn a_standalone_terminal_is_inset_4_and_keeps_room_for_its_scrollbar(
+        cx: &mut TestAppContext,
+    ) {
         let (project, workspace) = init_test(cx).await;
         let (_terminal_view, cx) = cx.add_window_view(|window, cx| {
             let terminal = cx.new(|cx| {
@@ -3548,7 +3609,7 @@ mod tests {
             .debug_bounds("terminal-view-content")
             .expect("its cells are drawn");
         assert_eq!(cells.left() - pane.left(), px(4.));
-        assert_eq!(pane.right() - cells.right(), px(4.));
+        assert_eq!(pane.right() - cells.right(), px(4. + 16.));
         assert_eq!(cells.top() - pane.top(), px(4.));
         assert_eq!(pane.bottom() - cells.bottom(), px(4.));
     }

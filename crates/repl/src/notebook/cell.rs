@@ -1,11 +1,12 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use editor::{Editor, EditorMode, MultiBuffer, SizingBehavior};
 use futures::future::Shared;
 use gpui::{
-    App, Entity, EventEmitter, Focusable, Hsla, InteractiveElement, RetainAllImageCache,
-    StatefulInteractiveElement, Task, TextStyleRefinement, prelude::*,
+    App, Entity, EntityId, EventEmitter, Focusable, Hsla, InteractiveElement, RetainAllImageCache,
+    StatefulInteractiveElement, Task, TextStyleRefinement, WeakEntity, prelude::*,
 };
 use jupyter_protocol::{Media, MediaType, Transient, UpdateDisplayData};
 use language::{Buffer, Language, LanguageRegistry, LineEnding, text_diff};
@@ -17,12 +18,14 @@ use settings::Settings as _;
 use theme_settings::ThemeSettings;
 use ui::{CommonAnimationExt, IconButtonShape, prelude::*};
 use util::ResultExt;
+use workspace::Workspace;
 
 use crate::{
     notebook::{CODE_BLOCK_INSET, GUTTER_WIDTH},
     outputs::{
         COST_OF_OUTPUT, NotMarkdown, Output, OutputLimits, Refusal, UNREADABLE, beginning_of_text,
-        new_markdown, plain,
+        new_markdown,
+        plain::{self, ReadText, read_text},
     },
     repl_settings::ReplSettings,
 };
@@ -186,6 +189,37 @@ fn convert_output(
 fn live_output(output: &nbformat::v4::Output, window: &mut Window, cx: &mut App) -> Output {
     convert_output(output, &mut OutputLimits::live_in_notebook(), window, cx)
         .unwrap_or_else(|_| Output::Message("This output is too large to show.".to_string()))
+}
+
+/// The text of an output as the file keeps it.
+fn stored_text(output: &nbformat::v4::Output) -> Option<Cow<'_, str>> {
+    fn plain(data: &Media) -> Option<&str> {
+        data.content
+            .iter()
+            .find_map(|representation| match representation {
+                MediaType::Plain(text) => Some(text.as_str()),
+                _ => None,
+            })
+    }
+    match output {
+        nbformat::v4::Output::Stream { text, .. } => Some(Cow::Borrowed(&text.0)),
+        nbformat::v4::Output::DisplayData(display) => plain(&display.data).map(Cow::Borrowed),
+        nbformat::v4::Output::ExecuteResult(result) => plain(&result.data).map(Cow::Borrowed),
+        nbformat::v4::Output::Error(error) => Some(Cow::Owned(error.traceback.join("\n"))),
+    }
+}
+
+/// Reads the text of the output that `terminal` draws from the cell that has it.
+fn read_stored_text(cell: WeakEntity<CodeCell>, terminal: EntityId) -> ReadText {
+    read_text(move |cx| {
+        let cell = cell.upgrade()?.read(cx);
+        let index = cell.outputs.iter().position(|output| {
+            output
+                .terminal()
+                .is_some_and(|found| found.entity_id() == terminal)
+        })?;
+        stored_text(cell.nbformat_outputs.get(index)?)
+    })
 }
 
 /// Shows the outputs that a file holds for one cell.
@@ -389,6 +423,7 @@ impl Cell {
                     cell.nbformat_outputs = outputs.clone();
                     cell.display_ids = vec![None; outputs.len()];
                     cell.original_outputs = original.outputs.clone();
+                    cell.share_printed_text(0, cx);
                 }
                 cx.notify();
             }),
@@ -920,6 +955,7 @@ pub struct CodeCell {
     execution_start_time: Option<Instant>,
     execution_duration: Option<Duration>,
     is_executing: bool,
+    run_count: u64,
 }
 
 impl EventEmitter<CellEvent> for CodeCell {}
@@ -989,7 +1025,7 @@ impl CodeCell {
             });
         });
 
-        Self {
+        let mut cell = Self {
             id,
             metadata,
             execution_count,
@@ -1006,7 +1042,27 @@ impl CodeCell {
             execution_start_time: None,
             execution_duration: None,
             is_executing: false,
+            run_count: 0,
             _language_task: language_task,
+        };
+        cell.share_printed_text(0, cx);
+        cell
+    }
+
+    /// Has the outputs from `first` on read their text from what the cell keeps
+    /// for the file, in place of holding it a second time.
+    fn share_printed_text(&mut self, first: usize, cx: &mut Context<Self>) {
+        let cell = cx.entity().downgrade();
+        for (output, nbformat_output) in self.outputs.iter().zip(&self.nbformat_outputs).skip(first)
+        {
+            let Some(terminal) = output.terminal() else {
+                continue;
+            };
+            let Some(stored) = stored_text(nbformat_output) else {
+                continue;
+            };
+            let read = read_stored_text(cell.clone(), terminal.entity_id());
+            terminal.update(cx, |terminal, _| terminal.share_text(&stored, read));
         }
     }
 
@@ -1051,6 +1107,13 @@ impl CodeCell {
         &self.outputs
     }
 
+    /// Draws the SVG outputs that came from the notebook's file.
+    pub(crate) fn draw_svg_outputs(&self, cx: &mut Context<Self>) {
+        for output in &self.outputs {
+            output.draw_svg(cx);
+        }
+    }
+
     pub fn clear_outputs(&mut self) {
         self.outputs.clear();
         self.nbformat_outputs.clear();
@@ -1065,6 +1128,12 @@ impl CodeCell {
         self.execution_duration = None;
         self.clear_before_next_output = false;
         self.is_executing = true;
+        self.run_count += 1;
+    }
+
+    /// How often the cell has been run since it was made.
+    pub(super) fn run_count(&self) -> u64 {
+        self.run_count
     }
 
     pub fn finish_execution(&mut self) {
@@ -1112,6 +1181,7 @@ impl CodeCell {
         self.outputs.push(live_output(&output, window, cx));
         self.nbformat_outputs.push(output);
         self.display_ids.push(display_id);
+        self.share_printed_text(self.outputs.len().saturating_sub(1), cx);
     }
 
     fn prepare_for_output(&mut self) {
@@ -1156,6 +1226,7 @@ impl CodeCell {
         }
         if changed {
             self.original_outputs = None;
+            self.share_printed_text(0, cx);
             cx.notify();
         }
         changed
@@ -1568,6 +1639,9 @@ impl Render for CodeCell {
                                                     ElementId::from(self.id.to_string()),
                                                     "output-scroll",
                                                 ))
+                                                .debug_selector(|| {
+                                                    format!("cell-outputs-{}", self.id)
+                                                })
                                                 .w_full()
                                                 .when_some(output_max_width, |div, max_width| {
                                                     div.max_w(max_width).overflow_x_scroll()
@@ -1575,14 +1649,11 @@ impl Render for CodeCell {
                                                 .when_some(output_max_height, |div, max_height| {
                                                     div.max_h(max_height).overflow_y_scroll()
                                                 })
-                                                .children(
-                                                    self.outputs
-                                                        .iter()
-                                                        .filter_map(|output| {
-                                                            output.content(window, cx)
-                                                        })
-                                                        .map(|content| div().child(content)),
-                                                ),
+                                                .children(render_outputs(
+                                                    &self.outputs,
+                                                    window,
+                                                    cx,
+                                                )),
                                         ),
                                 ),
                             ),
@@ -1592,6 +1663,41 @@ impl Render for CodeCell {
             // TODO: Move base cell render into trait impl so we don't have to repeat this
             .children(self.cell_position_spacer(false, window, cx))
     }
+}
+
+/// The outputs of a code cell, each beside the buttons that copy and open it.
+fn render_outputs(
+    outputs: &[Output],
+    window: &mut Window,
+    cx: &mut Context<CodeCell>,
+) -> Vec<AnyElement> {
+    let workspace = Workspace::for_window(window, cx).map(|workspace| workspace.downgrade());
+    let mut rendered = Vec::with_capacity(outputs.len());
+    for (index, output) in outputs.iter().enumerate() {
+        let Some(content) = output.content(window, cx) else {
+            continue;
+        };
+        let controls = workspace
+            .clone()
+            .and_then(|workspace| output.render_controls(workspace, window, cx));
+        // A table that is wider than the box is scrolled to, not squeezed.
+        let can_shrink = !matches!(output, Output::Table { .. });
+        rendered.push(
+            h_flex()
+                .id(("cell-output", index))
+                .w_full()
+                .items_start()
+                .child(
+                    div()
+                        .flex_1()
+                        .when(can_shrink, |content| content.min_w_0())
+                        .child(content),
+                )
+                .children(controls)
+                .into_any_element(),
+        );
+    }
+    rendered
 }
 
 pub struct RawCell {

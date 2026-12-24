@@ -29,26 +29,45 @@ impl TableOperation {
             TableOperation::InsertColumnLeft => "Insert Column Left",
             TableOperation::InsertColumnRight => "Insert Column Right",
             TableOperation::DeleteColumn => "Delete Column",
+            TableOperation::MoveRowUp => "Move Row Up",
+            TableOperation::MoveRowDown => "Move Row Down",
+            TableOperation::MoveColumnLeft => "Move Column Left",
+            TableOperation::MoveColumnRight => "Move Column Right",
         }
     }
 }
 
 /// The menu for a header (`row` is `None`), a row number (`column` is `None`) or a cell.
-/// `None` entries are separators.
+/// `None` entries are separators. `moves` are the moves there is room for.
 fn menu_operations(
     row: Option<DisplayRow>,
     column: Option<AnyColumn>,
     column_count: usize,
+    moves: &[TableOperation],
 ) -> Vec<Option<TableOperation>> {
+    let offered = move |candidates: [TableOperation; 2]| {
+        candidates
+            .into_iter()
+            .filter(move |operation| moves.contains(operation))
+            .map(Some)
+    };
     let mut operations = vec![
         Some(TableOperation::InsertRowAbove),
         Some(TableOperation::InsertRowBelow),
     ];
+    operations.extend(offered([
+        TableOperation::MoveRowUp,
+        TableOperation::MoveRowDown,
+    ]));
     if row.is_some() {
         operations.push(Some(TableOperation::DeleteRow));
     }
     if column.is_some() {
         operations.push(None);
+        operations.extend(offered([
+            TableOperation::MoveColumnLeft,
+            TableOperation::MoveColumnRight,
+        ]));
         if can_add_column(column_count) {
             operations.extend([
                 Some(TableOperation::InsertColumnLeft),
@@ -86,14 +105,31 @@ impl CsvPreviewView {
         let Some(aimed) = self.resolve_aim(cx) else {
             return;
         };
-        if let Err(failure) = self.find_record(&aimed.record) {
-            self.report_unwritten(failure, None, cx);
-            return;
-        }
+        let record_index = match self.find_record(&aimed.record) {
+            Ok(record_index) => record_index,
+            Err(failure) => {
+                self.report_unwritten(failure, None, cx);
+                return;
+            }
+        };
         let column = column.map(|_| aimed.column);
         let target = aimed.record;
 
-        let operations = menu_operations(row, column, self.engine.contents.number_of_cols);
+        let moves = [
+            TableOperation::MoveRowUp,
+            TableOperation::MoveRowDown,
+            TableOperation::MoveColumnLeft,
+            TableOperation::MoveColumnRight,
+        ]
+        .into_iter()
+        .filter(|operation| {
+            let column = column.map_or(0, |column| column.0);
+            self.move_destination(*operation, record_index, column)
+                .is_some()
+        })
+        .collect::<Vec<_>>();
+        let column_count = self.engine.contents.number_of_cols;
+        let operations = menu_operations(row, column, column_count, &moves);
         let view = cx.entity().downgrade();
         let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
             for operation in operations {
@@ -158,7 +194,7 @@ mod tests {
         let row = Some(DisplayRow(0));
         let column = Some(AnyColumn(0));
         let offers = |row, column, columns, operation| {
-            menu_operations(row, column, columns).contains(&Some(operation))
+            menu_operations(row, column, columns, &[]).contains(&Some(operation))
         };
 
         assert!(offers(row, column, 2, TableOperation::DeleteRow));
@@ -170,9 +206,23 @@ mod tests {
     }
 
     #[test]
+    fn only_the_moves_there_is_room_for_are_offered() {
+        let moves = [TableOperation::MoveRowDown, TableOperation::MoveColumnRight];
+        let cell = menu_operations(Some(DisplayRow(0)), Some(AnyColumn(0)), 2, &moves);
+        let row_number = menu_operations(Some(DisplayRow(0)), None, 2, &moves);
+
+        assert!(cell.contains(&Some(TableOperation::MoveRowDown)));
+        assert!(cell.contains(&Some(TableOperation::MoveColumnRight)));
+        assert!(!cell.contains(&Some(TableOperation::MoveRowUp)));
+        assert!(!cell.contains(&Some(TableOperation::MoveColumnLeft)));
+        assert!(row_number.contains(&Some(TableOperation::MoveRowDown)));
+        assert!(!row_number.contains(&Some(TableOperation::MoveColumnRight)));
+    }
+
+    #[test]
     fn no_column_is_offered_that_would_not_be_shown() {
         let offered = |column, columns, operation| {
-            menu_operations(None, Some(AnyColumn(column)), columns).contains(&Some(operation))
+            menu_operations(None, Some(AnyColumn(column)), columns, &[]).contains(&Some(operation))
         };
 
         for operation in [

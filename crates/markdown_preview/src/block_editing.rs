@@ -7,21 +7,30 @@ use editor::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, Focusable as _,
-    InteractiveElement, MouseDownEvent, SharedString, Subscription, Window, point,
+    InteractiveElement, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window, point,
 };
 use language::{
     Buffer, BufferEvent, BufferSnapshot, LanguageRegistry, TransactionId,
     language_settings::SoftWrap,
 };
-use markdown::{Markdown, MarkdownOptions, parser::PARSE_OPTIONS};
+use markdown::{
+    Markdown, MarkdownOptions, find_front_matter, mask_front_matter, parser::PARSE_OPTIONS,
+};
 use pulldown_cmark::{Event, Parser, Tag};
 use ui::{ContextMenu, prelude::*, right_click_menu};
 use workspace::notifications::DetachAndPromptErr as _;
 use workspace::{Pane, Save, SaveIntent, Workspace};
 
-use crate::markdown_formatting::{BlockTemplate, Command, Surroundings, format, insert_block};
+use crate::block_handoff::Leaving;
+use crate::markdown_formatting::{
+    BlockTemplate, Command, LinePrefix, Surroundings, format, insert_block,
+};
 use crate::markdown_preview_view::{MarkdownPreviewView, Piece};
 use crate::markdown_toolbar::ToolbarCommand;
+use crate::markup_hiding::refresh_hidden_markup;
+use crate::slash_menu::SlashMenu;
+use crate::table_grid::TableGrid;
+use crate::table_model::{CellPosition, Table};
 use crate::{
     FinishEditingBlock, InsertLink, ToggleBold, ToggleInlineCode, ToggleItalic, ToggleStrikethrough,
 };
@@ -66,18 +75,23 @@ pub(crate) struct BlockEdit {
     /// Set once both pieces are parsed. Until then the whole document stays up, so that the page
     /// never collapses under the scroll position.
     shown: bool,
-    reveal_cursor: bool,
-    /// The transaction that put this block in the document, for a block made by the toolbar.
-    inserted: Option<TransactionId>,
-    /// Whether the block is empty because the user left it so in this editor.
-    emptied_by_hand: bool,
+    /// The page to keep up until then, when this block was reached from another one.
+    leaving: Option<Leaving>,
+    pub(crate) reveal_cursor: bool,
+    /// The transaction that put this block in the document, for a block made for the user.
+    pub(crate) inserted: Option<TransactionId>,
+    /// Whether the block is empty because the user wants it so.
+    pub(crate) emptied_by_hand: bool,
+    pub(crate) slash_menu: Option<SlashMenu>,
+    /// Set while the block is a table, where `editor` is the one over the cell being edited.
+    pub(crate) grid: Option<TableGrid>,
     /// How many times `before` and `after` were rebuilt, which typing must not do.
     #[cfg(test)]
     pub(crate) piece_updates: usize,
     _subscriptions: Vec<Subscription>,
 }
 
-/// Where a click on rendered text landed, and in which text.
+/// Where the pointer went down on rendered text, and in which text.
 pub(crate) struct ClickedSource {
     index: usize,
     text: BufferSnapshot,
@@ -85,9 +99,13 @@ pub(crate) struct ClickedSource {
 
 impl BlockEdit {
     /// Where the block is in the buffer now.
-    fn source_range(&self, cx: &App) -> Range<usize> {
+    pub(crate) fn source_range(&self, cx: &App) -> Range<usize> {
         let snapshot = self.buffer.read(cx).snapshot();
         snapshot.offset_for_anchor(&self.range.start)..snapshot.offset_for_anchor(&self.range.end)
+    }
+
+    pub(crate) fn buffer_snapshot(&self, cx: &App) -> BufferSnapshot {
+        self.buffer.read(cx).snapshot()
     }
 
     fn is_empty(&self, cx: &App) -> bool {
@@ -113,7 +131,7 @@ impl MarkdownPreviewView {
         element: E,
         cx: &mut Context<Self>,
     ) -> E {
-        element
+        Self::image_paste_actions(element, cx)
             .on_action(cx.listener(|this, _: &ToggleBold, window, cx| {
                 ToolbarCommand::Bold.run(this, window, cx)
             }))
@@ -140,13 +158,22 @@ impl MarkdownPreviewView {
             }))
     }
 
+    /// A rendering of part of the document. Only the part it opens with can hold front matter.
     pub(crate) fn new_markdown(
         &self,
         source: SharedString,
+        opens_document: bool,
         cx: &mut Context<Self>,
     ) -> Entity<Markdown> {
         let language_registry = self.language_registry.clone();
-        cx.new(|cx| preview_markdown(source, language_registry, cx))
+        cx.new(|cx| {
+            let markdown = preview_markdown(source, language_registry, cx);
+            if opens_document {
+                markdown.with_front_matter(cx)
+            } else {
+                markdown
+            }
+        })
     }
 
     pub(crate) fn close_block_when_left(
@@ -205,17 +232,14 @@ impl MarkdownPreviewView {
             });
         div()
             .id(container_id)
-            .when(piece != Piece::Whole, |container| {
-                container
-                    .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
-                        if event.click_count == 1 {
-                            this.clicked_source = None;
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, event, window, cx| {
-                        this.rendered_text_clicked(&markdown, event, window, cx)
-                    }))
-            })
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                if event.click_count == 1 {
+                    this.clicked_source = None;
+                }
+            }))
+            .on_click(cx.listener(move |this, event, window, cx| {
+                this.rendered_text_clicked(&markdown, event, window, cx)
+            }))
             .child(article)
             .into_any_element()
     }
@@ -264,7 +288,7 @@ impl MarkdownPreviewView {
         self.open_block(&source, buffer, range, cursor..cursor, window, cx);
     }
 
-    fn open_block(
+    pub(crate) fn open_block(
         &mut self,
         source: &Entity<Editor>,
         buffer: Entity<Buffer>,
@@ -278,64 +302,81 @@ impl MarkdownPreviewView {
         let Some((text_before, text_after)) = text_around(&snapshot.text(), &range) else {
             return;
         };
-        let excerpt = snapshot.offset_to_point(range.start)..snapshot.offset_to_point(range.end);
-        let multibuffer = cx.new(|cx| {
-            let mut multibuffer = MultiBuffer::without_headers(buffer.read(cx).capability());
-            let path = PathKey::for_buffer(&buffer, cx);
-            multibuffer.set_excerpts_for_path(path, buffer.clone(), [excerpt], 0, cx);
-            multibuffer
-        });
-        let project = source.read(cx).project().cloned();
-        let editor = cx.new(|cx| {
-            let mode = EditorMode::Full {
-                scale_ui_elements_with_buffer_font_size: true,
-                show_active_line_background: false,
-                sizing_behavior: SizingBehavior::SizeByContent,
-            };
-            let mut editor = Editor::new(mode, multibuffer, project, window, cx);
-            editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
-            editor.set_show_gutter(false, cx);
-            editor.disable_scrollbars_and_minimap(window, cx);
-            editor.disable_expand_excerpt_buttons(cx);
-            editor.set_show_wrap_guides(false, cx);
-            editor.set_show_indent_guides(false, cx);
-            editor.set_show_code_actions(false, cx);
-            editor.set_show_runnables(false, cx);
-            editor.set_show_breakpoints(false, cx);
-            // The page scrolls, not the block inside it.
-            editor.scroll_manager.set_forbid_vertical_scroll(true);
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([
-                    MultiBufferOffset(selection.start)..MultiBufferOffset(selection.end)
-                ])
-            });
-            editor
-        });
+        let source_text = snapshot.text_for_range(range.clone()).collect::<String>();
+        let table = Table::parse(&source_text);
+        let too_large = table.as_ref().is_some_and(|table| !table.fits_the_grid());
+        let (editor, grid) = match table.filter(|_| !too_large) {
+            Some(table) => {
+                let (editor, grid) = self.new_table_grid(table, selection, window, cx);
+                (editor, Some(grid))
+            }
+            None => {
+                let editor =
+                    new_source_editor(source, &buffer, &snapshot, &range, selection, window, cx);
+                (editor, None)
+            }
+        };
 
-        let before = self.new_markdown(text_before, cx);
-        let after = self.new_markdown(text_after, cx);
-        let subscriptions = vec![
+        // A block that never got on screen leaves the page that was up in its place.
+        let leaving = self.block_edit.take().and_then(|edit| {
+            if edit.shown {
+                Some(Leaving {
+                    editor: edit.editor,
+                    before: edit.before,
+                    after: edit.after,
+                    table: edit.grid.map(|grid| grid.shown),
+                })
+            } else {
+                edit.leaving
+            }
+        });
+        let before = self.new_markdown(text_before, true, cx);
+        let after = self.new_markdown(text_after, false, cx);
+        let mut subscriptions = vec![
             cx.subscribe_in(&buffer, window, Self::block_buffer_changed),
-            cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
-                let Some(edit) = &mut this.block_edit else {
-                    return;
-                };
-                match event {
-                    // Typing and moving both move the cursor; an edit from elsewhere must
-                    // not drag the page back to it.
-                    EditorEvent::SelectionsChanged { local: true } => {
-                        edit.reveal_cursor = true;
-                        cx.notify();
-                    }
-                    // Only the block editor's own edits raise this one.
-                    EditorEvent::Edited { .. } => edit.emptied_by_hand = edit.is_empty(cx),
-                    _ => {}
-                }
-            }),
             cx.observe(&before, |_, _, cx| cx.notify()),
             cx.observe(&after, |_, _, cx| cx.notify()),
         ];
 
+        // A grid keeps the subscription to the editor of its cell itself.
+        if grid.is_none() {
+            subscriptions.push(cx.subscribe_in(
+                &editor,
+                window,
+                |this, editor, event: &EditorEvent, window, cx| {
+                    if matches!(
+                        event,
+                        EditorEvent::SelectionsChanged { .. }
+                            | EditorEvent::BufferEdited
+                            | EditorEvent::Edited { .. }
+                    ) {
+                        editor.update(cx, |editor, cx| refresh_hidden_markup(editor, window, cx));
+                    }
+                    this.update_slash_menu(editor, event, cx);
+                    let Some(edit) = &mut this.block_edit else {
+                        return;
+                    };
+                    match event {
+                        // Typing and moving both move the cursor; an edit from elsewhere must
+                        // not drag the page back to it.
+                        EditorEvent::SelectionsChanged { local: true } => {
+                            edit.reveal_cursor = true;
+                            cx.notify();
+                        }
+                        // Only the block editor's own edits raise this one.
+                        EditorEvent::Edited { .. } => edit.emptied_by_hand = edit.is_empty(cx),
+                        _ => {}
+                    }
+                },
+            ));
+        }
+
+        if leaving.is_some() && self.focus_handle.contains_focused(window, cx) {
+            // Keys pressed before the page is ready already belong to this block.
+            window.focus(&editor.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
         self.block_edit = Some(BlockEdit {
             editor,
             range: snapshot.anchor_before(range.start)..snapshot.anchor_after(range.end),
@@ -344,15 +385,24 @@ impl MarkdownPreviewView {
             after,
             changes,
             shown: false,
+            leaving,
             reveal_cursor: false,
             inserted: None,
             emptied_by_hand: false,
+            slash_menu: None,
+            grid,
             #[cfg(test)]
             piece_updates: 0,
             _subscriptions: subscriptions,
         });
-        // The block editor takes over once it is on screen, unless the focus has moved on by then.
-        window.focus(&self.focus_handle, cx);
+        self.anchor_cell(cx);
+        if too_large {
+            self.refuse(
+                "This table is too large to edit as a grid (over 2,000 cells or 64 KB), \
+                 so it is open as Markdown.",
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -362,12 +412,22 @@ impl MarkdownPreviewView {
             return;
         }
         // What had the focus is about to go away with the block.
-        let had_focus = self.focus_handle.contains_focused(window, cx);
+        let had_focus = self.block_has_focus(window, cx);
         self.block_edit = None;
         if had_focus {
             window.focus(&self.focus_handle, cx);
         }
         cx.notify();
+    }
+
+    /// Whether the preview has the focus. The block editor may have been focused since the last
+    /// frame, where the preview does not see it yet.
+    pub(crate) fn block_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
+            || self
+                .block_edit
+                .as_ref()
+                .is_some_and(|edit| edit.editor.focus_handle(cx).is_focused(window))
     }
 
     fn block_buffer_changed(
@@ -409,6 +469,9 @@ impl MarkdownPreviewView {
             }
             _ => {}
         }
+        if matches!(event, BufferEvent::Edited { .. }) {
+            self.follow_table_source(false, window, cx);
+        }
     }
 
     /// An empty editor is only worth keeping while the user is the one who emptied it.
@@ -430,7 +493,8 @@ impl MarkdownPreviewView {
         }
     }
 
-    /// A click on rendered text, at `index` of the piece's own text.
+    /// The pointer went down on rendered text, at `index` of the piece's own text. No block opens
+    /// yet: the press may turn into a drag that selects text to copy.
     pub(crate) fn source_clicked(
         &mut self,
         piece: Piece,
@@ -441,38 +505,20 @@ impl MarkdownPreviewView {
     ) {
         let current = self.rendering_is_current(piece, cx);
         let index = index + self.piece_start(piece, cx);
-        match click_count {
-            1 => {
-                self.clicked_source =
-                    self.block_edit
-                        .as_ref()
-                        .filter(|_| current)
-                        .map(|edit| ClickedSource {
-                            index,
-                            text: edit.buffer.read(cx).snapshot(),
-                        })
+        match (self.editable_source(cx), click_count) {
+            (Some((_, buffer)), 1) => {
+                // Front matter is read only here; a click on it opens nothing.
+                let on_front_matter = find_front_matter(&buffer.read(cx).text())
+                    .is_some_and(|front_matter| index <= front_matter.range.end);
+                self.clicked_source = (current && !on_front_matter).then(|| ClickedSource {
+                    index,
+                    text: buffer.read(cx).snapshot(),
+                })
             }
-            2 => {
-                // The first of the two clicks may have closed a block and moved the page under the
-                // pointer; what it hit is what was meant.
-                let index = match self.clicked_source.take() {
-                    // A change from elsewhere in between has moved the text.
-                    Some(clicked) if !self.is_still_the_source(&clicked.text, cx) => return,
-                    Some(clicked) => clicked.index,
-                    None if current => index,
-                    None => return,
-                };
-                let Some(source) = self
-                    .active_editor
-                    .as_ref()
-                    .map(|state| state.editor.clone())
-                else {
-                    return;
-                };
-                if self.editable_source(cx).is_some() {
-                    Self::select_source_index(&source, index, window, cx);
-                    self.open_block_at(index, window, cx);
-                } else {
+            // Text that cannot be written to keeps the double-click that goes to its source.
+            (None, 2) if current => {
+                if let Some(state) = &self.active_editor {
+                    let source = state.editor.clone();
                     self.go_to_source_index(&source, index, window, cx);
                 }
             }
@@ -497,6 +543,22 @@ impl MarkdownPreviewView {
         }
     }
 
+    /// Opens the block the pointer went down on.
+    pub(crate) fn open_clicked_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(clicked) = self.clicked_source.take() else {
+            return;
+        };
+        // A change from elsewhere in between has moved the text.
+        if !self.is_still_the_source(&clicked.text, cx) {
+            return;
+        }
+        let Some((source, _)) = self.editable_source(cx) else {
+            return;
+        };
+        Self::select_source_index(&source, clicked.index, window, cx);
+        self.open_block_at(clicked.index, window, cx);
+    }
+
     pub(crate) fn rendered_text_clicked(
         &mut self,
         markdown: &Entity<Markdown>,
@@ -504,13 +566,10 @@ impl MarkdownPreviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Dragging across rendered text to copy it does not dismiss the block, and neither does
-        // following a link or a footnote: only a click on plain text has reported where it was.
-        if event.click_count() == 1
-            && self.clicked_source.is_some()
-            && markdown.read(cx).selected_text().is_none()
-        {
-            self.close_block(window, cx);
+        // Dragging across rendered text to copy it opens nothing, and neither does following a
+        // link or a footnote: only a press on plain text has been noted.
+        if event.click_count() == 1 && markdown.read(cx).selected_text().is_none() {
+            self.open_clicked_block(window, cx);
         }
     }
 
@@ -602,25 +661,35 @@ impl MarkdownPreviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((source, buffer)) = self.editable_source(cx) else {
+        let Some((_, buffer)) = self.editable_source(cx) else {
             return;
         };
-        let text = buffer.read(cx).text();
         let offset = self
             .block_edit
             .as_ref()
-            .map_or(text.len(), |edit| edit.source_range(cx).end);
-        let insertion = insert_block(&text, offset, template);
+            .map_or(buffer.read(cx).len(), |edit| edit.source_range(cx).end);
         self.close_block(window, cx);
-        // Finalized on both sides so that the insertion is one step to undo.
-        let inserted = buffer.update(cx, |buffer, cx| {
-            buffer.finalize_last_transaction();
-            buffer.start_transaction();
-            buffer.edit([(offset..offset, insertion.text)], None, cx);
-            let inserted = buffer.end_transaction(cx);
-            buffer.finalize_last_transaction();
-            inserted
-        });
+        self.insert_block_over(offset..offset, template, window, cx);
+    }
+
+    /// Writes a new block in place of `replaced`, as one step to undo, and opens it.
+    pub(crate) fn insert_block_over(
+        &mut self,
+        replaced: Range<usize>,
+        template: BlockTemplate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((source, buffer)) = self.editable_source(cx) else {
+            return;
+        };
+        let mut rest = buffer.read(cx).text();
+        if rest.get(replaced.clone()).is_none() {
+            return;
+        }
+        rest.replace_range(replaced.clone(), "");
+        let insertion = insert_block(&rest, replaced.start, template);
+        let inserted = edit_as_one_step(&buffer, replaced, &insertion.text, cx);
         self.update_markdown_from_active_editor(false, false, window, cx);
         self.open_block(
             &source,
@@ -646,62 +715,90 @@ impl MarkdownPreviewView {
         let Some(edit) = &self.block_edit else {
             return;
         };
+        let in_table = edit.grid.is_some();
+        // A cell holds no headings, lists or quotes.
+        if in_table && matches!(command, Command::Prefix(_)) {
+            return;
+        }
         let editor = edit.editor.clone();
         let buffer = edit.buffer.clone();
-        let (before, after) = (edit.before.clone(), edit.after.clone());
+        let around = (!in_table).then(|| (edit.before.clone(), edit.after.clone()));
+        self.end_cell_step();
         buffer.update(cx, |buffer, _| {
             buffer.finalize_last_transaction();
         });
         editor.update(cx, |editor, cx| {
-            let display_snapshot = editor.display_snapshot(cx);
-            let newest = editor
-                .selections
-                .newest::<MultiBufferOffset>(&display_snapshot);
-            // The other cursors stay where they are, wherever the edits push that.
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let others = editor
-                .selections
-                .all::<MultiBufferOffset>(&display_snapshot)
-                .into_iter()
-                .filter(|selection| selection.id != newest.id)
-                .map(|selection| {
-                    let start = snapshot.anchor_after(selection.start);
-                    if selection.is_empty() {
-                        start..start
-                    } else {
-                        start..snapshot.anchor_before(selection.end)
-                    }
-                })
-                .collect::<Vec<_>>();
+            let around = around.as_ref().map(|(before, after)| (before, after));
+            apply_command(editor, command, around, window, cx);
+        });
+        if in_table {
+            // At once, so that what is typed next is not undone along with the format.
+            self.write_cell(cx);
+            self.end_cell_step();
+        }
+        buffer.update(cx, |buffer, _| {
+            buffer.finalize_last_transaction();
+        });
+        window.focus(&editor.focus_handle(cx), cx);
+    }
+
+    /// What a slash command that formats does: `line`, which holds the typed `/`, is cleared, given
+    /// the words the format goes around if it needs any, and formatted, as one step to undo.
+    pub(crate) fn format_empty_line(
+        &mut self,
+        command: ToolbarCommand,
+        line: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = &self.block_edit else {
+            return;
+        };
+        let editor = edit.editor.clone();
+        let buffer = edit.buffer.clone();
+        let (before, after) = (edit.before.clone(), edit.after.clone());
+        let (command, words) = match command {
+            ToolbarCommand::Bold => (Command::Wrap("**"), "bold"),
+            ToolbarCommand::Italic => (Command::Wrap("_"), "italic"),
+            ToolbarCommand::Strikethrough => (Command::Wrap("~~"), "strikethrough"),
+            ToolbarCommand::InlineCode => (Command::Wrap("`"), "code"),
+            ToolbarCommand::Link => (Command::Link, ""),
+            ToolbarCommand::Prefix(prefix) => (Command::Prefix(prefix), ""),
+            ToolbarCommand::Insert(_) | ToolbarCommand::Image => return,
+        };
+        // Tried before the line is touched: a format the page cannot take leaves it as typed.
+        // Body text has nothing to add to an empty line, which clearing it already makes.
+        if !matches!(command, Command::Prefix(LinePrefix::Body)) {
+            let text = editor.read(cx).text(cx);
+            let (Some(head), Some(tail)) = (text.get(..line.start), text.get(line.end..)) else {
+                return;
+            };
             let surroundings = Surroundings {
                 before: last_block(before.read(cx)),
                 after: first_block(after.read(cx)),
             };
-            let selection = newest.start.0..newest.end.0;
-            let format = format(command, &editor.text(cx), selection, surroundings);
+            let selection = line.start..line.start + words.len();
+            let tried = format(
+                command,
+                &[head, words, tail].concat(),
+                selection,
+                surroundings,
+            );
+            if tried.edits.is_empty() {
+                return;
+            }
+        }
+        buffer.update(cx, |buffer, _| {
+            buffer.finalize_last_transaction();
+        });
+        editor.update(cx, |editor, cx| {
             editor.transact(window, cx, |editor, window, cx| {
-                editor.edit(
-                    format.edits.into_iter().map(|(range, replacement)| {
-                        (
-                            MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
-                            replacement,
-                        )
-                    }),
-                    cx,
-                );
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let mut ranges = others
-                    .into_iter()
-                    .map(|range| range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot))
-                    .collect::<Vec<_>>();
-                // Last, so that it is still the newest.
-                ranges.push(
-                    MultiBufferOffset(format.selection.start)
-                        ..MultiBufferOffset(format.selection.end),
-                );
+                let start = MultiBufferOffset(line.start);
+                editor.edit([(start..MultiBufferOffset(line.end), words)], cx);
                 editor.change_selections(Default::default(), window, cx, |selections| {
-                    selections.select_ranges(ranges)
+                    selections.select_ranges([start..MultiBufferOffset(line.start + words.len())])
                 });
+                apply_command(editor, command, Some((&before, &after)), window, cx);
             });
         });
         buffer.update(cx, |buffer, _| {
@@ -733,6 +830,7 @@ impl MarkdownPreviewView {
             return;
         };
         if !edit.is_empty(cx) {
+            self.follow_table_source(true, window, cx);
             return;
         }
         if !redo && transaction.is_some() && transaction == edit.inserted {
@@ -776,8 +874,14 @@ impl MarkdownPreviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(edit) = &self.block_edit else {
+        if self.block_edit.is_none() {
             cx.propagate();
+            return;
+        }
+        if self.close_slash_menu(cx) {
+            return;
+        }
+        let Some(edit) = &self.block_edit else {
             return;
         };
         // Escape closes a completion menu or the like first, then goes back to one cursor.
@@ -807,9 +911,12 @@ impl MarkdownPreviewView {
         let edit = self.block_edit.as_mut()?;
         if !edit.shown {
             if edit.before.read(cx).is_parsing() || edit.after.read(cx).is_parsing() {
-                return None;
+                let leaving = edit.leaving.clone()?;
+                let waiting = edit.editor.clone();
+                return Some(self.render_page(leaving, Some(waiting), None, window, cx));
             }
             edit.shown = true;
+            edit.leaving = None;
             // Only now: focus given to an editor that is not on screen is taken back.
             if self.focus_handle.contains_focused(window, cx) {
                 window.focus(&edit.editor.focus_handle(cx), cx);
@@ -819,45 +926,66 @@ impl MarkdownPreviewView {
             // After this frame is drawn, when the editor knows where it is.
             cx.defer_in(window, Self::reveal_cursor);
         }
-        let editor = edit.editor.clone();
-        let before = edit.before.clone();
-        let after = edit.after.clone();
-        let before = self.render_piece(before, Piece::Before, window, cx);
-        let after = self.render_piece(after, Piece::After, window, cx);
-        Some(
-            v_flex()
-                .child(before)
-                .child(
-                    div()
-                        .id("markdown-block-editor")
-                        .key_context("MarkdownBlockEditor")
-                        .capture_action(cx.listener(
-                            |this, _: &editor::actions::Undo, window, cx| {
-                                cx.stop_propagation();
-                                this.undo_or_redo_in_buffer(false, window, cx);
-                            },
-                        ))
-                        .capture_action(cx.listener(
-                            |this, _: &editor::actions::Redo, window, cx| {
-                                cx.stop_propagation();
-                                this.undo_or_redo_in_buffer(true, window, cx);
-                            },
-                        ))
-                        // Escape reaches here when the editor has nothing left to cancel.
-                        .on_action(
-                            cx.listener(|this, _: &editor::actions::Cancel, window, cx| {
-                                this.close_block(window, cx)
-                            }),
-                        )
-                        .mb_2()
-                        .pl_3()
-                        .border_l_4()
-                        .border_color(cx.theme().colors().border_focused)
-                        .child(editor),
-                )
-                .child(after)
-                .into_any_element(),
-        )
+        let page = Leaving {
+            editor: edit.editor.clone(),
+            before: edit.before.clone(),
+            after: edit.after.clone(),
+            table: edit.grid.as_ref().map(|grid| grid.shown.clone()),
+        };
+        let cell = edit.grid.as_ref().map(|grid| grid.cell);
+        Some(self.render_page(page, None, cell, window, cx))
+    }
+
+    /// A block editor between the renderings around it. `waiting` is the editor of the block
+    /// being moved to, kept out of sight so that it can take keys already.
+    fn render_page(
+        &mut self,
+        page: Leaving,
+        waiting: Option<Entity<Editor>>,
+        cell: Option<CellPosition>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let before = self.render_piece(page.before, Piece::Before, window, cx);
+        let after = self.render_piece(page.after, Piece::After, window, cx);
+        let block = div()
+            .id("markdown-block-editor")
+            .key_context("MarkdownBlockEditor")
+            .capture_action(cx.listener(|this, _: &editor::actions::Undo, window, cx| {
+                cx.stop_propagation();
+                this.undo_or_redo_in_buffer(false, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &editor::actions::Redo, window, cx| {
+                cx.stop_propagation();
+                this.undo_or_redo_in_buffer(true, window, cx);
+            }))
+            // Escape reaches here when the editor has nothing left to cancel.
+            .on_action(
+                cx.listener(|this, _: &editor::actions::Cancel, window, cx| {
+                    this.close_block(window, cx)
+                }),
+            );
+        let body = match page.table {
+            Some(table) => {
+                let editing = cell.map(|cell| (cell, page.editor));
+                self.render_table(&table, editing, window, cx)
+            }
+            None => page.editor.into_any_element(),
+        };
+        let block = Self::table_actions(Self::block_handoff_actions(block, cx), cx)
+            .mb_2()
+            .pl_3()
+            .border_l_4()
+            .border_color(cx.theme().colors().border_focused)
+            .child(body)
+            .children(waiting.map(|editor| div().h_0().overflow_hidden().child(editor)))
+            .children(self.render_slash_menu(window, cx));
+        v_flex()
+            .child(before)
+            // Outside the hand over to other blocks, so that an open menu has the keys first.
+            .child(Self::slash_menu_actions(div(), cx).child(block))
+            .child(after)
+            .into_any_element()
     }
 
     /// Scrolls the page so the cursor of the open block is in view.
@@ -865,21 +993,10 @@ impl MarkdownPreviewView {
         let Some(edit) = &self.block_edit else {
             return;
         };
-        let cursor = edit.editor.update(cx, |editor, cx| {
-            let top = editor.last_bounds()?.top();
-            let display_snapshot = editor.display_snapshot(cx);
-            let head = editor.selections.newest_display(&display_snapshot).head();
-            let snapshot = editor.snapshot(window, cx);
-            let offset = editor.display_to_pixel_point(head, &snapshot, window, cx)?;
-            let line_height = editor
-                .style(cx)
-                .text
-                .line_height_in_pixels(window.rem_size());
-            Some((top + offset.y, line_height))
-        });
-        let Some((top, line_height)) = cursor else {
+        let Some((caret, line_height)) = caret_position(&edit.editor, window, cx) else {
             return;
         };
+        let top = caret.y;
         let viewport = self.scroll_handle.bounds();
         let below = top + line_height - viewport.bottom();
         let delta = if top < viewport.top() {
@@ -894,6 +1011,132 @@ impl MarkdownPreviewView {
             .set_offset(point(offset.x, offset.y + delta));
         cx.notify();
     }
+}
+
+/// The editor over the source of the block at `range`.
+fn new_source_editor(
+    source: &Entity<Editor>,
+    buffer: &Entity<Buffer>,
+    snapshot: &BufferSnapshot,
+    range: &Range<usize>,
+    selection: Range<usize>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Editor> {
+    let excerpt = snapshot.offset_to_point(range.start)..snapshot.offset_to_point(range.end);
+    let multibuffer = cx.new(|cx| {
+        let mut multibuffer = MultiBuffer::without_headers(buffer.read(cx).capability());
+        let path = PathKey::for_buffer(buffer, cx);
+        multibuffer.set_excerpts_for_path(path, buffer.clone(), [excerpt], 0, cx);
+        multibuffer
+    });
+    let project = source.read(cx).project().cloned();
+    cx.new(|cx| {
+        let mode = EditorMode::Full {
+            scale_ui_elements_with_buffer_font_size: true,
+            show_active_line_background: false,
+            sizing_behavior: SizingBehavior::SizeByContent,
+        };
+        let mut editor = Editor::new(mode, multibuffer, project, window, cx);
+        editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+        editor.set_show_gutter(false, cx);
+        editor.disable_scrollbars_and_minimap(window, cx);
+        editor.disable_expand_excerpt_buttons(cx);
+        editor.set_show_wrap_guides(false, cx);
+        editor.set_show_indent_guides(false, cx);
+        editor.set_show_code_actions(false, cx);
+        editor.set_show_runnables(false, cx);
+        editor.set_show_breakpoints(false, cx);
+        // The page scrolls, not the block inside it.
+        editor.scroll_manager.set_forbid_vertical_scroll(true);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([
+                MultiBufferOffset(selection.start)..MultiBufferOffset(selection.end)
+            ])
+        });
+        refresh_hidden_markup(&mut editor, window, cx);
+        editor
+    })
+}
+
+/// Runs `command` on the newest selection of the block editor, which is shown between the two
+/// renderings of `around`; a cell of a table has nothing around it.
+fn apply_command(
+    editor: &mut Editor,
+    command: Command,
+    around: Option<(&Entity<Markdown>, &Entity<Markdown>)>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let display_snapshot = editor.display_snapshot(cx);
+    let newest = editor
+        .selections
+        .newest::<MultiBufferOffset>(&display_snapshot);
+    // The other cursors stay where they are, wherever the edits push that.
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let others = editor
+        .selections
+        .all::<MultiBufferOffset>(&display_snapshot)
+        .into_iter()
+        .filter(|selection| selection.id != newest.id)
+        .map(|selection| {
+            let start = snapshot.anchor_after(selection.start);
+            if selection.is_empty() {
+                start..start
+            } else {
+                start..snapshot.anchor_before(selection.end)
+            }
+        })
+        .collect::<Vec<_>>();
+    let selection = newest.start.0..newest.end.0;
+    let surroundings = Surroundings {
+        before: around.map_or("", |(before, _)| last_block(before.read(cx))),
+        after: around.map_or("", |(_, after)| first_block(after.read(cx))),
+    };
+    let format = format(command, &editor.text(cx), selection, surroundings);
+    editor.transact(window, cx, |editor, window, cx| {
+        editor.edit(
+            format.edits.into_iter().map(|(range, replacement)| {
+                (
+                    MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                    replacement,
+                )
+            }),
+            cx,
+        );
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let mut ranges = others
+            .into_iter()
+            .map(|range| range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot))
+            .collect::<Vec<_>>();
+        // Last, so that it is still the newest.
+        ranges.push(
+            MultiBufferOffset(format.selection.start)..MultiBufferOffset(format.selection.end),
+        );
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges(ranges)
+        });
+    });
+}
+
+/// Where the newest cursor of `editor` is in the window, and how tall its line is, once painted.
+pub(crate) fn caret_position(
+    editor: &Entity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(Point<Pixels>, Pixels)> {
+    editor.update(cx, |editor, cx| {
+        let origin = editor.last_bounds()?.origin;
+        let display_snapshot = editor.display_snapshot(cx);
+        let head = editor.selections.newest_display(&display_snapshot).head();
+        let snapshot = editor.snapshot(window, cx);
+        let offset = editor.display_to_pixel_point(head, &snapshot, window, cx)?;
+        let line_height = editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size());
+        Some((origin + offset, line_height))
+    })
 }
 
 /// The rendered document, or a piece of it.
@@ -916,6 +1159,23 @@ pub(crate) fn preview_markdown(
     )
 }
 
+/// Replaces `range` with `text`, finalized on both sides so that it is one step to undo.
+pub(crate) fn edit_as_one_step(
+    buffer: &Entity<Buffer>,
+    range: Range<usize>,
+    text: &str,
+    cx: &mut App,
+) -> Option<TransactionId> {
+    buffer.update(cx, |buffer, cx| {
+        buffer.finalize_last_transaction();
+        buffer.start_transaction();
+        buffer.edit([(range, text)], None, cx);
+        let transaction = buffer.end_transaction(cx);
+        buffer.finalize_last_transaction();
+        transaction
+    })
+}
+
 /// The text before and after `range`.
 fn text_around(text: &str, range: &Range<usize>) -> Option<(SharedString, SharedString)> {
     let before = text.get(..range.start)?;
@@ -927,10 +1187,12 @@ fn text_around(text: &str, range: &Range<usize>) -> Option<(SharedString, Shared
 pub(crate) fn root_block_starts(text: &str) -> Vec<usize> {
     let mut starts = Vec::new();
     let mut depth = 0usize;
-    for (event, range) in Parser::new_ext(text, PARSE_OPTIONS).into_offset_iter() {
+    // Front matter is read apart from the Markdown after it.
+    let text = mask_front_matter(text);
+    for (event, range) in Parser::new_ext(&text, PARSE_OPTIONS).into_offset_iter() {
         match event {
             Event::Start(tag) => {
-                // Front matter is not rendered, so it is not a block.
+                // Metadata further down is not rendered, so it is not a block.
                 if depth == 0 && !matches!(tag, Tag::MetadataBlock(_)) {
                     starts.push(range.start);
                 }

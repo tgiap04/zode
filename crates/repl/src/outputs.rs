@@ -14,7 +14,7 @@
 //! The module supports several output types, including:
 //! - Plain text
 //! - Markdown
-//! - Images (PNG and JPEG)
+//! - Images (PNG, JPEG and SVG)
 //! - Tables
 //! - Error messages
 //!
@@ -63,6 +63,11 @@ use json::JsonView;
 
 mod html;
 
+mod svg;
+use svg::SvgView;
+#[cfg(test)]
+pub(crate) use svg::drawings_started as svg_drawings_started;
+
 pub mod plain;
 use plain::TerminalOutput;
 
@@ -80,7 +85,8 @@ fn rank_mime_type(mimetype: &MimeType) -> usize {
         MimeType::Html(_) => 6,
         MimeType::Json(_) => 5,
         MimeType::Png(_) => 4,
-        MimeType::Jpeg(_) => 3,
+        // Behind the JPEG that it ties with: see `Output::representations`.
+        MimeType::Jpeg(_) | MimeType::Svg(_) => 3,
         MimeType::Markdown(_) => 2,
         MimeType::Plain(_) => 1,
         // All other media types are not supported in Zode at this time
@@ -90,6 +96,11 @@ fn rank_mime_type(mimetype: &MimeType) -> usize {
 
 pub(crate) trait OutputContent {
     fn clipboard_content(&self, window: &Window, cx: &App) -> Option<ClipboardItem>;
+    fn copy(&self, window: &Window, cx: &mut App) {
+        if let Some(item) = self.clipboard_content(window, cx) {
+            cx.write_to_clipboard(item);
+        }
+    }
     fn has_clipboard_content(&self, _window: &Window, _cx: &App) -> bool {
         false
     }
@@ -114,6 +125,10 @@ impl<V: OutputContent + 'static> OutputContent for Entity<V> {
         self.read(cx).has_buffer_content(window, cx)
     }
 
+    fn copy(&self, window: &Window, cx: &mut App) {
+        self.update(cx, |item, cx| item.copy(window, cx))
+    }
+
     fn buffer_content(&mut self, window: &mut Window, cx: &mut App) -> Option<Entity<Buffer>> {
         self.update(cx, |item, cx| item.buffer_content(window, cx))
     }
@@ -129,6 +144,12 @@ pub enum Output {
     },
     Image {
         content: Entity<ImageView>,
+        display_id: Option<String>,
+    },
+    Svg {
+        content: Entity<SvgView>,
+        /// Another form of the output, for as long as the picture is not drawn.
+        instead: Option<Box<Output>>,
         display_id: Option<String>,
     },
     ErrorOutput(ErrorView),
@@ -210,6 +231,7 @@ impl Output {
                 }))
             }
             Output::Image { .. }
+            | Output::Svg { .. }
             | Output::Markdown { .. }
             | Output::Table { .. }
             | Output::Json { .. } => None,
@@ -221,11 +243,11 @@ impl Output {
 }
 
 impl Output {
-    fn render_output_controls<V: OutputContent + 'static>(
+    fn render_output_controls<V: OutputContent + 'static, T: 'static>(
         v: Entity<V>,
         workspace: WeakEntity<Workspace>,
         window: &mut Window,
-        cx: &mut Context<ExecutionView>,
+        cx: &mut Context<T>,
     ) -> Option<AnyElement> {
         if !v.has_clipboard_content(window, cx) && !v.has_buffer_content(window, cx) {
             return None;
@@ -240,13 +262,7 @@ impl Output {
                         IconButton::new(ElementId::Name("copy-output".into()), IconName::Copy)
                             .style(ButtonStyle::Transparent)
                             .tooltip(Tooltip::text("Copy Output"))
-                            .on_click(move |_, window, cx| {
-                                let clipboard_content = v.clipboard_content(window, cx);
-
-                                if let Some(clipboard_content) = clipboard_content.as_ref() {
-                                    cx.write_to_clipboard(clipboard_content.clone());
-                                }
-                            }),
+                            .on_click(move |_, window, cx| v.copy(window, cx)),
                     )
                 })
                 .when(v.has_buffer_content(window, cx), |el| {
@@ -299,6 +315,22 @@ impl Output {
             Self::Markdown { content, .. } => Some(content.clone().into_any_element()),
             Self::Stream { content, .. } => Some(content.clone().into_any_element()),
             Self::Image { content, .. } => Some(content.clone().into_any_element()),
+            Self::Svg {
+                content, instead, ..
+            } => {
+                let view = content.read(cx);
+                if let Some(picture) = view.picture() {
+                    return Some(picture.clone().into_any_element());
+                }
+                let gives_way = view.gives_way();
+                let instead = instead.as_ref().filter(|_| gives_way);
+                Some(
+                    v_flex()
+                        .child(content.clone())
+                        .children(instead.and_then(|output| output.content(window, cx)))
+                        .into_any_element(),
+                )
+            }
             Self::Message(message) => Some(div().child(message.clone()).into_any_element()),
             Self::Table { content, .. } => Some(content.clone().into_any_element()),
             Self::Json { content, .. } => Some(content.clone().into_any_element()),
@@ -347,86 +379,104 @@ impl Output {
                     .when_some(max_width, |el, max_width| el.max_w(max_width))
                     .children(content),
             )
-            .children(match self {
-                Self::Plain { content, .. } => {
-                    Self::render_output_controls(content.clone(), workspace, window, cx)
-                }
-                Self::Markdown { content, .. } => {
-                    Self::render_output_controls(content.clone(), workspace, window, cx)
-                }
-                Self::Stream { content, .. } => {
-                    Self::render_output_controls(content.clone(), workspace, window, cx)
-                }
-                Self::Image { content, .. } => {
-                    Self::render_output_controls(content.clone(), workspace, window, cx)
-                }
-                Self::Json { content, .. } => {
-                    Self::render_output_controls(content.clone(), workspace, window, cx)
-                }
-                Self::ErrorOutput(err) => Some(
-                    h_flex()
-                        .pl_1()
-                        .child({
-                            let ename = err.ename.clone();
-                            let evalue = err.evalue.clone();
-                            let traceback = err.traceback.clone();
-                            let traceback_text = traceback.read(cx).full_text();
-                            let full_error = format!("{}: {}\n{}", ename, evalue, traceback_text);
+            .children(self.render_controls(workspace, window, cx))
+    }
 
-                            CopyButton::new("copy-full-error", full_error)
-                                .tooltip_label("Copy Full Error")
-                        })
-                        .child(
-                            IconButton::new(
-                                ElementId::Name("open-full-error-in-buffer-traceback".into()),
-                                IconName::FileTextOutlined,
-                            )
-                            .style(ButtonStyle::Transparent)
-                            .tooltip(Tooltip::text("Open Full Error in Buffer"))
-                            .on_click({
-                                let ename = err.ename.clone();
-                                let evalue = err.evalue.clone();
-                                let traceback = err.traceback.clone();
-                                move |_, window, cx| {
-                                    if let Some(workspace) = workspace.upgrade() {
-                                        let traceback_text = traceback.read(cx).full_text();
-                                        let full_error =
-                                            format!("{}: {}\n{}", ename, evalue, traceback_text);
-                                        let buffer = cx.new(|cx| {
-                                            let mut buffer = Buffer::local(full_error, cx)
-                                                .with_language(language::PLAIN_TEXT.clone(), cx);
-                                            buffer
-                                                .set_capability(language::Capability::ReadOnly, cx);
-                                            buffer
-                                        });
-                                        let editor = Box::new(cx.new(|cx| {
-                                            let multibuffer = cx.new(|cx| {
-                                                let mut multi_buffer =
-                                                    MultiBuffer::singleton(buffer.clone(), cx);
-                                                multi_buffer
-                                                    .set_title("Full Error".to_string(), cx);
-                                                multi_buffer
-                                            });
-                                            Editor::for_multibuffer(multibuffer, None, window, cx)
-                                        }));
-                                        workspace.update(cx, |workspace, cx| {
-                                            workspace.add_item_to_active_pane(
-                                                editor, None, true, window, cx,
-                                            );
-                                        });
-                                    }
+    /// The buttons that copy an output and open it in a buffer.
+    pub(crate) fn render_controls<T: 'static>(
+        &self,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Option<AnyElement> {
+        match self {
+            Self::Plain { content, .. } => {
+                Self::render_output_controls(content.clone(), workspace, window, cx)
+            }
+            Self::Markdown { content, .. } => {
+                Self::render_output_controls(content.clone(), workspace, window, cx)
+            }
+            Self::Stream { content, .. } => {
+                Self::render_output_controls(content.clone(), workspace, window, cx)
+            }
+            Self::Image { content, .. } => {
+                Self::render_output_controls(content.clone(), workspace, window, cx)
+            }
+            Self::Svg {
+                content, instead, ..
+            } => {
+                let view = content.read(cx);
+                if let Some(picture) = view.picture().cloned() {
+                    return Self::render_output_controls(picture, workspace, window, cx);
+                }
+                let instead = instead.as_ref().filter(|_| view.gives_way())?;
+                instead.render_controls(workspace, window, cx)
+            }
+            Self::Json { content, .. } => {
+                Self::render_output_controls(content.clone(), workspace, window, cx)
+            }
+            Self::ErrorOutput(err) => Some(
+                h_flex()
+                    .pl_1()
+                    .child(
+                        // The text is put together when it is asked for, not on every frame.
+                        CopyButton::new("copy-full-error", "")
+                            .tooltip_label("Copy Full Error")
+                            .custom_on_click({
+                                let error = err.clone();
+                                move |_, cx| {
+                                    cx.stop_propagation();
+                                    let full_error = error.whole_text(cx);
+                                    cx.write_to_clipboard(ClipboardItem::new_string(full_error));
                                 }
                             }),
+                    )
+                    .child(
+                        IconButton::new(
+                            ElementId::Name("open-full-error-in-buffer-traceback".into()),
+                            IconName::FileTextOutlined,
                         )
-                        .into_any_element(),
-                ),
-                Self::Message(_) => None,
-                Self::Table { content, .. } => {
-                    Self::render_output_controls(content.clone(), workspace, window, cx)
-                }
-                Self::ClearOutputWaitMarker => None,
-                Self::Noted { .. } | Self::NotShown => None,
-            })
+                        .style(ButtonStyle::Transparent)
+                        .tooltip(Tooltip::text("Open Full Error in Buffer"))
+                        .on_click({
+                            let error = err.clone();
+                            move |_, window, cx| {
+                                if let Some(workspace) = workspace.upgrade() {
+                                    let full_error = error.whole_text(cx);
+                                    let buffer = cx.new(|cx| {
+                                        let mut buffer = Buffer::local(full_error, cx)
+                                            .with_language(language::PLAIN_TEXT.clone(), cx);
+                                        buffer.set_capability(language::Capability::ReadOnly, cx);
+                                        buffer
+                                    });
+                                    let editor = Box::new(cx.new(|cx| {
+                                        let multibuffer = cx.new(|cx| {
+                                            let mut multi_buffer =
+                                                MultiBuffer::singleton(buffer.clone(), cx);
+                                            multi_buffer.set_title("Full Error".to_string(), cx);
+                                            multi_buffer
+                                        });
+                                        Editor::for_multibuffer(multibuffer, None, window, cx)
+                                    }));
+                                    workspace.update(cx, |workspace, cx| {
+                                        workspace.add_item_to_active_pane(
+                                            editor, None, true, window, cx,
+                                        );
+                                    });
+                                }
+                            }
+                        }),
+                    )
+                    .into_any_element(),
+            ),
+            Self::Message(_) => None,
+            Self::Table { content, .. } => {
+                Self::render_output_controls(content.clone(), workspace, window, cx)
+            }
+            Self::ClearOutputWaitMarker => None,
+            Self::Noted { output, .. } => output.render_controls(workspace, window, cx),
+            Self::NotShown => None,
+        }
     }
 
     /// What is on screen of an output, as text.
@@ -439,7 +489,37 @@ impl Output {
             Output::Message(message) => message.clone(),
             Output::Noted { note, output } => format!("{note}\n{}", output.shown(cx)),
             Output::NotShown => "not shown".to_string(),
+            Output::Svg {
+                content, instead, ..
+            } if content.read(cx).picture().is_none() => {
+                let view = content.read(cx);
+                let instead = instead.as_ref().filter(|_| view.gives_way());
+                iter::once(view.shown())
+                    .chain(instead.map(|output| output.shown(cx)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
             _ => "an output without text".to_string(),
+        }
+    }
+
+    /// The terminal that an output draws its text in.
+    pub(crate) fn terminal(&self) -> Option<&Entity<TerminalOutput>> {
+        match self {
+            Output::Plain { content, .. } | Output::Stream { content } => Some(content),
+            Output::ErrorOutput(error) => Some(&error.traceback),
+            Output::Noted { output, .. } => output.terminal(),
+            Output::Svg { instead, .. } => instead.as_ref()?.terminal(),
+            _ => None,
+        }
+    }
+
+    /// Draws the SVG that waits in an output of a notebook's file, if there is one.
+    pub(crate) fn draw_svg(&self, cx: &mut App) {
+        match self {
+            Output::Svg { content, .. } => content.update(cx, |view, cx| view.draw(cx)),
+            Output::Noted { output, .. } => output.draw_svg(cx),
+            _ => {}
         }
     }
 
@@ -448,6 +528,7 @@ impl Output {
             Output::Plain { display_id, .. } => display_id.clone(),
             Output::Stream { .. } => None,
             Output::Image { display_id, .. } => display_id.clone(),
+            Output::Svg { display_id, .. } => display_id.clone(),
             Output::ErrorOutput(_) => None,
             Output::Message(_) => None,
             Output::Table { display_id, .. } => display_id.clone(),
@@ -480,24 +561,63 @@ impl Output {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self, Refusal> {
+        let representations = Self::representations(data, limits);
+        if representations.is_empty() {
+            limits.take_drawn(COST_OF_OUTPUT)?;
+            return Ok(Output::Message("Unsupported media type".to_string()));
+        }
+        Self::richest_of(&representations, display_id, limits, window, cx)
+    }
+
+    /// The forms of an output that may be shown, the richest one first.
+    fn representations<'a>(data: &'a MimeBundle, limits: &OutputLimits) -> Vec<&'a MimeType> {
+        let is_svg = |representation: &MimeType| matches!(representation, MimeType::Svg(_));
         let mut representations: Vec<_> = data
             .content
             .iter()
             .filter(|representation| rank_mime_type(representation) > 0)
             .collect();
-        representations.sort_by_key(|representation| Reverse(rank_mime_type(representation)));
-        if !limits.is_from_file() {
+        representations.sort_by_key(|representation| {
+            let rank = Reverse(rank_mime_type(representation));
+            (rank, is_svg(representation))
+        });
+        if limits.is_from_file() {
+            // An SVG in a file is only drawn when someone asks for it, which they
+            // need not do for a picture that is there in another form.
+            let has_other_picture = representations
+                .iter()
+                .any(|found| matches!(found, MimeType::Png(_) | MimeType::Jpeg(_)));
+            if has_other_picture {
+                representations.retain(|representation| !is_svg(representation));
+            }
+        } else if !representations.first().is_some_and(|first| is_svg(first)) {
+            // What a kernel sends is shown in its richest form, whatever it takes.
+            // An SVG is the exception, and needs a form to give way to.
             representations.truncate(1);
         }
-        if representations.is_empty() {
-            limits.take_drawn(COST_OF_OUTPUT)?;
-            return Ok(Output::Message("Unsupported media type".to_string()));
-        }
+        representations
+    }
 
+    fn richest_of(
+        representations: &[&MimeType],
+        display_id: Option<String>,
+        limits: &mut OutputLimits,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self, Refusal> {
         let mut refusal = Refusal::TooLarge;
-        for (index, representation) in representations.into_iter().enumerate() {
-            match Self::represent(representation, display_id.clone(), limits, window, cx) {
-                Ok(output) if index == 0 => return Ok(output),
+        let mut rest = representations;
+        while let Some((representation, poorer)) = rest.split_first() {
+            let is_richest = rest.len() == representations.len();
+            rest = poorer;
+            let display_id = display_id.clone();
+            let shown = if let MimeType::Svg(text) = representation {
+                Self::svg(text, poorer, display_id, limits, window, cx)
+            } else {
+                Self::represent(representation, display_id, limits, window, cx)
+            };
+            match shown {
+                Ok(output) if is_richest => return Ok(output),
                 Ok(output) => return output.noted(RICHER_FORM_NOT_SHOWN, limits),
                 Err(Refusal::CellFull) => refusal = Refusal::CellFull,
                 Err(Refusal::TooLarge) => {}
@@ -506,8 +626,40 @@ impl Output {
         Err(refusal)
     }
 
+    /// An SVG, which one of the `poorer` forms stands in for while it is not drawn.
+    fn svg(
+        text: &str,
+        poorer: &[&MimeType],
+        display_id: Option<String>,
+        limits: &mut OutputLimits,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self, Refusal> {
+        // The row with the button.
+        limits.take_drawn(COST_OF_ERROR)?;
+        let instead = match Self::richest_of(poorer, None, limits, window, cx) {
+            Ok(output) => Some(Box::new(output)),
+            Err(Refusal::TooLarge) => None,
+            Err(Refusal::CellFull) => return Err(Refusal::CellFull),
+        };
+        let content = if limits.is_from_file() {
+            cx.new(|_| SvgView::stored(text))
+        } else {
+            cx.new(|cx| SvgView::live(text, cx))
+        };
+        Ok(Output::Svg {
+            content,
+            instead,
+            display_id,
+        })
+    }
+
     /// Puts a line above an output from a file that says what of it is missing.
-    fn noted(self, note: &'static str, limits: &mut OutputLimits) -> Result<Self, Refusal> {
+    fn noted(
+        self,
+        note: impl Into<SharedString>,
+        limits: &mut OutputLimits,
+    ) -> Result<Self, Refusal> {
         limits.take_drawn(COST_OF_OUTPUT)?;
         Ok(Output::Noted {
             note: note.into(),
@@ -561,21 +713,7 @@ impl Output {
                 }
             },
             MimeType::Png(data) | MimeType::Jpeg(data) => {
-                limits.check_drawn(COST_OF_OUTPUT)?;
-                match ImageView::from(data, limits) {
-                    Ok(Some(view)) => {
-                        limits.take_drawn(COST_OF_OUTPUT)?;
-                        Ok(Output::Image {
-                            content: cx.new(|_| view),
-                            display_id,
-                        })
-                    }
-                    Ok(None) => Err(Refusal::TooLarge),
-                    Err(error) => {
-                        limits.take_drawn(COST_OF_OUTPUT)?;
-                        Ok(Output::Message(format!("Failed to load image: {}", error)))
-                    }
-                }
+                Self::picture(data, display_id, limits, cx)
             }
             MimeType::DataTable(data) => {
                 if limits.is_from_file() {
@@ -620,6 +758,25 @@ impl Output {
         }
     }
 
+    fn picture(
+        data: &str,
+        display_id: Option<String>,
+        limits: &mut OutputLimits,
+        cx: &mut App,
+    ) -> Result<Self, Refusal> {
+        limits.check_drawn(COST_OF_OUTPUT)?;
+        let output = match ImageView::from(data, limits) {
+            Ok(Some(view)) => Output::Image {
+                content: view.into_entity(cx),
+                display_id,
+            },
+            Ok(None) => return Err(Refusal::TooLarge),
+            Err(error) => Output::Message(format!("Failed to load image: {}", error)),
+        };
+        limits.take_drawn(COST_OF_OUTPUT)?;
+        Ok(output)
+    }
+
     /// Text in a terminal. Of text from a file that is too long, the end is shown
     /// under a line that says so: the last lines of a log are its result.
     fn text(
@@ -629,12 +786,16 @@ impl Output {
         cx: &mut App,
         output: impl FnOnce(Entity<TerminalOutput>) -> Self,
     ) -> Result<Self, Refusal> {
+        let whole_text = text;
         let (text, is_cut) = if limits.is_from_file() {
             end_of_text(text)
         } else {
             (text, false)
         };
-        let terminal = TerminalOutput::build(text, limits, window, cx)?;
+        let mut terminal = TerminalOutput::build(text, limits, window, cx)?;
+        if limits.keeps_text {
+            terminal.keep(whole_text);
+        }
         let output = output(cx.new(|_| terminal));
         if is_cut {
             output.noted(BEGINNING_LEFT_OUT, limits)
@@ -1234,15 +1395,17 @@ mod tests {
         assert!(rank_mime_type(&json) > rank_mime_type(&png));
         assert!(rank_mime_type(&png) > rank_mime_type(&jpeg));
         assert!(rank_mime_type(&jpeg) > rank_mime_type(&markdown));
+        // An SVG is drawn where no raster form of it was sent with it.
+        let svg = MimeType::Svg(String::new());
+        assert!(rank_mime_type(&svg) < rank_mime_type(&png));
+        assert!(rank_mime_type(&svg) > rank_mime_type(&markdown));
         assert!(rank_mime_type(&markdown) > rank_mime_type(&plain));
     }
 
     #[test]
     fn test_rank_mime_type_unsupported_returns_zero() {
-        let svg = MimeType::Svg(String::new());
         let latex = MimeType::Latex(String::new());
 
-        assert_eq!(rank_mime_type(&svg), 0);
         assert_eq!(rank_mime_type(&latex), 0);
     }
 

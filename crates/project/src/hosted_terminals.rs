@@ -63,6 +63,7 @@ pub(crate) fn start(
             .or_insert_with(|| "en_US.UTF-8".to_string());
     }
     insert_zed_terminal_env(&mut env, &release_channel::AppVersion::global(cx));
+    terminal::insert_agent_image_hints(&mut env, cx);
     let executor = cx.background_executor().clone();
     cx.background_spawn(async move {
         let (program, args) = match shell {

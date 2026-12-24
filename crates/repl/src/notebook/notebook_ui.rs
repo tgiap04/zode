@@ -55,6 +55,7 @@ use crate::notebook::cell::{
 use crate::outputs::OutputLimits;
 use crate::repl_store::ReplStore;
 
+use editor::actions::{Redo, Undo};
 use picker::Picker;
 use runtimelib::{ExecuteRequest, ExecutionState, JupyterMessage, JupyterMessageContent};
 use ui::PopoverMenuHandle;
@@ -65,11 +66,22 @@ use zode_actions::notebook::{
     RunAndAdvance,
 };
 
+mod cell_history;
+mod persistence;
+mod save_turns;
+
+use cell_history::{CellChange, CellHistory, HeldCell, run_count, stop_showing_run};
+use save_turns::save_turn_of;
+
 actions!(
     notebook,
     [
         /// Deletes the selected cell.
         DeleteCell,
+        /// Takes back the last delete or conversion of a cell.
+        UndoCellChange,
+        /// Repeats the delete or conversion that was taken back.
+        RedoCellChange,
         /// Turns the selected cell into a Markdown cell.
         ConvertToMarkdown,
         /// Turns the selected cell into a code cell.
@@ -78,6 +90,8 @@ actions!(
         AddCodeBlockAbove,
         /// Adds a new Markdown cell above the selected one.
         AddMarkdownBlockAbove,
+        /// Draws every SVG output that the notebook's file holds.
+        DrawSvgOutputs,
     ]
 );
 
@@ -126,6 +140,7 @@ const AUTOSAVE_OVERDUE: Duration = Duration::from_secs(1);
 
 pub fn init(cx: &mut App) {
     workspace::register_project_item::<NotebookEditor>(cx);
+    workspace::register_serializable_item::<NotebookEditor>(cx);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -621,6 +636,7 @@ pub struct NotebookEditor {
     /// Images attached to cells that are not Markdown at the moment. Only a
     /// Markdown cell can write them to the file.
     set_aside_attachments: HashMap<CellId, serde_json::Value>,
+    cell_history: CellHistory,
     kernel: Kernel,
     kernel_specification: Option<KernelSpecification>,
     execution_requests: HashMap<String, CellId>,
@@ -676,6 +692,7 @@ impl NotebookEditor {
             load_error: None,
             cell_map: HashMap::default(),
             set_aside_attachments: HashMap::default(),
+            cell_history: CellHistory::default(),
             kernel: Kernel::Shutdown,
             kernel_specification: None,
             execution_requests: HashMap::default(),
@@ -1087,6 +1104,8 @@ impl NotebookEditor {
 
         self.abandon_runs(cx);
         self.load_cells(&parsed.notebook.cells, &parsed.originals, window, cx);
+        // What was taken out belongs to the notebook that was shown before.
+        self.cell_history.clear();
         if let Some(index) = top_id.and_then(|id| self.cell_index(&id)) {
             scroll_top.item_ix = index;
         }
@@ -1953,6 +1972,15 @@ impl NotebookEditor {
         self.record_change(cx);
     }
 
+    /// Not a change to the notebook, so it works in one that cannot be edited.
+    fn draw_svg_outputs(&mut self, cx: &mut Context<Self>) {
+        for cell_id in &self.cell_order {
+            if let Some(Cell::Code(cell)) = self.cell_map.get(cell_id) {
+                cell.update(cx, |cell, cx| cell.draw_svg_outputs(cx));
+            }
+        }
+    }
+
     fn run_cells(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for cell_id in self.cell_order.clone() {
             self.execute_cell(cell_id, window, cx);
@@ -2195,20 +2223,13 @@ impl NotebookEditor {
     }
 
     fn delete_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self.selected_cell_index;
-        if !self.can_edit(cx) || index >= self.cell_order.len() {
+        if !self.can_edit(cx) {
             return;
         }
-        let cell_id = self.cell_order.remove(index);
-        self.cell_map.remove(&cell_id);
-        self.set_aside_attachments.remove(&cell_id);
-        self.forget_requests(&cell_id);
-        self.cell_list.splice(index..index + 1, 0);
-
-        if self.cell_order.is_empty() {
-            self.place_empty_cell(CellType::Code, 0, window, cx);
-        }
-        self.selected_cell_index = index.min(self.cell_order.len().saturating_sub(1));
+        let Some(change) = self.take_out_cell(self.selected_cell_index, window, cx) else {
+            return;
+        };
+        self.cell_history.record(change);
         self.cell_list
             .scroll_to_reveal_item(self.selected_cell_index);
         self.record_change(cx);
@@ -2238,6 +2259,7 @@ impl NotebookEditor {
         let source = cell.current_source(cx);
         let previous = cell.to_nbformat_cell(cx);
         let cursor = self.edit_cursor(cx);
+        let set_aside_before = self.set_aside_attachments.get(&cell_id).cloned();
 
         let mut replacement =
             nbformat_cell(kind, cell_id.clone(), previous.metadata().clone(), &source);
@@ -2265,7 +2287,17 @@ impl NotebookEditor {
             cx,
         );
         self.forget_requests(&cell_id);
-        self.cell_map.insert(cell_id, converted);
+        let runs = run_count(&converted, cx);
+        if let Some(replaced) = self.cell_map.insert(cell_id, converted) {
+            stop_showing_run(&replaced, cx);
+            self.cell_history.record(CellChange::Replace {
+                held: HeldCell {
+                    cell: replaced,
+                    set_aside_attachments: set_aside_before,
+                },
+                runs,
+            });
+        }
         self.splice_cell_list(index..index + 1, 1, cx);
         self.record_change(cx);
         // Whoever was typing in the cell goes on typing in it.
@@ -2820,6 +2852,20 @@ impl Render for NotebookEditor {
                 }),
             )
             .on_action(cx.listener(|this, _: &DeleteCell, window, cx| this.delete_cell(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &UndoCellChange, window, cx| {
+                    this.undo_cell_change(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &RedoCellChange, window, cx| {
+                    this.redo_cell_change(window, cx)
+                }),
+            )
+            // From the menu, outside a cell's text: a cell's editor takes them
+            // for itself while it has the keyboard.
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo_cell_change(window, cx)))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| this.redo_cell_change(window, cx)))
             .on_action(cx.listener(|this, _: &ConvertToMarkdown, window, cx| {
                 this.convert_cell(CellType::Markdown, window, cx)
             }))
@@ -2835,6 +2881,7 @@ impl Render for NotebookEditor {
             .on_action(
                 cx.listener(|this, _: &ClearOutputs, window, cx| this.clear_outputs(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &DrawSvgOutputs, _, cx| this.draw_svg_outputs(cx)))
             .on_action(
                 cx.listener(|this, _: &Run, window, cx| this.run_current_cell(&Run, window, cx)),
             )
@@ -3068,8 +3115,8 @@ pub struct NotebookItem {
     /// tab's.
     own_unsaved_version: Option<clock::Global>,
     layout: FileLayout,
-    /// Held during a save, so that saves asked for at once, also from a split copy,
-    /// happen in the order they were asked for.
+    /// Held during a save, so that saves asked for at once, also from other tabs of
+    /// the file, happen in the order they were asked for.
     save_turn: Arc<Mutex<()>>,
     project_path: ProjectPath,
     languages: Arc<LanguageRegistry>,
@@ -3119,12 +3166,13 @@ impl project::ProjectItem for NotebookItem {
                     })
                     .context("Entry not found")?;
 
+                let save_turn = cx.update(|cx| save_turn_of(buffer.entity_id(), cx));
                 Ok(cx.new(|_| NotebookItem {
                     buffer,
                     baseline,
                     own_unsaved_version: None,
                     layout,
-                    save_turn: Arc::default(),
+                    save_turn,
                     project_path: path,
                     languages,
                     notebook,

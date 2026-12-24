@@ -15,7 +15,7 @@ use crate::{
 
 pub(crate) struct CellEditor {
     pub cell: CellPosition,
-    target: CellTarget,
+    pub target: CellTarget,
     original: SharedString,
     pub editor: Entity<Editor>,
     _subscription: Subscription,
@@ -56,6 +56,10 @@ impl CsvPreviewView {
                 self.report_unwritten(failure, None, cx);
                 return;
             }
+        };
+        // Committing the cell that was open can have taken this row out of the filtered view.
+        let Some(cell) = cell else {
+            return;
         };
         let Some(target) = self.cell_target(cell) else {
             return;
@@ -134,12 +138,18 @@ impl CsvPreviewView {
         cx: &mut Context<Self>,
     ) -> Option<WriteFailure> {
         let cell_editor = self.end_editing(window, cx)?;
-        let value = cell_editor.changed_value(cx)?;
-        let failure = self
-            .write_cell(&cell_editor.target, &value, window, cx)
-            .err()?;
-        self.report_unwritten(failure, Some(value), cx);
-        Some(failure)
+        let failure = cell_editor.changed_value(cx).and_then(|value| {
+            let failure = self
+                .write_cell(&cell_editor.target, &value, window, cx)
+                .err()?;
+            self.report_unwritten(failure, Some(value), cx);
+            Some(failure)
+        });
+        // A write still to be shown brings the rows up to date then.
+        if self.own_write.is_none() {
+            self.release_edited_row(cx);
+        }
+        failure
     }
 
     pub(crate) fn commit_and_move(
@@ -157,6 +167,7 @@ impl CsvPreviewView {
 
     pub(crate) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_editing(window, cx);
+        self.release_edited_row(cx);
     }
 
     /// Keeps the editor over its row after a re-parse. A cell that changed underneath keeps it

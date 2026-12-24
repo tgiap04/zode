@@ -3,12 +3,18 @@ use std::time::Instant;
 use editor::actions::{Copy, Redo, Undo};
 use ui::{div, prelude::*};
 
-use crate::{CsvPreviewView, can_add_column, settings::FontType};
+use crate::{
+    CsvPreviewView, MoveColumnLeft, MoveColumnRight, MoveRowDown, MoveRowUp, can_add_column,
+    settings::FontType, table_writes::TableOperation,
+};
 
 impl Render for CsvPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.restore_focus) {
             window.focus(&self.focus_handle, cx);
+        }
+        if std::mem::take(&mut self.reveal_selection) {
+            self.scroll_to_selection(window, cx);
         }
         let theme = cx.theme();
 
@@ -25,6 +31,19 @@ impl Render for CsvPreviewView {
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(|this, _: &Redo, window, cx| this.redo(window, cx)))
+            .on_action(cx.listener(|this, _: &MoveRowUp, window, cx| {
+                this.move_selected(TableOperation::MoveRowUp, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveRowDown, window, cx| {
+                this.move_selected(TableOperation::MoveRowDown, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveColumnLeft, window, cx| {
+                this.move_selected(TableOperation::MoveColumnLeft, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveColumnRight, window, cx| {
+                this.move_selected(TableOperation::MoveColumnRight, window, cx)
+            }))
+            .child(self.render_filter_field(cx))
             .children(self.render_hidden_columns_notice(cx))
             .child({
                 if self.engine.contents.number_of_cols == 0 {
@@ -42,9 +61,14 @@ impl Render for CsvPreviewView {
                         .child("No CSV content to display")
                         .into_any_element()
                 } else {
-                    self.create_table(&self.column_widths.widths, cx)
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.create_table(&self.column_widths.widths, cx))
+                        .into_any_element()
                 }
-            });
+            })
+            .child(self.render_footer(cx));
 
         let render_prep_duration = render_prep_start.elapsed();
         self.performance_metrics.timings.insert(

@@ -885,6 +885,10 @@ mod tests {
         language_registry.add(typescript);
         language_registry.add(python);
 
+        // The blocks are found in the syntax tree, and nothing here runs a parse that was
+        // put off for taking longer than a buffer waits.
+        let parse_timeout = Some(std::time::Duration::from_secs(60));
+
         // Two code blocks intersecting with selection
         let buffer = cx.new(|cx| {
             let mut buffer = Buffer::local(
@@ -903,6 +907,7 @@ mod tests {
                 },
                 cx,
             );
+            buffer.set_sync_parse_timeout(parse_timeout);
             buffer.set_language_registry(language_registry.clone());
             buffer.set_language(Some(markdown.clone()), cx);
             buffer
@@ -948,6 +953,7 @@ mod tests {
                 "# },
                 cx,
             );
+            buffer.set_sync_parse_timeout(parse_timeout);
             buffer.set_language_registry(language_registry.clone());
             buffer.set_language(Some(markdown.clone()), cx);
             buffer
@@ -987,6 +993,7 @@ mod tests {
                 "# },
                 cx,
             );
+            buffer.set_sync_parse_timeout(parse_timeout);
             buffer.set_language_registry(language_registry.clone());
             buffer.set_language(Some(markdown.clone()), cx);
             buffer

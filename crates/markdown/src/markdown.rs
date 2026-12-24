@@ -1,4 +1,6 @@
+mod callout;
 mod document_style;
+mod front_matter;
 pub mod html;
 mod mermaid;
 pub mod parser;
@@ -11,6 +13,7 @@ use gpui::HitboxBehavior;
 use gpui::UnderlineStyle;
 use language::LanguageName;
 
+pub use front_matter::{FrontMatter, find_front_matter, mask_front_matter};
 use log::Level;
 use mermaid::{
     MermaidState, ParsedMarkdownMermaidDiagram, extract_mermaid_diagrams, render_mermaid_diagram,
@@ -43,7 +46,8 @@ use gpui::{
 use language::{CharClassifier, Language, LanguageRegistry, Rope};
 use parser::CodeBlockMetadata;
 use parser::{
-    MarkdownEvent, MarkdownTag, MarkdownTagEnd, parse_links_only, parse_markdown_with_options,
+    MarkdownEvent, MarkdownTag, MarkdownTagEnd, is_line_break_tag, parse_links_only,
+    parse_markdown_with_options, parse_with_front_matter,
 };
 use pulldown_cmark::Alignment;
 use sum_tree::TreeMap;
@@ -51,6 +55,7 @@ use theme::SyntaxTheme;
 use ui::{ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::ResultExt;
 
+use crate::callout::callout_kind;
 use crate::parser::CodeBlockKind;
 
 /// A callback function that can be used to customize the style of links based on the destination URL.
@@ -247,6 +252,8 @@ pub struct Markdown {
     language_registry: Option<Arc<LanguageRegistry>>,
     fallback_code_block_language: Option<LanguageName>,
     options: MarkdownOptions,
+    /// Set by [`Self::with_front_matter`].
+    front_matter: bool,
     mermaid_state: MermaidState,
     copied_code_blocks: HashSet<ElementId>,
     code_block_scroll_handles: BTreeMap<usize, ScrollHandle>,
@@ -435,6 +442,7 @@ impl Markdown {
             language_registry,
             fallback_code_block_language,
             options,
+            front_matter: false,
             mermaid_state: MermaidState::default(),
             copied_code_blocks: HashSet::default(),
             code_block_scroll_handles: BTreeMap::default(),
@@ -447,6 +455,15 @@ impl Markdown {
         };
         this.parse(cx);
         this
+    }
+
+    /// Shows the metadata the source opens with as such, instead of reading it as Markdown.
+    pub fn with_front_matter(mut self, cx: &mut Context<Self>) -> Self {
+        self.front_matter = true;
+        // A parse already under way reads it as Markdown, and would be shown first.
+        self.pending_parse = None;
+        self.parse(cx);
+        self
     }
 
     pub fn new_text(source: SharedString, cx: &mut Context<Self>) -> Self {
@@ -724,6 +741,7 @@ impl Markdown {
         let should_render_mermaid_diagrams = self.options.render_mermaid_diagrams;
         let should_parse_heading_slugs = self.options.parse_heading_slugs;
         let data_images = self.options.data_images;
+        let front_matter = self.front_matter;
         let language_registry = self.language_registry.clone();
         let fallback = self.fallback_code_block_language.clone();
 
@@ -745,8 +763,12 @@ impl Markdown {
                 );
             }
 
-            let parsed =
-                parse_markdown_with_options(&source, should_parse_html, should_parse_heading_slugs);
+            let parse = if front_matter {
+                parse_with_front_matter
+            } else {
+                parse_markdown_with_options
+            };
+            let parsed = parse(&source, should_parse_html, should_parse_heading_slugs);
             let events = parsed.events;
             let language_names = parsed.language_names;
             let paths = parsed.language_paths;
@@ -1000,6 +1022,7 @@ pub struct MarkdownElement {
     on_checkbox_toggle: Option<CheckboxToggleCallback>,
     image_resolver: Option<Box<dyn Fn(&str) -> Option<ImageSource>>>,
     show_root_block_markers: bool,
+    show_callouts: bool,
     autoscroll: AutoscrollBehavior,
 }
 
@@ -1017,6 +1040,7 @@ impl MarkdownElement {
             on_checkbox_toggle: None,
             image_resolver: None,
             show_root_block_markers: false,
+            show_callouts: false,
             autoscroll: AutoscrollBehavior::Propagate,
         }
     }
@@ -1081,6 +1105,12 @@ impl MarkdownElement {
 
     pub fn show_root_block_markers(mut self) -> Self {
         self.show_root_block_markers = true;
+        self
+    }
+
+    /// Draws `> [!NOTE]` quotes and their kin as titled boxes.
+    pub fn show_callouts(mut self) -> Self {
+        self.show_callouts = true;
         self
     }
 
@@ -1740,7 +1770,21 @@ impl Element for MarkdownElement {
                             );
                         }
                         MarkdownTag::BlockQuote => {
-                            self.push_markdown_block_quote(&mut builder, range, markdown_end);
+                            let kind = self
+                                .show_callouts
+                                .then(|| parsed_markdown.source.get(range.clone()))
+                                .flatten()
+                                .and_then(callout_kind);
+                            match kind {
+                                Some(kind) => {
+                                    self.push_callout(&mut builder, kind, range, markdown_end, cx)
+                                }
+                                None => self.push_markdown_block_quote(
+                                    &mut builder,
+                                    range,
+                                    markdown_end,
+                                ),
+                            }
                         }
                         MarkdownTag::CodeBlock { kind, .. } => {
                             if render_mermaid_diagrams
@@ -1953,7 +1997,9 @@ impl Element for MarkdownElement {
                             );
                             builder.push_div(div().flex_1().w_0(), range, markdown_end);
                         }
-                        MarkdownTag::MetadataBlock(_) => {}
+                        MarkdownTag::MetadataBlock(_) => {
+                            self.push_front_matter(&mut builder, range, markdown_end, cx)
+                        }
                         MarkdownTag::Table(alignments) => {
                             builder.table.start(alignments.clone());
 
@@ -2089,6 +2135,7 @@ impl Element for MarkdownElement {
                         builder.pop_div();
                     }
                     MarkdownTagEnd::HtmlBlock => builder.pop_div(),
+                    MarkdownTagEnd::MetadataBlock(_) => self.pop_front_matter(&mut builder),
                     MarkdownTagEnd::List(_) => {
                         builder.pop_list();
                         builder.pop_div();
@@ -2165,6 +2212,11 @@ impl Element for MarkdownElement {
                     }
                     if html.trim_end().starts_with("</code>") {
                         builder.pop_text_style();
+                        continue;
+                    }
+                    // A row is one line of source, so this is how a cell breaks its own.
+                    if !builder.table.alignments.is_empty() && is_line_break_tag(html) {
+                        builder.push_text("\n", range.clone());
                         continue;
                     }
                     builder.push_text(&parsed_markdown.source[range.clone()], range.clone());
@@ -3503,6 +3555,30 @@ mod tests {
         );
         assert_eq!(checkbox_cells[0].trim(), "[x]");
         assert_eq!(checkbox_cells[1].trim(), "[ ]");
+    }
+
+    #[gpui::test]
+    fn test_a_line_break_tag_breaks_the_line_in_a_table_cell_only(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let source = "| h<br>i |\n|---|\n| a<br>b<BR/>c<br />d `<br>` <b>e</b> |\n\nf<br>g";
+        // Outside a table a tag is dropped where HTML is read, and shown where it is not.
+        for (parse_html, expected) in [
+            (true, "H\nI\na\nb\nc\nd <br> e\nfg"),
+            (false, "H\nI\na\nb\nc\nd <br> <b>e</b>\nf<br>g"),
+        ] {
+            let options = MarkdownOptions {
+                parse_html,
+                ..Default::default()
+            };
+            let cx = cx.add_empty_window();
+            let markdown =
+                cx.new(|cx| Markdown::new_with_options(source.into(), None, None, options, cx));
+            cx.run_until_parked();
+            let text =
+                MarkdownElement::rendered_text(markdown, cx, |_, _| MarkdownStyle::default());
+
+            assert_eq!(text, expected, "parse_html: {parse_html}");
+        }
     }
 
     #[gpui::test]

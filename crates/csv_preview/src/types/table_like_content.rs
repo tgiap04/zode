@@ -1,9 +1,12 @@
+use std::cell::OnceCell;
+
 use text::BufferSnapshot;
 use ui::table_row::TableRow;
 
 use crate::{
     delimiter::Delimiter,
     parser::ParsedRecord,
+    table_data_engine::filtering_by_text::search_text,
     types::{DataRow, LineNumber, TableCell},
 };
 
@@ -22,6 +25,8 @@ pub struct TableLikeContent {
     pub(crate) delimiter: Delimiter,
     /// The buffer as it was parsed; `None` before the first parse.
     pub(crate) source: Option<BufferSnapshot>,
+    /// What the filter searches, follows the same indices as `rows`.
+    pub(crate) search_texts: OnceCell<Vec<Box<str>>>,
 }
 
 impl Default for TableLikeContent {
@@ -34,11 +39,18 @@ impl Default for TableLikeContent {
             records: vec![],
             delimiter: Delimiter::default(),
             source: None,
+            search_texts: OnceCell::new(),
         }
     }
 }
 
 impl TableLikeContent {
+    /// Made once per parse, and only for a table that is filtered.
+    pub(crate) fn search_texts(&self) -> &[Box<str>] {
+        self.search_texts
+            .get_or_init(|| self.rows.iter().map(search_text).collect())
+    }
+
     pub(crate) fn get_row(&self, data_row: DataRow) -> Option<&TableRow<TableCell>> {
         self.rows.get(*data_row)
     }

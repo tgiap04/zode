@@ -84,7 +84,7 @@ impl CsvPreviewView {
     }
 
     /// Enough to find the record again.
-    fn remember_record(&self, record_index: usize) -> Option<RecordTarget> {
+    pub(crate) fn remember_record(&self, record_index: usize) -> Option<RecordTarget> {
         let (source, records) = self.parsed()?;
         let record = records.get(record_index)?;
         let range = record.range();
@@ -213,7 +213,7 @@ impl CsvPreviewView {
 
     /// The record if it can be told from any other: it reads the same, or it was changed where
     /// it is, with one of its ends left and as many fields as before.
-    fn recognize_record(&self, target: &RecordTarget) -> Option<usize> {
+    pub(crate) fn recognize_record(&self, target: &RecordTarget) -> Option<usize> {
         if let Ok(record_index) = self.find_record(target) {
             return Some(record_index);
         }
@@ -232,7 +232,7 @@ impl CsvPreviewView {
     pub(crate) fn recognize_cell(&self, target: &CellTarget) -> Option<CellPosition> {
         self.require_same_columns(&target.record).ok()?;
         let record_index = self.recognize_record(&target.record)?;
-        Some(self.cell_at(record_index, target.column))
+        self.cell_at(record_index, target.column)
     }
 
     /// What every write goes through: the record aimed at, found again and still reading

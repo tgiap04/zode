@@ -64,6 +64,7 @@ pub(crate) enum BlockTemplate {
     Code,
     Table,
     Divider,
+    Mermaid,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1735,16 +1736,9 @@ fn prefix_of(line: &str) -> Option<(LinePrefix, usize)> {
     None
 }
 
-/// A new block of the given kind to go in at `offset`, set off from its neighbours by blank lines.
-pub(crate) fn insert_block(text: &str, offset: usize, template: BlockTemplate) -> BlockInsertion {
-    let (block, selection) = match template {
-        BlockTemplate::Code => ("```\n\n```", 4..4),
-        BlockTemplate::Table => (
-            "| Column 1 | Column 2 |\n| -------- | -------- |\n|          |          |",
-            2..10,
-        ),
-        BlockTemplate::Divider => ("---", 3..3),
-    };
+/// `block` as it goes in at `offset`, with the blank lines that set it off from its neighbours, and
+/// where it then starts.
+pub(crate) fn set_off(text: &str, offset: usize, block: &str) -> (String, usize) {
     let before = text.get(..offset).unwrap_or(text);
     let after = text.get(offset..).unwrap_or_default();
     let prefix = if before.is_empty() || before.ends_with("\n\n") {
@@ -1761,9 +1755,24 @@ pub(crate) fn insert_block(text: &str, offset: usize, template: BlockTemplate) -
         .count();
     let wanted_newlines: usize = if after.trim().is_empty() { 1 } else { 2 };
     let suffix = "\n".repeat(wanted_newlines.saturating_sub(newlines_after));
-    let block_start = offset + prefix.len();
+    (format!("{prefix}{block}{suffix}"), offset + prefix.len())
+}
+
+/// A new block of the given kind to go in at `offset`, set off from its neighbours by blank lines.
+pub(crate) fn insert_block(text: &str, offset: usize, template: BlockTemplate) -> BlockInsertion {
+    let (block, selection) = match template {
+        BlockTemplate::Code => ("```\n\n```", 4..4),
+        BlockTemplate::Table => (
+            "| Column 1 | Column 2 |\n| -------- | -------- |\n|          |          |",
+            2..10,
+        ),
+        BlockTemplate::Divider => ("---", 3..3),
+        // The cursor at the end of the diagram, ready for its next line.
+        BlockTemplate::Mermaid => ("```mermaid\ngraph TD\n  A[Start] --> B[End]\n```", 41..41),
+    };
+    let (text, block_start) = set_off(text, offset, block);
     BlockInsertion {
-        text: format!("{prefix}{block}{suffix}"),
+        text,
         block: block_start..block_start + block.len(),
         selection,
     }

@@ -1,15 +1,55 @@
 use gpui::{App, actions};
 use workspace::Workspace;
 
+mod block_edges;
 mod block_editing;
 #[cfg(test)]
 mod block_editing_tests;
+mod block_handoff;
+#[cfg(test)]
+mod block_handoff_tests;
 mod formatting_guard;
 #[cfg(test)]
 mod formatting_random_tests;
+#[cfg(test)]
+mod front_matter_tests;
+mod image_file;
+mod image_insert;
+#[cfg(test)]
+mod image_insert_tests;
+mod image_links;
 mod markdown_formatting;
 pub mod markdown_preview_view;
 mod markdown_toolbar;
+mod markup;
+mod markup_hiding;
+#[cfg(test)]
+mod markup_hiding_tests;
+mod slash_commands;
+mod slash_menu;
+#[cfg(test)]
+mod slash_menu_tests;
+mod slash_menu_view;
+mod source_switch;
+mod table_anchor;
+mod table_cell_editor;
+mod table_cell_text;
+mod table_edits;
+mod table_follow;
+#[cfg(test)]
+mod table_follow_tests;
+mod table_grid;
+#[cfg(test)]
+mod table_grid_tests;
+mod table_grid_view;
+mod table_keys;
+mod table_line;
+mod table_menu;
+mod table_model;
+#[cfg(test)]
+mod table_model_tests;
+mod table_shown;
+mod table_written_cells;
 
 pub use zode_actions::preview::markdown::{OpenPreview, OpenPreviewToTheSide};
 

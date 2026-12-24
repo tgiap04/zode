@@ -17,7 +17,8 @@ impl CsvPreviewView {
         current_widths: &Entity<ResizableColumnsState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.create_table_inner(self.engine.contents.rows.len(), current_widths, cx)
+        let row_count = self.engine.d2d_mapping().visible_row_count();
+        self.create_table_inner(row_count, current_widths, cx)
     }
 
     fn create_table_inner(

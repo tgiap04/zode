@@ -30,6 +30,9 @@ use crate::kernels::{
 use crate::notebook::MarkdownCell;
 use crate::outputs::Output;
 
+#[path = "notebook_tests/svg_outputs.rs"]
+mod svg_outputs;
+
 const FIXTURE: &str = r##"{
  "cells": [
   {
@@ -5082,4 +5085,1304 @@ async fn test_the_error_goes_when_the_file_can_be_read_again(cx: &mut TestAppCon
     assert_eq!(notebook.sources(), ["first", "x = 1 second", "third"]);
     assert!(notebook.is_dirty());
     assert!(notebook.has_conflict());
+}
+
+fn clipboard_text(notebook: &mut TestNotebook<'_>) -> String {
+    notebook
+        .cx
+        .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        .unwrap_or_default()
+}
+
+fn numbered_lines(count: usize) -> String {
+    (0..count).map(|line| format!("line {line}\n")).collect()
+}
+
+fn stream_output(text: &str) -> serde_json::Value {
+    json!({ "name": "stdout", "output_type": "stream", "text": text })
+}
+
+fn notebook_showing(outputs: serde_json::Value) -> String {
+    notebook_of(vec![code_cell_with_outputs("a", "x", outputs)])
+}
+
+impl TestNotebook<'_> {
+    /// The text of the editor that "Open in Buffer" added.
+    fn opened_text(&mut self) -> String {
+        self.workspace.read_with(self.cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.downcast::<Editor>())
+                .map(|editor| editor.read(cx).text(cx))
+                .unwrap_or_default()
+        })
+    }
+}
+
+#[gpui::test]
+async fn test_copying_an_output_gives_all_of_it(cx: &mut TestAppContext) {
+    // Longer than the lines on screen, and than what is read of a text to draw it.
+    let text = numbered_lines(200_000);
+    assert!(text.len() > 1024 * 1024);
+    let coloured = format!("\u{1b}[31mred\u{1b}[0m\n50%\r100%\n{text}");
+    let mut notebook =
+        open_notebook(&notebook_showing(json!([stream_output(&coloured)])), cx).await;
+
+    click(&mut notebook, "ICON-Copy");
+
+    assert_eq!(clipboard_text(&mut notebook), format!("red\n100%\n{text}"));
+}
+
+#[gpui::test]
+async fn test_opening_an_output_in_a_buffer_gives_all_of_it(cx: &mut TestAppContext) {
+    let text = numbered_lines(500);
+    let mut notebook = open_notebook(&notebook_showing(json!([stream_output(&text)])), cx).await;
+
+    click(&mut notebook, "ICON-FileTextOutlined");
+
+    assert_eq!(notebook.opened_text(), text);
+}
+
+#[gpui::test]
+async fn test_what_a_run_prints_is_copied_whole(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&notebook_of(vec![code_cell("a", "x")]), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    let request = notebook.run(0, &mut requests);
+    let text = numbered_lines(100);
+
+    notebook.reply(&request, printed(&text));
+    notebook.reply(&request, printed("the end\n"));
+    notebook.select(0);
+    click(&mut notebook, "ICON-Copy");
+
+    assert_eq!(clipboard_text(&mut notebook), format!("{text}the end\n"));
+}
+
+#[gpui::test]
+async fn test_copying_an_error_gives_the_whole_traceback(cx: &mut TestAppContext) {
+    let traceback = (0..100)
+        .map(|line| format!("\u{1b}[0;31mframe {line}\u{1b}[0m"))
+        .collect::<Vec<_>>();
+    let error = json!({
+        "ename": "ValueError", "evalue": "bad", "output_type": "error", "traceback": traceback,
+    });
+    let mut notebook = open_notebook(&notebook_showing(json!([error])), cx).await;
+
+    click(&mut notebook, "ICON-Copy");
+
+    let frames = (0..100)
+        .map(|line| format!("frame {line}"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        clipboard_text(&mut notebook),
+        format!("ValueError: bad\n{}", frames.join("\n"))
+    );
+}
+
+impl TestNotebook<'_> {
+    fn draw_window(&mut self) {
+        let (size, root) = self.cx.update(|window, _| {
+            (
+                window.viewport_size(),
+                window.root::<MultiWorkspace>().flatten(),
+            )
+        });
+        let root = root.expect("the window shows a workspace");
+        self.cx.draw(gpui::point(px(0.), px(0.)), size, |_, _| {
+            root.into_any_element()
+        });
+    }
+
+    /// Turns the wheel over the outputs of the first cell that has one on screen.
+    fn scroll_output(&mut self, lines: f32) {
+        self.draw_window();
+        let bounds = self
+            .cx
+            .debug_bounds("cell-outputs-a")
+            .expect("the outputs are on screen");
+        self.cx.simulate_event(gpui::ScrollWheelEvent {
+            position: bounds.origin + gpui::point(px(20.), px(20.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., lines)),
+            ..Default::default()
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// The lines that the first output of the first cell has on screen.
+    fn visible_output(&mut self) -> Vec<String> {
+        self.editor.read_with(self.cx, |editor, cx| {
+            match &editor.cell_map[&editor.cell_order[0]] {
+                Cell::Code(cell) => match &cell.read(cx).outputs()[0] {
+                    Output::Stream { content } | Output::Plain { content, .. } => {
+                        content.read(cx).visible_lines()
+                    }
+                    _ => panic!("not a text output"),
+                },
+                _ => panic!("cell 0 is not a code cell"),
+            }
+        })
+    }
+
+    fn list_position(&mut self) -> (usize, gpui::Pixels) {
+        self.editor.read_with(self.cx, |editor, _| {
+            let top = editor.cell_list.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    }
+}
+
+#[gpui::test]
+async fn test_a_long_output_scrolls_in_its_box(cx: &mut TestAppContext) {
+    let mut cells = vec![code_cell_with_outputs(
+        "a",
+        "x",
+        json!([stream_output(&numbered_lines(200))]),
+    )];
+    cells.extend((0..20).map(|index| code_cell(&format!("cell-{index}"), "y")));
+    let mut notebook = open_notebook(&notebook_of(cells), cx).await;
+    assert_eq!(
+        notebook.visible_output().last().map(String::as_str),
+        Some("line 199")
+    );
+    let position = notebook.list_position();
+
+    notebook.scroll_output(10_000.);
+
+    assert_eq!(
+        notebook.visible_output().first().map(String::as_str),
+        Some("line 0")
+    );
+    assert_eq!(
+        notebook.list_position(),
+        position,
+        "the notebook stays where it is"
+    );
+
+    notebook.scroll_output(-10_000.);
+
+    assert_eq!(
+        notebook.visible_output().last().map(String::as_str),
+        Some("line 199")
+    );
+    assert_eq!(notebook.list_position(), position);
+
+    // At its end the box lets the wheel go to the notebook.
+    notebook.scroll_output(-3.);
+
+    assert_ne!(notebook.list_position(), position);
+}
+
+#[gpui::test]
+async fn test_what_is_printed_while_scrolled_back_does_not_move_the_box(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&notebook_of(vec![code_cell("a", "x")]), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    let request = notebook.run(0, &mut requests);
+    notebook.reply(&request, printed(&numbered_lines(100)));
+    notebook.scroll_output(10.);
+    let seen = notebook.visible_output();
+
+    let more: String = (0..50).map(|line| format!("more {line}\n")).collect();
+    notebook.reply(&request, printed(&more));
+    notebook.reply(&request, printed("the end\n"));
+
+    assert_eq!(notebook.visible_output(), seen);
+    // As far down as the box was up: what has been printed since lies below that.
+    // The row the cursor was on holds the first of it.
+    notebook.scroll_output(-10.);
+    assert_eq!(
+        notebook.visible_output().last().map(String::as_str),
+        Some("more 0")
+    );
+    notebook.scroll_output(-10_000.);
+    assert_eq!(
+        notebook.visible_output().last().map(String::as_str),
+        Some("the end")
+    );
+}
+
+fn svg_output(svg: &str) -> serde_json::Value {
+    json!({ "data": { "image/svg+xml": svg }, "metadata": {}, "output_type": "display_data" })
+}
+
+fn svg(attributes: &str, content: &str) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" {attributes}>{content}</svg>"#
+    )
+}
+
+/// The checksum that closes each part of a PNG.
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0u32, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1))
+        })
+    })
+}
+
+fn png_address(width: u32, height: u32) -> String {
+    // Only the header says how large a picture is, so that is all that is written.
+    let mut header = b"IHDR".to_vec();
+    header.extend(width.to_be_bytes());
+    header.extend(height.to_be_bytes());
+    header.extend([8, 6, 0, 0, 0]);
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\r".to_vec();
+    bytes.extend(&header);
+    bytes.extend(crc32(&header).to_be_bytes());
+    // The size is read up to where the picture's data begins.
+    bytes.extend(1000u32.to_be_bytes());
+    bytes.extend(b"IDAT");
+    format!(
+        "data:image/png;base64,{}",
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+    )
+}
+
+impl TestNotebook<'_> {
+    /// The size of each output of the first cell that is a picture, and the text
+    /// of each that is not.
+    fn pictures(&mut self) -> Vec<Result<(u32, u32), String>> {
+        self.editor.read_with(self.cx, |editor, cx| {
+            match &editor.cell_map[&editor.cell_order[0]] {
+                Cell::Code(cell) => cell
+                    .read(cx)
+                    .outputs()
+                    .iter()
+                    .map(|output| match output {
+                        Output::Image { content, .. } => Ok(content.read(cx).size()),
+                        Output::Svg { content, .. } if content.read(cx).picture().is_some() => {
+                            Ok(content
+                                .read(cx)
+                                .picture()
+                                .expect("it is drawn")
+                                .read(cx)
+                                .size())
+                        }
+                        other => Err(other.shown(cx)),
+                    })
+                    .collect(),
+                _ => panic!("cell 0 is not a code cell"),
+            }
+        })
+    }
+}
+
+impl TestNotebook<'_> {
+    fn first_svg_pixels(&mut self) -> Arc<gpui::RenderImage> {
+        self.editor.read_with(self.cx, |editor, cx| {
+            let Cell::Code(cell) = &editor.cell_map[&editor.cell_order[0]] else {
+                panic!("cell 0 is not a code cell");
+            };
+            let Output::Svg { content, .. } = &cell.read(cx).outputs()[0] else {
+                panic!("not an SVG");
+            };
+            let picture = content.read(cx).picture().expect("it is drawn");
+            picture.read(cx).pixels()
+        })
+    }
+}
+
+#[gpui::test]
+async fn test_an_svg_output_is_drawn(cx: &mut TestAppContext) {
+    // As matplotlib writes one.
+    let declared = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\"\n  \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n{}",
+        svg(
+            r#"width="30pt" height="15pt" viewBox="0 0 30 15""#,
+            r#"<defs><clipPath id="c"><rect width="30" height="15"/></clipPath></defs><!-- <g> --><g clip-path="url(#c)"><rect width="30" height="15" fill="red"/></g>"#,
+        )
+    );
+    let picture = svg(
+        r#"viewBox="0 0 12 6""#,
+        &format!(
+            r#"<image width="1" height="1" xlink:href="{}"/><a href="https://example.com"><path d="M0 0h6v6z"/></a>"#,
+            png_address(1, 1)
+        ),
+    );
+    let sized_by_view_box = svg(r#"width="50%" height="100%" viewBox="0,0,40,8""#, "");
+    let mut notebook = open_notebook(
+        &notebook_showing(json!([
+            svg_output(&declared),
+            svg_output(&picture),
+            svg_output(&sized_by_view_box),
+        ])),
+        cx,
+    )
+    .await;
+
+    notebook.dispatch(DrawSvgOutputs);
+
+    assert_eq!(
+        notebook.pictures(),
+        [Ok((40, 20)), Ok((12, 6)), Ok((20, 8))]
+    );
+    notebook.draw_window();
+}
+
+#[gpui::test]
+async fn test_an_svg_that_a_kernel_sends_is_drawn(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&notebook_of(vec![code_cell("a", "x")]), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    let request = notebook.run(0, &mut requests);
+
+    notebook.reply(
+        &request,
+        DisplayData::from(vec![MediaType::Svg(svg(r#"width="7" height="3""#, ""))]),
+    );
+
+    assert_eq!(notebook.pictures(), [Ok((7, 3))]);
+
+    // Too large for any picture, whoever sends it.
+    notebook.reply(
+        &request,
+        DisplayData::from(vec![MediaType::Svg(svg(r#"width="20000" height="1""#, ""))]),
+    );
+    assert_eq!(notebook.pictures()[1], Err(SVG_TOO_LARGE.to_string()));
+}
+
+/// The line for an SVG that would take too much to draw.
+const SVG_TOO_LARGE: &str = "The picture is not shown: it is too large.";
+
+#[gpui::test]
+async fn test_an_svg_that_reaches_outside_itself_is_not_drawn(cx: &mut TestAppContext) {
+    let size = r#"width="4" height="4""#;
+    let nested = "data:image/svg+xml;base64,PHN2Zy8+";
+    let outside = [
+        r#"<image width="4" height="4" href="/etc/passwd"/>"#.to_string(),
+        r#"<image width="4" height="4" xlink:href="\\host\share\a.png"/>"#.to_string(),
+        r#"<image width="4" height="4" xlink:href="https://example.com/a.png"/>"#.to_string(),
+        format!(r#"<image width="4" height="4" href="{nested}"/>"#),
+        r#"<filter id="f"><feImage href="secret.png"/></filter>"#.to_string(),
+        r#"<pattern id="p" width="100000" height="100000" patternUnits="userSpaceOnUse"/>"#
+            .to_string(),
+    ];
+    let outputs = outside
+        .iter()
+        .map(|content| svg_output(&svg(size, content)))
+        .collect::<Vec<_>>();
+    let mut notebook = open_notebook(&notebook_showing(json!(outputs)), cx).await;
+
+    notebook.dispatch(DrawSvgOutputs);
+    let pictures = notebook.pictures();
+
+    assert_eq!(pictures.len(), outside.len());
+    for (picture, content) in pictures.iter().zip(&outside) {
+        assert!(
+            matches!(picture, Err(message) if message.starts_with("The picture is not shown: ")),
+            "{content}: {picture:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_a_malformed_svg_is_refused_as_other_images_are(cx: &mut TestAppContext) {
+    let malformed = [
+        "<svg><rect></svg>".to_string(),
+        "<html/>".to_string(),
+        "not markup".to_string(),
+        format!(
+            "<!DOCTYPE svg [<!ENTITY a \"aaaa\">]>{}",
+            svg(r#"width="4" height="4""#, "&a;")
+        ),
+        // Its size would be that of what it draws, which nothing bounds.
+        svg("", r#"<rect width="1000000" height="1000000"/>"#),
+        svg(
+            r#"xmlns:s="http://www.w3.org/2000/svg" s:width="100000""#,
+            "",
+        ),
+    ];
+    let outputs = malformed
+        .iter()
+        .map(|text| svg_output(text))
+        .collect::<Vec<_>>();
+    let mut notebook = open_notebook(&notebook_showing(json!(outputs)), cx).await;
+
+    notebook.dispatch(DrawSvgOutputs);
+    let pictures = notebook.pictures();
+
+    assert_eq!(pictures.len(), malformed.len());
+    for (picture, text) in pictures.iter().zip(&malformed) {
+        assert!(
+            matches!(picture, Err(message) if message.starts_with("The picture is not shown: ")),
+            "{text}: {picture:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_an_oversized_svg_is_refused_as_other_images_are(cx: &mut TestAppContext) {
+    let size = r#"width="4" height="4""#;
+    let oversized = [
+        svg(r#"width="100000" height="100000""#, ""),
+        svg(r#"width="1e9" height="1""#, ""),
+        svg(r#"width="4em" height="4" font-size="100000""#, ""),
+        svg(
+            r#"width="100%" height="100%" viewBox="0 0 100000 100000""#,
+            "",
+        ),
+        svg(
+            size,
+            &format!(r#"<image href="{}"/>"#, png_address(100_000, 100_000)),
+        ),
+        svg(
+            size,
+            &format!("{}{}", "<g>".repeat(1_000), "</g>".repeat(1_000)),
+        ),
+        // A quoted `>` in the declaration does not hide what follows it.
+        format!(
+            "<!DOCTYPE svg SYSTEM \"><!--\">{}<!-- -->",
+            svg(
+                size,
+                &format!("{}{}", "<g>".repeat(1_000), "</g>".repeat(1_000))
+            )
+        ),
+        svg(size, &" ".repeat(9 * 1024 * 1024)),
+        // Sizes that the renderer does not read, so that the view box sets one.
+        svg(r#"width="4 " height="4 " viewBox="0 0 100000 100000""#, ""),
+        svg(
+            r#"width="&#160;4" height="&#160;4" viewBox="0 0 100000 100000""#,
+            "",
+        ),
+    ];
+    let outputs = oversized
+        .iter()
+        .map(|text| svg_output(text))
+        .collect::<Vec<_>>();
+    let mut notebook = open_notebook(&notebook_showing(json!(outputs)), cx).await;
+
+    notebook.dispatch(DrawSvgOutputs);
+    let pictures = notebook.pictures();
+
+    let refused = vec![Err(SVG_TOO_LARGE.to_string()); oversized.len()];
+    assert_eq!(pictures, refused);
+}
+
+impl TestNotebook<'_> {
+    fn undo(&mut self) {
+        self.dispatch(UndoCellChange);
+    }
+
+    fn redo(&mut self) {
+        self.dispatch(RedoCellChange);
+    }
+
+    async fn save_and_read(&mut self) -> String {
+        self.save().await.expect("the notebook saves");
+        self.saved_file().await
+    }
+}
+
+#[gpui::test]
+async fn test_undoing_a_delete_restores_the_saved_bytes(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(FIXTURE, cx).await;
+
+    for index in 0..3 {
+        notebook.select(index);
+        notebook.dispatch(DeleteCell);
+        assert_eq!(notebook.ids().len(), 2);
+
+        notebook.undo();
+
+        assert_eq!(notebook.ids(), ["intro", "compute", "notes"]);
+        assert_eq!(notebook.selected(), index);
+        assert!(notebook.is_dirty());
+        assert_eq!(notebook.save_and_read().await, FIXTURE);
+    }
+}
+
+#[gpui::test]
+async fn test_redo_deletes_the_cell_again(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(FIXTURE, cx).await;
+    notebook.select(1);
+    notebook.dispatch(DeleteCell);
+    let without_it = notebook.save_and_read().await;
+    assert_ne!(without_it, FIXTURE);
+
+    // Undo after a save, then there and back again.
+    notebook.undo();
+    assert_eq!(notebook.save_and_read().await, FIXTURE);
+    notebook.redo();
+    assert_eq!(notebook.ids(), ["intro", "notes"]);
+    assert_eq!(notebook.save_and_read().await, without_it);
+    notebook.undo();
+    assert_eq!(notebook.save_and_read().await, FIXTURE);
+}
+
+#[gpui::test]
+async fn test_deletes_are_undone_in_turn(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    notebook.select(0);
+    notebook.dispatch(DeleteCell);
+    notebook.dispatch(DeleteCell);
+    notebook.dispatch(DeleteCell);
+    assert_eq!(notebook.summary(), [("code", String::new())]);
+
+    notebook.undo();
+    assert_eq!(
+        notebook.ids(),
+        ["c"],
+        "the empty cell that stood in is gone"
+    );
+    notebook.undo();
+    notebook.undo();
+    assert_eq!(notebook.ids(), ["a", "b", "c"]);
+    notebook.undo();
+    assert_eq!(notebook.ids(), ["a", "b", "c"], "nothing is left to undo");
+
+    // As the Edit menu asks for it.
+    notebook.dispatch(editor::actions::Redo);
+    assert_eq!(notebook.ids(), ["b", "c"]);
+    notebook.dispatch(editor::actions::Undo);
+    assert_eq!(notebook.ids(), ["a", "b", "c"]);
+
+    notebook.redo();
+    notebook.redo();
+    notebook.redo();
+    assert_eq!(notebook.summary(), [("code", String::new())]);
+    notebook.editor.read_with(notebook.cx, |editor, _| {
+        assert_eq!(editor.cell_list.item_count(), 1);
+    });
+}
+
+#[gpui::test]
+async fn test_what_was_typed_beside_a_deleted_cell_stays(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&notebook_of(vec![code_cell("a", "first")]), cx).await;
+    notebook.select(0);
+    notebook.dispatch(DeleteCell);
+    notebook.type_into_selected_cell("typed");
+
+    notebook.undo();
+
+    assert_eq!(
+        notebook.summary(),
+        [("code", "first".to_string()), ("code", "typed".to_string())]
+    );
+}
+
+#[gpui::test]
+async fn test_undoing_a_conversion_restores_the_saved_bytes(cx: &mut TestAppContext) {
+    // As a file written on Windows may hold the text of a raw cell.
+    let with_carriage_returns = notebook_of(vec![json!({
+        "cell_type": "raw", "id": "raw", "metadata": {}, "source": ["a\r\n", "b\r\n", "c"],
+    })]);
+    let mut conversions = 0;
+    for content in [FIXTURE, PRECISE_FIXTURE, &with_carriage_returns] {
+        let mut cx = cx.new_app();
+        let mut notebook = open_notebook(content, &mut cx).await;
+        let original = notebook.save_and_read().await;
+        for index in 0..notebook.ids().len() {
+            for to_markdown in [true, false] {
+                notebook.select(index);
+                let before = notebook.summary();
+                if to_markdown {
+                    notebook.dispatch(ConvertToMarkdown);
+                } else {
+                    notebook.dispatch(ConvertToCode);
+                }
+                let after = notebook.summary();
+                if after == before {
+                    continue;
+                }
+                conversions += 1;
+                let converted = notebook.save_and_read().await;
+
+                notebook.undo();
+                assert_eq!(notebook.summary(), before);
+                assert_eq!(notebook.save_and_read().await, original);
+                notebook.redo();
+                assert_eq!(notebook.summary(), after);
+                assert_eq!(notebook.save_and_read().await, converted);
+                notebook.undo();
+                assert_eq!(notebook.save_and_read().await, original);
+            }
+        }
+    }
+    // A raw cell can become either kind, the others only the other one.
+    assert_eq!(conversions, 10);
+}
+
+#[gpui::test]
+async fn test_undoing_a_conversion_keeps_what_was_typed_since(cx: &mut TestAppContext) {
+    for first in [0, 1, 2] {
+        let mut cx = cx.new_app();
+        let content = notebook_of(vec![
+            code_cell("a", "text"),
+            markdown_cell("b", "text"),
+            raw_cell("c", "text"),
+        ]);
+        let mut notebook = open_notebook(&content, &mut cx).await;
+        let kind = notebook.summary()[first].0;
+        notebook.select(first);
+        if kind == "markdown" {
+            notebook.dispatch(ConvertToCode);
+        } else {
+            notebook.dispatch(ConvertToMarkdown);
+        }
+        notebook.select(first);
+        notebook.dispatch(EnterEditMode);
+        notebook.type_into_selected_cell("more ");
+        notebook.select(first);
+        let typed = notebook.summary()[first].1.clone();
+        assert_ne!(typed, "text");
+
+        notebook.undo();
+        assert_eq!(notebook.summary()[first], (kind, typed.clone()));
+        notebook.redo();
+        assert_eq!(notebook.summary()[first].1, typed);
+    }
+}
+
+#[gpui::test]
+async fn test_the_undo_keys_reach_the_text_in_a_cell_and_the_cells_outside_it(
+    cx: &mut TestAppContext,
+) {
+    for (keymap, undo, redos) in [
+        (
+            "keymaps/default-windows.json",
+            "ctrl-z",
+            ["ctrl-y", "ctrl-shift-z"],
+        ),
+        (
+            "keymaps/default-linux.json",
+            "ctrl-z",
+            ["ctrl-y", "ctrl-shift-z"],
+        ),
+        (
+            "keymaps/default-macos.json",
+            "cmd-z",
+            ["cmd-y", "cmd-shift-z"],
+        ),
+    ] {
+        let mut cx = cx.new_app();
+        let mut notebook = open_notebook(&three_cells(), &mut cx).await;
+        load_keymaps(&mut notebook, &[keymap]);
+        notebook.select(1);
+        notebook.dispatch(DeleteCell);
+
+        notebook.edit_cell(0, "x");
+        assert_eq!(notebook.sources(), ["xfirst", "third"]);
+        notebook.cx.simulate_keystrokes(undo);
+        assert_eq!(notebook.sources(), ["first", "third"], "{keymap}");
+        // With no text left to undo, the key still stays in the cell.
+        notebook.cx.simulate_keystrokes(undo);
+        assert_eq!(notebook.sources(), ["first", "third"], "{keymap}");
+
+        for (undo, redo) in [(undo, redos[0]), (undo, redos[1]), ("z", "shift-z")] {
+            notebook.select(0);
+            notebook.cx.simulate_keystrokes(undo);
+            assert_eq!(
+                notebook.sources(),
+                ["first", "second", "third"],
+                "{keymap} {undo}"
+            );
+            notebook.select(0);
+            notebook.cx.simulate_keystrokes(redo);
+            assert_eq!(notebook.sources(), ["first", "third"], "{keymap} {redo}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_vim_keys_undo_and_redo_the_cells(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    load_keymaps(
+        &mut notebook,
+        &["keymaps/default-linux.json", "keymaps/vim.json"],
+    );
+    notebook.select(1);
+    notebook.dispatch(DeleteCell);
+    notebook.select(0);
+
+    notebook.cx.simulate_keystrokes("u");
+    assert_eq!(notebook.sources(), ["first", "second", "third"]);
+    notebook.select(0);
+    notebook.cx.simulate_keystrokes("ctrl-r");
+    assert_eq!(notebook.sources(), ["first", "third"]);
+}
+
+#[gpui::test]
+async fn test_a_reload_forgets_what_could_be_undone(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    notebook.select(1);
+    notebook.dispatch(DeleteCell);
+    notebook.reload().await;
+
+    notebook.undo();
+
+    assert_eq!(notebook.ids(), ["a", "b", "c"]);
+    assert!(!notebook.is_dirty());
+}
+
+#[gpui::test]
+async fn test_a_restored_running_cell_is_not_left_running(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    notebook.run(0, &mut requests);
+    notebook.select(0);
+    notebook.dispatch(DeleteCell);
+
+    notebook.undo();
+
+    assert_eq!(notebook.ids(), ["a", "b", "c"]);
+    notebook.editor.read_with(notebook.cx, |editor, cx| {
+        match &editor.cell_map[&editor.cell_order[0]] {
+            Cell::Code(cell) => assert!(!cell.read(cx).is_executing()),
+            _ => panic!("cell 0 is not a code cell"),
+        }
+    });
+}
+
+/// The notebook's workspace, saved so that its items can be.
+async fn saved_workspace(notebook: &mut TestNotebook<'_>) -> workspace::WorkspaceId {
+    let database = notebook
+        .cx
+        .update(|_, cx| workspace::WorkspaceDb::global(cx));
+    let workspace_id = database.next_id().await.expect("a workspace is saved");
+    notebook.workspace.update(notebook.cx, |workspace, _| {
+        workspace.set_database_id(workspace_id)
+    });
+    workspace_id
+}
+
+impl TestNotebook<'_> {
+    /// Saves what the tab is, as the workspace does. `None` if the tab asks not
+    /// to be saved.
+    async fn serialize(&mut self, item_id: u64, closing: bool) -> Option<()> {
+        let editor = self.editor.clone();
+        let task = self.workspace.update_in(self.cx, |workspace, window, cx| {
+            editor.update(cx, |editor, cx| {
+                workspace::SerializableItem::serialize(
+                    editor, workspace, item_id, closing, window, cx,
+                )
+            })
+        })?;
+        task.await.expect("the tab is saved");
+        Some(())
+    }
+
+    async fn restore(
+        &mut self,
+        workspace_id: workspace::WorkspaceId,
+        item_id: u64,
+    ) -> anyhow::Result<Entity<NotebookEditor>> {
+        let project = self.project.clone();
+        let workspace = self.workspace.downgrade();
+        let task = self.cx.update(|window, cx| {
+            <NotebookEditor as workspace::SerializableItem>::deserialize(
+                project,
+                workspace,
+                workspace_id,
+                item_id,
+                window,
+                cx,
+            )
+        });
+        let restored = task.await;
+        self.cx.run_until_parked();
+        restored
+    }
+}
+
+#[gpui::test]
+async fn test_a_notebook_tab_is_saved_and_restored(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    let is_saved_by_the_workspace = notebook.cx.update(|_, cx| {
+        workspace::item::ItemHandle::to_serializable_item_handle(&notebook.editor, cx).is_some()
+    });
+    assert!(is_saved_by_the_workspace);
+    let workspace_id = saved_workspace(&mut notebook).await;
+
+    assert_eq!(notebook.serialize(7, false).await, Some(()));
+    let restored = notebook
+        .restore(workspace_id, 7)
+        .await
+        .expect("the tab comes back");
+
+    let ids = restored.read_with(notebook.cx, |editor, cx| {
+        editor
+            .to_notebook(cx)
+            .cells
+            .iter()
+            .map(|cell| cell.id().to_string())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(ids, ["a", "b", "c"]);
+}
+
+#[gpui::test]
+async fn test_a_notebook_that_is_gone_or_unreadable_restores_no_tab(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    let workspace_id = saved_workspace(&mut notebook).await;
+    assert_eq!(notebook.serialize(7, false).await, Some(()));
+    assert!(
+        notebook.restore(workspace_id, 8).await.is_err(),
+        "nothing was saved"
+    );
+    let fs = notebook.fs.clone();
+
+    fs.remove_file(
+        path!("/project/book.ipynb").as_ref(),
+        RemoveOptions::default(),
+    )
+    .await
+    .expect("the file is removed");
+    notebook.cx.run_until_parked();
+    assert!(notebook.restore(workspace_id, 7).await.is_err());
+
+    fs.insert_file(path!("/project/book.ipynb"), b"{ not a notebook".to_vec())
+        .await;
+    notebook.cx.run_until_parked();
+    assert!(notebook.restore(workspace_id, 7).await.is_err());
+}
+
+#[gpui::test]
+async fn test_closing_does_not_keep_a_tab_with_unsaved_changes(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    saved_workspace(&mut notebook).await;
+    assert_eq!(notebook.serialize(7, true).await, Some(()));
+
+    notebook.select(1);
+    notebook.dispatch(DeleteCell);
+
+    // Saved for the next start, the tab would be closed without asking.
+    assert_eq!(notebook.serialize(7, true).await, None);
+    assert_eq!(notebook.serialize(7, false).await, Some(()));
+}
+
+#[gpui::test]
+async fn test_a_new_change_forgets_what_was_undone(cx: &mut TestAppContext) {
+    for is_delete in [true, false] {
+        let mut cx = cx.new_app();
+        let mut notebook = open_notebook(&three_cells(), &mut cx).await;
+        notebook.select(1);
+        notebook.dispatch(DeleteCell);
+        notebook.undo();
+        notebook.select(0);
+        if is_delete {
+            notebook.dispatch(DeleteCell);
+        } else {
+            notebook.dispatch(ConvertToMarkdown);
+        }
+        let changed = notebook.summary();
+
+        notebook.redo();
+
+        assert_eq!(notebook.summary(), changed);
+    }
+}
+
+#[gpui::test]
+async fn test_nothing_is_undone_in_a_read_only_notebook(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    notebook.select(1);
+    notebook.dispatch(DeleteCell);
+    let toggle = |notebook: &mut TestNotebook<'_>| {
+        notebook
+            .editor
+            .update_in(notebook.cx, |editor, window, cx| {
+                editor.toggle_read_only(window, cx)
+            });
+        notebook.cx.run_until_parked();
+    };
+
+    toggle(&mut notebook);
+    notebook.undo();
+    assert_eq!(notebook.ids(), ["a", "c"]);
+
+    toggle(&mut notebook);
+    notebook.undo();
+    assert_eq!(notebook.ids(), ["a", "b", "c"]);
+}
+
+#[gpui::test]
+async fn test_a_conversion_that_was_run_since_is_not_taken_back(cx: &mut TestAppContext) {
+    for has_printed in [true, false] {
+        let mut cx = cx.new_app();
+        let content = notebook_of(vec![markdown_cell("a", "1 + 1"), code_cell("b", "second")]);
+        let mut notebook = open_notebook(&content, &mut cx).await;
+        let mut requests = start_fake_kernel(&mut notebook);
+        notebook.select(1);
+        notebook.dispatch(DeleteCell);
+        notebook.select(0);
+        notebook.dispatch(ConvertToCode);
+        let request = notebook.run(0, &mut requests);
+        if has_printed {
+            notebook.reply(&request, printed("result\n"));
+        }
+        notebook.select(0);
+
+        notebook.undo();
+
+        assert_eq!(
+            notebook.summary()[0],
+            ("code", "1 + 1".to_string()),
+            "the run stays"
+        );
+        assert_eq!(notebook.ids(), ["a", "b"], "the change before it is undone");
+        notebook.editor.read_with(notebook.cx, |editor, cx| {
+            match &editor.cell_map[&editor.cell_order[0]] {
+                Cell::Code(cell) => {
+                    let cell = cell.read(cx);
+                    assert_eq!(cell.has_outputs(), has_printed);
+                    assert!(cell.is_executing());
+                }
+                _ => panic!("cell 0 is not a code cell"),
+            }
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_a_redo_does_not_take_away_a_later_run(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    notebook.select(0);
+    notebook.dispatch(ConvertToMarkdown);
+    notebook.undo();
+    let request = notebook.run(0, &mut requests);
+    notebook.reply(&request, printed("again\n"));
+    notebook.select(0);
+
+    notebook.redo();
+
+    assert_eq!(notebook.summary()[0].0, "code");
+    assert_eq!(notebook.shown_outputs(0), ["again"]);
+}
+
+#[gpui::test]
+async fn test_the_oldest_changes_are_forgotten(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    notebook.select(1);
+    notebook.dispatch(DeleteCell);
+    notebook.select(0);
+    for _ in 0..25 {
+        notebook.dispatch(ConvertToMarkdown);
+        notebook.dispatch(ConvertToCode);
+    }
+
+    for _ in 0..60 {
+        notebook.undo();
+    }
+
+    assert_eq!(notebook.ids(), ["a", "c"], "the delete is 51 changes back");
+}
+
+#[gpui::test]
+async fn test_a_cell_put_back_takes_no_updates_for_the_run_it_left(cx: &mut TestAppContext) {
+    for is_conversion in [false, true] {
+        let mut cx = cx.new_app();
+        let mut notebook = open_notebook(&three_cells(), &mut cx).await;
+        let mut requests = start_fake_kernel(&mut notebook);
+        let first = notebook.run(0, &mut requests);
+        notebook.reply(&first, displayed("0%", Some("progress")));
+        notebook.select(0);
+        if is_conversion {
+            notebook.dispatch(ConvertToMarkdown);
+        } else {
+            notebook.dispatch(DeleteCell);
+        }
+        notebook.undo();
+
+        let second = notebook.run(1, &mut requests);
+        let update =
+            UpdateDisplayData::new(MediaType::Plain("100%".to_string()).into(), "progress");
+        notebook.reply(&second, update);
+
+        assert_eq!(notebook.shown_outputs(0), ["0%"]);
+    }
+}
+
+#[gpui::test]
+async fn test_tabs_of_one_file_take_turns_saving(cx: &mut TestAppContext) {
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    let workspace_id = saved_workspace(&mut notebook).await;
+    assert_eq!(notebook.serialize(7, false).await, Some(()));
+    let first = notebook
+        .restore(workspace_id, 7)
+        .await
+        .expect("the tab comes back");
+    let second = notebook
+        .restore(workspace_id, 7)
+        .await
+        .expect("the tab comes back");
+
+    // As a file opened by hand in a second pane.
+    let pane = notebook
+        .workspace
+        .update_in(notebook.cx, |workspace, window, cx| {
+            workspace.split_pane(
+                workspace.active_pane().clone(),
+                workspace::SplitDirection::Right,
+                window,
+                cx,
+            )
+        });
+    let worktree_id = notebook.project.read_with(notebook.cx, |project, cx| {
+        project
+            .worktrees(cx)
+            .next()
+            .map(|worktree| worktree.read(cx).id())
+            .expect("the project has a worktree")
+    });
+    let by_hand = notebook
+        .workspace
+        .update_in(notebook.cx, |workspace, window, cx| {
+            workspace.open_path(
+                (worktree_id, rel_path("book.ipynb")),
+                Some(pane.downgrade()),
+                true,
+                window,
+                cx,
+            )
+        })
+        .await
+        .expect("the file opens")
+        .downcast::<NotebookEditor>()
+        .expect("in the notebook editor");
+
+    let turn = |editor: &Entity<NotebookEditor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, cx| {
+            editor.notebook_item.read(cx).save_turn.clone()
+        })
+    };
+    let original = turn(&notebook.editor, notebook.cx);
+    assert_ne!(by_hand.entity_id(), notebook.editor.entity_id());
+    for (other, name) in [
+        (&by_hand, "opened by hand"),
+        (&first, "restored"),
+        (&second, "restored beside it"),
+    ] {
+        assert!(Arc::ptr_eq(&turn(other, notebook.cx), &original), "{name}");
+    }
+}
+
+/// The bytes that the first output of the first cell holds beside the file's.
+fn held_bytes(notebook: &mut TestNotebook<'_>) -> usize {
+    notebook.editor.read_with(notebook.cx, |editor, cx| {
+        let text_of = |output: &Output| match output {
+            Output::Stream { content } | Output::Plain { content, .. } => {
+                content.read(cx).held_bytes()
+            }
+            Output::ErrorOutput(error) => error.traceback.read(cx).held_bytes(),
+            _ => panic!("not a text output"),
+        };
+        match &editor.cell_map[&editor.cell_order[0]] {
+            Cell::Code(cell) => text_of(&cell.read(cx).outputs()[0]),
+            _ => panic!("cell 0 is not a code cell"),
+        }
+    })
+}
+
+#[gpui::test]
+async fn test_printed_text_is_not_held_twice(cx: &mut TestAppContext) {
+    let text = numbered_lines(100);
+    for output in [
+        stream_output(&text),
+        saved_display(&text),
+        json!({ "ename": "E", "evalue": "v", "output_type": "error", "traceback": [text] }),
+    ] {
+        let mut cx = cx.new_app();
+        let mut notebook = open_notebook(&notebook_showing(json!([output])), &mut cx).await;
+
+        assert_eq!(held_bytes(&mut notebook), 0, "{output}");
+    }
+
+    let mut notebook = open_notebook(&notebook_of(vec![code_cell("a", "x")]), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    let request = notebook.run(0, &mut requests);
+    notebook.reply(&request, printed(&text));
+    notebook.reply(&request, printed("more\n"));
+
+    assert_eq!(held_bytes(&mut notebook), 0);
+    click(&mut notebook, "ICON-Copy");
+    assert_eq!(clipboard_text(&mut notebook), format!("{text}more\n"));
+}
+
+#[gpui::test]
+async fn test_copied_text_leaves_out_what_the_screen_erased(cx: &mut TestAppContext) {
+    let text = "Downloading 100%\r\u{1b}[KDone\nfirst\u{1b}[2Ksecond\nabc\u{1b}[1Kx\n";
+    let expected = "Done\n     second\n   x\n";
+    let shown = ["Done", "     second", "   x"];
+
+    let mut file_cx = cx.new_app();
+    let mut from_file = open_notebook(
+        &notebook_showing(json!([stream_output(text)])),
+        &mut file_cx,
+    )
+    .await;
+    from_file.draw_window();
+    assert_eq!(from_file.visible_output(), shown);
+    click(&mut from_file, "ICON-Copy");
+    assert_eq!(clipboard_text(&mut from_file), expected);
+
+    let mut notebook = open_notebook(&notebook_of(vec![code_cell("a", "x")]), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    let request = notebook.run(0, &mut requests);
+    notebook.reply(&request, printed(text));
+    assert_eq!(notebook.visible_output(), shown);
+    click(&mut notebook, "ICON-Copy");
+    assert_eq!(clipboard_text(&mut notebook), expected);
+}
+
+#[gpui::test]
+async fn test_a_refused_svg_gives_way_to_the_text_beside_it(cx: &mut TestAppContext) {
+    let hatched = svg(r#"width="4" height="4""#, r#"<pattern id="p"/>"#);
+    let huge = svg(r#"width="100000" height="4""#, "");
+    let outputs = json!([
+        display(json!({ "image/svg+xml": hatched, "text/plain": ["<Figure>"] })),
+        display(json!({ "image/svg+xml": huge, "text/plain": ["<Figure>"] })),
+    ]);
+    let expected = [
+        "The picture is not shown: patterns are not drawn.\n<Figure>",
+        "The picture is not shown: it is too large.\n<Figure>",
+    ];
+    let mut file_cx = cx.new_app();
+    let mut from_file = open_notebook(&notebook_showing(outputs), &mut file_cx).await;
+    from_file.dispatch(DrawSvgOutputs);
+    assert_eq!(from_file.shown_outputs(0), expected);
+
+    let mut notebook = open_notebook(&notebook_of(vec![code_cell("a", "x")]), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    let request = notebook.run(0, &mut requests);
+    for text in [hatched, huge] {
+        notebook.reply(
+            &request,
+            DisplayData::from(vec![
+                MediaType::Svg(text),
+                MediaType::Plain("<Figure>".to_string()),
+            ]),
+        );
+    }
+    assert_eq!(notebook.shown_outputs(0), expected);
+}
+
+/// A figure as matplotlib writes one: glyphs and markers drawn with `use`, lines
+/// and points clipped to the axes, and one style for everything.
+fn matplotlib_figure() -> String {
+    let lines: String = (0..20)
+        .map(|line| {
+            let path: String = (0..100)
+                .map(|step| format!(" L {} {}", 58 + step * 3, 60 + (step * 7 + line * 11) % 230))
+                .collect();
+            format!(
+                r#"<g id="line2d_{line}"><path d="M 58 60{path}" clip-path="url(#p5e6f7a8b90)" style="fill: none; stroke: #1f77b4; stroke-width: 1.5; stroke-linecap: square"/></g>"#
+            )
+        })
+        .collect();
+    let points: String = (0..500)
+        .map(|point| {
+            format!(
+                r##"<use xlink:href="#C0_0_1a2b3c" x="{}" y="{}" style="fill: #ff7f0e; stroke: #ff7f0e"/>"##,
+                60 + point * 37 % 350,
+                45 + point * 53 % 260,
+            )
+        })
+        .collect();
+    let labels: String = (0..6)
+        .map(|label| {
+            format!(
+                r##"<g id="text_{label}"><!-- 0.0 --><g transform="translate({} 322.18) scale(0.1 -0.1)"><defs><path id="DejaVuSans-30_{label}" d="M 2034 4250 Q 1547 4250 1301 3770 Q 1056 3291 1056 2328 Q 1056 1369 1301 889 Q 1547 409 2034 409 Q 2525 409 2770 889 Q 3016 1369 3016 2328 Q 3016 3291 2770 3770 Q 2525 4250 2034 4250 z" transform="scale(0.015625)"/></defs><use xlink:href="#DejaVuSans-30_{label}"/><use xlink:href="#DejaVuSans-30_{label}" transform="translate(95.4 0)"/></g></g>"##,
+                66 + label * 60,
+            )
+        })
+        .collect();
+    format!(
+        r##"<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="460.8pt" height="345.6pt" viewBox="0 0 460.8 345.6" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata><rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><cc:Work><dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/><dc:format>image/svg+xml</dc:format></cc:Work></rdf:RDF></metadata>
+ <defs><style type="text/css">*{{stroke-linejoin: round; stroke-linecap: butt}}</style></defs>
+ <g id="figure_1">
+  <g id="patch_1"><path d="M 0 345.6 L 460.8 345.6 L 460.8 0 L 0 0 z" style="fill: #ffffff"/></g>
+  <g id="axes_1">
+   <g id="patch_2"><path d="M 57.6 307.584 L 414.72 307.584 L 414.72 41.472 L 57.6 41.472 z" style="fill: #ffffff"/></g>
+   <g id="matplotlib.axis_1"><g id="line2d_0x"><defs><path id="m9a8b7c6d5e" d="M 0 0 L 0 3.5" style="stroke: #000000; stroke-width: 0.8"/></defs><g><use xlink:href="#m9a8b7c6d5e" x="73.83" y="307.584" style="stroke: #000000; stroke-width: 0.8"/></g></g>{labels}</g>
+   {lines}
+   <g id="PathCollection_1"><defs><path id="C0_0_1a2b3c" d="M 0 3 C 0.795 3 1.559 2.684 2.121 2.121 C 2.684 1.559 3 0.795 3 0 C 3 -0.795 2.684 -1.559 2.121 -2.121 C 1.559 -2.684 0.795 -3 0 -3 C -0.795 -3 -1.559 -2.684 -2.121 -2.121 C -2.684 -1.559 -3 -0.795 -3 0 C -3 0.795 -2.684 1.559 -2.121 2.121 C -1.559 2.684 -0.795 3 0 3 z" style="stroke: #1f77b4"/></defs><g clip-path="url(#p5e6f7a8b90)">{points}</g></g>
+  </g>
+ </g>
+ <defs><clipPath id="p5e6f7a8b90"><rect x="57.6" y="41.472" width="357.12" height="266.112"/></clipPath></defs>
+</svg>"##
+    )
+}
+
+#[gpui::test]
+async fn test_an_svg_like_matplotlib_writes_is_drawn(cx: &mut TestAppContext) {
+    let figure = matplotlib_figure();
+    let mut notebook = open_notebook(&notebook_showing(json!([svg_output(&figure)])), cx).await;
+    notebook.dispatch(DrawSvgOutputs);
+
+    assert_eq!(notebook.pictures(), [Ok((614, 461))]);
+    let drawn = notebook.cx.update(|_, cx| {
+        gpui::Image::from_bytes(gpui::ImageFormat::Svg, figure.into_bytes())
+            .to_image_data(cx.svg_renderer())
+    });
+    let drawn = drawn.expect("the renderer draws it");
+    assert_eq!((drawn.size(0).width.0, drawn.size(0).height.0), (1228, 921));
+    let shown = notebook.first_svg_pixels();
+    assert_eq!(shown.size(0), drawn.size(0));
+    assert!(
+        shown.as_bytes(0) == drawn.as_bytes(0),
+        "the pixels are those that gpui makes"
+    );
+}
+
+#[gpui::test]
+async fn test_an_svg_is_drawn_off_the_ui_thread(cx: &mut TestAppContext) {
+    let picture = svg(
+        r#"width="8" height="8""#,
+        r#"<rect width="8" height="8" fill="red"/>"#,
+    );
+    let mut notebook = open_notebook(&notebook_showing(json!([svg_output(&picture)])), cx).await;
+
+    // Dispatching the action would also run what it starts in the background.
+    notebook
+        .editor
+        .update(notebook.cx, |editor, cx| editor.draw_svg_outputs(cx));
+
+    assert_eq!(
+        notebook.pictures(),
+        [Err("Drawing the picture…".to_string())],
+        "asking for it does not wait for it"
+    );
+    notebook.cx.run_until_parked();
+    notebook.draw_window();
+    assert_eq!(notebook.pictures(), [Ok((8, 8))]);
+}
+
+#[gpui::test]
+async fn test_a_picture_in_a_file_is_charged_for_every_place_it_is_drawn(cx: &mut TestAppContext) {
+    // Eight megabytes of pixels that a few bytes declare, in a hundred places.
+    let places = r##"<use xlink:href="#i"/>"##.repeat(100);
+    let picture = svg(
+        r#"width="4" height="4""#,
+        &format!(
+            r#"<defs><image id="i" width="1" height="1" xlink:href="{}"/></defs>{places}"#,
+            png_address(2048, 1024)
+        ),
+    );
+    let mut notebook = open_notebook(&notebook_showing(json!([svg_output(&picture)])), cx).await;
+    notebook.dispatch(DrawSvgOutputs);
+
+    assert_eq!(notebook.pictures(), [Err(SVG_TOO_LARGE.to_string())]);
+}
+
+#[gpui::test]
+async fn test_an_svg_shown_in_place_of_a_richer_form_says_so(cx: &mut TestAppContext) {
+    let picture = svg(r#"width="4" height="4""#, "");
+    let output = display(json!({
+        "text/html": "<br>".repeat(9_000),
+        "image/svg+xml": picture,
+        "text/plain": ["<Figure>"],
+    }));
+    let mut notebook = open_notebook(&notebook_showing(json!([output])), cx).await;
+    notebook.dispatch(DrawSvgOutputs);
+
+    assert_eq!(
+        notebook.pictures(),
+        [Err(
+            "A richer form of this output is not shown. It is kept in the file.\nan output without text"
+                .to_string()
+        )]
+    );
 }

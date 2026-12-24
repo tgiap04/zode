@@ -1,5 +1,7 @@
 use editor::{Editor, EditorEvent};
-use gpui::{AppContext, Entity, FocusHandle, ListAlignment, Task, WeakEntity, actions};
+use gpui::{
+    AppContext, Entity, FocusHandle, ListAlignment, Subscription, Task, WeakEntity, actions,
+};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -18,7 +20,11 @@ use crate::{
 mod cell_editor;
 mod delimiter;
 mod editing;
+mod filter_field;
+mod history;
 mod item;
+mod kept_rows;
+mod moving;
 mod parser;
 mod renderer;
 mod selection;
@@ -30,7 +36,21 @@ mod targets;
 mod tests;
 mod types;
 
-actions!(csv, [OpenPreview, OpenPreviewToTheSide]);
+actions!(
+    csv,
+    [
+        OpenPreview,
+        OpenPreviewToTheSide,
+        /// Moves the selected row above the row shown before it.
+        MoveRowUp,
+        /// Moves the selected row below the row shown after it.
+        MoveRowDown,
+        /// Moves the selected column one place to the left.
+        MoveColumnLeft,
+        /// Moves the selected column one place to the right.
+        MoveColumnRight,
+    ]
+);
 
 /// Each shown column is an element in every row on screen, so a line with very many delimiters is
 /// not drawn in full.
@@ -58,6 +78,14 @@ pub struct CsvPreviewView {
     /// Set once the table has pointed at something to write: what the columns mean must not
     /// change under the user's own edits.
     pub(crate) pinned_delimiter: Option<delimiter::Delimiter>,
+    /// The delimiter picked by hand; `None` leaves it to the file.
+    pub(crate) chosen_delimiter: Option<delimiter::Delimiter>,
+    pub(crate) filter_editor: Entity<Editor>,
+    _filter_subscription: Subscription,
+    /// Set when a move lands where there is no window to scroll with.
+    pub(crate) reveal_selection: bool,
+    /// The address of the link the button went down on.
+    pub(crate) pressed_link: Option<String>,
     pub(crate) selected: Option<CellPosition>,
     pub(crate) aim: Option<Aim>,
     /// What the table wrote last, until it shows it.
@@ -152,7 +180,7 @@ impl CsvPreviewView {
                 pane.activate_item(index, true, true, window, cx);
             });
         } else {
-            let csv_preview = Box::new(Self::new(editor, cx));
+            let csv_preview = Box::new(Self::new(editor, window, cx));
             pane.update(cx, |pane, cx| {
                 pane.add_item(csv_preview, focus_new_tab, focus_new_tab, None, window, cx);
             });
@@ -160,7 +188,11 @@ impl CsvPreviewView {
         cx.notify();
     }
 
-    fn new(editor: &Entity<Editor>, cx: &mut Context<Workspace>) -> Entity<Self> {
+    fn new(
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
         let contents = TableLikeContent::default();
         let workspace = cx.weak_entity();
         let table_interaction_state = cx.new(|cx| {
@@ -170,6 +202,7 @@ impl CsvPreviewView {
         });
 
         cx.new(|cx| {
+            let (filter_editor, filter_subscription) = Self::new_filter_editor(window, cx);
             let subscription = cx.subscribe(
                 editor,
                 |this: &mut CsvPreviewView, _editor, event: &EditorEvent, cx| match event {
@@ -203,6 +236,11 @@ impl CsvPreviewView {
                 settings: CsvPreviewSettings::default(),
                 last_parse_end_time: None,
                 pinned_delimiter: None,
+                chosen_delimiter: None,
+                filter_editor,
+                _filter_subscription: filter_subscription,
+                reveal_selection: false,
+                pressed_link: None,
                 selected: None,
                 aim: None,
                 own_write: None,
@@ -227,7 +265,8 @@ impl CsvPreviewView {
         self.performance_metrics.record("Sort", || {
             self.engine.calculate_d2d_mapping();
         });
-        self.selected = selected.map(|(record_index, column)| self.cell_at(record_index, column));
+        self.selected =
+            selected.and_then(|(record_index, column)| self.cell_at(record_index, column));
     }
 
     /// Update ordered indices when ordering or content changes
@@ -236,6 +275,10 @@ impl CsvPreviewView {
             self.engine.calculate_d2d_mapping();
         });
 
+        self.reset_list_state();
+    }
+
+    pub(crate) fn reset_list_state(&mut self) {
         // Update list state with filtered row count
         let visible_rows = self.engine.d2d_mapping().visible_row_count();
         self.list_state = gpui::ListState::new(visible_rows, ListAlignment::Top, px(100.));

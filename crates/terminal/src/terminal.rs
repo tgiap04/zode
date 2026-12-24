@@ -2,12 +2,14 @@ pub mod mappings;
 
 pub use alacritty_terminal;
 
+mod agent_image_hints;
 mod predictive_echo;
 mod pty_info;
 mod terminal_color_scheme;
 mod terminal_color_scheme_import;
 mod terminal_hyperlinks;
 pub mod terminal_images;
+mod terminal_kitty_config;
 mod terminal_remote_snapshot;
 pub mod terminal_settings;
 
@@ -21,12 +23,14 @@ pub use terminal_remote_snapshot::{
 };
 use terminal_remote_snapshot::{RemoteTapSlot, render_snapshot};
 
+pub use agent_image_hints::{insert_agent_image_hints, insert_remote_agent_image_hints};
 pub use terminal_color_scheme::{
     ImportedScheme, init_color_schemes, selected_scheme_name, terminal_theme,
 };
 pub use terminal_color_scheme_import::{
     GhosttyConfig, GhosttyTheme, is_dark, parse_ghostty, parse_warp, scheme_name,
 };
+pub use terminal_kitty_config::{KittyLine, kitty_lines, set_kitty_color};
 
 use alacritty_terminal::{
     Term,
@@ -722,6 +726,11 @@ impl TerminalBuilder {
             // supported remoting into windows.
             let shell_kind = shell.shell_kind(cfg!(windows));
 
+            // Not kept in the environment that copies of this terminal start
+            // from: each of them asks the setting again.
+            let mut spawn_env = env.clone();
+            agent_image_hints::hint_spawned_program(&mut spawn_env, inline_images);
+
             let pty_options = {
                 let alac_shell = shell_params.as_ref().map(|params| {
                     alacritty_terminal::tty::Shell::new(
@@ -734,7 +743,7 @@ impl TerminalBuilder {
                     shell: alac_shell,
                     working_directory: working_directory.clone(),
                     drain_on_exit: true,
-                    env: env.clone().into_iter().collect(),
+                    env: spawn_env.into_iter().collect(),
                     #[cfg(windows)]
                     escape_args: shell_kind.tty_escape_args(),
                 }
@@ -3454,6 +3463,10 @@ impl Terminal {
             }
         });
 
+        if let Some(filter) = self.remote_image_filter.as_mut() {
+            filter.program_ended();
+        }
+
         if let Some(tx) = &self.completion_tx {
             tx.try_send(exit_status).ok();
         }
@@ -3784,7 +3797,7 @@ mod tests {
     use super::*;
     use crate::terminal_images::{
         ImageCell,
-        tests::{iterm_file, kitty_png},
+        tests::{iterm_file, iterm_multipart, kitty_png, png},
     };
     use crate::{
         IndexedCell, TerminalBounds, TerminalBuilder, TerminalContent, content_index_for_mouse,
@@ -3865,6 +3878,37 @@ mod tests {
             .unwrap();
         let terminal = cx.new(|cx| builder.subscribe(cx));
         (terminal, completion_rx)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_a_started_program_is_told_of_pictures_only_while_they_are_drawn(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let inherited = |name: &str| std::env::var(name).ok();
+
+        for (drawn, hint) in [(true, "1"), (false, "")] {
+            cx.update(|cx| {
+                cx.update_global(|store: &mut SettingsStore, cx| {
+                    store.update_user_settings(cx, |content| {
+                        content.terminal.get_or_insert_default().inline_images = Some(drawn);
+                    });
+                });
+            });
+            let (terminal, completion_rx) = build_test_terminal(
+                cx,
+                r#"printf 'images=[%s] kitty=[%s]' "$CLAUDE_CODE_FORCE_TERMINAL_IMAGES" "$KITTY_WINDOW_ID""#,
+                &[],
+            )
+            .await;
+            completion_rx.recv().await.expect("the program ran");
+            let images = inherited("CLAUDE_CODE_FORCE_TERMINAL_IMAGES").unwrap_or(hint.to_string());
+            let kitty = inherited("KITTY_WINDOW_ID").unwrap_or_default();
+            wait_for_terminal_content(&terminal, &format!("images=[{images}] kitty=[{kitty}]"), cx)
+                .await;
+        }
     }
 
     /// The shell a terminal runs is what reads what is typed or dropped into
@@ -5042,6 +5086,24 @@ mod tests {
 
         drop(terminal);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_a_picture_left_unfinished_by_a_program_that_ended_is_not_drawn(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (terminal, _commands, cx) = remote_backed_terminal_in_window(cx);
+        let file = png(10, 20, [1, 2, 3, 255]);
+        let (parts, end) = iterm_multipart(file.len() as u64, &file);
+
+        feed_and_draw(&terminal, &parts, cx);
+        terminal.update(cx, |terminal, cx| {
+            terminal.remote_process_exited(Some(0), cx)
+        });
+        feed_and_draw(&terminal, &end, cx);
+
+        assert_eq!(image_cells(&terminal, cx), []);
     }
 
     #[gpui::test]

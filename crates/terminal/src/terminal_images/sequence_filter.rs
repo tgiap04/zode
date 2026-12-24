@@ -11,7 +11,13 @@ const CANCEL: u8 = 0x18;
 const SUBSTITUTE: u8 = 0x1a;
 /// `ST` in one byte.
 const STRING_TERMINATOR: u8 = 0x9c;
-const ITERM_FILE_PREFIX: &[u8] = b"1337;File=";
+/// What follows `ESC ]` in the operating system commands that are cut out.
+const ITERM_PREFIXES: [(&[u8], Kind); 4] = [
+    (b"1337;File=", Kind::ItermFile),
+    (b"1337;MultipartFile=", Kind::ItermMultipartFile),
+    (b"1337;FilePart=", Kind::ItermFilePart),
+    (b"1337;FileEnd", Kind::ItermFileEnd),
+];
 const MAX_SIXEL_PARAMETER_BYTES: usize = 16;
 
 /// A longer sequence is dropped whole instead of being held in memory.
@@ -22,6 +28,12 @@ const RETAINED_BUFFER_BYTES: usize = 64 * 1024;
 pub enum ImageSequence<'a> {
     /// `OSC 1337 ; File = <arguments> : <base64>`, from after the `=`.
     ItermFile(&'a [u8]),
+    /// `OSC 1337 ; MultipartFile = <arguments>`, from after the `=`.
+    ItermMultipartFile(&'a [u8]),
+    /// `OSC 1337 ; FilePart = <base64>`, from after the `=`.
+    ItermFilePart(&'a [u8]),
+    /// `OSC 1337 ; FileEnd`.
+    ItermFileEnd,
     /// `DCS <parameters> q <data> ST`.
     Sixel {
         parameters: &'a [u8],
@@ -29,11 +41,16 @@ pub enum ImageSequence<'a> {
     },
     /// `APC G <control data> ; <payload> ST`, from after the `G`.
     Kitty(&'a [u8]),
+    /// `ESC c`, which resets the terminal. It is not cut out.
+    Reset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     ItermFile,
+    ItermMultipartFile,
+    ItermFilePart,
+    ItermFileEnd,
     Sixel,
     Kitty,
 }
@@ -42,8 +59,8 @@ enum Kind {
 enum State {
     Ground,
     Escape,
-    /// `ESC ]` and a prefix of `1337;File=`, held until it is known which
-    /// operating system command this is.
+    /// `ESC ]` and the start of one of `ITERM_PREFIXES`, held until it is
+    /// known which operating system command this is.
     OscPrefix,
     /// `ESC P` and its parameters, held until the final byte says whether
     /// this is Sixel.
@@ -90,7 +107,7 @@ impl SequenceFilter {
 
     /// Appends to `output` what the parser should see in place of `input`.
     /// `on_sequence` is called once for each complete image sequence and may
-    /// append its replacement.
+    /// append its replacement, and once for each reset.
     pub fn feed(
         &mut self,
         mut input: &[u8],
@@ -129,18 +146,26 @@ impl SequenceFilter {
                         input = &input[1..];
                         self.pass(&[ESCAPE], output);
                     }
+                    b'c' => {
+                        on_sequence(ImageSequence::Reset, output);
+                        self.pass(&[ESCAPE], output);
+                        self.state = State::Ground;
+                    }
                     _ => {
                         self.pass(&[ESCAPE], output);
                         self.state = State::Ground;
                     }
                 },
                 State::OscPrefix => {
-                    if ITERM_FILE_PREFIX.get(self.held.len()) == Some(&byte) {
+                    let matching = ITERM_PREFIXES.iter().find(|(prefix, _)| {
+                        prefix.starts_with(&self.held) && prefix.get(self.held.len()) == Some(&byte)
+                    });
+                    if let Some(&(prefix, kind)) = matching {
                         input = &input[1..];
                         self.held.push(byte);
-                        if self.held.len() == ITERM_FILE_PREFIX.len() {
+                        if self.held.len() == prefix.len() {
                             self.held.clear();
-                            self.cut(Kind::ItermFile, output);
+                            self.cut(kind, output);
                         }
                     } else {
                         self.pass(b"\x1b]", output);
@@ -261,6 +286,9 @@ impl SequenceFilter {
     ) {
         let sequence = match kind {
             Kind::ItermFile => ImageSequence::ItermFile(&self.held),
+            Kind::ItermMultipartFile => ImageSequence::ItermMultipartFile(&self.held),
+            Kind::ItermFilePart => ImageSequence::ItermFilePart(&self.held),
+            Kind::ItermFileEnd => ImageSequence::ItermFileEnd,
             Kind::Kitty => ImageSequence::Kitty(&self.held),
             Kind::Sixel => {
                 let (parameters, data) = self.held.split_at(self.sixel_parameter_bytes);
@@ -297,8 +325,8 @@ fn is_string_control(byte: u8, kind: Kind) -> bool {
 fn string_control(byte: u8, kind: Kind) -> Control {
     match byte {
         ESCAPE => Control::Escape,
-        // Only an operating system command ends at a bell.
-        BELL if kind == Kind::ItermFile => Control::End,
+        // A bell ends an operating system command, and neither of the others.
+        BELL if !matches!(kind, Kind::Sixel | Kind::Kitty) => Control::End,
         BELL => Control::Data(byte),
         // The parser ends a device control string at it, and no other.
         STRING_TERMINATOR => Control::End,
@@ -313,8 +341,12 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     enum Seen {
         ItermFile(Vec<u8>),
+        ItermMultipartFile(Vec<u8>),
+        ItermFilePart(Vec<u8>),
+        ItermFileEnd,
         Sixel(Vec<u8>, Vec<u8>),
         Kitty(Vec<u8>),
+        Reset,
     }
 
     /// Feeds `chunks` in order, replacing every image sequence with `<image>`.
@@ -326,12 +358,20 @@ mod tests {
             filter.feed(chunk, &mut output, &mut |sequence, output| {
                 seen.push(match sequence {
                     ImageSequence::ItermFile(body) => Seen::ItermFile(body.to_vec()),
+                    ImageSequence::ItermMultipartFile(body) => {
+                        Seen::ItermMultipartFile(body.to_vec())
+                    }
+                    ImageSequence::ItermFilePart(body) => Seen::ItermFilePart(body.to_vec()),
+                    ImageSequence::ItermFileEnd => Seen::ItermFileEnd,
                     ImageSequence::Sixel { parameters, data } => {
                         Seen::Sixel(parameters.to_vec(), data.to_vec())
                     }
                     ImageSequence::Kitty(body) => Seen::Kitty(body.to_vec()),
+                    ImageSequence::Reset => Seen::Reset,
                 });
-                output.extend_from_slice(b"<image>");
+                if seen.last() != Some(&Seen::Reset) {
+                    output.extend_from_slice(b"<image>");
+                }
             });
         }
         (output, seen)
@@ -375,6 +415,18 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_is_told_of_and_passed_on_as_it_is() {
+        let stream: &[u8] = b"a\x1bcb\x1b(c\x1b[c";
+        for_every_split(stream, |chunks| {
+            assert_eq!(
+                filter(chunks),
+                (stream.to_vec(), vec![Seen::Reset]),
+                "{chunks:?}"
+            );
+        });
+    }
+
+    #[test]
     fn an_escape_at_the_end_of_the_output_is_held_until_the_next_byte() {
         let (output, _) = filter(&[b"a\x1b"]);
         assert_eq!(output, b"a");
@@ -401,6 +453,35 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn the_sequences_of_a_multipart_iterm_file_are_cut_out_and_no_other_like_them() {
+        let stream = b"a\x1b]1337;MultipartFile=inline=1\x07\x1b]1337;FilePart=QU\x1b\\\
+            \x1b]1337;FilePart=JD\x07\x1b]1337;FileEnd\x07b";
+        for_every_split(stream, |chunks| {
+            let (output, seen) = filter(chunks);
+            assert_eq!(
+                output, b"a\x1b\\<image><image><image><image>b",
+                "{chunks:?}"
+            );
+            assert_eq!(
+                seen,
+                vec![
+                    Seen::ItermMultipartFile(b"inline=1".to_vec()),
+                    Seen::ItermFilePart(b"QU".to_vec()),
+                    Seen::ItermFilePart(b"JD".to_vec()),
+                    Seen::ItermFileEnd,
+                ],
+                "{chunks:?}"
+            );
+        });
+
+        let others: &[u8] =
+            b"\x1b]1337;FileSize=1\x07\x1b]1337;Multipart\x07\x1b]1337;FilePart\x1b\\";
+        for_every_split(others, |chunks| {
+            assert_eq!(filter(chunks), (others.to_vec(), Vec::new()), "{chunks:?}");
+        });
     }
 
     #[test]

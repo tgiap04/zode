@@ -12,6 +12,12 @@ pub struct ErrorView {
 }
 
 impl ErrorView {
+    /// The name, the value and the whole traceback, as they are copied.
+    pub(crate) fn whole_text(&self, cx: &App) -> String {
+        let traceback = self.traceback.read(cx).whole_text(cx);
+        format!("{}: {}\n{}", self.ename, self.evalue, traceback)
+    }
+
     pub fn render(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let theme = cx.theme();
 

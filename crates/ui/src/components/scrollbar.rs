@@ -318,6 +318,9 @@ enum ReservedSpace {
     None,
     Thumb,
     Track,
+    /// A track whose room is kept while there is nothing to scroll, so that
+    /// what it sits beside is as wide before it can be scrolled as after.
+    StableTrack,
 }
 
 impl ReservedSpace {
@@ -326,7 +329,7 @@ impl ReservedSpace {
     }
 
     fn needs_scroll_track(&self) -> bool {
-        *self == ReservedSpace::Track
+        matches!(self, ReservedSpace::Track | ReservedSpace::StableTrack)
     }
 }
 
@@ -450,6 +453,13 @@ impl<ScrollHandle: ScrollableHandle> Scrollbars<ScrollHandle> {
 
     pub fn with_track_along(mut self, along: ScrollAxes, background_color: Hsla) -> Self {
         self.visibility = along.apply_to(self.visibility, ReservedSpace::Track);
+        self.track_color = Some(background_color);
+        self
+    }
+
+    /// A track that takes its room whether or not there is anything to scroll.
+    pub fn with_stable_track_along(mut self, along: ScrollAxes, background_color: Hsla) -> Self {
+        self.visibility = along.apply_to(self.visibility, ReservedSpace::StableTrack);
         self.track_color = Some(background_color);
         self
     }
@@ -689,15 +699,12 @@ impl<T: ScrollableHandle> ScrollbarState<T> {
     }
 
     fn space_to_reserve_for(&self, axis: ScrollbarAxis) -> Option<Pixels> {
-        (self.show_state.is_disabled().not()
-            && self.visibility.along(axis).needs_scroll_track()
-            && self
-                .scroll_handle()
-                .max_offset()
-                .along(axis)
-                .is_zero()
-                .not())
-        .then(|| self.space_to_reserve())
+        let reserved = match self.visibility.along(axis) {
+            ReservedSpace::None | ReservedSpace::Thumb => false,
+            ReservedSpace::Track => !self.scroll_handle().max_offset().along(axis).is_zero(),
+            ReservedSpace::StableTrack => true,
+        };
+        (reserved && !self.show_state.is_disabled()).then(|| self.space_to_reserve())
     }
 
     fn space_to_reserve(&self) -> Pixels {

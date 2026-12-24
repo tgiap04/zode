@@ -8,9 +8,18 @@ pub(crate) enum Delimiter {
     Comma,
     Semicolon,
     Tab,
+    Pipe,
 }
 
 impl Delimiter {
+    pub(crate) const PICKABLE: [Delimiter; 4] = [
+        Delimiter::Comma,
+        Delimiter::Semicolon,
+        Delimiter::Tab,
+        Delimiter::Pipe,
+    ];
+    /// Those a file is checked for. A pipe is common in ordinary text, so it is only ever
+    /// picked by hand.
     const ALL: [Delimiter; 3] = [Delimiter::Comma, Delimiter::Semicolon, Delimiter::Tab];
 
     pub(crate) fn as_char(self) -> char {
@@ -18,6 +27,16 @@ impl Delimiter {
             Delimiter::Comma => ',',
             Delimiter::Semicolon => ';',
             Delimiter::Tab => '\t',
+            Delimiter::Pipe => '|',
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Delimiter::Comma => "Comma",
+            Delimiter::Semicolon => "Semicolon",
+            Delimiter::Tab => "Tab",
+            Delimiter::Pipe => "Pipe",
         }
     }
 

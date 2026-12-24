@@ -27,7 +27,12 @@ use crate::{
     types::{AnyColumn, DisplayRow},
 };
 
+mod filter_keys;
+mod links;
+mod moves;
 mod random_edits;
+mod shown_rows;
+mod table_gaps;
 
 struct Preview {
     workspace: Entity<Workspace>,
@@ -940,7 +945,7 @@ async fn the_menu_acts_on_the_row_on_screen_when_the_buffer_has_moved_on(cx: &mu
         first_mouse: false,
     });
     settle(&mut preview.cx);
-    preview.keys("home down down enter");
+    preview.keys("home down down down enter");
 
     assert_eq!(preview.text(), "name,age\nzoe,1\nann,30\n");
 }
@@ -2815,8 +2820,8 @@ async fn the_selection_goes_with_the_column_it_is_in(cx: &mut TestAppContext) {
 async fn the_selection_goes_with_the_row_the_table_deletes(cx: &mut TestAppContext) {
     let mut preview = open_preview("people.csv", PEOPLE, cx).await;
     preview.right_click("csv-cell-0-0");
-    // Two rows entries, "Delete Row", a separator, then the columns.
-    preview.keys("home down down enter");
+    // Two insert entries, "Move Row Down", then "Delete Row".
+    preview.keys("home down down down enter");
     assert_eq!(preview.text(), "name,age\nbob,41\n");
 
     preview.keys("backspace");

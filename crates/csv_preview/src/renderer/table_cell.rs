@@ -8,6 +8,7 @@ use ui::{ColumnWidthConfig, SharedString, Tooltip, div, inset_ring, prelude::*};
 
 use crate::{
     CsvPreviewView,
+    renderer::link_cell::web_link,
     selection::{CellPosition, Movement},
     settings::{FontType, VerticalAlignment},
 };
@@ -28,6 +29,8 @@ impl CsvPreviewView {
             Some(row) => format!("csv-cell-{}-{}", row.0, cell.column.0),
             None => format!("csv-header-{}", cell.column.0),
         };
+
+        let link = web_link(&cell_content).map(str::to_string);
 
         div()
             .id(ElementId::Name(name.clone().into()))
@@ -52,9 +55,11 @@ impl CsvPreviewView {
                 FontType::Ui => div.font_ui(cx),
                 FontType::Monospace => div.font_buffer(cx),
             })
-            .when(!is_edited && !cell_content.is_empty(), |div| {
-                div.tooltip(Tooltip::text(cell_content.clone()))
-            })
+            // A link has a tooltip of its own.
+            .when(
+                !is_edited && !cell_content.is_empty() && link.is_none(),
+                |div| div.tooltip(Tooltip::text(cell_content.clone())),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
@@ -81,7 +86,10 @@ impl CsvPreviewView {
                     );
                 }),
             )
-            .child(div().child(cell_content))
+            .child(match link {
+                Some(link) => self.render_link(cell, link, cell_content, cx),
+                None => div().child(cell_content).into_any_element(),
+            })
             .when(self.selected == Some(cell), |parent| {
                 parent.child(inset_ring(cx.theme().colors().border_focused, px(0.)))
             })

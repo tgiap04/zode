@@ -181,13 +181,14 @@ Zode adjusts terminal colors to maintain readability. The default value of `45` 
 }
 ```
 
-### Color Schemes from Ghostty and Warp
+### Color Schemes from Ghostty, Kitty and Warp {#color-schemes-from-ghostty-and-warp}
 
-The terminal takes its colors from Zode's theme. If you would rather keep the colors you use in Ghostty or Warp, import them. A color scheme changes the terminal only: its background, text, cursor, selection and the 16 ANSI colors. The rest of Zode keeps its theme.
+The terminal takes its colors from Zode's theme. If you would rather keep the colors you use in Ghostty, Kitty or Warp, import them. A color scheme changes the terminal only: its background, text, cursor, selection and the 16 ANSI colors. The rest of Zode keeps its theme.
 
 Run `terminal: import color scheme` from the command palette. The list holds:
 
 - the theme your Ghostty config names, and the colors set in that config itself
+- the colors of your `kitty.conf` and of the files it includes
 - the themes in Ghostty's and Warp's theme folders
 - **Choose a file…**, for a theme kept anywhere else
 
@@ -195,7 +196,7 @@ Picking one saves it in your settings under its name and selects it. A dark sche
 
 Run `terminal: select color scheme` to change between the schemes you have imported, or to go back to the theme's colors.
 
-Both end up in your settings, where you can also write or edit a scheme by hand:
+An imported scheme ends up in your settings, where you can also write or edit a scheme by hand:
 
 ```json [settings]
 {
@@ -216,7 +217,8 @@ A scheme may set `background`, `foreground`, `cursor`, `selection_background`, t
 
 Where themes are looked for:
 
-- **Ghostty** — `~/.config/ghostty/config` (or `config.ghostty`) and `~/.config/ghostty/themes`; on macOS also `~/Library/Application Support/com.mitchellh.ghostty` and the themes that ship inside `Ghostty.app`; on Linux also `/usr/share/ghostty/themes`.
+- **Ghostty** — `~/.config/ghostty/config` (or `config.ghostty`) and `~/.config/ghostty/themes`; on macOS also `~/Library/Application Support/com.mitchellh.ghostty` and the themes that ship inside `Ghostty.app`; on Linux also `/usr/share/ghostty/themes`. On Windows also `%LOCALAPPDATA%\ghostty`, unless `XDG_CONFIG_HOME` is set, and `%APPDATA%\ghostty` when no other folder has a config.
+- **Kitty** — the first `kitty.conf` found in `$XDG_CONFIG_HOME/kitty`, `~/.config/kitty` and, on macOS, `~/Library/Preferences/kitty`. `KITTY_CONFIG_DIRECTORY` replaces them all. It is not looked for on Windows. A Kitty theme file picked with **Choose a file…** works too.
 - **Warp** — `~/.warp/themes` on macOS, `~/.local/share/warp-terminal/themes` on Linux, `%APPDATA%\warp\Warp\data\themes` on Windows.
 
 What is not carried over:
@@ -224,6 +226,7 @@ What is not carried over:
 - The selection is drawn see-through, as Zode draws every selection, so it looks fainter than in Ghostty. The color of selected text is saved but not used.
 - A `#` at the start of a theme's name.
 - From Ghostty: colors given by name (`black`) instead of as hex, palette entries above 15, and files pulled in with `config-file`.
+- From Kitty: colors given by name or as `rgb:` instead of as hex, and color numbers above 15. A relative `include` is looked for beside the file that names it, and is followed only inside the folder of the `kitty.conf` or, in a file an absolute or `~/` include led to, inside that file's folder. Absolute and `~/` ones are followed anywhere on this machine; network paths and URLs are not read. Includes are followed up to five deep. `globinclude`, `envinclude`, `geninclude`, includes with a variable in them and `XDG_CONFIG_DIRS` are not followed.
 - From Warp: background images, and gradients, of which only the first color is used (one written on a single line is skipped). Themes past the first 200 in a folder, or more than three folders deep, are not listed, and neither are those in a folder that is only linked into the themes folder.
 - An import is refused while the `terminal` section of your settings, or a color scheme already saved in it, cannot be read. The message says which; fix it and import again.
 
@@ -346,12 +349,14 @@ A picture takes up whole cells, scrolls with the text around it and is sized in 
 
 What is drawn:
 
-- PNG, JPEG, GIF (the first frame) and BMP files, and the raw pixels Sixel and Kitty send.
-- One picture of up to 8 megapixels, with no side longer than 8,192 pixels, sent in up to 8 MiB.
+- PNG, JPEG, GIF (the first frame), BMP and still WebP files, and the raw pixels Sixel and Kitty send.
+- One picture of up to 8 megapixels, with no side longer than 8,192 pixels, sent in up to 8 MiB. iTerm2's parts (`MultipartFile`, `FilePart`, `FileEnd`) together are held to the same size.
 - A picture covers at most 1,024 rows. The pictures in one burst of output scroll the terminal by at most 4,096 lines; the ones after that are left out.
 - Each terminal keeps up to 32 MB of decoded pictures and 1,024 pictures. Past that the oldest go, and where they were is left blank.
 
-What is not: WebP files, Kitty pictures sent as a file name or through shared memory (use `kitten icat --transfer-mode=stream`), animations, and Kitty's Unicode placeholders. A program that asks the terminal what it supports is told about Sixel.
+What is not: animated WebP files, lossless WebP files whose code tables would take their decoder more than 32 MB (none of the encoders tried writes one), Kitty pictures sent as a file name or through shared memory (use `kitten icat --transfer-mode=stream`), and animations. Kitty's Unicode placeholders are not supported: a program that asks for a picture to be shown through them is answered with an error, so that it can print text instead. A program that asks the terminal what it supports is told about Sixel.
+
+Some agents decide by the terminal's name whether to print pictures, and do not know Zode's. While pictures are on, programs are started with `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` for Claude Code, unless you or your environment already set it. A program on another machine does not inherit Zode's environment, so it is given the value Zode itself was started with, if there was one.
 
 Good to know:
 
@@ -360,6 +365,7 @@ Good to know:
 - Text a program writes on top of a picture in the same burst of output as the picture is covered by it. Text written later takes the cells back, as said above.
 - A terminal that runs on another machine sizes a picture by the cells of the window you are looking at. When it is open in two places with different font sizes, the lines after a picture can sit a row or two apart between them.
 - A picture that was already on screen when you reopen or join such a terminal is left blank; the ones printed from then on are drawn.
+- On Windows, the screen of a local terminal is kept by Windows as well, and Windows does not know that a picture took rows. Resizing the terminal makes Windows draw that screen again, and the pictures on it are gone. The lines a program prints right after a picture can also land under it.
 - A program that floods a terminal with pictures, or sends one that is slow to decode, has the next ones skipped for a moment, so that decoding them does not stall the terminal. This holds for local terminals too, so video played as a run of pictures loses frames.
 
 Turn it off to have these sequences ignored, as they were before:

@@ -112,7 +112,7 @@ fn read_palette_entry(entry: &str, colors: &mut TerminalColorScheme) -> bool {
 }
 
 /// The ANSI colours in palette order.
-fn ansi_slots(colors: &mut TerminalColorScheme) -> [&mut Option<String>; 16] {
+pub(crate) fn ansi_slots(colors: &mut TerminalColorScheme) -> [&mut Option<String>; 16] {
     [
         &mut colors.black,
         &mut colors.red,
@@ -284,7 +284,7 @@ fn unquote(value: &str) -> &str {
 }
 
 /// The colour as it is kept in settings, `#rrggbb`.
-fn normalized_color(value: &str) -> Option<String> {
+pub(crate) fn normalized_color(value: &str) -> Option<String> {
     let color = parse_hex_color(value)?;
     let byte = |channel: f32| (channel * 255.).round() as u8;
     Some(format!(

@@ -3,7 +3,7 @@ use base64::{
     Engine as _, alphabet,
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
-use gpui::{App, ClipboardItem, Image, ImageFormat, Pixels, RenderImage, Window, img};
+use gpui::{App, ClipboardItem, Entity, Image, ImageFormat, Pixels, RenderImage, Window, img};
 use settings::Settings as _;
 use std::sync::Arc;
 use ui::{IntoElement, Styled, prelude::*};
@@ -17,7 +17,7 @@ pub struct ImageView {
     clipboard_image: Arc<Image>,
     height: u32,
     width: u32,
-    image: Arc<RenderImage>,
+    decoded: Arc<RenderImage>,
 }
 
 pub const STANDARD_INDIFFERENT: GeneralPurpose = GeneralPurpose::new(
@@ -28,6 +28,16 @@ pub const STANDARD_INDIFFERENT: GeneralPurpose = GeneralPurpose::new(
 );
 
 impl ImageView {
+    #[cfg(test)]
+    pub(crate) fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pixels(&self) -> Arc<RenderImage> {
+        self.decoded.clone()
+    }
+
     /// Gives `None` for an image over the limits, without decoding it.
     pub(crate) fn from(
         base64_encoded_data: &str,
@@ -74,8 +84,29 @@ impl ImageView {
             clipboard_image,
             height,
             width,
-            image: Arc::new(gpui_image_data),
+            decoded: Arc::new(gpui_image_data),
         }))
+    }
+
+    /// A picture that was drawn from `source`, to be shown `width` by `height`
+    /// pixels large at a scale of one.
+    pub(crate) fn drawn(source: Image, (width, height): (u32, u32), pixels: RenderImage) -> Self {
+        Self {
+            clipboard_image: Arc::new(source),
+            height,
+            width,
+            decoded: Arc::new(pixels),
+        }
+    }
+
+    /// Shows the picture, and frees what the windows keep of its pixels when it
+    /// is dropped.
+    pub(crate) fn into_entity(self, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            cx.on_release(|view: &mut Self, cx| cx.drop_image(view.decoded.clone(), None))
+                .detach();
+            self
+        })
     }
 
     fn scaled_size(
@@ -131,9 +162,7 @@ impl Render for ImageView {
 
         let (height, width) = self.scaled_size(line_height, max_width, max_height);
 
-        let image = self.image.clone();
-
-        img(image).w(width).h(height)
+        img(self.decoded.clone()).w(width).h(height)
     }
 }
 

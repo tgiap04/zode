@@ -16,6 +16,7 @@ pub(crate) enum ToolbarCommand {
     Link,
     Prefix(LinePrefix),
     Insert(BlockTemplate),
+    Image,
 }
 
 impl ToolbarCommand {
@@ -33,6 +34,7 @@ impl ToolbarCommand {
             Self::Link => Command::Link,
             Self::Prefix(prefix) => Command::Prefix(prefix),
             Self::Insert(template) => return view.insert_block(template, window, cx),
+            Self::Image => return view.pick_image(None, window, cx),
         };
         view.format_selection(command, window, cx);
     }
@@ -45,7 +47,7 @@ impl ToolbarCommand {
             Self::Strikethrough => Some(Box::new(ToggleStrikethrough)),
             Self::InlineCode => Some(Box::new(ToggleInlineCode)),
             Self::Link => Some(Box::new(InsertLink)),
-            Self::Prefix(_) | Self::Insert(_) => None,
+            Self::Prefix(_) | Self::Insert(_) | Self::Image => None,
         }
     }
 }
@@ -171,16 +173,30 @@ fn button_groups() -> [Vec<ToolbarButton>; 3] {
                 "Insert Divider",
                 Insert(BlockTemplate::Divider),
             ),
+            button(
+                "image",
+                Icon(IconName::Image),
+                "Insert Image",
+                ToolbarCommand::Image,
+            ),
         ],
     ]
 }
 
 impl MarkdownPreviewView {
-    pub(crate) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_toolbar(
+        &self,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let block_focus = self
             .block_edit
             .as_ref()
             .map(|edit| edit.editor.focus_handle(cx));
+        let in_table = self
+            .block_edit
+            .as_ref()
+            .is_some_and(|edit| edit.grid.is_some());
         let tooltip_focus = block_focus
             .clone()
             .unwrap_or_else(|| self.focus_handle.clone());
@@ -197,65 +213,79 @@ impl MarkdownPreviewView {
             .border_color(cx.theme().colors().border_variant)
             // A click here must not take the focus, and the selection with it, off the block.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .children(button_groups().into_iter().map(|group| {
-                h_flex()
-                    .flex_none()
-                    .gap_0p5()
-                    .children(group.into_iter().map(|button| {
-                        let ToolbarButton {
-                            id,
-                            face,
-                            tooltip,
-                            command,
-                        } = button;
-                        let disabled =
-                            block_focus.is_none() && !matches!(command, ToolbarCommand::Insert(_));
-                        let color = if disabled {
-                            Color::Disabled
-                        } else {
-                            Color::Muted
-                        };
-                        let letter = |text: &'static str| {
-                            Label::new(text).size(LabelSize::Small).color(color)
-                        };
-                        let face = match face {
-                            Face::Icon(icon) => Icon::new(icon)
-                                .size(IconSize::Small)
-                                .color(color)
-                                .into_any_element(),
-                            Face::Letter(text, weight) => {
-                                letter(text).weight(weight).into_any_element()
-                            }
-                            Face::Italic(text) => letter(text).italic().into_any_element(),
-                            Face::Struck(text) => letter(text).strikethrough().into_any_element(),
-                        };
-                        let tooltip_focus = tooltip_focus.clone();
-                        div()
-                            .debug_selector(move || format!("markdown-preview-toolbar-{id}"))
-                            .child(
-                                ButtonLike::new(id)
-                                    .size(ButtonSize::Compact)
-                                    .disabled(disabled)
-                                    .child(
-                                        h_flex()
-                                            .min_w(rems_from_px(18.))
-                                            .justify_center()
-                                            .child(face),
-                                    )
-                                    .tooltip(move |_, cx| match command.action() {
-                                        Some(action) => Tooltip::for_action_in(
-                                            tooltip,
-                                            action.as_ref(),
-                                            &tooltip_focus,
-                                            cx,
-                                        ),
-                                        None => Tooltip::simple(tooltip, cx),
+            .child(self.render_source_switch(cx))
+            .children(
+                editable
+                    .then(button_groups)
+                    .into_iter()
+                    .flatten()
+                    .map(|group| {
+                        h_flex()
+                            .flex_none()
+                            .gap_0p5()
+                            .children(group.into_iter().map(|button| {
+                                let ToolbarButton {
+                                    id,
+                                    face,
+                                    tooltip,
+                                    command,
+                                } = button;
+                                let disabled = match command {
+                                    ToolbarCommand::Insert(_) | ToolbarCommand::Image => false,
+                                    ToolbarCommand::Prefix(_) if in_table => true,
+                                    _ => block_focus.is_none(),
+                                };
+                                let color = if disabled {
+                                    Color::Disabled
+                                } else {
+                                    Color::Muted
+                                };
+                                let letter = |text: &'static str| {
+                                    Label::new(text).size(LabelSize::Small).color(color)
+                                };
+                                let face = match face {
+                                    Face::Icon(icon) => Icon::new(icon)
+                                        .size(IconSize::Small)
+                                        .color(color)
+                                        .into_any_element(),
+                                    Face::Letter(text, weight) => {
+                                        letter(text).weight(weight).into_any_element()
+                                    }
+                                    Face::Italic(text) => letter(text).italic().into_any_element(),
+                                    Face::Struck(text) => {
+                                        letter(text).strikethrough().into_any_element()
+                                    }
+                                };
+                                let tooltip_focus = tooltip_focus.clone();
+                                div()
+                                    .debug_selector(move || {
+                                        format!("markdown-preview-toolbar-{id}")
                                     })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        command.run(this, window, cx)
-                                    })),
-                            )
-                    }))
-            }))
+                                    .child(
+                                        ButtonLike::new(id)
+                                            .size(ButtonSize::Compact)
+                                            .disabled(disabled)
+                                            .child(
+                                                h_flex()
+                                                    .min_w(rems_from_px(18.))
+                                                    .justify_center()
+                                                    .child(face),
+                                            )
+                                            .tooltip(move |_, cx| match command.action() {
+                                                Some(action) => Tooltip::for_action_in(
+                                                    tooltip,
+                                                    action.as_ref(),
+                                                    &tooltip_focus,
+                                                    cx,
+                                                ),
+                                                None => Tooltip::simple(tooltip, cx),
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                command.run(this, window, cx)
+                                            })),
+                                    )
+                            }))
+                    }),
+            )
     }
 }

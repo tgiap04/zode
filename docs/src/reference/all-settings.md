@@ -4657,7 +4657,7 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 
 ### Terminal: Color Schemes
 
-- Description: Terminal colour schemes by name, as `terminal: import color scheme` writes them from a Ghostty or Warp theme. Each colour is `#rrggbb` or `#rgb`; one left out keeps the theme's. The colours are `background`, `foreground`, `cursor`, `selection_background`, `selection_foreground`, the eight ANSI colours (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`) and their `bright_` variants. See [Color Schemes from Ghostty and Warp](../terminal.md#color-schemes-from-ghostty-and-warp).
+- Description: Terminal colour schemes by name, as `terminal: import color scheme` writes them from a Ghostty, Kitty or Warp theme. Each colour is `#rrggbb` or `#rgb`; one left out keeps the theme's. The colours are `background`, `foreground`, `cursor`, `selection_background`, `selection_foreground`, the eight ANSI colours (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`) and their `bright_` variants. See [Color Schemes from Ghostty, Kitty and Warp](../terminal.md#color-schemes-from-ghostty-and-warp).
 - Setting: `color_schemes`
 - Default: `{}`
 

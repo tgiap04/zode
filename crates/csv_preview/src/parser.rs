@@ -4,14 +4,14 @@ use std::{
 };
 
 use editor::Editor;
-use gpui::{AppContext, Context, Entity, Subscription, Task};
+use gpui::{AppContext, Context, Entity, Subscription, Task, Window};
 use text::BufferSnapshot;
 use ui::{SharedString, table_row::TableRow};
 
 use crate::{
     CsvPreviewView,
     delimiter::{Delimiter, detect_delimiter},
-    types::{LineNumber, TableCell, TableLikeContent},
+    types::{DataRow, LineNumber, TableCell, TableLikeContent},
 };
 
 pub(crate) const REPARSE_DEBOUNCE: Duration = Duration::from_millis(200);
@@ -82,13 +82,22 @@ impl CsvPreviewView {
                 }
             }
 
-            while let Some((buffer_snapshot, pinned_delimiter, extension)) =
-                view.update(cx, |view, cx| view.unparsed_source(cx))?
+            while let Some(((buffer_snapshot, pinned_delimiter, extension), is_filtered)) = view
+                .update(cx, |view, cx| {
+                    let is_filtered = view.engine.is_filtered();
+                    view.unparsed_source(cx).map(|source| (source, is_filtered))
+                })?
             {
                 let instant = Instant::now();
                 let parsed_csv = cx
                     .background_spawn(async move {
-                        from_buffer(&buffer_snapshot, pinned_delimiter, extension.as_deref())
+                        let contents =
+                            from_buffer(&buffer_snapshot, pinned_delimiter, extension.as_deref());
+                        // Made here, so that a filtered table costs the UI thread a search alone.
+                        if is_filtered {
+                            contents.search_texts();
+                        }
+                        contents
                     })
                     .await;
                 let parse_duration = instant.elapsed();
@@ -156,6 +165,29 @@ impl CsvPreviewView {
         }
     }
 
+    /// Splits the file by `delimiter` from now on, or by what the file suggests when `None`.
+    pub(crate) fn pick_delimiter(
+        &mut self,
+        delimiter: Option<Delimiter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Written while the columns still mean what they meant when the cell was opened.
+        self.commit_edit(window, cx);
+        self.sync_contents(cx);
+        self.chosen_delimiter = delimiter;
+        self.pinned_delimiter = delimiter;
+        // Column numbers stand for other values from here on.
+        self.selected = None;
+        self.aim = None;
+        self.context_menu = None;
+        self.engine.applied_sorting = None;
+        self.engine.forget_added_rows();
+        // What is shown was split the old way, so the buffer counts as not parsed yet.
+        self.engine.contents.source = None;
+        self.sync_contents(cx);
+    }
+
     /// Has the table show what it wrote last, and nothing that anybody else wrote since.
     pub(crate) fn show_own_write(&mut self, cx: &mut Context<Self>) {
         if self.own_write.is_some() {
@@ -182,18 +214,31 @@ impl CsvPreviewView {
         let selected = self.selected_target();
         let (selected_place, aimed_place) = (self.selected_place(), self.aimed_place());
         let column_count = self.engine.contents.number_of_cols;
+        let added_rows = self.remember_added_rows();
 
         let previous = std::mem::replace(&mut self.engine.contents, contents);
         // Freeing the records of a large file takes long enough to be felt.
         cx.background_spawn(async move { drop(previous) }).detach();
         self.sync_column_widths(cx);
+        self.follow_added_rows(added_rows, own_write.as_ref(), cx);
+        self.engine.edited_row = self
+            .cell_editor
+            .as_ref()
+            .and_then(|cell_editor| self.locate_record(&cell_editor.target.record))
+            .and_then(|record_index| record_index.checked_sub(1))
+            .map(DataRow);
         self.apply_filter_sort();
 
         if let Some(own_write) = own_write {
             let moved = |place| own_write.moved(place);
-            self.selected = selected_place
-                .and_then(moved)
-                .map(|(record_index, column)| self.cell_at(record_index, column));
+            let inserted = own_write
+                .inserted_cell()
+                .filter(|_| self.engine.is_filtered());
+            // Scrolled to: what was moved or added is what the user looks for.
+            self.reveal_selection = own_write.is_move() || inserted.is_some();
+            self.selected = inserted
+                .or_else(|| selected_place.and_then(moved))
+                .and_then(|(record_index, column)| self.cell_at(record_index, column));
             if let Some(place) = aimed_place.and_then(moved) {
                 self.move_aim(place);
             }
@@ -237,6 +282,7 @@ pub(crate) fn from_buffer(
         records,
         delimiter,
         source: Some(buffer_snapshot.clone()),
+        search_texts: Default::default(),
     }
 }
 

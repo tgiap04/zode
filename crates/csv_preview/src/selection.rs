@@ -74,8 +74,13 @@ impl CsvPreviewView {
         cell.clamped(self.visible_row_count(), self.shown_column_count())
     }
 
-    pub(crate) fn cell_at(&self, record_index: usize, column: AnyColumn) -> CellPosition {
-        CellPosition::new(self.display_row_of_record(record_index), column)
+    /// The cell of a record, unless the filter hides it.
+    pub(crate) fn cell_at(&self, record_index: usize, column: AnyColumn) -> Option<CellPosition> {
+        let row = match record_index {
+            0 => None,
+            _ => Some(self.display_row_of_record(record_index)?),
+        };
+        Some(CellPosition::new(row, column))
     }
 
     /// The selected record and column.
@@ -250,8 +255,11 @@ impl CsvPreviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Keys typed into the cell editor and the context menu bubble through here as well.
-        if self.cell_editor.is_some() || self.context_menu.is_some() {
+        // Keys of the cell editor, the context menu and the filter bubble through here as well.
+        if self.cell_editor.is_some()
+            || self.context_menu.is_some()
+            || self.is_filter_focused(window, cx)
+        {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -293,16 +301,14 @@ impl CsvPreviewView {
         cx.stop_propagation();
     }
 
-    /// Escape, and on Linux and Windows also Ctrl-C, which the keymap reads as cancel everywhere.
+    /// Escape drops the selection; with none to drop, the key is left to whatever is above.
     pub(crate) fn handle_cancel(
         &mut self,
         _: &menu::Cancel,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if window.modifiers().control && self.selected.is_some() {
-            self.copy_selection(cx);
-        } else if !self.clear_selection(cx) {
+        if !self.clear_selection(cx) {
             cx.propagate();
         }
     }

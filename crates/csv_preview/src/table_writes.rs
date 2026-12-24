@@ -3,10 +3,6 @@
 
 use std::{fmt, slice::from_ref};
 
-use editor::{
-    Editor,
-    actions::{Redo, Undo},
-};
 use gpui::{ClipboardItem, Context, ElementId, Window};
 use text::BufferSnapshot;
 use util::ResultExt as _;
@@ -19,10 +15,10 @@ use crate::{
         Side, TextEdit, delete_column_edits, delete_row_edit, insert_column_edits, insert_row_edit,
         keeps_delimiter, write_cell_edit, write_quoted_cell_edit,
     },
+    moving::{move_row_edits, swap_column_edits},
     parser::ParsedRecord,
-    table_data_engine::sorting_by_column::AppliedSorting,
     targets::{CellTarget, RecordTarget},
-    types::{AnyColumn, DisplayRow},
+    types::{AnyColumn, DataRow, DisplayRow},
 };
 
 /// How much of a value that was not written is shown; all of it can be copied.
@@ -37,6 +33,7 @@ pub(crate) enum WriteFailure {
     RowGone,
     UnterminatedQuote,
     DelimiterWouldChange,
+    RowsSorted,
 }
 
 impl fmt::Display for WriteFailure {
@@ -50,6 +47,7 @@ impl fmt::Display for WriteFailure {
             WriteFailure::DelimiterWouldChange => {
                 "the file would then be opened with another delimiter"
             }
+            WriteFailure::RowsSorted => "rows cannot be moved while the table is sorted",
         })
     }
 }
@@ -64,15 +62,28 @@ pub(crate) enum TableOperation {
     InsertColumnLeft,
     InsertColumnRight,
     DeleteColumn,
+    MoveRowUp,
+    MoveRowDown,
+    MoveColumnLeft,
+    MoveColumnRight,
 }
 
 /// What the table wrote, for as long as it does not show it.
 pub(crate) struct OwnWrite {
     /// The buffer right after the write.
     pub source: BufferSnapshot,
-    /// The operation and the record and column it was done at; `None` when it was one cell, which
-    /// moves nothing.
-    operation: Option<(TableOperation, usize, usize)>,
+    /// `None` when it was one cell, which moves nothing.
+    change: Option<Change>,
+}
+
+/// An operation on rows or columns, and where it was done.
+#[derive(Clone, Copy)]
+pub(crate) struct Change {
+    operation: TableOperation,
+    record_index: usize,
+    column: usize,
+    /// Where a moved row went; the record itself for anything else.
+    destination: usize,
 }
 
 impl OwnWrite {
@@ -81,20 +92,53 @@ impl OwnWrite {
         &self,
         (record_index, column): (usize, AnyColumn),
     ) -> Option<(usize, AnyColumn)> {
-        let Some((operation, at_record, at_column)) = self.operation else {
-            return Some((record_index, column));
+        let column = match self.change {
+            Some(change) => change.operation.moved_column(change.column, column.0)?,
+            None => column.0,
         };
-        Some((
-            operation.moved_record(at_record, record_index)?,
-            AnyColumn(operation.moved_column(at_column, column.0)?),
-        ))
+        Some((self.moved_record(record_index)?, AnyColumn(column)))
+    }
+
+    /// Where the write took the record at `record_index`.
+    pub(crate) fn moved_record(&self, record_index: usize) -> Option<usize> {
+        let Some(change) = self.change else {
+            return Some(record_index);
+        };
+        change
+            .operation
+            .moved_record(change.record_index, change.destination, record_index)
+    }
+
+    /// The row the write added, at the column it was asked for from.
+    pub(crate) fn inserted_cell(&self) -> Option<(usize, AnyColumn)> {
+        let change = self.change?;
+        let record_index = match change.operation {
+            TableOperation::InsertRowAbove => change.record_index,
+            TableOperation::InsertRowBelow => change.record_index + 1,
+            _ => return None,
+        };
+        Some((record_index, AnyColumn(change.column)))
+    }
+
+    pub(crate) fn is_move(&self) -> bool {
+        self.change.is_some_and(|change| {
+            change.operation.moves_rows() || change.operation.is_column_move()
+        })
     }
 }
 
 impl TableOperation {
-    /// Where the record at `record_index` is once this was done on the one at `at`.
-    fn moved_record(self, at: usize, record_index: usize) -> Option<usize> {
+    /// Where the record at `record_index` is once this was done on the one at `at`, which a
+    /// row move takes to `destination`.
+    fn moved_record(self, at: usize, destination: usize, record_index: usize) -> Option<usize> {
         match self {
+            _ if self.moves_rows() && record_index == at => Some(destination),
+            _ if self.moves_rows() && (destination..at).contains(&record_index) => {
+                Some(record_index + 1)
+            }
+            _ if self.moves_rows() && at < record_index && record_index <= destination => {
+                Some(record_index - 1)
+            }
             TableOperation::InsertRowAbove if at <= record_index => Some(record_index + 1),
             TableOperation::InsertRowBelow if at < record_index => Some(record_index + 1),
             TableOperation::DeleteRow if at < record_index => Some(record_index - 1),
@@ -104,23 +148,43 @@ impl TableOperation {
     }
 
     /// Where `column` is once this was done on the one at `at`.
-    fn moved_column(self, at: usize, column: usize) -> Option<usize> {
+    pub(crate) fn moved_column(self, at: usize, column: usize) -> Option<usize> {
         match self {
             TableOperation::InsertColumnLeft if at <= column => Some(column + 1),
             TableOperation::InsertColumnRight if at < column => Some(column + 1),
             TableOperation::DeleteColumn if at < column => Some(column - 1),
             TableOperation::DeleteColumn if at == column => None,
+            TableOperation::MoveColumnLeft if at == column => Some(column.saturating_sub(1)),
+            TableOperation::MoveColumnLeft if at == column + 1 => Some(at),
+            TableOperation::MoveColumnRight if at == column => Some(column + 1),
+            TableOperation::MoveColumnRight if at + 1 == column => Some(at),
             _ => Some(column),
         }
     }
 
-    fn moves_columns(self) -> bool {
+    pub(crate) fn moves_rows(self) -> bool {
         matches!(
             self,
-            TableOperation::InsertColumnLeft
-                | TableOperation::InsertColumnRight
-                | TableOperation::DeleteColumn
+            TableOperation::MoveRowUp | TableOperation::MoveRowDown
         )
+    }
+
+    fn is_column_move(self) -> bool {
+        matches!(
+            self,
+            TableOperation::MoveColumnLeft | TableOperation::MoveColumnRight
+        )
+    }
+
+    /// Whether this changes which column is where.
+    fn moves_columns(self) -> bool {
+        self.is_column_move()
+            || matches!(
+                self,
+                TableOperation::InsertColumnLeft
+                    | TableOperation::InsertColumnRight
+                    | TableOperation::DeleteColumn
+            )
     }
 
     /// Whether this, done on the record at `record_index`, would reach into a quote that is never
@@ -128,7 +192,10 @@ impl TableOperation {
     fn reaches_unclosed_quote(self, records: &[ParsedRecord], record_index: usize) -> bool {
         let reached = match self {
             TableOperation::InsertRowAbove => None,
-            TableOperation::InsertRowBelow | TableOperation::DeleteRow => records.get(record_index),
+            TableOperation::InsertRowBelow
+            | TableOperation::DeleteRow
+            | TableOperation::MoveRowUp
+            | TableOperation::MoveRowDown => records.get(record_index),
             _ => records.last(),
         };
         reached.is_some_and(|record| record.unterminated)
@@ -143,12 +210,84 @@ impl CsvPreviewView {
 
     pub(crate) fn display_row_of_record(&self, record_index: usize) -> Option<DisplayRow> {
         let data_row = record_index.checked_sub(1)?;
-        self.engine
-            .d2d_mapping()
-            .sorted_rows
-            .iter()
-            .position(|row| row.0 == data_row)
-            .map(DisplayRow)
+        self.engine.d2d_mapping().display_row_of(DataRow(data_row))
+    }
+
+    /// Where a move would take the record or the column, if there is room for it. A row moves
+    /// past the one shown next to it, which in a filtered table may be far away in the file.
+    pub(crate) fn move_destination(
+        &self,
+        operation: TableOperation,
+        record_index: usize,
+        column: usize,
+    ) -> Option<usize> {
+        match operation {
+            // A sorted table does not show the order of the file, which is what a move changes.
+            TableOperation::MoveRowUp | TableOperation::MoveRowDown
+                if self.engine.applied_sorting.is_none() =>
+            {
+                let row = self.display_row_of_record(record_index)?;
+                let neighbor = if operation == TableOperation::MoveRowUp {
+                    row.0.checked_sub(1)?
+                } else {
+                    row.0 + 1
+                };
+                self.record_index(Some(DisplayRow(neighbor)))
+            }
+            TableOperation::MoveColumnLeft => column.checked_sub(1),
+            TableOperation::MoveColumnRight => {
+                (column + 1 < self.shown_column_count()).then_some(column + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// A move asked for with a key, which acts on the selected cell.
+    pub(crate) fn move_selected(
+        &mut self,
+        operation: TableOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // These keys are the cell editor's, the menu's or the filter's while one has the focus.
+        if self.cell_editor.is_some()
+            || self.context_menu.is_some()
+            || self.is_filter_focused(window, cx)
+        {
+            cx.propagate();
+            return;
+        }
+        // Showing the last write here would parse the whole file on this thread at every repeat
+        // of a held key, so a move asked for before the table has caught up is dropped.
+        if self.own_write.is_some() {
+            return;
+        }
+        let Some(cell) = self.selected else {
+            return;
+        };
+        let Some(record_index) = self.record_index(cell.row) else {
+            return;
+        };
+        if operation.moves_rows() {
+            // Record 0 is the header.
+            if record_index == 0 {
+                return;
+            }
+            if self.engine.applied_sorting.is_some() {
+                self.report_unwritten(WriteFailure::RowsSorted, None, cx);
+                return;
+            }
+        }
+        if self
+            .move_destination(operation, record_index, cell.column.0)
+            .is_none()
+        {
+            return;
+        }
+        let Some(target) = self.record_target(record_index) else {
+            return;
+        };
+        self.perform(operation, &target, Some(cell.column), window, cx);
     }
 
     fn require_writable(&self, cx: &Context<Self>) -> Result<(), WriteFailure> {
@@ -272,6 +411,10 @@ impl CsvPreviewView {
             return;
         }
         self.sync_contents(cx);
+        if operation.moves_rows() && self.engine.applied_sorting.is_some() {
+            self.report_unwritten(WriteFailure::RowsSorted, None, cx);
+            return;
+        }
         let found = self.find_record(target).and_then(|record_index| {
             if operation.moves_columns() {
                 self.require_same_columns(target)?;
@@ -285,6 +428,11 @@ impl CsvPreviewView {
                 return;
             }
         };
+        let destination =
+            self.move_destination(operation, record_index, column.map_or(0, |column| column.0));
+        let row_destination = destination
+            .filter(|_| operation.moves_rows())
+            .unwrap_or(record_index);
         let extension = self.source_extension(cx);
         let is_tsv = is_tsv(extension.as_deref());
         let contents = &self.engine.contents;
@@ -292,7 +440,7 @@ impl CsvPreviewView {
             return;
         };
         let records = &contents.records;
-        if operation.reaches_unclosed_quote(records, record_index) {
+        if operation.reaches_unclosed_quote(records, record_index.max(row_destination)) {
             self.report_unwritten(WriteFailure::UnterminatedQuote, None, cx);
             return;
         }
@@ -320,6 +468,14 @@ impl CsvPreviewView {
             (TableOperation::DeleteColumn, Some(column)) if column_count > 1 => {
                 delete_column_edits(records, column, delimiter, is_tsv)
             }
+            (TableOperation::MoveRowUp | TableOperation::MoveRowDown, _) => destination
+                .map(|to| move_row_edits(&text, records, record_index, to))
+                .unwrap_or_default(),
+            (TableOperation::MoveColumnLeft | TableOperation::MoveColumnRight, Some(column)) => {
+                destination
+                    .map(|to| swap_column_edits(&text, records, column.min(to), delimiter))
+                    .unwrap_or_default()
+            }
             _ => Vec::new(),
         };
         if edits.is_empty() {
@@ -339,26 +495,20 @@ impl CsvPreviewView {
 
         let column = column.unwrap_or(0);
         self.shift_sorting(operation, column);
-        self.apply_edits(edits, Some((operation, record_index, column)), window, cx);
-    }
-
-    /// Keeps the sort on the column it was applied to when columns move under it.
-    fn shift_sorting(&mut self, operation: TableOperation, column: usize) {
-        let Some(sorting) = self.engine.applied_sorting else {
-            return;
+        let change = Change {
+            operation,
+            record_index,
+            column,
+            destination: row_destination,
         };
-        let sorted = operation.moved_column(column, sorting.col_idx.0);
-        self.engine.applied_sorting = sorted.map(|column| AppliedSorting {
-            col_idx: AnyColumn(column),
-            ..sorting
-        });
+        self.apply_edits(edits, Some(change), window, cx);
     }
 
     /// Applies the edits to the source buffer, which the table shows as it is, as one undo step.
     fn apply_edits(
         &mut self,
         edits: Vec<TextEdit>,
-        operation: Option<(TableOperation, usize, usize)>,
+        change: Option<Change>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -384,42 +534,9 @@ impl CsvPreviewView {
                 let shown = self.engine.contents.source.as_ref();
                 shown.is_none_or(|shown| shown.version() != source.version())
             })
-            .map(|source| OwnWrite { source, operation });
+            .map(|source| OwnWrite { source, change });
         self.parse_own_change(cx);
         cx.emit(ItemEvent::Edit);
         cx.emit(ItemEvent::UpdateTab);
-    }
-
-    pub(crate) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.step_history(window, cx, |editor, window, cx| {
-            editor.undo(&Undo, window, cx)
-        });
-    }
-
-    pub(crate) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.step_history(window, cx, |editor, window, cx| {
-            editor.redo(&Redo, window, cx)
-        });
-    }
-
-    /// Both sides of the step are read from the buffer as it is, not from what the table has got
-    /// round to showing, so that what happens to the sort does not depend on the parse.
-    fn step_history(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        step: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>),
-    ) {
-        self.sync_contents(cx);
-        let columns = self.engine.contents.number_of_cols;
-        let editor = self.editor_state().editor.clone();
-        editor.update(cx, |editor, cx| step(editor, window, cx));
-        self.sync_contents(cx);
-        // Undo and redo do not say which columns moved, so a sort by position cannot follow.
-        if self.engine.contents.number_of_cols != columns {
-            self.engine.applied_sorting = None;
-            self.apply_sort();
-        }
-        cx.emit(ItemEvent::Edit);
     }
 }

@@ -1231,6 +1231,18 @@
       "cmd-f": "buffer_search::Deploy",
       "cmd-z": "editor::Undo",
       "cmd-shift-z": "editor::Redo",
+      "cmd-v": "editor::Paste",
+    },
+  },
+  {
+    "context": "CsvPreview",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-c": "editor::Copy",
+      "alt-shift-up": "csv::MoveRowUp",
+      "alt-shift-down": "csv::MoveRowDown",
+      "alt-shift-left": "csv::MoveColumnLeft",
+      "alt-shift-right": "csv::MoveColumnRight",
     },
   },
   {
@@ -1463,6 +1475,11 @@
       "d d": "notebook::DeleteCell",
       "m": "notebook::ConvertToMarkdown",
       "y": "notebook::ConvertToCode",
+      "z": "notebook::UndoCellChange",
+      "cmd-z": "notebook::UndoCellChange",
+      "shift-z": "notebook::RedoCellChange",
+      "cmd-y": "notebook::RedoCellChange",
+      "cmd-shift-z": "notebook::RedoCellChange",
     },
   },
   {

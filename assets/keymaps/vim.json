@@ -1127,6 +1127,8 @@
       "k": "menu::SelectPrevious",
       "g g": "menu::SelectFirst",
       "shift-g": "menu::SelectLast",
+      "u": "notebook::UndoCellChange",
+      "ctrl-r": "notebook::RedoCellChange",
       "i": "notebook::EnterEditMode",
       "a": "notebook::EnterEditMode",
       "enter": "notebook::EnterEditMode",

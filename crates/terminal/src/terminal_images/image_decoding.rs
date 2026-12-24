@@ -9,15 +9,19 @@ use base64::engine::general_purpose::GeneralPurpose;
 use base64::engine::{DecodePaddingMode, GeneralPurposeConfig};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
+use super::sequence_filter::MAX_SEQUENCE_BYTES;
+use super::webp_bounds::bounded_webp;
+
 /// The only formats decoded, whatever else the decoder was built with: these
 /// bytes are a program's output, and each further format is one more parser to
-/// trust with it. WebP is not one of them because a file of a few hundred
-/// bytes makes its decoder take any amount of memory, which no limit reaches.
-const DECODED_FORMATS: [ImageFormat; 4] = [
+/// trust with it. The WebP decoder takes no limit on what it allocates, so a
+/// file of that format gets to it only through `bounded_webp`.
+const DECODED_FORMATS: [ImageFormat; 5] = [
     ImageFormat::Png,
     ImageFormat::Jpeg,
     ImageFormat::Gif,
     ImageFormat::Bmp,
+    ImageFormat::WebP,
 ];
 /// An image with more pixels is not decoded.
 pub const MAX_IMAGE_PIXELS: u64 = 8_000_000;
@@ -121,12 +125,18 @@ fn refused_on_panic<D>(decode: impl FnOnce() -> Option<D> + UnwindSafe) -> Optio
 
 /// A decoder that takes no more memory than the pixels of the largest image
 /// allowed and `MAX_DECODER_OVERHEAD_BYTES`, whatever sizes the file claims for
-/// its parts.
+/// its parts. The WebP decoder ignores that limit, and `bounded_webp` bounds
+/// instead what a file can make it take.
 fn image_decoder(bytes: &[u8]) -> Option<impl ImageDecoder> {
     let format = image::guess_format(bytes).ok()?;
     if !DECODED_FORMATS.contains(&format) {
         return None;
     }
+    let bytes = if format == ImageFormat::WebP {
+        bounded_webp(bytes)?
+    } else {
+        bytes
+    };
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_SIDE);
     limits.max_image_height = Some(MAX_IMAGE_SIDE);
@@ -257,6 +267,21 @@ pub fn image_extent(
     }
 }
 
+/// The largest file one iTerm2 sequence can carry, four characters of it to
+/// three bytes, and so the largest that may be announced in parts.
+pub const MAX_FILE_BYTES: u64 = (MAX_SEQUENCE_BYTES / 4 * 3) as u64;
+
+/// What iTerm2 says of a file besides its data.
+#[derive(Debug)]
+pub struct ItermArguments {
+    pub inline: bool,
+    pub width: Dimension,
+    pub height: Dimension,
+    pub preserve_aspect_ratio: bool,
+    /// What the file is announced to hold.
+    pub size: Option<u64>,
+}
+
 /// An inline file of iTerm2's `OSC 1337 ; File =` sequence.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ItermFile {
@@ -269,32 +294,46 @@ pub struct ItermFile {
 /// `None` for a file that is not to be shown inline, or cannot be.
 pub fn decode_iterm_file(body: &[u8]) -> Option<ItermFile> {
     let separator = body.iter().position(|byte| *byte == b':')?;
-    let (arguments, data) = (&body[..separator], &body[separator + 1..]);
+    let arguments = parse_iterm_arguments(&body[..separator])?;
+    decode_iterm_data(arguments, &body[separator + 1..])
+}
 
-    let mut inline = false;
-    let mut width = Dimension::Auto;
-    let mut height = Dimension::Auto;
-    let mut preserve_aspect_ratio = true;
+/// `None` when an argument is not text.
+pub fn parse_iterm_arguments(arguments: &[u8]) -> Option<ItermArguments> {
+    let mut parsed = ItermArguments {
+        inline: false,
+        width: Dimension::Auto,
+        height: Dimension::Auto,
+        preserve_aspect_ratio: true,
+        size: None,
+    };
     for argument in arguments.split(|byte| *byte == b';') {
         let Some(equals) = argument.iter().position(|byte| *byte == b'=') else {
             continue;
         };
         let value = std::str::from_utf8(&argument[equals + 1..]).ok()?.trim();
         match &argument[..equals] {
-            b"inline" => inline = value == "1",
-            b"width" => width = parse_iterm_dimension(value),
-            b"height" => height = parse_iterm_dimension(value),
-            b"preserveAspectRatio" => preserve_aspect_ratio = value != "0",
+            b"inline" => parsed.inline = value == "1",
+            b"width" => parsed.width = parse_iterm_dimension(value),
+            b"height" => parsed.height = parse_iterm_dimension(value),
+            b"preserveAspectRatio" => parsed.preserve_aspect_ratio = value != "0",
+            // A size that is no number this can hold is too large for it.
+            b"size" => parsed.size = Some(value.parse().unwrap_or(u64::MAX)),
             _ => {}
         }
     }
-    if !inline {
+    Some(parsed)
+}
+
+/// The file `data` holds in base64, to be shown as `arguments` say.
+pub fn decode_iterm_data(arguments: ItermArguments, data: &[u8]) -> Option<ItermFile> {
+    if !arguments.inline {
         return None;
     }
     Some(ItermFile {
-        width,
-        height,
-        preserve_aspect_ratio,
+        width: arguments.width,
+        height: arguments.height,
+        preserve_aspect_ratio: arguments.preserve_aspect_ratio,
         image: decode_image_file(&decode_base64(data)?)?,
     })
 }
@@ -494,9 +533,83 @@ mod tests {
     }
 
     #[test]
-    fn each_format_of_the_list_is_decoded_and_webp_is_not_in_it() {
+    fn a_webp_file_is_decoded() {
+        use crate::terminal_images::webp_bounds::test_files;
+
+        let lossless = decode_image_file(&test_files::encoded(17, 5)).expect("lossless");
+        assert_eq!((lossless.width, lossless.height), (17, 5));
+        assert_eq!(lossless.rgba[4..8], [1, 0, 30, 41]);
+
+        let lossy = test_files::riff(&test_files::chunk(
+            b"VP8 ",
+            &test_files::lossy_frame(16, 16),
+        ));
+        let lossy = decode_image_file(&lossy).expect("lossy");
+        assert_eq!((lossy.width, lossy.height), (16, 16));
+
+        let see_through = test_files::riff(
+            &[
+                test_files::extended_header(0x10, 16, 16),
+                test_files::chunk(b"ALPH", &[&[0][..], &[128; 256]].concat()),
+                test_files::chunk(b"VP8 ", &test_files::lossy_frame(16, 16)),
+            ]
+            .concat(),
+        );
+        let see_through = decode_image_file(&see_through).expect("lossy with alpha");
+        assert_eq!(see_through.rgba[3], 128);
+
+        // Many sets of codes, small and large, which the check and the
+        // decoder have to read alike.
+        for (stream, pixel) in [
+            (test_files::grouped_stream(2000, 2000), [200, 100, 50, 255]),
+            (test_files::wide_stream(600), [0, 0, 0, 255]),
+        ] {
+            let frame = test_files::lossless_frame(1, 1, &stream);
+            let many = test_files::riff(&test_files::chunk(b"VP8L", &frame));
+            assert_eq!(
+                decode_image_file(&many).map(|image| image.rgba),
+                Some(pixel.to_vec())
+            );
+        }
+    }
+
+    #[test]
+    fn a_webp_that_would_cost_too_much_never_reaches_its_decoder() {
+        use crate::terminal_images::webp_bounds::test_files::*;
+
+        let lossy = |width, height| chunk(b"VP8 ", &lossy_frame(width, height));
+        let oversized = riff(&[extended_header(0, 4000, 2001), lossy(16, 16)].concat());
+        let large_frame = riff(&[extended_header(0, 16, 16), lossy(16383, 16383)].concat());
+        let many_codes = riff(&chunk(
+            b"VP8L",
+            &lossless_frame(1, 1, &grouped_stream(65536, 0)),
+        ));
+        let large_tables = riff(&chunk(b"VP8L", &lossless_frame(1, 1, &wide_stream(4000))));
+        let mut past_the_end = riff(
+            &[
+                extended_header(0x20, 16, 16),
+                lossy(16, 16),
+                [&b"ICCP"[..], &u32::MAX.to_le_bytes()].concat(),
+            ]
+            .concat(),
+        );
+        for file in [
+            &oversized,
+            &large_frame,
+            &many_codes,
+            &large_tables,
+            &past_the_end,
+        ] {
+            assert!(image_decoder(file).is_none());
+        }
+        past_the_end.truncate(20);
+        assert!(image_decoder(&past_the_end).is_none());
+    }
+
+    #[test]
+    fn each_format_of_the_list_is_decoded() {
         let picture = image::RgbImage::from_pixel(7, 5, image::Rgb([200, 100, 50]));
-        assert!(!DECODED_FORMATS.contains(&ImageFormat::WebP));
+        assert!(DECODED_FORMATS.contains(&ImageFormat::WebP));
         for format in DECODED_FORMATS {
             let mut bytes = Vec::new();
             picture

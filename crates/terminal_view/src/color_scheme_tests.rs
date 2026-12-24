@@ -39,8 +39,10 @@ fn locations() -> SchemeLocations {
     SchemeLocations {
         home: home(),
         ghostty_configs: vec![home().join("ghostty/config")],
+        ghostty_fallback_configs: Vec::new(),
         ghostty_themes: vec![home().join("ghostty/themes"), home().join("bundled")],
         warp_themes: vec![home().join("warp")],
+        kitty_configs: Vec::new(),
     }
 }
 
@@ -261,9 +263,15 @@ async fn the_config_is_laid_over_its_theme(cx: &mut TestAppContext) {
         theme: some(theme),
     };
 
-    let loaded = load_scheme(fs.as_ref(), &locations(), source("Night"), false)
-        .await
-        .expect("a theme in the bundled folder");
+    let loaded = load_scheme(
+        fs.as_ref(),
+        &locations(),
+        source("Night"),
+        false,
+        &mut Vec::new(),
+    )
+    .await
+    .expect("a theme in the bundled folder");
     assert_eq!(loaded.name, "Ghostty config");
     assert_eq!(loaded.colors.background, some("#101010"));
     assert_eq!(loaded.colors.foreground, some("#123456"));
@@ -272,9 +280,15 @@ async fn the_config_is_laid_over_its_theme(cx: &mut TestAppContext) {
         ("Missing", "was not found"),
         ("../bundled/Night", "not a theme name"),
     ] {
-        let error = load_scheme(fs.as_ref(), &locations(), source(theme), false)
-            .await
-            .expect_err("no such theme");
+        let error = load_scheme(
+            fs.as_ref(),
+            &locations(),
+            source(theme),
+            false,
+            &mut Vec::new(),
+        )
+        .await
+        .expect_err("no such theme");
         assert!(format!("{error:#}").contains(reason), "{error:#}");
     }
 }
@@ -300,7 +314,7 @@ async fn a_file_that_cannot_be_used_is_named_with_the_reason(cx: &mut TestAppCon
         ("gone", "no such file"),
     ] {
         let source = SchemeSource::for_file(home().join(file));
-        let error = load_scheme(fs.as_ref(), &locations(), source, false)
+        let error = load_scheme(fs.as_ref(), &locations(), source, false, &mut Vec::new())
             .await
             .expect_err("an unusable file");
         let message = format!("{error:#}");
@@ -691,7 +705,7 @@ async fn a_byte_order_mark_does_not_hide_a_ghostty_colour(cx: &mut TestAppContex
         .await;
     let source = SchemeSource::GhosttyFile(home().join("Night"));
 
-    let loaded = load_scheme(fs.as_ref(), &locations(), source, false)
+    let loaded = load_scheme(fs.as_ref(), &locations(), source, false, &mut Vec::new())
         .await
         .expect("a theme saved with a byte order mark");
 
@@ -705,7 +719,7 @@ async fn a_byte_order_mark_does_not_hide_a_warp_key(cx: &mut TestAppContext) {
     fs.insert_tree(home(), json!({ "night.yaml": theme })).await;
     let source = SchemeSource::WarpFile(home().join("night.yaml"));
 
-    let loaded = load_scheme(fs.as_ref(), &locations(), source, false)
+    let loaded = load_scheme(fs.as_ref(), &locations(), source, false, &mut Vec::new())
         .await
         .expect("a theme saved with a byte order mark");
 

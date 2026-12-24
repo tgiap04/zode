@@ -1173,6 +1173,18 @@
       "ctrl-z": "editor::Undo",
       "ctrl-y": "editor::Redo",
       "ctrl-shift-z": "editor::Redo",
+      "ctrl-v": "editor::Paste",
+    },
+  },
+  {
+    "context": "CsvPreview",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-c": "editor::Copy",
+      "alt-shift-up": "csv::MoveRowUp",
+      "alt-shift-down": "csv::MoveRowDown",
+      "alt-shift-left": "csv::MoveColumnLeft",
+      "alt-shift-right": "csv::MoveColumnRight",
     },
   },
   {
@@ -1335,6 +1347,11 @@
       "d d": "notebook::DeleteCell",
       "m": "notebook::ConvertToMarkdown",
       "y": "notebook::ConvertToCode",
+      "z": "notebook::UndoCellChange",
+      "ctrl-z": "notebook::UndoCellChange",
+      "shift-z": "notebook::RedoCellChange",
+      "ctrl-y": "notebook::RedoCellChange",
+      "ctrl-shift-z": "notebook::RedoCellChange",
     },
   },
   {

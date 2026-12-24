@@ -1,5 +1,5 @@
-//! Finds the colour schemes Ghostty and Warp keep on this machine, and reads
-//! the one that is picked. Files are only ever read, and only as data.
+//! Finds the colour schemes Ghostty, Kitty and Warp keep on this machine, and
+//! reads the one that is picked. Files are only ever read, and only as data.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,8 @@ use terminal::{
 };
 use util::{ResultExt as _, normalize_path};
 
+use crate::kitty_config::read_kitty_config;
+
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_GHOSTTY_THEMES: usize = 2000;
 const MAX_WARP_THEMES: usize = 200;
@@ -21,16 +23,21 @@ const MAX_WARP_THEMES: usize = 200;
 pub(crate) const MAX_WARP_ENTRIES: usize = 5000;
 const MAX_WARP_FOLDER_DEPTH: usize = 3;
 const GHOSTTY_CONFIG_NAMES: [&str; 2] = ["config", "config.ghostty"];
+const KITTY_CONFIG_NAME: &str = "kitty.conf";
 
-/// Where Ghostty and Warp keep their configs and themes.
+/// Where Ghostty, Kitty and Warp keep their configs and themes.
 #[derive(Clone, Debug)]
 pub(crate) struct SchemeLocations {
     pub home: PathBuf,
     /// Read in this order, a later one overriding an earlier one.
     pub ghostty_configs: Vec<PathBuf>,
+    /// Read, in the same way, only when none of those is there.
+    pub ghostty_fallback_configs: Vec<PathBuf>,
     /// Searched in this order: the user's themes shadow the bundled ones.
     pub ghostty_themes: Vec<PathBuf>,
     pub warp_themes: Vec<PathBuf>,
+    /// The first of these that is there is the one Kitty reads.
+    pub kitty_configs: Vec<PathBuf>,
 }
 
 impl SchemeLocations {
@@ -40,12 +47,22 @@ impl SchemeLocations {
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
-        Self::new(
+        let config_home = folder("XDG_CONFIG_HOME");
+        let app_data = folder("APPDATA");
+        // It stands in for `XDG_CONFIG_HOME`, and only where that is unset.
+        let local_app_data = folder("LOCALAPPDATA").filter(|_| config_home.is_none());
+        let locations = Self::new(
             util::paths::home_dir().clone(),
-            folder("XDG_CONFIG_HOME"),
+            config_home,
             folder("XDG_DATA_HOME"),
-            folder("APPDATA"),
+            app_data.clone(),
         )
+        .with_kitty_config_directory(folder("KITTY_CONFIG_DIRECTORY"));
+        if cfg!(windows) {
+            locations.with_windows_folders(local_app_data, app_data)
+        } else {
+            locations
+        }
     }
 
     pub fn new(
@@ -54,18 +71,24 @@ impl SchemeLocations {
         data_home: Option<PathBuf>,
         app_data: Option<PathBuf>,
     ) -> Self {
-        let mut config_folders = vec![
-            config_home
-                .unwrap_or_else(|| home.join(".config"))
-                .join("ghostty"),
-        ];
+        let dot_config = home.join(".config");
+        let config_home = config_home.unwrap_or_else(|| dot_config.clone());
+        // Kitty has no Windows build.
+        let mut kitty_folders = Vec::new();
+        if !cfg!(windows) {
+            kitty_folders.push(config_home.join("kitty"));
+            if config_home != dot_config {
+                kitty_folders.push(dot_config.join("kitty"));
+            }
+            if cfg!(target_os = "macos") {
+                kitty_folders.push(home.join("Library/Preferences/kitty"));
+            }
+        }
+        let mut config_folders = vec![config_home.join("ghostty")];
         if cfg!(target_os = "macos") {
             config_folders.push(home.join("Library/Application Support/com.mitchellh.ghostty"));
         }
-        let ghostty_configs = config_folders
-            .iter()
-            .flat_map(|folder| GHOSTTY_CONFIG_NAMES.map(|name| folder.join(name)))
-            .collect();
+        let ghostty_configs = ghostty_config_files(&config_folders);
         let mut ghostty_themes: Vec<PathBuf> = config_folders
             .iter()
             .map(|folder| folder.join("themes"))
@@ -90,10 +113,48 @@ impl SchemeLocations {
         Self {
             home,
             ghostty_configs,
+            ghostty_fallback_configs: Vec::new(),
             ghostty_themes,
             warp_themes: warp_themes.into_iter().collect(),
+            kitty_configs: kitty_folders
+                .iter()
+                .map(|folder| folder.join(KITTY_CONFIG_NAME))
+                .collect(),
         }
     }
+
+    /// `KITTY_CONFIG_DIRECTORY`, when it is set, is the only folder Kitty reads.
+    pub fn with_kitty_config_directory(mut self, directory: Option<PathBuf>) -> Self {
+        if let Some(directory) = directory {
+            self.kitty_configs = vec![directory.join(KITTY_CONFIG_NAME)];
+        }
+        self
+    }
+
+    /// Adds where Ghostty's files are looked for on Windows: a config in
+    /// `app_data` counts only when there is none anywhere else.
+    pub fn with_windows_folders(
+        mut self,
+        local_app_data: Option<PathBuf>,
+        app_data: Option<PathBuf>,
+    ) -> Self {
+        if let Some(folder) = local_app_data.map(|folder| folder.join("ghostty")) {
+            self.ghostty_themes.push(folder.join("themes"));
+            self.ghostty_configs.extend(ghostty_config_files(&[folder]));
+        }
+        if let Some(folder) = app_data.map(|folder| folder.join("ghostty")) {
+            self.ghostty_themes.push(folder.join("themes"));
+            self.ghostty_fallback_configs = ghostty_config_files(&[folder]);
+        }
+        self
+    }
+}
+
+fn ghostty_config_files(folders: &[PathBuf]) -> Vec<PathBuf> {
+    folders
+        .iter()
+        .flat_map(|folder| GHOSTTY_CONFIG_NAMES.map(|name| folder.join(name)))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +164,10 @@ pub(crate) enum SchemeSource {
         name: &'static str,
         colors: TerminalColorScheme,
         theme: Option<String>,
+    },
+    /// The colours of the Kitty config and of the files it includes.
+    KittyConfig {
+        colors: TerminalColorScheme,
     },
     GhosttyFile(PathBuf),
     WarpFile(PathBuf),
@@ -144,6 +209,7 @@ pub(crate) async fn discover(fs: &dyn Fs, locations: &SchemeLocations) -> Discov
         problems: Vec::new(),
     };
     add_current_config(fs, locations, &mut discovery).await;
+    add_kitty_config(fs, locations, &mut discovery).await;
     add_ghostty_themes(fs, locations, &mut discovery).await;
     add_warp_themes(fs, locations, &mut discovery).await;
     discovery
@@ -151,10 +217,11 @@ pub(crate) async fn discover(fs: &dyn Fs, locations: &SchemeLocations) -> Discov
 
 async fn add_current_config(fs: &dyn Fs, locations: &SchemeLocations, discovery: &mut Discovery) {
     let mut config = GhosttyConfig::default();
-    for path in &locations.ghostty_configs {
-        if !fs.is_file(path).await {
-            continue;
-        }
+    let mut paths = existing_files(fs, &locations.ghostty_configs).await;
+    if paths.is_empty() {
+        paths = existing_files(fs, &locations.ghostty_fallback_configs).await;
+    }
+    for path in paths {
         match read_limited(fs, path).await {
             Ok(text) => {
                 let read = parse_ghostty(&text);
@@ -200,6 +267,37 @@ async fn add_current_config(fs: &dyn Fs, locations: &SchemeLocations, discovery:
             None,
         ),
         None => {}
+    }
+}
+
+async fn existing_files<'a>(fs: &dyn Fs, paths: &'a [PathBuf]) -> Vec<&'a PathBuf> {
+    let mut existing = Vec::new();
+    for path in paths {
+        if fs.is_file(path).await {
+            existing.push(path);
+        }
+    }
+    existing
+}
+
+async fn add_kitty_config(fs: &dyn Fs, locations: &SchemeLocations, discovery: &mut Discovery) {
+    let files = existing_files(fs, &locations.kitty_configs).await;
+    let Some(path) = files.first() else {
+        return;
+    };
+    match read_kitty_config(fs, path, &locations.home).await {
+        Ok(config) => {
+            discovery.problems.extend(config.problems);
+            if config.colors != TerminalColorScheme::default() {
+                discovery.entries.push(ImportEntry {
+                    label: "Kitty: current config".to_string(),
+                    source: SchemeSource::KittyConfig {
+                        colors: config.colors,
+                    },
+                });
+            }
+        }
+        Err(error) => discovery.problems.push(format!("{error:#}")),
     }
 }
 
@@ -345,7 +443,7 @@ pub(crate) fn read_text(reader: &mut dyn Read) -> Result<String> {
 }
 
 /// The text of a file of another app's, refusing what is too large to be one.
-async fn read_limited(fs: &dyn Fs, path: &Path) -> Result<String> {
+pub(crate) async fn read_limited(fs: &dyn Fs, path: &Path) -> Result<String> {
     let shown = path.display();
     let metadata = fs
         .metadata(path)
@@ -368,12 +466,14 @@ async fn read_limited(fs: &dyn Fs, path: &Path) -> Result<String> {
 }
 
 /// Reads the scheme behind `source`. `light` picks the half of a
-/// `light:A,dark:B` theme in a chosen config file.
+/// `light:A,dark:B` theme in a chosen config file. What had to be left out of a
+/// scheme that could still be read is added to `problems`.
 pub(crate) async fn load_scheme(
     fs: &dyn Fs,
     locations: &SchemeLocations,
     source: SchemeSource,
     light: bool,
+    problems: &mut Vec<String>,
 ) -> Result<ImportedScheme> {
     let (name, origin, colors) = match source {
         SchemeSource::WarpFile(path) => {
@@ -386,25 +486,44 @@ pub(crate) async fn load_scheme(
         }
         SchemeSource::GhosttyFile(path) => {
             let config = parse_ghostty(&read_limited(fs, &path).await?);
-            let theme = config.theme.map(|theme| match theme {
-                GhosttyTheme::Single(name) => name,
-                GhosttyTheme::LightDark { light: name, .. } if light => name,
-                GhosttyTheme::LightDark { dark, .. } => dark,
-            });
             let origin = path.display().to_string();
             let file_name = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or_default();
-            let colors = over_theme(fs, locations, theme.as_deref(), config.colors)
-                .await
-                .with_context(|| origin.clone())?;
-            let name = if GHOSTTY_CONFIG_NAMES.contains(&file_name) {
-                "Ghostty config".to_string()
+            let says_nothing =
+                config.theme.is_none() && config.colors == TerminalColorScheme::default();
+            // Kitty writes its files without `=`, so to the reader of
+            // Ghostty's they say nothing.
+            if file_name == KITTY_CONFIG_NAME || says_nothing {
+                let kitty = read_kitty_config(fs, &path, &locations.home).await?;
+                problems.extend(kitty.problems);
+                let name = if file_name == KITTY_CONFIG_NAME {
+                    "Kitty config".to_string()
+                } else {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .unwrap_or_default();
+                    scheme_name(stem).with_context(|| format!("{origin}: no name"))?
+                };
+                (name, origin, kitty.colors)
             } else {
-                scheme_name(file_name).with_context(|| format!("{origin}: no name"))?
-            };
-            (name, origin, colors)
+                let theme = config.theme.map(|theme| match theme {
+                    GhosttyTheme::Single(name) => name,
+                    GhosttyTheme::LightDark { light: name, .. } if light => name,
+                    GhosttyTheme::LightDark { dark, .. } => dark,
+                });
+                let colors = over_theme(fs, locations, theme.as_deref(), config.colors)
+                    .await
+                    .with_context(|| origin.clone())?;
+                let name = if GHOSTTY_CONFIG_NAMES.contains(&file_name) {
+                    "Ghostty config".to_string()
+                } else {
+                    scheme_name(file_name).with_context(|| format!("{origin}: no name"))?
+                };
+                (name, origin, colors)
+            }
         }
         SchemeSource::GhosttyConfig {
             name,
@@ -416,6 +535,11 @@ pub(crate) async fn load_scheme(
                 .context("Ghostty config")?;
             (name.to_string(), "Ghostty config".to_string(), colors)
         }
+        SchemeSource::KittyConfig { colors } => (
+            "Kitty config".to_string(),
+            "Kitty config".to_string(),
+            colors,
+        ),
     };
     ensure!(
         colors != TerminalColorScheme::default(),

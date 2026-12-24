@@ -8,7 +8,7 @@ use pulldown_cmark::{
 use std::{ops::Range, sync::Arc};
 use util::markdown::generate_heading_slug;
 
-use crate::{html, path_range::PathWithRange};
+use crate::{find_front_matter, html, mask_front_matter, path_range::PathWithRange};
 
 pub const PARSE_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_FOOTNOTES)
@@ -149,6 +149,43 @@ fn build_heading_slugs(
     slugs
 }
 
+pub(crate) fn parse_with_front_matter(
+    text: &str,
+    parse_html: bool,
+    parse_heading_slugs: bool,
+) -> ParsedMarkdownData {
+    let Some(front_matter) = find_front_matter(text) else {
+        return parse_markdown_with_options(text, parse_html, parse_heading_slugs);
+    };
+    let mut parsed =
+        parse_markdown_with_options(&mask_front_matter(text), parse_html, parse_heading_slugs);
+    let kind = if text.starts_with('+') {
+        MetadataBlockKind::PlusesStyle
+    } else {
+        MetadataBlockKind::YamlStyle
+    };
+    // Not a root block: nothing in it is opened or moved into.
+    let mut events = vec![(
+        front_matter.range.clone(),
+        MarkdownEvent::Start(MarkdownTag::MetadataBlock(kind)),
+    )];
+    if !front_matter.content.is_empty() {
+        events.push((front_matter.content, MarkdownEvent::Text));
+    }
+    events.push((
+        front_matter.range,
+        MarkdownEvent::End(MarkdownTagEnd::MetadataBlock(kind)),
+    ));
+    parsed.events.splice(0..0, events);
+    parsed
+}
+
+pub(crate) fn is_line_break_tag(html: &str) -> bool {
+    ["<br>", "<br/>", "<br />"]
+        .iter()
+        .any(|tag| html.eq_ignore_ascii_case(tag))
+}
+
 pub(crate) fn parse_markdown_with_options(
     text: &str,
     parse_html: bool,
@@ -161,6 +198,7 @@ pub(crate) fn parse_markdown_with_options(
     let mut within_link = false;
     let mut within_code_block = false;
     let mut within_metadata = false;
+    let mut within_table = false;
     let mut parser = Parser::new_ext(text, PARSE_OPTIONS)
         .into_offset_iter()
         .peekable();
@@ -175,6 +213,7 @@ pub(crate) fn parse_markdown_with_options(
         }
         match pulldown_event {
             pulldown_cmark::Event::Start(tag) => {
+                within_table |= matches!(tag, pulldown_cmark::Tag::Table(_));
                 if let pulldown_cmark::Tag::HtmlBlock = &tag {
                     state.push_event(range.clone(), MarkdownEvent::Start(MarkdownTag::HtmlBlock));
 
@@ -333,6 +372,8 @@ pub(crate) fn parse_markdown_with_options(
                     within_link = false;
                 } else if let pulldown_cmark::TagEnd::CodeBlock = tag {
                     within_code_block = false;
+                } else if let pulldown_cmark::TagEnd::Table = tag {
+                    within_table = false;
                 }
                 state.push_event(range, MarkdownEvent::End(tag));
             }
@@ -373,7 +414,8 @@ pub(crate) fn parse_markdown_with_options(
                     || (parse_html
                         && matches!(
                             parser.peek(),
-                            Some((pulldown_cmark::Event::InlineHtml(_), _))
+                            Some((pulldown_cmark::Event::InlineHtml(html), _))
+                                if !(within_table && is_line_break_tag(html))
                         ))
                 {
                     let Some((next_event, next_range)) = parser.next() else {

@@ -1,4 +1,4 @@
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::cmp::min;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -62,11 +62,22 @@ pub struct MarkdownPreviewView {
     /// matches tabs by file, so opening the same file again would slot the new editor over this
     /// preview without ever removing it. Unclaimed, opening the file simply opens an editor tab.
     pub(crate) replaces_editor: bool,
+    /// For work put off from where only `&self` is at hand.
+    pub(crate) own_handle: WeakEntity<Self>,
+    /// Whether the source could be written to when the page was last drawn: what a drop, which
+    /// arrives while the pane is being updated, can still go by.
+    pub(crate) accepts_images: bool,
     /// The block whose source is being edited in place of its rendering.
     pub(crate) block_edit: Option<BlockEdit>,
-    /// Where the last click on rendered text landed while a block was open. A double-click whose
-    /// first click closed the block uses it, since the page has moved by the second.
+    /// Where the pointer went down on rendered text, for the release to open that block.
     pub(crate) clicked_source: Option<ClickedSource>,
+    /// How often the whole document was drawn while a block was open, which moving from one block
+    /// to another must not do.
+    #[cfg(test)]
+    pub(crate) whole_page_draws_over_a_block: usize,
+    /// Why the last image was not added.
+    #[cfg(test)]
+    pub(crate) image_notice: Option<SharedString>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -212,7 +223,7 @@ impl MarkdownPreviewView {
         }
     }
 
-    fn give_tab_back_to_editor(
+    pub(crate) fn give_tab_back_to_editor(
         workspace: &mut Workspace,
         preview: Entity<MarkdownPreviewView>,
         window: &mut Window,
@@ -226,7 +237,11 @@ impl MarkdownPreviewView {
         else {
             return;
         };
-        let swapped = workspace.active_pane().update(cx, |pane, cx| {
+        // The preview's own switch can be clicked while another pane is the active one.
+        let pane = workspace
+            .pane_for(&preview)
+            .unwrap_or_else(|| workspace.active_pane().clone());
+        let swapped = pane.update(cx, |pane, cx| {
             swap_tab(pane, preview.entity_id(), Box::new(editor), window, cx)
         });
         // Only once the editor is back in a pane may the preview stop answering for its edits.
@@ -319,8 +334,10 @@ impl MarkdownPreviewView {
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
         cx.new(|cx| {
-            let markdown = cx
-                .new(|cx| preview_markdown(SharedString::default(), language_registry.clone(), cx));
+            let markdown = cx.new(|cx| {
+                preview_markdown(SharedString::default(), language_registry.clone(), cx)
+                    .with_front_matter(cx)
+            });
             if let Some(workspace) = workspace.upgrade() {
                 cx.subscribe_in(&workspace, window, Self::close_block_when_left)
                     .detach();
@@ -343,8 +360,14 @@ impl MarkdownPreviewView {
                 base_directory: None,
                 pending_update_task: None,
                 replaces_editor: false,
+                own_handle: cx.weak_entity(),
+                accepts_images: false,
                 block_edit: None,
                 clicked_source: None,
+                #[cfg(test)]
+                whole_page_draws_over_a_block: 0,
+                #[cfg(test)]
+                image_notice: None,
                 mode,
             };
 
@@ -739,6 +762,7 @@ impl MarkdownPreviewView {
                 })
                 .scroll_handle(self.scroll_handle.clone())
                 .show_root_block_markers()
+                .show_callouts()
                 .image_resolver({
                     let base_directory = self.base_directory.clone();
                     move |dest_url| {
@@ -977,6 +1001,16 @@ impl Item for MarkdownPreviewView {
         }
     }
 
+    fn handle_drop(
+        &self,
+        _active_pane: &Pane,
+        dropped: &dyn Any,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.take_dropped_images(dropped, window, cx)
+    }
+
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
         Some(Icon::new(IconName::FileDoc))
     }
@@ -1132,16 +1166,24 @@ fn swap_tab(
 
 impl Render for MarkdownPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let editable = self.editable_source(cx).is_some();
+        self.accepts_images = editable;
         let toolbar = self
-            .editable_source(cx)
+            .active_editor
             .is_some()
-            .then(|| self.render_toolbar(cx));
+            .then(|| self.render_toolbar(editable, cx));
         let document = match self.render_open_block(window, cx) {
             Some(open_block) => open_block,
-            None => self.render_piece(self.markdown.clone(), Piece::Whole, window, cx),
+            None => {
+                #[cfg(test)]
+                if self.block_edit.is_some() {
+                    self.whole_page_draws_over_a_block += 1;
+                }
+                self.render_piece(self.markdown.clone(), Piece::Whole, window, cx)
+            }
         };
 
-        Self::block_editing_actions(v_flex(), cx)
+        self.unclaimed_drop_actions(Self::block_editing_actions(v_flex(), cx), cx)
             .image_cache(self.image_cache.clone())
             .id("MarkdownPreview")
             .key_context("MarkdownPreview")

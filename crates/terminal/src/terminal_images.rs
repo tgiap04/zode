@@ -15,9 +15,12 @@
 //! image.
 
 mod image_decoding;
+mod iterm_multipart;
 mod kitty;
 mod sequence_filter;
 mod sixel;
+mod webp_bounds;
+mod webp_lossless;
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -36,7 +39,11 @@ use gpui::RenderImage;
 use parking_lot::Mutex;
 
 pub use image_decoding::CellMetrics;
-use image_decoding::{DecodedImage, Dimension, ImageExtent, decode_iterm_file, image_extent};
+use image_decoding::{
+    DecodedImage, Dimension, ImageExtent, ItermFile, decode_iterm_data, decode_iterm_file,
+    image_extent,
+};
+use iterm_multipart::ItermMultipart;
 use kitty::{KittyAction, KittyChunks, KittyCommand};
 use sequence_filter::{ImageSequence, SequenceFilter};
 
@@ -568,6 +575,7 @@ struct PendingAnchor {
 struct ImagePlacer {
     images: Arc<TerminalImages>,
     kitty_chunks: KittyChunks,
+    iterm_multipart: ItermMultipart,
     /// In the order they were written.
     pending_anchors: VecDeque<PendingAnchor>,
     next_anchor: u32,
@@ -577,6 +585,9 @@ struct ImagePlacer {
     output_start: usize,
     /// How many line feeds were written for images into that output.
     line_feeds: u32,
+    /// How much of that output is accounted for, as the program's own or as
+    /// written here.
+    output_counted: usize,
     /// Set when what the terminal shows changed without a byte for the
     /// parser, which is what a redraw is otherwise asked for.
     changed_without_output: bool,
@@ -593,22 +604,37 @@ impl ImagePlacer {
         if !self.images.is_enabled() {
             return;
         }
+        self.count_output(output.len());
+        self.apply(sequence, output);
+        self.output_counted = output.len();
+    }
+
+    /// Counts what the program wrote itself up to `length` of the output.
+    fn count_output(&mut self, length: usize) {
+        self.iterm_multipart
+            .pass_output(length.saturating_sub(self.output_counted));
+        self.output_counted = length;
+    }
+
+    fn apply(&mut self, sequence: ImageSequence<'_>, output: &mut Vec<u8>) {
+        // Anything else between the parts of a file means that whoever sent
+        // them is not going to finish it.
+        if !matches!(
+            sequence,
+            ImageSequence::ItermFilePart(_) | ImageSequence::ItermFileEnd
+        ) {
+            self.iterm_multipart.abandon();
+        }
         match sequence {
             ImageSequence::ItermFile(body) => {
-                let decoded = self.decode(|| decode_iterm_file(body));
-                let Some(Some(file)) = decoded else {
-                    log_refused("an iTerm2", body.len(), decoded.is_none());
-                    return;
-                };
-                let extent = self.images.extent(
-                    file.image.width,
-                    file.image.height,
-                    file.width,
-                    file.height,
-                    file.preserve_aspect_ratio,
-                );
-                if let Some(image) = self.keep(file.image, None) {
-                    self.place(image, extent, CursorAfter::RightOfLastRow, output);
+                self.show_iterm(body.len(), || decode_iterm_file(body), output);
+            }
+            ImageSequence::ItermMultipartFile(arguments) => self.iterm_multipart.begin(arguments),
+            ImageSequence::ItermFilePart(part) => self.iterm_multipart.append(part),
+            ImageSequence::ItermFileEnd => {
+                if let Some((arguments, data)) = self.iterm_multipart.finish() {
+                    let decode = || decode_iterm_data(arguments, &data);
+                    self.show_iterm(data.len(), decode, output);
                 }
             }
             ImageSequence::Sixel { data, .. } => {
@@ -629,6 +655,31 @@ impl ImagePlacer {
                 }
             }
             ImageSequence::Kitty(body) => self.on_kitty(body, output),
+            ImageSequence::Reset => {}
+        }
+    }
+
+    /// Draws the inline file of iTerm2 that `decode` makes of `bytes` bytes.
+    fn show_iterm(
+        &mut self,
+        bytes: usize,
+        decode: impl FnOnce() -> Option<ItermFile>,
+        output: &mut Vec<u8>,
+    ) {
+        let decoded = self.decode(decode);
+        let Some(Some(file)) = decoded else {
+            log_refused("an iTerm2", bytes, decoded.is_none());
+            return;
+        };
+        let extent = self.images.extent(
+            file.image.width,
+            file.image.height,
+            file.width,
+            file.height,
+            file.preserve_aspect_ratio,
+        );
+        if let Some(image) = self.keep(file.image, None) {
+            self.place(image, extent, CursorAfter::RightOfLastRow, output);
         }
     }
 
@@ -780,10 +831,11 @@ impl ImagePlacer {
         height: u32,
         output: &mut Vec<u8>,
     ) -> Result<(), &'static str> {
-        // Shown through placeholder characters the program prints itself,
-        // which are not understood here.
+        // Shown through placeholder characters the program prints itself, which
+        // are not understood here. Told so, it can print text instead.
         if command.virtual_placement {
-            return Ok(());
+            self.images.forget_unplaced(image);
+            return Err("EINVAL:Unicode placeholders are not supported");
         }
         let cells = |count: u32| {
             if count == 0 {
@@ -944,11 +996,13 @@ impl ImageOutputFilter {
             placer: ImagePlacer {
                 images,
                 kitty_chunks: KittyChunks::default(),
+                iterm_multipart: ItermMultipart::default(),
                 pending_anchors: VecDeque::new(),
                 next_anchor: 0,
                 emitted: 0,
                 output_start: 0,
                 line_feeds: 0,
+                output_counted: 0,
                 changed_without_output: false,
                 decode_budget: DecodeBudget::new(Instant::now()),
                 delete_budget: DecodeBudget::new(Instant::now()),
@@ -964,7 +1018,11 @@ impl ImageOutputFilter {
     pub fn filter(&mut self, bytes: &[u8], output: &mut Vec<u8>) {
         let placer = &mut self.placer;
         placer.output_start = output.len();
+        placer.output_counted = output.len();
         placer.line_feeds = 0;
+        if !placer.images.is_enabled() {
+            placer.iterm_multipart.abandon();
+        }
         // Turned off, the sequences go to the parser, which drops them. One
         // that was already being read is finished first, or its end would be
         // drawn as text.
@@ -976,7 +1034,13 @@ impl ImageOutputFilter {
                 placer.on_sequence(sequence, output)
             });
         }
+        placer.count_output(output.len());
         placer.emitted += (output.len() - placer.output_start) as u64;
+    }
+
+    /// Call when the program whose output this is has ended.
+    pub fn program_ended(&mut self) {
+        self.placer.iterm_multipart.abandon();
     }
 
     /// Call once the parser has been handed everything [`Self::filter`]

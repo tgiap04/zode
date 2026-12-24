@@ -26,7 +26,10 @@ use alacritty_terminal::{
     },
     vte::ansi::{Color, NamedColor, Processor},
 };
-use gpui::{Bounds, ClipboardItem, Entity, FontStyle, Pixels, TextStyle, WhiteSpace, canvas, size};
+use gpui::{
+    Bounds, ClipboardItem, DispatchPhase, Entity, FontStyle, HitboxBehavior, Pixels,
+    ScrollWheelEvent, TextStyle, WhiteSpace, canvas, fill, point, size,
+};
 use language::Buffer;
 use settings::Settings as _;
 use terminal::terminal_settings::TerminalSettings;
@@ -36,9 +39,13 @@ use ui::{IntoElement, prelude::*};
 
 use crate::outputs::{
     OutputContent,
-    limits::{COST_OF_OUTPUT, OutputLimits, Refusal, TerminalDrawn},
+    limits::{COST_OF_OUTPUT, MAX_TEXT_LENGTH, OutputLimits, Refusal, TerminalDrawn},
 };
 use crate::repl_settings::ReplSettings;
+
+mod printed;
+use printed::{Printed, plain_text};
+pub(crate) use printed::{ReadText, read_text};
 
 /// The `TerminalOutput` struct handles the parsing and rendering of text input,
 /// simulating a basic terminal environment within REPL output.
@@ -65,6 +72,8 @@ pub struct TerminalOutput {
     /// The screen that text from a kernel gets.
     full_size: terminal::TerminalBounds,
     scrollback: usize,
+    /// Everything that was printed, where this is an output of a notebook.
+    printed: Option<Printed>,
 }
 
 /// The longest sequence of colours that text from a file may hold, in characters
@@ -74,8 +83,8 @@ const MAX_COLOUR_SEQUENCE: usize = 64;
 
 /// Lets through what text saved in a file needs to look as it did: what prints,
 /// line feed, carriage return, tab, backspace, and sequences that set colours and
-/// attributes. Everything else that a terminal would act on is left out before it
-/// sees it, each sequence as a whole. A terminal can be told to print a character
+/// attributes or erase part of a line, as progress bars do. Everything else that a
+/// terminal would act on is left out before it sees it, each sequence as a whole. A terminal can be told to print a character
 /// 65,535 times or to keep megabytes of title, and a file can hold such text
 /// without any program having printed it.
 ///
@@ -94,13 +103,20 @@ enum FilterState {
     Text,
     /// After `ESC`, and after the intermediate characters of a short sequence.
     Escape,
-    /// After `ESC [`. `is_colour` as long as only parameters followed.
-    Control { is_colour: bool },
+    /// After `ESC [`. `is_plain` as long as only parameters followed.
+    Control { is_plain: bool },
     /// Inside a sequence that carries a string, up to the mark that ends it.
     String,
 }
 
 impl SavedTextFilter {
+    fn keep_sequence(&mut self, last: char, kept: &mut String) {
+        kept.push_str("\x1b[");
+        kept.push_str(&self.parameters);
+        kept.push(last);
+        self.state = FilterState::Text;
+    }
+
     /// Adds what is let through of `text` to `kept`. A sequence may begin in one
     /// text and end in the next.
     fn filter(&mut self, text: &str, kept: &mut String) {
@@ -109,20 +125,22 @@ impl SavedTextFilter {
                 (_, '\x1b') => self.state = FilterState::Escape,
                 (FilterState::Escape, '[') => {
                     self.parameters.clear();
-                    self.state = FilterState::Control { is_colour: true };
+                    self.state = FilterState::Control { is_plain: true };
                 }
                 (FilterState::Escape, ']' | 'P' | 'X' | '^' | '_') => {
                     self.state = FilterState::String;
                 }
                 (FilterState::Escape, ' '..='/') => {}
                 (FilterState::Escape, '0'..='~') => self.state = FilterState::Text,
-                (FilterState::Control { is_colour: true }, 'm') => {
-                    kept.push_str("\x1b[");
-                    kept.push_str(&self.parameters);
-                    kept.push('m');
-                    self.state = FilterState::Text;
+                (FilterState::Control { is_plain: true }, 'm') => {
+                    self.keep_sequence('m', kept);
                 }
-                (FilterState::Control { is_colour: true }, '0'..='9' | ';' | ':')
+                (FilterState::Control { is_plain: true }, 'K')
+                    if matches!(self.parameters.as_str(), "" | "0" | "1" | "2") =>
+                {
+                    self.keep_sequence('K', kept);
+                }
+                (FilterState::Control { is_plain: true }, '0'..='9' | ';' | ':')
                     if self.parameters.len() < MAX_COLOUR_SEQUENCE =>
                 {
                     self.parameters.push(character);
@@ -130,7 +148,7 @@ impl SavedTextFilter {
                 (FilterState::Control { .. }, '@'..='~') => self.state = FilterState::Text,
                 // A terminal skips these inside a sequence and reads on.
                 (FilterState::Control { .. }, ' '..='?' | '\u{80}'..) => {
-                    self.state = FilterState::Control { is_colour: false };
+                    self.state = FilterState::Control { is_plain: false };
                 }
                 (FilterState::String, '\x07' | '\x18' | '\x1a' | '\u{9c}') => {
                     self.state = FilterState::Text;
@@ -247,6 +265,7 @@ impl TerminalOutput {
             full_size,
             scrollback: limits.scrollback,
             full_buffer: None,
+            printed: None,
         }
     }
 
@@ -356,6 +375,7 @@ impl TerminalOutput {
             full_size,
             scrollback: limits.scrollback,
             full_buffer: None,
+            printed: None,
         })
     }
 
@@ -435,6 +455,81 @@ impl TerminalOutput {
         self.handler.as_ref().map(|handler| handler.screen_lines())
     }
 
+    /// Keeps `text`, all of what this terminal was made from, to be copied and
+    /// scrolled through.
+    pub(crate) fn keep(&mut self, text: &str) {
+        self.printed = Some(Printed::new(text));
+    }
+
+    /// Has the text read by `read` from where it is held as `stored`, if that is
+    /// the text of this output.
+    pub(crate) fn share_text(&mut self, stored: &str, read: ReadText) {
+        if let Some(printed) = &mut self.printed {
+            printed.share(stored, read);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.printed.as_ref().map_or(0, Printed::held_bytes)
+    }
+
+    /// Everything the output says, however much of it is on screen.
+    pub(crate) fn whole_text(&self, cx: &App) -> String {
+        match &self.printed {
+            Some(printed) => plain_text(&printed.text(cx)),
+            None => self.full_text(),
+        }
+    }
+
+    /// The printed text, where making it readable would hold up the interface.
+    fn large_text(&self, cx: &App) -> Option<String> {
+        let text = self.printed.as_ref()?.text(cx);
+        (text.len() > MAX_TEXT_LENGTH).then(|| text.into_owned())
+    }
+
+    /// Turns the box of `rows` rows. Says whether the wheel was used up.
+    fn scroll(&mut self, by: Pixels, rows: usize, cx: &App) -> bool {
+        let line_height = self.full_size.line_height;
+        let size = terminal::TerminalBounds {
+            bounds: Bounds {
+                origin: self.full_size.bounds.origin,
+                size: size(self.full_size.bounds.size.width, rows as f32 * line_height),
+            },
+            ..self.full_size
+        };
+        self.printed
+            .as_mut()
+            .is_some_and(|printed| printed.scroll(by, &size, cx))
+    }
+
+    /// The lines on screen, without the empty ones at the end.
+    #[cfg(test)]
+    pub(crate) fn visible_lines(&self) -> Vec<String> {
+        let scrolled = self.printed.as_ref().and_then(Printed::scrolled);
+        let Some(handler) = scrolled.or(self.handler.as_ref()) else {
+            return Vec::new();
+        };
+        let mut lines: Vec<(i32, String)> = Vec::new();
+        for cell in handler.renderable_content().display_iter {
+            let line = cell.point.line.0;
+            if lines.last().is_none_or(|(last, _)| *last != line) {
+                lines.push((line, String::new()));
+            }
+            if let Some((_, text)) = lines.last_mut() {
+                text.push(cell.c);
+            }
+        }
+        let mut lines = lines
+            .into_iter()
+            .map(|(_, text)| text.trim_end().to_string())
+            .collect::<Vec<_>>();
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        lines
+    }
+
     fn advance(parser: &mut Processor, handler: &mut Term<VoidListener>, text: &str) {
         for byte in text.as_bytes() {
             if *byte == b'\n' {
@@ -473,7 +568,7 @@ impl TerminalOutput {
     /// # Arguments
     ///
     /// * `text` - A string slice containing the text to be appended.
-    pub fn append_text(&mut self, text: &str, cx: &mut App) {
+    pub fn append_text(&mut self, text: &str, _: &mut App) {
         // Text from a file was given the rows it fills, and what is added now comes
         // from a kernel: it gets the whole screen.
         let handler = self
@@ -484,13 +579,13 @@ impl TerminalOutput {
         }
         let parser = self.parser.get_or_insert_with(Processor::new);
         Self::advance(parser, handler, text);
-
-        // This will keep the buffer up to date, though with some terminal codes it won't be perfect
-        if let Some(buffer) = self.full_buffer.as_ref() {
-            buffer.update(cx, |buffer, cx| {
-                buffer.edit([(buffer.len()..buffer.len(), text)], None, cx);
-            });
+        if let Some(printed) = &mut self.printed {
+            printed.append(text);
         }
+
+        // What was opened holds readable text, to which printed text cannot be
+        // added: opening again shows all of it.
+        self.full_buffer = None;
     }
 
     pub fn full_text(&self) -> String {
@@ -612,6 +707,7 @@ mod tests {
             "\x1b[38;2;255;0;0;48;2;0;0;255mtrue colour\x1b[39;49m",
             "\x1b[38:2::255:0:0mcolons\x1b[0m",
             "a\tb\rc\x08d\n",
+            "50%\r\x1b[K\x1b[0K\x1b[1K\x1b[2Kdone",
         ] {
             assert_eq!(kept(&[text]), text);
         }
@@ -637,6 +733,8 @@ mod tests {
             // Clears the screen, moves the cursor, fills the screen with a letter.
             ("a\x1b[2Jb\x1b[10;10Hc\x1b#8d\x1bce", "abcde"),
             ("a\x1b[?1049hb\x1b[?25lc", "abc"),
+            // Erasing is let through for a line only, and in its known forms.
+            ("a\x1b[3Kb\x1b[?Kc\x1b[1;2Kd\x1b[ Ke\x1b[2Jf", "abcdef"),
             // Titles, and the stack that keeps copies of them.
             (long_title.as_str(), ""),
             ("\x1b]0;title\x1b\\a\x1b[22tb\x1b[23tc", "abc"),
@@ -720,11 +818,13 @@ mod tests {
             ignore: bool,
             action: char,
         ) {
-            let is_colour = action == 'm'
-                && intermediates.is_empty()
-                && !ignore
-                && parameters.len() <= MAX_COLOUR_SEQUENCE;
-            if !is_colour {
+            let is_colour = action == 'm' && parameters.len() <= MAX_COLOUR_SEQUENCE;
+            let is_line_erase = action == 'K'
+                && parameters.len() == 1
+                && parameters
+                    .iter()
+                    .all(|parameter| matches!(parameter, [0..=2]));
+            if !(intermediates.is_empty() && !ignore && (is_colour || is_line_erase)) {
                 self.other
                     .push(format!("control sequence {intermediates:?} {action}"));
             }
@@ -737,10 +837,10 @@ mod tests {
     }
 
     #[test]
-    fn test_the_parser_of_the_terminal_is_asked_for_text_and_colours_only() {
-        const ALPHABET: [&str; 24] = [
+    fn test_the_parser_of_the_terminal_is_asked_for_text_colours_and_erasing_only() {
+        const ALPHABET: [&str; 25] = [
             "\x1b", "\x1b", "\x1b", "[", "[", "]", "#", "0", "1", "5", "9", ";", ":", "b", "t",
-            "J", "m", "é", "\x07", "\u{9b}", "a", "P", "\n", "\\",
+            "J", "K", "m", "é", "\x07", "\u{9b}", "a", "P", "\n", "\\",
         ];
         // A fixed sequence of numbers, so that a failure is the same on every run.
         let mut state: u64 = 0x2545_f491_4f6c_dd1d;
@@ -1060,6 +1160,101 @@ mod tests {
         let expected_f32: f32 = expected.into();
         assert!((result_f32 - expected_f32).abs() < 0.01);
     }
+    fn kept_output(text: &str, cx: &mut VisualTestContext) -> Entity<TerminalOutput> {
+        cx.update(|window, cx| {
+            let mut output =
+                TerminalOutput::from(text, &OutputLimits::live_in_notebook(), window, cx);
+            output.keep(text);
+            cx.new(|_| output)
+        })
+    }
+
+    #[gpui::test]
+    fn test_what_was_opened_does_not_take_raw_text_later(cx: &mut TestAppContext) {
+        let cx = init_test(cx);
+        let output = kept_output("one\n", cx);
+        let opened = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                output
+                    .update(cx, |output, cx| output.buffer_content(window, cx))
+                    .map(|buffer| buffer.read(cx).text())
+            })
+        };
+        assert_eq!(opened(cx).as_deref(), Some("one\n"));
+
+        cx.update(|_, cx| {
+            output.update(cx, |output, cx| {
+                output.append_text("\x1b[31mred\x1b[0m 10%\r100%\n", cx)
+            })
+        });
+
+        // "100%" is written over the four characters of "red ".
+        assert_eq!(opened(cx).as_deref(), Some("one\n100%10%\n"));
+    }
+
+    #[gpui::test]
+    fn test_nothing_above_is_found_out_once(cx: &mut TestAppContext) {
+        let cx = init_test(cx);
+        let output = kept_output("short", cx);
+        let wheel_up = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                output.update(cx, |output, cx| {
+                    let line = output.full_size.line_height;
+                    assert!(!output.scroll(line, 32, cx), "there is nothing above");
+                })
+            })
+        };
+        let builds = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let output = output.read(cx);
+                output.printed.as_ref().map_or(0, |printed| printed.builds)
+            })
+        };
+
+        wheel_up(cx);
+        wheel_up(cx);
+        assert_eq!(builds(cx), 1);
+
+        // What is added may give the box something to go back to.
+        cx.update(|_, cx| output.update(cx, |output, cx| output.append_text(" text", cx)));
+        wheel_up(cx);
+        assert_eq!(builds(cx), 2);
+    }
+
+    #[gpui::test]
+    fn test_a_very_large_output_is_copied_in_the_background(cx: &mut TestAppContext) {
+        let cx = init_test(cx);
+        let text = "\x1b[31ma line\x1b[0m\n".repeat(200_000);
+        let output = kept_output(&text, cx);
+        let copied = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        };
+
+        cx.update(|window, cx| output.copy(window, cx));
+
+        assert!(copied(cx).is_none(), "the click did not wait for the text");
+        cx.run_until_parked();
+        assert!(copied(cx) == Some("a line\n".repeat(200_000)), "all of it");
+    }
+
+    #[gpui::test]
+    fn test_a_very_large_output_is_opened_in_the_background(cx: &mut TestAppContext) {
+        let cx = init_test(cx);
+        let text = "\x1b[31ma line\x1b[0m\n".repeat(200_000);
+        let output = kept_output(&text, cx);
+
+        let buffer = cx.update(|window, cx| {
+            output
+                .update(cx, |output, cx| output.buffer_content(window, cx))
+                .expect("it opens")
+        });
+
+        let length = |cx: &mut VisualTestContext| cx.update(|_, cx| buffer.read(cx).len());
+        assert!(length(cx) == 0, "the click did not wait for the text");
+        cx.run_until_parked();
+        assert_eq!(length(cx), "a line\n".len() * 200_000);
+        cx.update(|_, cx| assert!(!buffer.read(cx).is_dirty(), "nothing to save"));
+    }
 }
 
 impl Render for TerminalOutput {
@@ -1078,7 +1273,7 @@ impl Render for TerminalOutput {
                 .h(text_style.line_height_in_pixels(window.rem_size()))
                 .into_any_element();
         };
-        let (rects, batched_text_runs) = Self::layout(handler, &text_style, cx);
+        let (mut rects, mut batched_text_runs) = Self::layout(handler, &text_style, cx);
 
         // lines are 0-indexed, so we must add 1 to get the number of lines
         let text_line_height = text_style.line_height_in_pixels(window.rem_size());
@@ -1090,6 +1285,19 @@ impl Render for TerminalOutput {
             + 1;
         let height = num_lines as f32 * text_line_height;
 
+        // Where the box stands among all the lines, while it is scrolled.
+        let mut thumb = None;
+        if let Some(scrolled) = self.printed.as_ref().and_then(Printed::scrolled) {
+            (rects, batched_text_runs) = Self::layout(scrolled, &text_style, cx);
+            let grid = scrolled.grid();
+            let total = (grid.history_size() + grid.screen_lines()) as f32;
+            let above = (grid.history_size() - grid.display_offset()) as f32;
+            thumb = Some((above / total, grid.screen_lines() as f32 / total));
+        }
+        let thumb_color = cx.theme().colors().scrollbar_thumb_background;
+        let scrolls = self.printed.is_some();
+        let output = cx.entity();
+
         let font_pixels = text_style.font_size.to_pixels(window.rem_size());
         let font_id = text_system.resolve_font(&text_style.font());
 
@@ -1100,9 +1308,11 @@ impl Render for TerminalOutput {
 
         canvas(
             // prepaint
-            move |_bounds, _, _| {},
+            move |bounds, window, _| {
+                scrolls.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
+            },
             // paint
-            move |bounds, _, window, cx| {
+            move |bounds, hitbox, window, cx| {
                 for rect in rects {
                     rect.paint(
                         bounds.origin,
@@ -1127,6 +1337,36 @@ impl Render for TerminalOutput {
                         cx,
                     );
                 }
+
+                if let Some((top, length)) = thumb {
+                    let width = px(4.);
+                    let thumb_bounds = Bounds {
+                        origin: point(
+                            bounds.origin.x + bounds.size.width - width,
+                            bounds.origin.y + bounds.size.height * top,
+                        ),
+                        size: size(width, bounds.size.height * length),
+                    };
+                    window.paint_quad(fill(thumb_bounds, thumb_color));
+                }
+
+                let Some(hitbox) = hitbox else {
+                    return;
+                };
+                let rows = (bounds.size.height / text_line_height).round() as usize;
+                // Ahead of the list of cells, which would scroll along with it.
+                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                        return;
+                    }
+                    let by = event.delta.pixel_delta(text_line_height).y;
+                    output.update(cx, |output, cx| {
+                        if output.scroll(by, rows, cx) {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    });
+                });
             },
         )
         // We must set the height explicitly for the editor block to size itself correctly
@@ -1136,8 +1376,21 @@ impl Render for TerminalOutput {
 }
 
 impl OutputContent for TerminalOutput {
-    fn clipboard_content(&self, _window: &Window, _cx: &App) -> Option<ClipboardItem> {
-        Some(ClipboardItem::new_string(self.full_text()))
+    fn clipboard_content(&self, _window: &Window, cx: &App) -> Option<ClipboardItem> {
+        Some(ClipboardItem::new_string(self.whole_text(cx)))
+    }
+
+    fn copy(&self, _window: &Window, cx: &mut App) {
+        let Some(printed) = self.large_text(cx) else {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.whole_text(cx)));
+            return;
+        };
+        let readable = cx.background_spawn(async move { plain_text(&printed) });
+        cx.spawn(async move |cx| {
+            let readable = readable.await;
+            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(readable)));
+        })
+        .detach();
     }
 
     fn has_clipboard_content(&self, _window: &Window, _cx: &App) -> bool {
@@ -1153,12 +1406,26 @@ impl OutputContent for TerminalOutput {
             return self.full_buffer.clone();
         }
 
+        let large = self.large_text(cx);
+        let text = match large {
+            Some(_) => String::new(),
+            None => self.whole_text(cx),
+        };
         let buffer = cx.new(|cx| {
             let mut buffer =
-                Buffer::local(self.full_text(), cx).with_language(language::PLAIN_TEXT.clone(), cx);
+                Buffer::local(text, cx).with_language(language::PLAIN_TEXT.clone(), cx);
             buffer.set_capability(language::Capability::ReadOnly, cx);
             buffer
         });
+        if let Some(printed) = large {
+            let readable = cx.background_spawn(async move { plain_text(&printed) });
+            let buffer = buffer.clone();
+            cx.spawn(async move |cx| {
+                let readable = readable.await;
+                buffer.update(cx, |buffer, cx| buffer.set_text(readable, cx));
+            })
+            .detach();
+        }
 
         self.full_buffer = Some(buffer.clone());
         Some(buffer)

@@ -19,22 +19,23 @@ use workspace::{AppState, MultiWorkspace, SaveIntent, Workspace};
 use crate::block_editing::root_block_starts;
 use crate::markdown_formatting::BlockTemplate;
 use crate::markdown_preview_view::{MarkdownPreviewView, Piece, handle_url_click};
+use crate::table_grid_tests::open_source;
 use crate::{FinishEditingBlock, OpenPreview, ToggleBold};
 
 const DOCUMENT: &str =
     "# Title\n\nSecond paragraph with a word.\n\n- [ ] task\n- other\n\nLast one.\n";
 
-struct Harness {
-    fs: Arc<FakeFs>,
-    workspace: Entity<Workspace>,
-    source: Entity<Editor>,
-    preview: Entity<MarkdownPreviewView>,
-    cx: VisualTestContext,
+pub(crate) struct Harness {
+    pub(crate) fs: Arc<FakeFs>,
+    pub(crate) workspace: Entity<Workspace>,
+    pub(crate) source: Entity<Editor>,
+    pub(crate) preview: Entity<MarkdownPreviewView>,
+    pub(crate) cx: VisualTestContext,
 }
 
 /// `README.md` holding `content`, shown as a preview that took over its editor's tab, with the
 /// platform's default keymap loaded.
-async fn open_preview_of(content: &str, cx: &mut TestAppContext) -> Harness {
+pub(crate) async fn open_preview_of(content: &str, cx: &mut TestAppContext) -> Harness {
     cx.update(|cx| {
         AppState::test(cx);
         editor::init(cx);
@@ -108,24 +109,24 @@ async fn open_preview_of(content: &str, cx: &mut TestAppContext) -> Harness {
 }
 
 impl Harness {
-    fn text(&mut self) -> String {
+    pub(crate) fn text(&mut self) -> String {
         self.source
             .read_with(&self.cx, |editor, cx| editor.text(cx))
     }
 
-    fn block_editor(&mut self) -> Option<Entity<Editor>> {
+    pub(crate) fn block_editor(&mut self) -> Option<Entity<Editor>> {
         self.preview.read_with(&self.cx, |preview, _| {
             preview.block_edit.as_ref().map(|edit| edit.editor.clone())
         })
     }
 
-    fn block_text(&mut self) -> Option<String> {
+    pub(crate) fn block_text(&mut self) -> Option<String> {
         let editor = self.block_editor()?;
         Some(editor.read_with(&self.cx, |editor, cx| editor.text(cx)))
     }
 
     /// Opens the block holding `needle`, as a double-click on it would, cursor before `needle`.
-    fn open_at(&mut self, needle: &str) {
+    pub(crate) fn open_at(&mut self, needle: &str) {
         let index = self.text().find(needle).expect("the needle is there");
         self.preview.update_in(&mut self.cx, |preview, window, cx| {
             preview.open_block_at(index, window, cx)
@@ -133,7 +134,7 @@ impl Harness {
         self.cx.run_until_parked();
     }
 
-    fn select_in_block(&mut self, needle: &str) {
+    pub(crate) fn select_in_block(&mut self, needle: &str) {
         let editor = self.block_editor().expect("a block is open");
         editor.update_in(&mut self.cx, |editor, window, cx| {
             let start = editor.text(cx).find(needle).expect("the needle is there");
@@ -145,24 +146,24 @@ impl Harness {
         });
     }
 
-    fn press(&mut self, keystrokes: &str) {
+    pub(crate) fn press(&mut self, keystrokes: &str) {
         self.cx.simulate_keystrokes(keystrokes);
         self.cx.run_until_parked();
     }
 
-    fn type_text(&mut self, text: &str) {
+    pub(crate) fn type_text(&mut self, text: &str) {
         self.cx.simulate_input(text);
         self.cx.run_until_parked();
     }
 
-    fn insert(&mut self, template: BlockTemplate) {
+    pub(crate) fn insert(&mut self, template: BlockTemplate) {
         self.preview.update_in(&mut self.cx, |preview, window, cx| {
             preview.insert_block(template, window, cx)
         });
         self.cx.run_until_parked();
     }
 
-    fn mouse_click(&mut self, position: Point<Pixels>, click_count: usize) {
+    pub(crate) fn mouse_click(&mut self, position: Point<Pixels>, click_count: usize) {
         self.cx.simulate_event(MouseDownEvent {
             position,
             modifiers: Modifiers::default(),
@@ -179,13 +180,22 @@ impl Harness {
         self.cx.run_until_parked();
     }
 
-    fn double_click(&mut self, position: Point<Pixels>) {
+    /// A click reported at `index` of `piece`, for offsets the pointer cannot be aimed at.
+    pub(crate) fn click_at_offset(&mut self, piece: Piece, index: usize) {
+        self.preview.update_in(&mut self.cx, |preview, window, cx| {
+            preview.source_clicked(piece, index, 1, window, cx);
+            preview.open_clicked_block(window, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    pub(crate) fn double_click(&mut self, position: Point<Pixels>) {
         self.mouse_click(position, 1);
         self.mouse_click(position, 2);
     }
 
     /// A point on the first line of the rendered document.
-    fn first_line(&mut self) -> Point<Pixels> {
+    pub(crate) fn first_line(&mut self) -> Point<Pixels> {
         let viewport = self
             .preview
             .read_with(&self.cx, |preview, _| preview.scroll_handle.bounds());
@@ -203,7 +213,7 @@ impl Harness {
 
     /// Gives the editor its tab back and opens a preview in a pane beside it, which is the preview
     /// from here on.
-    fn move_preview_to_the_side(&mut self) {
+    pub(crate) fn move_preview_to_the_side(&mut self) {
         self.cx.dispatch_action(OpenPreview);
         self.cx.run_until_parked();
         self.cx.dispatch_action(crate::OpenPreviewToTheSide);
@@ -221,7 +231,7 @@ impl Harness {
         self.cx.run_until_parked();
     }
 
-    async fn open_file(&mut self, name: &str) {
+    pub(crate) async fn open_file(&mut self, name: &str) {
         let worktree_id = self.workspace.read_with(&self.cx, |workspace, cx| {
             workspace
                 .project()
@@ -241,7 +251,7 @@ impl Harness {
         self.cx.run_until_parked();
     }
 
-    async fn close_source_tab(&mut self) {
+    pub(crate) async fn close_source_tab(&mut self) {
         let pane = self
             .workspace
             .read_with(&self.cx, |workspace, _| workspace.pane_for(&self.source))
@@ -256,12 +266,12 @@ impl Harness {
     }
 
     /// Lets the re-parse that an edit from elsewhere waits for happen.
-    fn wait_for_the_page(&mut self) {
+    pub(crate) fn wait_for_the_page(&mut self) {
         self.cx.executor().advance_clock(Duration::from_secs(1));
         self.cx.run_until_parked();
     }
 
-    fn source_cursor(&mut self) -> usize {
+    pub(crate) fn source_cursor(&mut self) -> usize {
         self.source.update_in(&mut self.cx, |editor, _, cx| {
             editor
                 .selections
@@ -273,11 +283,11 @@ impl Harness {
 }
 
 #[gpui::test]
-async fn test_double_clicking_a_block_opens_exactly_its_source(cx: &mut TestAppContext) {
+async fn test_one_click_on_a_block_opens_exactly_its_source(cx: &mut TestAppContext) {
     let mut harness = open_preview_of(DOCUMENT, cx).await;
 
     let title = harness.first_line();
-    harness.double_click(title);
+    harness.mouse_click(title, 1);
     assert_eq!(harness.block_text().as_deref(), Some("# Title"));
     let editor = harness.block_editor().expect("a block is open");
     let focused = harness
@@ -285,12 +295,11 @@ async fn test_double_clicking_a_block_opens_exactly_its_source(cx: &mut TestAppC
         .update(|window, cx| editor.focus_handle(cx).is_focused(window));
     assert!(focused, "typing goes to the block that was opened");
 
-    // Double-clicking another block while one is open: the click closes the open one first, which
-    // moves the page under the pointer, and the clicked block still opens.
+    // A click on another block while one is open goes straight to that block.
     let below = editor
         .read_with(&harness.cx, |editor, _| editor.last_bounds().copied())
         .expect("the block editor was painted");
-    harness.double_click(point(title.x, below.bottom() + px(20.)));
+    harness.mouse_click(point(title.x, below.bottom() + px(20.)), 1);
     assert_eq!(
         harness.block_text().as_deref(),
         Some("Second paragraph with a word.")
@@ -301,9 +310,12 @@ async fn test_double_clicking_a_block_opens_exactly_its_source(cx: &mut TestAppC
         "the source editor's cursor follows the click, got {cursor}"
     );
 
-    // A single click on rendered text closes the block.
-    harness.mouse_click(title, 1);
+    harness.press("escape");
     assert_eq!(harness.block_text(), None);
+
+    // The second click of a double-click lands in the block the first one opened.
+    harness.double_click(title);
+    assert_eq!(harness.block_text().as_deref(), Some("# Title"));
     assert_eq!(harness.text(), DOCUMENT);
 }
 
@@ -591,7 +603,9 @@ async fn test_an_insert_button_works_with_no_block_open(cx: &mut TestAppContext)
     click_button(&mut harness, "markdown-preview-toolbar-table");
     let table = "| Column 1 | Column 2 |\n| -------- | -------- |\n|          |          |";
     assert_eq!(harness.text(), format!("{DOCUMENT}\n{table}\n"));
-    assert_eq!(harness.block_text().as_deref(), Some(table));
+    assert_eq!(open_source(&mut harness).as_deref(), Some(table));
+    // A table opens as a grid, on its first title.
+    assert_eq!(harness.block_text().as_deref(), Some("Column 1"));
 }
 
 #[gpui::test]
@@ -627,10 +641,12 @@ async fn test_inserting_with_no_block_open_appends_and_opens(cx: &mut TestAppCon
     harness.insert(BlockTemplate::Table);
     let table = "| Column 1 | Column 2 |\n| -------- | -------- |\n|          |          |";
     assert_eq!(harness.text(), format!("{DOCUMENT}\n{table}\n"));
-    assert_eq!(harness.block_text().as_deref(), Some(table));
+    assert_eq!(open_source(&mut harness).as_deref(), Some(table));
+    // A table opens as a grid, on its first title.
+    assert_eq!(harness.block_text().as_deref(), Some("Column 1"));
     harness.type_text("Name");
     assert!(
-        harness.text().contains("| Name | Column 2 |"),
+        harness.text().contains("| Name     | Column 2 |"),
         "the first header cell is selected, ready to be typed over"
     );
 }
@@ -1064,12 +1080,7 @@ async fn test_a_double_click_on_a_stale_rendering_past_the_end(cx: &mut TestAppC
 
     // An offset past the end is held to it.
     harness.press("escape");
-    harness
-        .preview
-        .update_in(&mut harness.cx, |preview, window, cx| {
-            preview.source_clicked(Piece::Whole, 500, 2, window, cx)
-        });
-    harness.cx.run_until_parked();
+    harness.click_at_offset(Piece::Whole, 500);
     assert_eq!(harness.block_text().as_deref(), Some("x"));
     assert_eq!(harness.source_cursor(), 1);
 }
@@ -1083,14 +1094,7 @@ async fn test_a_stale_click_inside_a_character_lands_before_it(cx: &mut TestAppC
             editor.set_text("# đ🎉", window, cx)
         });
     let cursor = harness.source_cursor();
-    let click = |harness: &mut Harness| {
-        harness
-            .preview
-            .update_in(&mut harness.cx, |preview, window, cx| {
-                preview.source_clicked(Piece::Whole, 6, 2, window, cx)
-            });
-        harness.cx.run_until_parked();
-    };
+    let click = |harness: &mut Harness| harness.click_at_offset(Piece::Whole, 6);
 
     click(&mut harness);
     assert_eq!(harness.block_text(), None);
@@ -1417,18 +1421,16 @@ async fn test_body_keeps_the_block_apart_from_the_line_after_it(cx: &mut TestApp
     }
 }
 
+// The pointer goes down on one text and comes up on another: what it pressed is gone.
 #[gpui::test]
-async fn test_a_first_click_is_forgotten_when_the_text_changes_before_the_second(
+async fn test_a_click_is_forgotten_when_the_text_changes_before_the_release(
     cx: &mut TestAppContext,
 ) {
     let mut harness = open_preview_of("# Đầu\n\nmột.\n\nhai.\n", cx).await;
-    harness.open_at("Đầu");
-    // Offset 3 of what follows the block is in `một.`.
     harness
         .preview
         .update_in(&mut harness.cx, |preview, window, cx| {
-            preview.source_clicked(Piece::After, 3, 1, window, cx);
-            preview.close_block(window, cx);
+            preview.source_clicked(Piece::Whole, 11, 1, window, cx);
         });
     harness
         .source
@@ -1438,12 +1440,86 @@ async fn test_a_first_click_is_forgotten_when_the_text_changes_before_the_second
     harness
         .preview
         .update_in(&mut harness.cx, |preview, window, cx| {
-            preview.source_clicked(Piece::Whole, 11, 2, window, cx);
+            preview.open_clicked_block(window, cx);
         });
     harness.cx.run_until_parked();
     assert_eq!(
         harness.block_text(),
         None,
         "not the block now at that offset"
+    );
+}
+
+#[gpui::test]
+async fn test_the_source_switch_opens_the_editor_and_the_preview_comes_back(
+    cx: &mut TestAppContext,
+) {
+    let mut harness = open_preview_of(DOCUMENT, cx).await;
+    harness.open_at("paragraph");
+
+    click_button(&mut harness, "markdown-preview-source-switch");
+    let active = |harness: &mut Harness| {
+        harness.workspace.read_with(&harness.cx, |workspace, cx| {
+            workspace.active_item(cx).map(|item| item.item_id())
+        })
+    };
+    assert_eq!(active(&mut harness), Some(harness.source.entity_id()));
+    assert_eq!(harness.block_text(), None);
+    assert_eq!(
+        harness.source_cursor(),
+        DOCUMENT.find("paragraph").expect("the word"),
+        "the source opens where the caret was"
+    );
+    let source = harness.source.clone();
+    let focused = harness
+        .cx
+        .update(|window, cx| source.focus_handle(cx).is_focused(window));
+    assert!(focused);
+
+    harness.cx.dispatch_action(OpenPreview);
+    harness.cx.run_until_parked();
+    let back = harness.workspace.read_with(&harness.cx, |workspace, cx| {
+        MarkdownPreviewView::active_replacing_preview(workspace, cx).is_some()
+    });
+    assert!(back, "the preview has the tab again");
+    assert_eq!(harness.text(), DOCUMENT);
+}
+
+#[gpui::test]
+async fn test_the_source_switch_of_a_preview_beside_its_editor_goes_to_that_editor(
+    cx: &mut TestAppContext,
+) {
+    let mut harness = open_preview_of(DOCUMENT, cx).await;
+    harness.move_preview_to_the_side();
+
+    click_button(&mut harness, "markdown-preview-source-switch");
+    let source = harness.source.clone();
+    let focused = harness
+        .cx
+        .update(|window, cx| source.focus_handle(cx).is_focused(window));
+    assert!(focused);
+}
+
+// Reading the source is not writing to it.
+#[gpui::test]
+async fn test_a_read_only_preview_still_has_the_source_switch(cx: &mut TestAppContext) {
+    let mut harness = open_preview_of(DOCUMENT, cx).await;
+    let buffer = harness.source.read_with(&harness.cx, |editor, cx| {
+        editor.buffer().read(cx).as_singleton().expect("one buffer")
+    });
+    buffer.update(&mut harness.cx, |buffer, cx| {
+        buffer.set_capability(Capability::ReadOnly, cx)
+    });
+    harness.cx.run_until_parked();
+
+    assert!(
+        harness
+            .cx
+            .debug_bounds("markdown-preview-source-switch")
+            .is_some()
+    );
+    assert_eq!(
+        harness.cx.debug_bounds("markdown-preview-toolbar-bold"),
+        None
     );
 }

@@ -40,7 +40,7 @@ fn serialize_lone_field(value: &str, delimiter: Delimiter, was_quoted: bool) -> 
 
 /// Saving from a text editor trims the tabs at the end of a line, so in a tab-delimited file an
 /// empty field that the table writes at the end of a row is spelled out.
-fn serialize_last_field(value: &str, delimiter: Delimiter, was_quoted: bool) -> String {
+pub(crate) fn serialize_last_field(value: &str, delimiter: Delimiter, was_quoted: bool) -> String {
     let needs_quotes = was_quoted || (delimiter == Delimiter::Tab && value.trim().is_empty());
     serialize_field(value, delimiter, needs_quotes)
 }
@@ -139,6 +139,13 @@ pub(crate) fn insert_row_edit(
     }
 }
 
+/// The line ending `text` starts with.
+pub(crate) fn leading_line_ending(text: &str) -> Option<&'static str> {
+    ["\r\n", "\n", "\r"]
+        .into_iter()
+        .find(|ending| text.starts_with(ending))
+}
+
 /// Removes a record with one line ending: its own, or for the last record the one before it, so
 /// that a file which did not end in a line ending still does not.
 pub(crate) fn delete_row_edit(
@@ -154,7 +161,7 @@ pub(crate) fn delete_row_edit(
     }
     let range = record.range();
     let after = text.get(range.end..)?;
-    if let Some(ending) = ENDINGS.iter().find(|ending| after.starts_with(**ending)) {
+    if let Some(ending) = leading_line_ending(after) {
         return Some((range.start..range.end + ending.len(), String::new()));
     }
     let before = text.get(..range.start)?;

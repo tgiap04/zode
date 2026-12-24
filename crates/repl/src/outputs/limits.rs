@@ -111,7 +111,7 @@ const IMAGE_BYTES_IN_PROPORTION: u64 = 128;
 
 /// What the images of one notebook together may take beyond that: enough for
 /// hundreds of sparse plots, which compress better than anything else.
-const IMAGE_BUDGET: u64 = 512 * 1024 * 1024;
+pub(crate) const IMAGE_BUDGET: u64 = 512 * 1024 * 1024;
 
 /// What the terminals of one notebook's text outputs may hold, in bytes. A row
 /// takes 6 KB however short its text is, and a full output of 32 rows 197 KB:
@@ -167,6 +167,8 @@ pub(crate) struct OutputLimits {
     drawn_budget: usize,
     /// Lines a terminal keeps above those it draws.
     pub(crate) scrollback: usize,
+    /// Whether an output keeps the whole of its text, to be copied and scrolled.
+    pub(crate) keeps_text: bool,
 }
 
 impl OutputLimits {
@@ -178,15 +180,17 @@ impl OutputLimits {
             terminal_budget: TERMINAL_BUDGET,
             drawn_budget: DRAWN_BUDGET,
             scrollback: alacritty_terminal::term::Config::default().scrolling_history,
+            keeps_text: false,
         }
     }
 
     /// For what a kernel sends to a notebook, and for what the user types into one.
-    /// A notebook offers no way to scroll an output's terminal or to copy from it,
-    /// and each line of one takes 3 KB, however short.
+    /// Each line of a terminal takes 3 KB, however short, so a notebook's outputs
+    /// keep the text instead, and build the lines above the screen when asked to.
     pub(crate) fn live_in_notebook() -> Self {
         Self {
             scrollback: 0,
+            keeps_text: true,
             ..Self::live()
         }
     }
@@ -306,10 +310,10 @@ impl OutputLimits {
         if !self.is_from_file {
             return true;
         }
-        let decoded = (u64::from(width) * u64::from(height)).saturating_mul(4);
-        if width.max(height) > MAX_IMAGE_SIDE || decoded > MAX_IMAGE_BYTES {
+        if !fits_in_image((width, height)) {
             return false;
         }
+        let decoded = (u64::from(width) * u64::from(height)).saturating_mul(4);
         let in_proportion = (encoded_length as u64).saturating_mul(IMAGE_BYTES_IN_PROPORTION);
         let excess = decoded.saturating_sub(in_proportion);
         let Some(budget) = self.image_budget.checked_sub(excess) else {
@@ -380,6 +384,12 @@ impl OutputLimits {
             .is_ok_and(|dimensions| self.take_image(dimensions, data.len()))
             && is_one_picture(&bytes, format)
     }
+}
+
+/// Whether a picture of these dimensions is one that is decoded at all.
+pub(crate) fn fits_in_image((width, height): (u32, u32)) -> bool {
+    let decoded = (u64::from(width) * u64::from(height)).saturating_mul(4);
+    width.max(height) <= MAX_IMAGE_SIDE && decoded <= MAX_IMAGE_BYTES
 }
 
 /// Reads an image's header, and none of its pixels.

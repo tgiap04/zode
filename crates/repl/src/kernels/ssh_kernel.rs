@@ -165,21 +165,24 @@ impl Tunnel {
         let output = KernelOutputTail::default();
         let stdout = process.stdout.take();
         let stderr = process.stderr.take();
-        let reading = cx.background_spawn({
+        // Each pipe and the end of the process are waited for in a task of their own.
+        // On Unix in a debug build a pipe, or a process, that is polled again while
+        // still pending wakes its task again, so two of them in one task, or one next
+        // to the connection attempts, keep that task running without end.
+        let errors = cx.background_spawn({
             let output = output.clone();
-            async move {
-                futures::join!(
-                    read_output_lines(stderr, |line| {
-                        log::warn!("ssh tunnel stderr: {line}");
-                        output.push(line);
-                    }),
-                    read_output_lines(stdout, |line| {
-                        log::debug!("ssh tunnel stdout: {line}");
-                    }),
-                );
-            }
+            read_output_lines(stderr, move |line| {
+                log::warn!("ssh tunnel stderr: {line}");
+                output.push(line);
+            })
         });
-        let exit = process.status().boxed_local().fuse();
+        let printed = cx.background_spawn(read_output_lines(stdout, |line| {
+            log::debug!("ssh tunnel stdout: {line}");
+        }));
+        let reading = cx.background_spawn(async move {
+            futures::join!(errors, printed);
+        });
+        let exit = cx.background_spawn(process.status()).boxed_local().fuse();
         let process = StartingProcess::new(
             process,
             |process| {
@@ -646,7 +649,7 @@ mod tests {
         let cx = cx.add_empty_window();
         // Stands in for the tunnel.
         let tunnel = util::command::new_command("/bin/sh")
-            .args(["-c", "exec sleep 30"])
+            .args(["-c", "exec sleep 600"])
             .spawn()
             .expect("the stand-in starts");
         let tunnel_process_id = tunnel.id();
@@ -1192,7 +1195,9 @@ mod tests {
         // Held to the end, as quitting does not run what dropping it would.
         let _tunnel = shell_tunnel(
             &format!(
-                "echo $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 30",
+                // Longer than `wait_until` waits, so that its own end does not pass for
+                // being closed.
+                "echo $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 600",
                 file.display()
             ),
             ForwardsCarrier::for_this_system(),

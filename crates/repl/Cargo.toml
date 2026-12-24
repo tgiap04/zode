@@ -26,6 +26,7 @@ client.workspace = true
 clock.workspace = true
 collections.workspace = true
 command_palette_hooks.workspace = true
+db.workspace = true
 editor.workspace = true
 file_icons.workspace = true
 fs.workspace = true
@@ -48,12 +49,19 @@ parking_lot.workspace = true
 project.workspace = true
 pulldown-cmark.workspace = true
 remote.workspace = true
+# What gpui draws an SVG with. An SVG in a notebook is drawn here instead, so that
+# what is drawn is what was measured.
+resvg = { version = "0.45.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+roxmltree.workspace = true
 runtimelib.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 shlex.workspace = true
+# What usvg reads style sheets and references with, to read them the same way.
+simplecss = "0.2.2"
 smol.workspace = true
+svgtypes = "0.15.3"
 telemetry.workspace = true
 terminal.workspace = true
 terminal_view.workspace = true

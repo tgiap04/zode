@@ -29,7 +29,7 @@ use crate::color_scheme_discovery::{
 actions!(
     terminal,
     [
-        /// Imports a terminal colour scheme from a Ghostty or Warp theme.
+        /// Imports a terminal colour scheme from a Ghostty, Kitty or Warp theme.
         ImportColorScheme,
         /// Chooses which imported colour scheme the terminal uses.
         SelectColorScheme,
@@ -152,10 +152,22 @@ pub(crate) fn import_scheme(
     let light = cx.theme().appearance.is_light();
     let load = cx.background_spawn({
         let fs = fs.clone();
-        async move { load_scheme(fs.as_ref(), &locations, source, light).await }
+        async move {
+            let mut problems = Vec::new();
+            let scheme = load_scheme(fs.as_ref(), &locations, source, light, &mut problems).await;
+            (scheme, problems)
+        }
     });
     cx.spawn(async move |workspace, cx| {
-        let saved = match load.await {
+        let (scheme, problems) = load.await;
+        if !problems.is_empty() {
+            workspace
+                .update(cx, |workspace, cx| {
+                    show_problem(workspace, problems.join("\n"), cx);
+                })
+                .log_err();
+        }
+        let saved = match scheme {
             Ok(scheme) => save_scheme(fs, scheme, light, cx).await,
             Err(error) => Err(error),
         };

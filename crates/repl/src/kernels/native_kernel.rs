@@ -3,7 +3,7 @@ use futures::{
     AsyncRead, FutureExt as _, StreamExt as _,
     channel::mpsc::{self},
 };
-use gpui::{App, AppContext as _, Entity, EntityId, Task, Window};
+use gpui::{App, AppContext as _, BackgroundExecutor, Entity, EntityId, Task, Window};
 use jupyter_protocol::{
     ExecutionState, JupyterKernelspec, JupyterMessage, KernelInfoReply,
     connection_info::{ConnectionInfo, Transport},
@@ -93,21 +93,28 @@ async fn peek_ports(ip: IpAddr) -> Result<[u16; 5]> {
     Ok(ports)
 }
 
-async fn log_kernel_output(
-    stderr: Option<impl AsyncRead + Unpin>,
-    stdout: Option<impl AsyncRead + Unpin>,
+/// Each pipe is read by a task of its own: on Unix a debug build wakes a task
+/// without end that polls a pipe read again while it is pending.
+fn log_kernel_output(
+    stderr: Option<impl AsyncRead + Unpin + Send + 'static>,
+    stdout: Option<impl AsyncRead + Unpin + Send + 'static>,
     tail: KernelOutputTail,
-) {
-    futures::join!(
-        read_output_lines(stderr, |line| {
+    executor: &BackgroundExecutor,
+) -> Task<()> {
+    let errors = executor.spawn(read_output_lines(stderr, {
+        let tail = tail.clone();
+        move |line| {
             log::error!("kernel: {line}");
             tail.push(line);
-        }),
-        read_output_lines(stdout, |line| {
-            log::info!("kernel: {line}");
-            tail.push(line);
-        }),
-    );
+        }
+    }));
+    let printed = executor.spawn(read_output_lines(stdout, move |line| {
+        log::info!("kernel: {line}");
+        tail.push(line);
+    }));
+    executor.spawn(async move {
+        futures::join!(errors, printed);
+    })
 }
 
 pub struct NativeRunningKernel {
@@ -181,15 +188,18 @@ impl NativeRunningKernel {
 
             // Read from the start, so that a kernel that fails can say why.
             let output = KernelOutputTail::default();
-            let output_task = cx.background_spawn(log_kernel_output(
+            let output_task = log_kernel_output(
                 process.stderr.take(),
                 process.stdout.take(),
                 output.clone(),
-            ));
+                cx.background_executor(),
+            );
             // `status` closes the input it finds, so keep it out of the way until
             // the kernel is up.
             let input = process.stdin.take();
-            let mut exit = Box::pin(process.status()).fuse();
+            // In a task of its own for the same reason as the pipes: it must
+            // not be polled again each time something beside it wakes.
+            let mut exit = cx.background_spawn(process.status()).boxed_local().fuse();
             // It has usually exited already when the launch failed.
             let process = StartingProcess::new(
                 process,
@@ -397,27 +407,28 @@ mod test {
     use serde_json::json;
 
     /// What a kernel that printed `output` is explained with.
-    async fn explained_with(output: &[u8]) -> String {
+    async fn explained_with(output: &[u8], cx: &mut TestAppContext) -> String {
         let tail = KernelOutputTail::default();
-        let stdout = None::<&[u8]>;
-        log_kernel_output(Some(output), stdout, tail.clone()).await;
+        let stderr = futures::io::Cursor::new(output.to_vec());
+        let stdout = None::<futures::io::Cursor<Vec<u8>>>;
+        log_kernel_output(Some(stderr), stdout, tail.clone(), &cx.executor()).await;
         tail.explain(anyhow::anyhow!("error")).to_string()
     }
 
     #[gpui::test]
-    async fn test_output_is_read_to_its_end(_cx: &mut TestAppContext) {
+    async fn test_output_is_read_to_its_end(cx: &mut TestAppContext) {
         assert_eq!(
-            explained_with(b"first\r\nnot \xff text\n\nlast").await,
+            explained_with(b"first\r\nnot \xff text\n\nlast", cx).await,
             "error\nfirst\nnot \u{fffd} text\n\nlast"
         );
     }
 
     #[gpui::test]
-    async fn test_a_line_that_never_ends_is_split(_cx: &mut TestAppContext) {
+    async fn test_a_line_that_never_ends_is_split(cx: &mut TestAppContext) {
         let mut output = vec![b'x'; 2 * MAX_OUTPUT_LINE_LENGTH];
         output.push(b'y');
 
-        let explained = explained_with(&output).await;
+        let explained = explained_with(&output, cx).await;
 
         let lengths = explained.lines().skip(1).map(str::len).collect::<Vec<_>>();
         assert_eq!(lengths, [MAX_OUTPUT_LINE_LENGTH, MAX_OUTPUT_LINE_LENGTH, 1]);
@@ -566,7 +577,7 @@ mod start_tests {
         let launch = cx.update(|window, cx| {
             NativeRunningKernel::new(
                 shell_kernel(format!(
-                    "echo $$ > '{}'; exec sleep 30",
+                    "echo $$ > '{}'; exec sleep 600",
                     process_id_file.display()
                 )),
                 session.entity_id(),
@@ -610,7 +621,7 @@ mod start_tests {
         let _launch = cx.update(|window, cx| {
             NativeRunningKernel::new(
                 shell_kernel(format!(
-                    "echo $$ > '{}'; exec sleep 30",
+                    "echo $$ > '{}'; exec sleep 600",
                     process_id_file.display()
                 )),
                 session.entity_id(),
@@ -622,6 +633,9 @@ mod start_tests {
             )
         });
         let process_id = started_process_id(&process_id_file, cx).await;
+        // A launch that spins keeps `run_until_parked` from returning until the
+        // stand-in has ended by itself, and then there is nothing left to kill.
+        assert!(is_running(process_id), "the stand-in is still starting");
 
         app.quit();
 

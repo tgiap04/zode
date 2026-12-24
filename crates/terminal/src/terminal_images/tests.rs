@@ -2,7 +2,8 @@ use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::term::Config;
 use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
-use super::image_decoding::test_images::{base64, png};
+use super::image_decoding::test_images::base64;
+pub(crate) use super::image_decoding::test_images::png;
 use super::*;
 
 struct Size {
@@ -159,6 +160,132 @@ fn an_image_takes_the_cells_under_it_from_the_cursor_and_text_goes_on_after_it()
         placed.image.as_bytes(0).map(|bytes| &bytes[..4]),
         Some(&[50, 100, 200, 255][..])
     );
+}
+
+/// `file` as iTerm2 sends a large one: announced, in pieces, then closed.
+pub(crate) fn iterm_multipart(announced: u64, file: &[u8]) -> (String, String) {
+    let mut parts = format!("\x1b]1337;MultipartFile=inline=1;size={announced}\x07");
+    let data = base64(file);
+    let mut rest = data.as_str();
+    while !rest.is_empty() {
+        let (part, after) = rest.split_at(rest.len().min(7));
+        parts.push_str(&format!("\x1b]1337;FilePart={part}\x07"));
+        rest = after;
+    }
+    (parts, "\x1b]1337;FileEnd\x07".to_string())
+}
+
+#[test]
+fn a_picture_sent_in_parts_is_drawn_where_its_end_arrives() {
+    let mut terminal = TestTerminal::new(8, 4);
+    let file = png(20, 40, [200, 100, 50, 255]);
+    let (parts, end) = iterm_multipart(file.len() as u64, &file);
+
+    terminal.feed(format!("ab{parts}"));
+    assert!(terminal.images.state.lock().images.is_empty());
+    terminal.feed(format!("{end}cd{end}"));
+    assert_eq!(terminal.images.state.lock().images.len(), 1);
+    assert_eq!(terminal.image_row(0), ".. .. 00 10 .. .. .. ..");
+    assert_eq!(terminal.image_row(1), ".. .. 01 11 .. .. .. ..");
+    assert_eq!(terminal.text(1), "    cd");
+}
+
+#[test]
+fn a_picture_in_parts_that_is_over_the_limit_is_not_drawn() {
+    let file = png(10, 20, [1, 2, 3, 255]);
+    // Announced as more than one picture may be.
+    let mut terminal = TestTerminal::new(8, 4);
+    let (parts, end) = iterm_multipart(9 * 1024 * 1024, &file);
+    terminal.feed(format!("{parts}{end}text"));
+    assert!(terminal.images.state.lock().images.is_empty());
+    assert_eq!(terminal.text(0), "text");
+
+    // Announced as small, then sent as more than that. A PNG reader stops at
+    // the end of the picture and a length in threes has no padding, so only
+    // the bound keeps this from being drawn.
+    let mut padded = file;
+    padded.resize(padded.len().next_multiple_of(3), 0);
+    let mut terminal = TestTerminal::new(8, 4);
+    let (parts, end) = iterm_multipart(3, &padded);
+    let megabyte = "A".repeat(1024 * 1024);
+    terminal.feed(parts);
+    for _ in 0..9 {
+        terminal.feed(format!("\x1b]1337;FilePart={megabyte}\x07"));
+    }
+    terminal.feed(format!("{end}text"));
+    assert!(terminal.images.state.lock().images.is_empty());
+    assert_eq!(terminal.text(0), "text");
+}
+
+#[test]
+fn a_part_or_an_end_with_nothing_open_changes_nothing() {
+    let mut terminal = TestTerminal::new(8, 4);
+    let picture = base64(&png(10, 20, [1, 2, 3, 255]));
+    terminal.feed(format!(
+        "a\x1b]1337;FilePart={picture}\x07b\x1b]1337;FileEnd\x07c"
+    ));
+    assert_eq!(terminal.text(0), "abc");
+    assert!(terminal.images.state.lock().images.is_empty());
+    // An end right after the announcement is a file with nothing in it.
+    terminal.feed("\x1b]1337;MultipartFile=inline=1\x07\x1b]1337;FileEnd\x07d");
+    assert_eq!(terminal.text(0), "abcd");
+    assert!(terminal.images.state.lock().images.is_empty());
+}
+
+#[test]
+fn each_terminal_has_a_transfer_of_its_own_and_drops_it_when_pictures_go_off() {
+    let file = png(10, 20, [1, 2, 3, 255]);
+    let (parts, end) = iterm_multipart(file.len() as u64, &file);
+    let mut first = TestTerminal::new(8, 4);
+    let mut second = TestTerminal::new(8, 4);
+    first.feed(&parts);
+    second.feed(&end);
+    assert!(second.images.state.lock().images.is_empty());
+    first.feed(&end);
+    assert_eq!(first.image_row(0), "00 .. .. .. .. .. .. ..");
+
+    second.feed(&parts);
+    second.images.set_enabled(false);
+    second.feed("text");
+    second.images.set_enabled(true);
+    second.feed(&end);
+    assert!(second.images.state.lock().images.is_empty());
+}
+
+#[test]
+fn a_transfer_never_ended_is_dropped_by_what_arrives_in_between() {
+    let file = png(10, 20, [1, 2, 3, 255]);
+    let (parts, end) = iterm_multipart(file.len() as u64, &file);
+    let added_by_the_end = |between: &[&str]| {
+        let mut terminal = TestTerminal::new(8, 4);
+        terminal.feed(&parts);
+        for chunk in between {
+            terminal.feed(chunk);
+        }
+        let before = terminal.images.state.lock().images.len();
+        terminal.feed(&end);
+        terminal.images.state.lock().images.len() - before
+    };
+
+    // A line or two of output does not end it.
+    assert_eq!(added_by_the_end(&["sending \x1b[31mnow\x1b[0m\r\n"]), 1);
+    // A reset, however the output is cut.
+    assert_eq!(added_by_the_end(&["\x1bc"]), 0, "reset");
+    assert_eq!(added_by_the_end(&["\x1b", "c"]), 0, "cut reset");
+    // Another picture, of each protocol, or a command about one.
+    assert_eq!(added_by_the_end(&[&iterm_file(10, 20)]), 0, "iTerm2");
+    assert_eq!(added_by_the_end(&["\x1bPq~\x1b\\"]), 0, "Sixel");
+    assert_eq!(added_by_the_end(&["\x1b_Ga=d\x1b\\"]), 0, "Kitty");
+    // More output than would come between the parts of one file.
+    let output = "x".repeat(64 * 1024);
+    assert_eq!(added_by_the_end(&[&output]), 0, "output");
+    let halves = [&output[..10 * 1024], &output[..10 * 1024]];
+    assert_eq!(added_by_the_end(&halves), 0, "output in chunks");
+
+    // The same in one piece of output with the parts and the end.
+    let mut terminal = TestTerminal::new(8, 4);
+    terminal.feed(format!("{parts}{output}{end}"));
+    assert!(terminal.images.state.lock().images.is_empty());
 }
 
 #[test]
@@ -379,6 +506,28 @@ fn a_kitty_query_is_answered_without_keeping_or_showing_anything() {
     let replies = terminal.take_replies();
     assert_eq!(replies.len(), 1);
     assert!(replies[0].starts_with("\x1b_Gi=32;EINVAL:"), "{replies:?}");
+}
+
+#[test]
+fn a_kitty_placement_by_unicode_placeholders_is_refused() {
+    // Such a program prints the placeholder characters itself. Told that all
+    // went well, it leaves them standing where no picture is ever drawn.
+    let refusal = "\x1b_Gi=5;EINVAL:Unicode placeholders are not supported\x1b\\";
+    let mut terminal = TestTerminal::new(8, 4);
+    terminal.feed(kitty_png("a=T,U=1,f=100,i=5,c=2,r=2", 20, 40));
+    assert_eq!(terminal.take_replies(), [refusal]);
+    assert_eq!(terminal.image_row(0), ".. .. .. .. .. .. .. ..");
+
+    // The picture itself was taken, so it can still be shown at the cursor.
+    terminal.feed("\x1b_Ga=p,U=1,i=5\x1b\\");
+    assert_eq!(terminal.take_replies(), [refusal]);
+    terminal.feed("\x1b_Ga=p,i=5,q=1\x1b\\");
+    assert_eq!(terminal.image_row(0), "00 10 .. .. .. .. .. ..");
+
+    // One with no name to be shown by later is not held on to.
+    let mut terminal = TestTerminal::new(8, 4);
+    terminal.feed(kitty_png("a=T,U=1,f=100", 20, 40));
+    assert!(terminal.images.state.lock().images.is_empty());
 }
 
 #[test]
@@ -1094,9 +1243,14 @@ fn webp_files() -> [(&'static str, Vec<u8>); 3] {
     ]
 }
 
-/// Feeds the sequence each WebP file is sent in, and checks that no picture
-/// comes of it and that the text after it does.
-fn assert_webp_is_refused(sequence: impl Fn(&[u8]) -> String, replies: &[&str]) {
+/// Feeds the sequence each WebP file is sent in, and checks that the still
+/// pictures are drawn, that nothing comes of the animation, and that the text
+/// after any of them does.
+fn assert_still_webp_is_drawn(
+    sequence: impl Fn(&[u8]) -> String,
+    drawn: &[&str],
+    refused: &[&str],
+) {
     for (kind, file) in webp_files() {
         assert_eq!(
             image::guess_format(&file).ok(),
@@ -1105,31 +1259,38 @@ fn assert_webp_is_refused(sequence: impl Fn(&[u8]) -> String, replies: &[&str]) 
         );
         let mut terminal = TestTerminal::new(8, 3);
         terminal.feed(format!("{}text", sequence(&file)));
-        assert!(terminal.images.state.lock().images.is_empty(), "{kind}");
-        assert_eq!(terminal.text(0), "text", "{kind}");
+        let (images, replies) = if kind == "animated" {
+            (0, refused)
+        } else {
+            (1, drawn)
+        };
+        assert_eq!(terminal.images.state.lock().images.len(), images, "{kind}");
+        assert!(terminal.text(0).ends_with("text"), "{kind}");
         assert_eq!(terminal.take_replies(), replies, "{kind}");
     }
 }
 
 #[test]
-fn a_webp_sent_as_an_iterm_file_is_refused() {
-    assert_webp_is_refused(
+fn a_still_webp_sent_as_an_iterm_file_is_drawn() {
+    assert_still_webp_is_drawn(
         |file| format!("\x1b]1337;File=inline=1:{}\x07", base64(file)),
+        &[],
         &[],
     );
 }
 
 #[test]
-fn a_webp_sent_as_a_kitty_file_is_refused() {
-    assert_webp_is_refused(
+fn a_still_webp_sent_as_a_kitty_file_is_drawn() {
+    assert_still_webp_is_drawn(
         |file| format!("\x1b_Ga=T,f=100,i=1;{}\x1b\\", base64(file)),
+        &["\x1b_Gi=1;OK\x1b\\"],
         &["\x1b_Gi=1;EBADPNG:the image cannot be decoded\x1b\\"],
     );
 }
 
 #[test]
-fn a_webp_sent_as_a_compressed_kitty_file_is_refused() {
-    assert_webp_is_refused(
+fn a_still_webp_sent_as_a_compressed_kitty_file_is_drawn() {
+    assert_still_webp_is_drawn(
         |file| {
             use std::io::Write as _;
             let mut encoder =
@@ -1138,6 +1299,7 @@ fn a_webp_sent_as_a_compressed_kitty_file_is_refused() {
             let compressed = encoder.finish().expect("compress");
             format!("\x1b_Ga=T,f=100,o=z,i=1;{}\x1b\\", base64(&compressed))
         },
+        &["\x1b_Gi=1;OK\x1b\\"],
         &["\x1b_Gi=1;EBADPNG:the image cannot be decoded\x1b\\"],
     );
 }

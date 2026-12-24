@@ -873,6 +873,7 @@ impl Project {
         let mut env = launch.env;
         env.remove("SHLVL");
         insert_zed_terminal_env(&mut env, &release_channel::AppVersion::global(cx));
+        terminal::insert_remote_agent_image_hints(&mut env, cx);
 
         let terminal_id = self.terminals.remote.next_id;
         self.terminals.remote.next_id += 1;
@@ -1086,6 +1087,7 @@ fn create_remote_shell(
     cx: &mut App,
 ) -> Result<(Shell, HashMap<String, String>)> {
     insert_zed_terminal_env(&mut env, &release_channel::AppVersion::global(cx));
+    terminal::insert_remote_agent_image_hints(&mut env, cx);
 
     let (program, args) = match spawn_command {
         Some((program, args)) => (Some(program.clone()), args),
@@ -1163,6 +1165,112 @@ fn account_again(shell: ShellKind, env: &HashMap<String, String>) -> AccountAgai
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestAppContext;
+
+    const PICTURE_HINT: &str = "CLAUDE_CODE_FORCE_TERMINAL_IMAGES";
+
+    /// What a program on the other machine is to be told: what this one was,
+    /// as when the tests are run from such a terminal.
+    fn expected_hint() -> Option<String> {
+        Some(std::env::var(PICTURE_HINT).unwrap_or_else(|_| "1".to_string()))
+    }
+
+    fn set_settings(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            if !cx.has_global::<settings::SettingsStore>() {
+                let settings_store = settings::SettingsStore::test(cx);
+                cx.set_global(settings_store);
+            }
+        });
+    }
+
+    #[gpui::test]
+    async fn a_program_in_a_remote_shell_is_told_of_pictures(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let fs = fs::FakeFs::new(cx.executor());
+        let (project, _server) = Project::test_remote(fs, cx, server_cx).await;
+        let remote_client = project
+            .read_with(cx, |project, _| project.remote_client())
+            .expect("a remote project");
+        // What the command for the other machine is built with.
+        let given = |set: &[(&str, &str)], cx: &mut TestAppContext| {
+            let env = set
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect();
+            let (_, env) = cx
+                .update(|cx| create_remote_shell(None, env, None, remote_client.clone(), cx))
+                .expect("a command");
+            env.get(PICTURE_HINT).cloned()
+        };
+
+        assert_eq!(given(&[], cx), expected_hint());
+        assert_eq!(given(&[(PICTURE_HINT, "0")], cx).as_deref(), Some("0"));
+    }
+
+    #[gpui::test]
+    async fn a_program_in_a_terminal_over_the_connection_is_told_of_pictures(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        set_settings(cx);
+        server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        let (options, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
+        RemoteClient::route_mock_terminals_over_rpc(&options, cx);
+        let asked = server_cx.new(|_| Vec::<proto::CreateTerminal>::new());
+        server_session.add_request_handler(
+            asked.downgrade(),
+            |_, _: TypedEnvelope<proto::Ping>, _| async { Ok(proto::Ack {}) },
+        );
+        server_session.add_request_handler(
+            asked.downgrade(),
+            |asked, envelope: TypedEnvelope<proto::CreateTerminal>, mut cx| async move {
+                asked.update(&mut cx, |asked, _| asked.push(envelope.payload));
+                Ok(proto::Ack {})
+            },
+        );
+        drop(connect_guard);
+        let remote_client = RemoteClient::connect_mock(options, cx).await;
+        let client = cx.update(|cx| {
+            client::Client::new(
+                Arc::new(clock::FakeSystemClock::new()),
+                http_client::FakeHttpClient::with_404_response(),
+                cx,
+            )
+        });
+        let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
+        let languages = Arc::new(language::LanguageRegistry::test(cx.executor()));
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = cx.update(|cx| {
+            Project::remote(
+                remote_client,
+                client,
+                node_runtime::NodeRuntime::unavailable(),
+                user_store,
+                languages,
+                fs,
+                false,
+                cx,
+            )
+        });
+
+        let _terminal = project
+            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
+            .await
+            .expect("the server takes the terminal");
+        server_cx.run_until_parked();
+
+        let hints: Vec<_> = asked.read_with(server_cx, |asked, _| {
+            asked
+                .iter()
+                .map(|request| request.env.get(PICTURE_HINT).cloned())
+                .collect()
+        });
+        assert_eq!(hints, [expected_hint()]);
+    }
 
     #[test]
     fn a_profile_does_not_put_an_agent_under_another_account() {
