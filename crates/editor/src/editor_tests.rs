@@ -9085,6 +9085,30 @@ async fn test_paste_multiline_from_other_app_into_matching_cursors(cx: &mut Test
     cx.assert_editor_state("xxˇ one yyˇ two zzˇ three");
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+fn test_a_masked_selection_stays_out_of_the_primary_selection(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let editor = cx.add_window(|window, cx| {
+        let buffer = MultiBuffer::build_simple("made-up-secret", cx);
+        build_editor(buffer, window, cx)
+    });
+    _ = editor.update(cx, |editor, window, cx| {
+        editor.set_masked(true, cx);
+        editor.select_all(&SelectAll, window, cx);
+        assert_eq!(cx.read_from_primary().and_then(|item| item.text()), None);
+
+        editor.set_masked(false, cx);
+        editor.move_to_beginning(&MoveToBeginning, window, cx);
+        editor.select_all(&SelectAll, window, cx);
+        assert_eq!(
+            cx.read_from_primary().and_then(|item| item.text()),
+            Some("made-up-secret".to_string())
+        );
+    });
+}
+
 #[gpui::test]
 fn test_select_all(cx: &mut TestAppContext) {
     init_test(cx, |_| {});

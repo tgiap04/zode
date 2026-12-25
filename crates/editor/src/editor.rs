@@ -3714,7 +3714,8 @@ impl Editor {
 
         // Copy selections to primary selection buffer
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        if local {
+        // A masked field holds a secret, which a middle click would paste.
+        if local && !self.is_masked(cx) {
             let selections = self
                 .selections
                 .all::<MultiBufferOffset>(&self.display_snapshot(cx));
