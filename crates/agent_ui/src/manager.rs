@@ -7,9 +7,11 @@ mod automations_page;
 mod background_page;
 mod mcp_page;
 mod parts;
+mod quota_history;
 mod skills_page;
 mod tasks_page;
 mod usage_page;
+mod usage_sources;
 
 use gpui::{
     AnyView, App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Render, WeakEntity,
@@ -36,15 +38,22 @@ pub(crate) fn register(workspace: &mut Workspace) {
     );
     workspace.register_action(
         |workspace, _: &zode_actions::agent::ReviewAgentTasks, window, cx| {
-            // The action asks for a page, so one that is open turns to it.
-            match workspace.active_modal::<AgentManager>(cx) {
-                Some(manager) => {
-                    manager.update(cx, |manager, cx| manager.turn_to(Page::Tasks, window, cx))
-                }
-                None => open(workspace, Page::Tasks, window, cx),
-            }
+            show(workspace, Page::Tasks, window, cx);
         },
     );
+    workspace.register_action(
+        |workspace, _: &zode_actions::agent::ReviewAgentUsage, window, cx| {
+            show(workspace, Page::Usage, window, cx);
+        },
+    );
+}
+
+/// For an action that asks for a page: a window that is open turns to it.
+fn show(workspace: &mut Workspace, page: Page, window: &mut Window, cx: &mut Context<Workspace>) {
+    match workspace.active_modal::<AgentManager>(cx) {
+        Some(manager) => manager.update(cx, |manager, cx| manager.turn_to(page, window, cx)),
+        None => open(workspace, page, window, cx),
+    }
 }
 
 fn open(workspace: &mut Workspace, page: Page, window: &mut Window, cx: &mut Context<Workspace>) {

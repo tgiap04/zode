@@ -38,6 +38,8 @@ const MENU_SPAN: usize = 4;
 /// The limit the agent stands at.
 pub(super) struct StoppedAtLimit {
     resets_at: Option<DateTime<Utc>>,
+    /// The one model the limit counts against, `None` for the account.
+    model: Option<&'static str>,
     /// Whether it goes on by itself once the limit has reset.
     continues: bool,
     /// Whether the other accounts are being asked.
@@ -45,6 +47,16 @@ pub(super) struct StoppedAtLimit {
     /// Why it has not gone on yet although it should have.
     held_up: Option<SharedString>,
     _wait: Option<Task<()>>,
+}
+
+impl StoppedAtLimit {
+    /// The limit as the CLI told it.
+    fn stood_at(&self) -> UsageLimit {
+        UsageLimit {
+            resets_at: self.resets_at,
+            model: self.model,
+        }
+    }
 }
 
 /// What outlives the limit now stood at.
@@ -69,6 +81,14 @@ pub(super) struct LimitMemory {
     lookup: Option<Task<()>>,
     /// When this launch's CLI came up.
     launched_at: Option<SystemTime>,
+}
+
+impl LimitMemory {
+    /// The accounts not to go back to at `now`.
+    fn refused(&mut self, now: DateTime<Utc>) -> Vec<Option<std::path::PathBuf>> {
+        self.spent.retain(|(_, until)| *until > now);
+        self.spent.iter().map(|(home, _)| home.clone()).collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -396,6 +416,7 @@ impl AgentView {
             && account_launch::provider(&self.agent).is_some();
         self.limit = Some(StoppedAtLimit {
             resets_at: limit.resets_at,
+            model: limit.model,
             // A session may be opened only to be read.
             continues: !reopened
                 && limit.resets_at.is_some()
@@ -521,7 +542,18 @@ impl AgentView {
         let Some(provider) = account_launch::provider(&self.agent) else {
             return;
         };
-        let asked = agent_usage::account_with_room(provider, self.account_home.clone(), cx);
+        let Some(stood_at) = self.limit.as_ref().map(|limit| limit.stood_at()) else {
+            return;
+        };
+        // The ones `may_move` refuses, so that none of them is put in use.
+        let refused = self.limit_memory.refused(Utc::now());
+        let asked = agent_usage::account_with_room(
+            provider,
+            self.account_home.clone(),
+            refused,
+            stood_at,
+            cx,
+        );
         let generation = self.launch_generation;
         cx.spawn(async move |this, cx| {
             let found = asked.await.log_err().flatten();
@@ -566,10 +598,8 @@ impl AgentView {
     }
 
     fn may_move(&mut self, to: &Option<std::path::PathBuf>, cx: &App) -> bool {
-        let now = Utc::now();
-        self.limit_memory.spent.retain(|(_, until)| *until > now);
         *to != self.account_home
-            && !self.limit_memory.spent.iter().any(|(home, _)| home == to)
+            && !self.limit_memory.refused(Utc::now()).contains(to)
             && self.turns.is_closed()
             && !self.responding
             && !self.subagents.any_running()
@@ -716,6 +746,7 @@ impl AgentView {
     ) {
         self.limit = Some(StoppedAtLimit {
             resets_at,
+            model: None,
             continues: true,
             looking: false,
             held_up: None,
@@ -744,8 +775,23 @@ mod tests {
     }
 
     #[test]
+    fn an_account_it_ran_out_of_is_refused_until_its_reset() {
+        let home = Some(std::path::PathBuf::from("a"));
+        let mut memory = LimitMemory {
+            spent: vec![(home.clone(), at(5)), (None, at(1))],
+            ..LimitMemory::default()
+        };
+        assert_eq!(memory.refused(at(0)), [home.clone(), None]);
+        assert_eq!(memory.refused(at(1)), [home]);
+        assert!(memory.refused(at(5)).is_empty());
+    }
+
+    #[test]
     fn a_limit_read_from_an_old_session_counts_only_while_it_lasts() {
-        let limit = |resets_at| UsageLimit { resets_at };
+        let limit = |resets_at| UsageLimit {
+            resets_at,
+            model: None,
+        };
         assert!(still_stands(limit(Some(at(1))), true, at(0)));
         assert!(!still_stands(limit(Some(at(-1))), true, at(0)));
         assert!(!still_stands(limit(None), true, at(0)));
@@ -757,6 +803,7 @@ mod tests {
         let screen = "\u{25a0} You\u{2019}ve hit your usage limit. Try again at 3 PM.";
         let limit = |hours| UsageLimit {
             resets_at: Some(at(hours)),
+            model: None,
         };
         let found = |hours| Some(("notice".to_string(), limit(hours)));
         let mut handled = None;

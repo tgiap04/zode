@@ -675,6 +675,9 @@ pub mod agent {
             /// Opens that window on the tasks agents gave each other and the
             /// questions they have for you.
             ReviewAgentTasks,
+            /// Opens that window on what each agent has used: its tokens, costs
+            /// and their history.
+            ReviewAgentUsage,
         ]
     );
 }

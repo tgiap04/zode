@@ -478,6 +478,8 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::BottomDockLayout>(render_dropdown)
         .add_basic_renderer::<settings::RailDefaultAgent>(render_dropdown)
         .add_basic_renderer::<settings::RailAgentMode>(render_dropdown)
+        .add_basic_renderer::<settings::AgentUsageDisplay>(render_dropdown)
+        .add_basic_renderer::<settings::AgentUsagePercent>(render_dropdown)
         .add_basic_renderer::<settings::OnLastWindowClosed>(render_dropdown)
         .add_basic_renderer::<settings::CliDefaultOpenBehavior>(render_dropdown)
         .add_basic_renderer::<settings::CloseWindowWhenNoItems>(render_dropdown)

@@ -71,7 +71,7 @@ Zode includes built-in AI assistance. An agent opens as a tab beside your files 
 Two things are uneven across the five, because the CLIs themselves are uneven:
 
 - **Session history** covers Claude Code, Codex, Copilot and opencode, each of which writes its conversations somewhere on this machine. Antigravity does not — `agy` keeps its conversations server-side and leaves nothing on disk, so it has no rows in the history panel.
-- **Subscription quota** on the status bar is read for Claude Code, Codex, Copilot and Antigravity, and for opencode only on its Go plan, because a key you bring yourself has no quota to show. Each is read in its own way, and an agent that is not set up takes no space. See [Agent Usage Indicator](./agent-usage.md) for both.
+- **Quota and balance** on the status bar are read for Claude Code, Codex, Gemini, Antigravity, OpenCode Go, Kimi, MiniMax, Grok, ZCode, Muse, Mistral Vibe, Cursor, Copilot and DeepSeek. Each is read in its own way, and an agent that is not set up takes no space. See [Agent Usage Indicator](./agent-usage.md) for both.
 
 For inline assistance, use `Ctrl+Enter` (macOS, Linux, and Windows all use the same key here).
 

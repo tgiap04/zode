@@ -42,8 +42,10 @@ pub fn global(cx: &App) -> Arc<dyn CredentialsProvider> {
         .unwrap_or_else(|| new(cx))
 }
 
-fn new(cx: &App) -> Arc<dyn CredentialsProvider> {
-    let use_development_provider = match ReleaseChannel::try_global(cx) {
+/// Whether what is saved here lies as plain text in a file of the config
+/// folder, `development_credentials`, rather than in the system keychain.
+pub fn keeps_credentials_in_plain_file(cx: &App) -> bool {
+    match ReleaseChannel::try_global(cx) {
         Some(ReleaseChannel::Dev) => {
             // In development we default to using the development
             // credentials provider to avoid getting spammed by relentless
@@ -56,9 +58,11 @@ fn new(cx: &App) -> Arc<dyn CredentialsProvider> {
         Some(ReleaseChannel::Nightly | ReleaseChannel::Preview | ReleaseChannel::Stable) | None => {
             false
         }
-    };
+    }
+}
 
-    if use_development_provider {
+fn new(cx: &App) -> Arc<dyn CredentialsProvider> {
+    if keeps_credentials_in_plain_file(cx) {
         Arc::new(DevelopmentCredentialsProvider::new())
     } else {
         Arc::new(KeychainCredentialsProvider)

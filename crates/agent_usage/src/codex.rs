@@ -2,11 +2,10 @@
 //!
 //! `codex app-server` speaks newline-delimited JSON-RPC 2.0 on stdio, and
 //! `account/rateLimits/read` answers with the windows this module turns into
-//! [`UsageWindow`]s. Unlike the Claude path, **nothing here touches a
-//! credential**: the subprocess already holds its own session and refreshes it
-//! itself, which is the reason this route was chosen over the undocumented
-//! `chatgpt.com/backend-api` endpoint that would have required the editor to
-//! carry the user's OAuth token.
+//! [`UsageWindow`]s. The app-server is asked first: it holds its own session
+//! and renews it, so nothing has to carry the user's token. Where it cannot
+//! answer, or leaves something out, [`read`] asks the usage endpoint the way
+//! Orca does (see [`crate::codex_backend`]).
 //!
 //! # Verified against a live `codex app-server`
 //!
@@ -24,16 +23,24 @@
 //! this payload comes from a process holding an authenticated session.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{TimeZone as _, Utc};
-use futures::{AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, io::BufReader};
+use futures::AsyncWriteExt as _;
 use gpui::{BackgroundExecutor, SharedString};
 use serde::Deserialize;
-use util::command::{Command, CommandHost, Stdio, new_command};
+use util::command::{Command, Stdio};
 
-use crate::{UsageWindow, WindowKind};
+use crate::usage_app_server_lines::Lines;
+use crate::{
+    Failure, FailureKind, Reading, UsageWindow,
+    codex_auth::{Login, Presence, Source},
+    codex_backend::Backend,
+    codex_guard::Contact,
+    codex_host::HostHome,
+    codex_resets,
+    codex_windows::{self, Answer, Raw},
+    usage_cli,
+};
 
 /// How long to wait for the app-server to answer before giving up.
 ///
@@ -62,6 +69,10 @@ const COMMAND_NOT_FOUND_EXIT: i32 = 127;
 /// What `ssh` exits with when it could not reach the host at all.
 const HOST_UNREACHABLE_EXIT: i32 = 255;
 
+/// How a failure of the app-server's own request begins.
+const REFUSED_BY_CODEX: &str = "codex refused the request: ";
+const NO_ANSWER_IN_TIME: &str = "codex app-server did not answer in time";
+
 /// Who started the app-server, which decides what its exit code means.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Launched {
@@ -89,6 +100,10 @@ pub enum Unavailable {
     Unreadable(SharedString),
     /// The process could not be started, or did not answer in time.
     Failed(SharedString),
+    /// The home holds no sign-in.
+    NotSignedIn,
+    /// A failure whose kind is known without reading the app-server's words.
+    Answered(Failure),
 }
 
 #[derive(Deserialize)]
@@ -109,6 +124,8 @@ struct RpcError {
 struct RateLimitsResult {
     #[serde(rename = "rateLimits", default)]
     rate_limits: Option<RateLimits>,
+    #[serde(rename = "rateLimitResetCredits", default)]
+    reset_credits: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +139,22 @@ struct RateLimits {
     /// plan this was recorded from, so it is read but never relied on.
     #[serde(rename = "limitName", default)]
     limit_name: Option<String>,
+    /// These three are read as plain JSON, so that a change in the shape of
+    /// one costs that one and not the windows.
+    #[serde(rename = "planType", default)]
+    plan_type: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "stated")]
+    credits: Option<serde_json::Value>,
+    #[serde(rename = "individualLimit", default)]
+    individual_limit: Option<serde_json::Value>,
+}
+
+/// A key that is there, `null` included, which `Option` alone would read as
+/// left out.
+fn stated<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -134,7 +167,7 @@ struct RateLimitWindow {
     /// Unix seconds. The Claude endpoint uses RFC 3339 for the same idea; this one
     /// does not, which is why the conversion lives here rather than being shared.
     #[serde(rename = "resetsAt", default)]
-    resets_at: Option<i64>,
+    resets_at: Option<f64>,
     /// How long this window is, in minutes.
     ///
     /// The only thing Codex says about *which* window this is — it names no kind
@@ -142,33 +175,60 @@ struct RateLimitWindow {
     /// name has to be derived from this rather than assumed to be one of the two
     /// lengths Claude uses.
     #[serde(rename = "windowDurationMins", default)]
-    window_duration_mins: Option<u64>,
+    window_duration_mins: Option<f64>,
 }
 
 impl RateLimitWindow {
-    fn into_usage_window(self, label: Option<SharedString>) -> Option<UsageWindow> {
-        let percent = self.used_percent?;
-        if !percent.is_finite() {
-            return None;
-        }
-        let resets_at = self
-            .resets_at
-            .filter(|seconds| *seconds > 0)
-            .and_then(|seconds| Utc.timestamp_opt(seconds, 0).single());
-        let kind = self
-            .window_duration_mins
-            .filter(|minutes| *minutes > 0)
-            .map(|minutes| WindowKind::Span(Duration::from_secs(minutes * 60)))
-            .unwrap_or(WindowKind::Unknown);
-
-        Some(UsageWindow {
-            percent: percent.round().clamp(0.0, 100.0) as u8,
-            resets_at,
-            // Only ever shown when there is no countdown to show instead, which
-            // for Codex means a window with no `resetsAt`.
-            label,
-            kind,
+    fn into_raw(self) -> Option<Raw> {
+        Some(Raw {
+            used_percent: self.used_percent?,
+            minutes: self.window_duration_mins.and_then(codex_windows::count),
+            resets_at: self.resets_at.and_then(codex_windows::unix_seconds),
         })
+    }
+}
+
+impl RateLimits {
+    fn into_answer(self) -> Answer {
+        // Only ever shown when there is no countdown to show instead.
+        let label = self
+            .limit_name
+            .filter(|name| !name.trim().is_empty())
+            .map(SharedString::from);
+        let (session, weekly) = codex_windows::windows(
+            self.primary.and_then(RateLimitWindow::into_raw),
+            self.secondary.and_then(RateLimitWindow::into_raw),
+            label.as_ref(),
+        );
+        let monthly = self
+            .individual_limit
+            .filter(|_| session.is_none() && weekly.is_none())
+            .and_then(|limit| {
+                codex_windows::monthly(
+                    limit.get("remainingPercent")?.as_f64(),
+                    limit
+                        .get("resetsAt")
+                        .and_then(serde_json::Value::as_f64)
+                        .and_then(codex_windows::unix_seconds),
+                    label.as_ref(),
+                )
+            });
+        let credits = self.credits.map(|credits| {
+            let flag = |name: &str| credits.get(name).and_then(serde_json::Value::as_bool);
+            codex_windows::credits(
+                flag("hasCredits") == Some(true),
+                flag("unlimited") == Some(true),
+                credits.get("balance"),
+            )
+        });
+        Answer {
+            session,
+            weekly,
+            monthly,
+            plan: codex_windows::plan(self.plan_type.as_ref()),
+            credits,
+            resets: None,
+        }
     }
 }
 
@@ -231,6 +291,11 @@ fn key_paths(line: &str) -> Vec<String> {
 /// binary — which matters more here than anywhere else in this crate, because
 /// these field names are the part nobody has verified against a live server.
 pub fn parse_windows(line: &str) -> Result<Vec<UsageWindow>, Unavailable> {
+    parse_answer(line).map(|answer| answer.into_reading().windows)
+}
+
+/// [`parse_windows`] with the plan and the credits the reply states.
+fn parse_answer(line: &str) -> Result<Answer, Unavailable> {
     let envelope: RpcEnvelope = serde_json::from_str(line).map_err(|_| {
         log::warn!(
             "codex app-server sent a line that is not JSON ({} bytes)",
@@ -242,27 +307,23 @@ pub fn parse_windows(line: &str) -> Result<Vec<UsageWindow>, Unavailable> {
     if let Some(error) = envelope.error {
         let message = error.message.unwrap_or_else(|| "no message".into());
         return Err(Unavailable::Failed(
-            format!("codex refused the request: {message}").into(),
+            format!("{REFUSED_BY_CODEX}{message}").into(),
         ));
     }
 
-    let windows: Vec<UsageWindow> = envelope
-        .result
-        .and_then(|result| result.rate_limits)
-        .map(|limits| {
-            let label = limits
-                .limit_name
-                .filter(|name| !name.trim().is_empty())
-                .map(SharedString::from);
-            [limits.primary, limits.secondary]
-                .into_iter()
-                .flatten()
-                .filter_map(|window| window.into_usage_window(label.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let (limits, resets) = envelope.result.map_or((None, None), |result| {
+        (
+            result.rate_limits,
+            codex_resets::from_app_server(result.reset_credits.as_ref()),
+        )
+    });
+    let replied = limits.is_some();
+    let answer = Answer {
+        resets,
+        ..limits.map(RateLimits::into_answer).unwrap_or_default()
+    };
 
-    if windows.is_empty() {
+    if answer.session.is_none() && answer.weekly.is_none() && answer.monthly.is_none() {
         // The one place a payload is logged, and the reason this variant exists:
         // these field names were taken from documentation rather than from an
         // observed response, so a mismatch has to be visible in one line rather
@@ -274,12 +335,39 @@ pub fn parse_windows(line: &str) -> Result<Vec<UsageWindow>, Unavailable> {
              keys instead: {}",
             key_paths(line).join(", ")
         );
-        return Err(Unavailable::Unreadable(
-            "codex answered, but this build could not read its rate limits".into(),
-        ));
+        // With no `rateLimits` at all the shape is not one this build knows.
+        // With it, the reply stands, and its plan and credits with it.
+        if !replied {
+            return Err(Unavailable::Unreadable(
+                "codex answered, but this build could not read its rate limits".into(),
+            ));
+        }
     }
 
-    Ok(windows)
+    Ok(answer)
+}
+
+impl Unavailable {
+    /// What this failure proves of reaching the provider, as Orca's
+    /// `classifyCodexProbeContact`: `None` where the request for the usage is
+    /// not known to have got there.
+    fn contact(&self) -> Option<Contact> {
+        match self {
+            Self::Unreadable(_) => Some(Contact::Busy),
+            Self::Failed(reason) if reason.as_ref() == NO_ANSWER_IN_TIME => Some(Contact::Unclear),
+            Self::Failed(reason) if reason.starts_with(REFUSED_BY_CODEX) => {
+                if self.was_answered_401() {
+                    return Some(Contact::Refused);
+                }
+                match self.clone().failure().kind {
+                    FailureKind::Network => None,
+                    FailureKind::RateLimited | FailureKind::Server => Some(Contact::Busy),
+                    _ => Some(Contact::Unclear),
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Asks a fresh `codex app-server` for the current windows.
@@ -296,12 +384,65 @@ pub async fn fetch(
     executor: BackgroundExecutor,
     home: Option<&Path>,
 ) -> Result<Vec<UsageWindow>, Unavailable> {
+    app_server(executor, home)
+        .await
+        .map(|answer| answer.into_reading().windows)
+}
+
+// Counted so that a test can tell a read that must not start one did not.
+#[cfg(test)]
+thread_local! {
+    static APP_SERVERS_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn app_servers_started() -> usize {
+    APP_SERVERS_STARTED.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+type StandIn = Box<dyn Fn() -> Answer>;
+
+#[cfg(test)]
+thread_local! {
+    static STAND_IN: std::cell::RefCell<Option<StandIn>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Has every app-server of this thread answer with what `answer` gives, until
+/// it is called with `None`.
+#[cfg(test)]
+pub(crate) fn stand_in_for_app_server(answer: Option<StandIn>) {
+    STAND_IN.with_borrow_mut(|stand_in| *stand_in = answer);
+}
+
+/// The app-server's own answer, which [`read`] may add to.
+pub(crate) async fn app_server(
+    executor: BackgroundExecutor,
+    home: Option<&Path>,
+) -> Result<Answer, Unavailable> {
+    #[cfg(test)]
+    APP_SERVERS_STARTED.with(|started| started.set(started.get() + 1));
+    #[cfg(test)]
+    if let Some(answer) = STAND_IN.with_borrow(|stand_in| stand_in.as_ref().map(|answer| answer()))
+    {
+        return Ok(answer);
+    }
+    // A CLI on the path is this machine's, and it would ask the real server.
+    if !crate::usage_parts::READS_THIS_MACHINE {
+        return Err(Unavailable::NotInstalled);
+    }
     let binary = executor
-        .spawn(async { which::which("codex").ok() })
+        .spawn(async { usage_cli::find_program("codex") })
         .await
         .ok_or(Unavailable::NotInstalled)?;
 
-    let mut command = new_command(&binary);
+    let command = app_server_command(&binary, home);
+    within_deadline(&executor, read_answer(command, Launched::Directly)).await
+}
+
+/// `codex app-server` under `home`, `None` for the one Codex uses by itself.
+pub(crate) fn app_server_command(binary: &Path, home: Option<&Path>) -> Command {
+    let mut command = usage_cli::neutral_command(binary);
     command.arg("app-server");
     if let Some(home) = home {
         command.env("CODEX_HOME", home);
@@ -309,35 +450,31 @@ pub async fn fetch(
             command.env_remove(variable);
         }
     }
-    within_deadline(&executor, read_windows(command, Launched::Directly)).await
+    command
 }
 
-/// [`fetch`] from the `codex` on `host`, which holds the session the agents
-/// there spend.
-pub async fn fetch_on_host(
+/// [`app_server`] from the `codex` on `host`, which holds the session the
+/// agents there spend.
+pub(crate) async fn app_server_on_host(
     executor: BackgroundExecutor,
-    host: Arc<dyn CommandHost>,
-) -> Result<Vec<UsageWindow>, Unavailable> {
-    let command = host
-        .command("codex", &["app-server"], &[], None)
-        .map_err(|error| {
-            log::warn!(
-                "codex usage: the app-server on the project's host could not be started: {error:#}"
-            );
-            Unavailable::HostUnavailable
-        })?;
-    within_deadline(&executor, read_windows(command, Launched::ThroughHost)).await
+    at: HostHome,
+) -> Result<Answer, Unavailable> {
+    let command = at.command("codex", &["app-server"]).map_err(|error| {
+        log::warn!(
+            "codex usage: the app-server on the project's host could not be started: {error:#}"
+        );
+        Unavailable::HostUnavailable
+    })?;
+    within_deadline(&executor, read_answer(command, Launched::ThroughHost)).await
 }
 
 async fn within_deadline(
     executor: &BackgroundExecutor,
-    read: impl std::future::Future<Output = Result<Vec<UsageWindow>, Unavailable>>,
-) -> Result<Vec<UsageWindow>, Unavailable> {
+    read: impl std::future::Future<Output = Result<Answer, Unavailable>>,
+) -> Result<Answer, Unavailable> {
     let timeout = async {
         executor.timer(RPC_TIMEOUT).await;
-        Err(Unavailable::Failed(
-            "codex app-server did not answer in time".into(),
-        ))
+        Err(Unavailable::Failed(NO_ANSWER_IN_TIME.into()))
     };
 
     smol::future::or(read, timeout).await
@@ -345,19 +482,16 @@ async fn within_deadline(
 
 /// The read itself, with no deadline of its own.
 ///
-/// Split from [`fetch`] because a timeout is a policy and this is the work. It also
+/// Split from [`app_server`] because a timeout is a policy and this is the work. It also
 /// makes the work reachable from a test: under gpui's test executor the timer runs
 /// on a virtual clock and fires immediately, so anything racing one can never
 /// observe the other side win.
-async fn read_windows(
-    mut command: Command,
-    launched: Launched,
-) -> Result<Vec<UsageWindow>, Unavailable> {
+async fn read_answer(mut command: Command, launched: Launched) -> Result<Answer, Unavailable> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        // `fetch` drops this future when its deadline wins, and every `?` below
+        // `app_server` drops this future when its deadline wins, and every `?` below
         // returns early; either way the server must not outlive the read.
         .kill_on_drop(true)
         .spawn()
@@ -402,7 +536,7 @@ async fn read_windows(
 
     let exit_code = status.and_then(|status| status.code());
     match reply {
-        Ok(Some(reply)) => parse_windows(&reply),
+        Ok(Some(reply)) => parse_answer(&reply),
         // The write or the read above can fail before the wrapper exits, so
         // its exit code is consulted on either path.
         _ if launched == Launched::ThroughHost && exit_code == Some(COMMAND_NOT_FOUND_EXIT) => {
@@ -448,11 +582,10 @@ async fn exchange(
     // to be found by its id. Between them the server also emits unsolicited
     // notifications -- `remoteControl/status/changed` was observed -- which carry
     // no id at all.
-    let mut lines = BufReader::new(stdout).lines();
-    while let Some(line) = lines.next().await {
-        let line = line.map_err(|error| {
-            Unavailable::Failed(format!("could not read codex's reply: {error}").into())
-        })?;
+    let mut lines = Lines::new(stdout);
+    while let Some(line) = lines.next().await.map_err(|error| {
+        Unavailable::Failed(format!("could not read codex's reply: {error}").into())
+    })? {
         if is_reply_to(&line, RATE_LIMITS_ID) {
             return Ok(Some(line));
         }
@@ -460,9 +593,175 @@ async fn exchange(
     Ok(None)
 }
 
+/// One read of the account whose sign-in is at `at`: `app_server` first, then
+/// the usage endpoint for what it could not give. `managed` is a home Zode
+/// keeps for an account.
+pub(crate) async fn read(
+    at: &Source,
+    managed: bool,
+    backend: &Backend,
+    app_server: impl Future<Output = Result<Answer, Unavailable>>,
+) -> Result<Reading, Unavailable> {
+    match at.presence(&backend.executor).await {
+        Presence::Present => {}
+        Presence::InKeyring => return app_server.await.map(Answer::into_reading),
+        Presence::Absent => return Err(Unavailable::NotSignedIn),
+        Presence::Unreadable => {
+            return Err(Unavailable::Answered(Failure::new(
+                FailureKind::Unknown,
+                "Codex sign-in status is unavailable",
+            )));
+        }
+    }
+
+    let failure = match app_server.await {
+        Ok(mut answer) => {
+            let home = at.key();
+            let marked = backend.guard.app_server_marks(&home);
+            let lacking = answer.lacks_something();
+            let login = if marked || lacking || answer.lacks_resets() {
+                at.login(&backend.executor).await
+            } else {
+                None
+            };
+            // Codex has just used its token, so what it failed at is over.
+            if marked && let Some(Login::ChatGpt(tokens)) = &login {
+                backend
+                    .guard
+                    .app_server_answered(&home, tokens.fingerprint());
+            }
+            if lacking {
+                match ask_endpoint(login.as_ref(), backend).await {
+                    Ok(more) => answer.supplement(more),
+                    // It has just said no, and would to the resets.
+                    Err(_) => return Ok(answer.into_reading()),
+                }
+            }
+            return Ok(with_resets(answer, login.as_ref(), backend).await);
+        }
+        // Nor can a host that could not run it be asked for its sign-in.
+        Err(Unavailable::HostUnavailable) => return Err(Unavailable::HostUnavailable),
+        // The endpoint stands in for a Codex that failed, never for one that
+        // is not there, or the token would go out with every read on a
+        // machine that only holds a sign-in file.
+        Err(Unavailable::NotInstalled) => return Err(Unavailable::NotInstalled),
+        Err(failure) => failure,
+    };
+
+    let login = at.login(&backend.executor).await;
+    if let Some(contact) = failure.contact()
+        && let Some(Login::ChatGpt(tokens)) = &login
+    {
+        backend
+            .guard
+            .app_server_failed(&at.key(), tokens.fingerprint(), contact);
+    }
+    if failure.asks_to_sign_in() {
+        return after_refused_sign_in(login, managed, backend, failure).await;
+    }
+    let answer = match ask_endpoint(login.as_ref(), backend).await {
+        Ok(answer) => return Ok(with_resets(answer, login.as_ref(), backend).await),
+        Err(answer) => answer,
+    };
+    let says_more = match answer.kind {
+        // How long to wait.
+        FailureKind::RateLimited => true,
+        // What would repair it. A reply that only could not be read is no
+        // sign of a sign-in gone bad.
+        FailureKind::StaleToken => !matches!(failure, Unavailable::Unreadable(_)),
+        // An expired token says nothing here: Codex was there to renew it
+        // and failed at something else, which is what to show.
+        _ => false,
+    };
+    Err(if says_more {
+        Unavailable::Answered(answer)
+    } else {
+        failure
+    })
+}
+
+/// The endpoint's answer for `login`.
+async fn ask_endpoint(login: Option<&Login>, backend: &Backend) -> Result<Answer, Failure> {
+    match login {
+        Some(Login::ChatGpt(tokens)) => backend.ask(tokens).await,
+        _ => Err(Failure::new(
+            FailureKind::Unknown,
+            "there is no ChatGPT sign-in to ask with",
+        )),
+    }
+}
+
+/// The reading of `answer`, with the reset credits it leaves out asked for. One
+/// that cannot be had takes nothing from the rest.
+async fn with_resets(mut answer: Answer, login: Option<&Login>, backend: &Backend) -> Reading {
+    if answer.lacks_resets()
+        && let Some(Login::ChatGpt(tokens)) = login
+        && let Some(resets) = backend.ask_resets(tokens).await
+    {
+        answer.resets = Some(resets);
+    }
+    answer.into_reading()
+}
+
+/// The app-server says the sign-in has to be made again. Codex's own home is
+/// taken at its word. A home Zode keeps may only be at odds with the
+/// keychain, so the file's token is tried there.
+async fn after_refused_sign_in(
+    login: Option<Login>,
+    managed: bool,
+    backend: &Backend,
+    mut failure: Unavailable,
+) -> Result<Reading, Unavailable> {
+    if failure.is_refused_as_a_key_login() {
+        if matches!(login, Some(Login::Other)) {
+            return Err(failure);
+        }
+        // Codex saved some ChatGPT sign-ins as key logins once, and signing
+        // in again repairs those.
+        failure = Unavailable::Answered(Failure::new(
+            FailureKind::StaleToken,
+            "codex asks for a ChatGPT sign-in",
+        ));
+    }
+    if !managed {
+        return Err(failure);
+    }
+    match ask_endpoint(login.as_ref(), backend).await {
+        Ok(answer) => Ok(with_resets(answer, login.as_ref(), backend).await),
+        Err(answer) if answer.kind == FailureKind::RateLimited => {
+            Err(Unavailable::Answered(answer))
+        }
+        Err(_) => Err(failure),
+    }
+}
+
+#[cfg(test)]
+#[path = "codex_read_tests.rs"]
+mod read_tests;
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    #[cfg(unix)]
+    use util::command::CommandHost as _;
+
     use super::*;
+    use crate::WindowKind;
+
+    #[gpui::test]
+    async fn a_line_without_end_is_not_read_to_its_end(_: &mut gpui::TestAppContext) {
+        let flood = "x".repeat(2 * 1024 * 1024);
+        let reply = format!("{{\"id\":{RATE_LIMITS_ID},\"result\":{{}}}}");
+
+        let printed = format!("a notice\n{reply}\n");
+        let answer = exchange(futures::io::sink(), printed.as_bytes()).await;
+        assert_eq!(answer.unwrap(), Some(reply.clone()));
+
+        let printed = format!("{flood}\n{reply}\n");
+        let answer = exchange(futures::io::sink(), printed.as_bytes()).await;
+        assert!(answer.is_err(), "{answer:?}");
+    }
 
     /// A stand-in `codex` that records its pid, optionally answers, then lingers
     /// the way a real app-server does after replying.
@@ -505,7 +804,7 @@ mod tests {
         }
 
         fn command(&self) -> Command {
-            let mut command = new_command(self.binary());
+            let mut command = util::command::new_command(self.binary());
             command.arg("app-server");
             command
         }
@@ -525,7 +824,7 @@ mod tests {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             loop {
                 let still_there = smol::block_on(
-                    new_command("/bin/sh")
+                    util::command::new_command("/bin/sh")
                         .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
                         .status(),
                 )
@@ -561,7 +860,7 @@ mod tests {
                 r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":5,"windowDurationMins":300,"resetsAt":1789913696}}}}"#,
             ),
         );
-        let windows = smol::block_on(read_windows(codex.command(), Launched::Directly));
+        let windows = smol::block_on(read_answer(codex.command(), Launched::Directly));
         assert!(windows.is_ok(), "the fake reply must parse: {windows:?}");
         codex.assert_reaped();
     }
@@ -571,7 +870,7 @@ mod tests {
     fn an_abandoned_read_kills_and_reaps_the_app_server() {
         let codex = FakeCodex::new("silent", None);
         let finished = smol::block_on(smol::future::or(
-            async { Some(read_windows(codex.command(), Launched::Directly).await) },
+            async { Some(read_answer(codex.command(), Launched::Directly).await) },
             async {
                 while codex.pid().is_none() {
                     smol::unblock(|| std::thread::sleep(Duration::from_millis(5))).await;
@@ -604,13 +903,17 @@ mod tests {
     #[test]
     #[ignore = "spawns the real codex CLI; run by hand after a CLI upgrade"]
     fn reading_a_live_codex_app_server() {
-        let Ok(binary) = which::which("codex") else {
+        let Some(binary) = which::which_all("codex")
+            .ok()
+            .and_then(|mut found| found.find(|program| program.is_absolute()))
+        else {
             eprintln!("skipped: no codex on PATH");
             return;
         };
-        let mut command = new_command(&binary);
-        command.arg("app-server");
-        match smol::block_on(read_windows(command, Launched::Directly)) {
+        let command = app_server_command(&binary, None);
+        match smol::block_on(read_answer(command, Launched::Directly))
+            .map(|answer| answer.into_reading().windows)
+        {
             Ok(windows) => {
                 assert!(
                     !windows.is_empty(),
@@ -695,9 +998,10 @@ mod tests {
         assert_eq!(windows[0].kind.long_name(), "30d window");
     }
 
-    /// A window that reports no length is `Unknown` rather than a fabricated span.
+    /// Codex's first window is the session's, so one that states no length is
+    /// read as that rather than left unnamed, as Orca reads it.
     #[test]
-    fn a_window_with_no_stated_length_claims_no_kind() {
+    fn a_window_with_no_stated_length_takes_its_position() {
         let windows = parse_windows(
             r#"{"id":2,"result":{"rateLimits":{
                 "primary": {"usedPercent": 12, "resetsAt": 1789913696}
@@ -705,7 +1009,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(windows[0].kind, WindowKind::Unknown);
+        assert_eq!(windows[0].kind, WindowKind::Session);
         assert_eq!(windows[0].percent, 12, "the number is still read");
     }
 
@@ -915,7 +1219,9 @@ mod tests {
             codex.binary().display()
         )));
 
-        let windows = fetch_on_host(cx.executor(), host.clone()).await;
+        let windows = app_server_on_host(cx.executor(), HostHome::of(host.clone()))
+            .await
+            .map(|answer| answer.into_reading().windows);
 
         assert_eq!(windows.map(|windows| windows.len()), Ok(1));
         let asked = host.asked();
@@ -934,7 +1240,7 @@ mod tests {
         ));
 
         assert_eq!(
-            fetch_on_host(cx.executor(), host).await,
+            app_server_on_host(cx.executor(), HostHome::of(host)).await,
             Err(Unavailable::NotInstalled)
         );
     }
@@ -948,7 +1254,8 @@ mod tests {
         let command = host
             .command("codex", &["app-server"], &[], None)
             .expect("a connected host builds the command");
-        smol::block_on(read_windows(command, Launched::ThroughHost))
+        smol::block_on(read_answer(command, Launched::ThroughHost))
+            .map(|answer| answer.into_reading().windows)
     }
 
     /// `ssh` and `wsl.exe` close the server's output before they exit with the
@@ -981,7 +1288,7 @@ mod tests {
         let host = Arc::new(crate::test_support::RecordingHost::disconnected());
 
         assert_eq!(
-            fetch_on_host(cx.executor(), host.clone()).await,
+            app_server_on_host(cx.executor(), HostHome::of(host.clone())).await,
             Err(Unavailable::HostUnavailable)
         );
         assert_eq!(host.asked().len(), 1);

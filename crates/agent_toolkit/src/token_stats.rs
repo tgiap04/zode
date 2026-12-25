@@ -93,9 +93,11 @@ pub fn default_roots() -> Vec<(Provider, PathBuf)> {
 }
 
 impl Cache {
-    /// Reads what changed under `roots`. Blocking.
-    pub fn refresh(&mut self, roots: &[(Provider, PathBuf)], now: SystemTime) {
-        if self.version != CACHE_VERSION {
+    /// Reads what changed under `roots`, and says whether anything did.
+    /// Blocking.
+    pub fn refresh(&mut self, roots: &[(Provider, PathBuf)], now: SystemTime) -> bool {
+        let mut changed = self.version != CACHE_VERSION;
+        if changed {
             *self = Self {
                 version: CACHE_VERSION,
                 files: BTreeMap::new(),
@@ -122,20 +124,23 @@ impl Cache {
                 let modified = modified
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |since| since.as_millis() as u64);
-                let known = self
-                    .files
-                    .remove(entry.path())
-                    .filter(|known| known.len == metadata.len() && known.modified == modified);
-                let read = match known {
-                    Some(known) => known,
-                    None => match read_transcript(*provider, entry.path()) {
-                        Ok(entries) => ReadFile {
-                            len: metadata.len(),
-                            modified,
-                            entries,
-                        },
+                let read = match self.files.remove(entry.path()) {
+                    Some(known) if known.len == metadata.len() && known.modified == modified => {
+                        known
+                    }
+                    stale => match read_transcript(*provider, entry.path()) {
+                        Ok(entries) => {
+                            changed = true;
+                            ReadFile {
+                                len: metadata.len(),
+                                modified,
+                                entries,
+                            }
+                        }
                         Err(error) => {
                             log::warn!("reading a transcript for token counts: {error:#}");
+                            // What was held of it is dropped.
+                            changed |= stale.is_some();
                             continue;
                         }
                     },
@@ -143,28 +148,17 @@ impl Cache {
                 files.insert(entry.into_path(), read);
             }
         }
+        // What is left was not found again.
+        changed |= !self.files.is_empty();
         self.files = files;
+        changed
     }
 
     /// Sums what was spent from `since` on. `day` says which day a moment
     /// falls on where the user is.
     pub fn report(&self, since: DateTime<Utc>, day: impl Fn(DateTime<Utc>) -> NaiveDate) -> Report {
-        let mut requests: HashMap<u64, &Entry> = HashMap::new();
-        for entry in self.files.values().flat_map(|file| &file.entries) {
-            if entry.at < since {
-                continue;
-            }
-            requests
-                .entry(entry.key)
-                .and_modify(|known| {
-                    if entry.tokens.total() > known.tokens.total() {
-                        *known = entry;
-                    }
-                })
-                .or_insert(entry);
-        }
         let mut report = Report::default();
-        for entry in requests.into_values() {
+        for entry in self.requests(since) {
             let cost = pricing::cost(&entry.model, &entry.tokens);
             report.total.add(entry, cost);
             for spent in [
@@ -179,6 +173,38 @@ impl Cache {
             }
         }
         report
+    }
+
+    /// What `provider` spent from `midnight` on: today's spend, when that is
+    /// where the user's day began.
+    pub fn spent_today(&self, provider: Provider, midnight: DateTime<Utc>) -> Spent {
+        let mut spent = Spent::default();
+        for entry in self.requests(midnight) {
+            if entry.provider == provider {
+                spent.add(entry, pricing::cost(&entry.model, &entry.tokens));
+            }
+        }
+        spent
+    }
+
+    /// Each request from `since` on, once: a transcript repeats one as its
+    /// reply grows, and a resumed conversation writes it again.
+    fn requests(&self, since: DateTime<Utc>) -> impl Iterator<Item = &Entry> {
+        let mut requests: HashMap<u64, &Entry> = HashMap::new();
+        for entry in self.files.values().flat_map(|file| &file.entries) {
+            if entry.at < since {
+                continue;
+            }
+            requests
+                .entry(entry.key)
+                .and_modify(|known| {
+                    if entry.tokens.total() > known.tokens.total() {
+                        *known = entry;
+                    }
+                })
+                .or_insert(entry);
+        }
+        requests.into_values()
     }
 }
 
@@ -536,6 +562,27 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_says_whether_anything_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [(Provider::Claude, dir.path().to_path_buf())];
+        let file = dir.path().join("p/one.jsonl");
+        let line = || claude_line("m1", "2026-12-20T10:00:00.000Z", 1);
+        let mut cache = Cache::default();
+        assert!(cache.refresh(&roots, SystemTime::now()), "a new cache");
+        assert!(!cache.refresh(&roots, SystemTime::now()), "nothing there");
+
+        write(&file, &[line()]);
+        assert!(cache.refresh(&roots, SystemTime::now()), "a new transcript");
+        assert!(!cache.refresh(&roots, SystemTime::now()), "as it was");
+
+        write(&file, &[line(), line()]);
+        assert!(cache.refresh(&roots, SystemTime::now()), "it grew");
+
+        std::fs::remove_file(&file).unwrap();
+        assert!(cache.refresh(&roots, SystemTime::now()), "it went");
+    }
+
+    #[test]
     fn codex_counts_are_differences_and_survive_a_restart_of_the_count() {
         let dir = tempfile::tempdir().unwrap();
         let context = |model: &str| {
@@ -611,6 +658,57 @@ mod tests {
         );
         let since = "2026-12-20T10:00:00Z".parse().unwrap();
         assert_eq!(cache.report(since, |at| at.date_naive()).total.requests, 1);
+    }
+
+    #[test]
+    fn today_s_spend_is_one_provider_s_and_starts_at_the_local_midnight() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, codex) = (dir.path().join("claude"), dir.path().join("codex"));
+        // Midnight of the 21st, seven hours east of Greenwich.
+        let midnight: DateTime<Utc> = "2026-12-20T17:00:00Z".parse().unwrap();
+        write(
+            &claude.join("one.jsonl"),
+            &[
+                claude_line("yesterday", "2026-12-20T16:59:59Z", 1000),
+                claude_line("at-midnight", "2026-12-20T17:00:00Z", 1),
+                claude_line("later", "2026-12-21T03:00:00Z", 2),
+            ],
+        );
+        // The same conversation, resumed into a second transcript.
+        write(
+            &claude.join("two.jsonl"),
+            &[claude_line("later", "2026-12-21T03:00:00Z", 2)],
+        );
+        write(
+            &codex.join("rollout.jsonl"),
+            &[codex_line(
+                "2026-12-21T01:00:00Z",
+                [100, 40, 10],
+                [100, 40, 10],
+            )],
+        );
+        let mut cache = Cache::default();
+        cache.refresh(
+            &[(Provider::Claude, claude), (Provider::Codex, codex)],
+            SystemTime::now(),
+        );
+
+        let spent = cache.spent_today(Provider::Claude, midnight);
+        assert_eq!(spent.requests, 2);
+        assert_eq!(spent.tokens.output, 3);
+        assert!(spent.cost > 0.0);
+        assert_eq!(spent.unpriced, 0);
+
+        // Codex's lines name no model, which has no price.
+        let spent = cache.spent_today(Provider::Codex, midnight);
+        assert_eq!((spent.requests, spent.tokens.total()), (1, 110));
+        assert_eq!((spent.cost, spent.unpriced), (0.0, 110));
+
+        let tomorrow = midnight + chrono::Duration::days(1);
+        assert_eq!(
+            cache.spent_today(Provider::Claude, tomorrow),
+            Spent::default()
+        );
     }
 
     fn codex_total(files: &[(&str, Vec<String>)]) -> u64 {

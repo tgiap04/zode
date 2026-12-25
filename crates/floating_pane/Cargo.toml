@@ -31,6 +31,8 @@ workspace.workspace = true
 zode_actions.workspace = true
 
 [dev-dependencies]
+# So that building `agent_ui` for a test reads no account of this machine.
+agent_usage = { workspace = true, features = ["test-support"] }
 browser_ui = { workspace = true, features = ["test-support"] }
 container_ui = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

@@ -3,11 +3,11 @@
 //! ```text
 //! ✓ Claude Usage
 //! ✓ Codex Usage
-//! ✓ Copilot Usage
+//! ✓ Gemini Usage
 //! ✓ Antigravity Usage
 //! ✓ OpenCode Go Usage
-//! ✓ Gemini CLI Usage
 //! ✓ Cursor Usage
+//! ✓ Copilot Usage
 //! ```
 //!
 //! **One row per agent, and no per-row glyph.** Both of those are corrections to what
@@ -31,6 +31,7 @@ use settings::StatusBarSettingsContent;
 use workspace::StatusBarSettings;
 
 /// One switchable status-bar item.
+#[derive(Clone, Copy)]
 pub(crate) struct ToggleableItem {
     pub label: &'static str,
     /// Whether it is currently shown.
@@ -39,47 +40,35 @@ pub(crate) struct ToggleableItem {
     pub write: fn(&mut StatusBarSettingsContent, bool),
 }
 
-/// The whole menu, in the order it is drawn.
-///
-/// A table rather than hand-written builder calls, so the label, the getter and
-/// the setter for one row sit together and cannot drift apart.
-pub(crate) const TOGGLEABLE_ITEMS: &[ToggleableItem] = &[
-    ToggleableItem {
-        label: "Claude Usage",
-        read: |settings| settings.claude_usage_button,
-        write: |content, on| content.claude_usage_button = Some(on),
+// The agents with accounts stand first and are no rows of the table.
+pub(crate) const CLAUDE_ITEM: ToggleableItem = ToggleableItem {
+    label: "Claude Usage",
+    read: |settings| settings.claude_usage_button,
+    write: |content, on| {
+        content.change_first_usage_button(|content| content.claude_usage_button = Some(on))
     },
-    ToggleableItem {
-        label: "Codex Usage",
-        read: |settings| settings.codex_usage_button,
-        write: |content, on| content.codex_usage_button = Some(on),
+};
+pub(crate) const CODEX_ITEM: ToggleableItem = ToggleableItem {
+    label: "Codex Usage",
+    read: |settings| settings.codex_usage_button,
+    write: |content, on| {
+        content.change_first_usage_button(|content| content.codex_usage_button = Some(on))
     },
-    ToggleableItem {
-        label: "Copilot Usage",
-        read: |settings| settings.copilot_usage_button,
-        write: |content, on| content.copilot_usage_button = Some(on),
-    },
-    ToggleableItem {
-        label: "Antigravity Usage",
-        read: |settings| settings.antigravity_usage_button,
-        write: |content, on| content.antigravity_usage_button = Some(on),
-    },
-    ToggleableItem {
-        label: "OpenCode Go Usage",
-        read: |settings| settings.opencode_go_usage_button,
-        write: |content, on| content.opencode_go_usage_button = Some(on),
-    },
-    ToggleableItem {
-        label: "Gemini CLI Usage",
-        read: |settings| settings.gemini_usage_button,
-        write: |content, on| content.gemini_usage_button = Some(on),
-    },
-    ToggleableItem {
-        label: "Cursor Usage",
-        read: |settings| settings.cursor_usage_button,
-        write: |content, on| content.cursor_usage_button = Some(on),
-    },
-];
+};
+
+pub(crate) use crate::usage_agents::TOGGLEABLE_ITEMS;
+
+/// Whether the bar shows any agent's usage at all.
+pub fn any_usage_shown(settings: &StatusBarSettings) -> bool {
+    TOGGLEABLE_ITEMS.iter().any(|item| (item.read)(settings))
+}
+
+/// Switches every agent's usage on or off at once.
+pub fn set_all_usage_shown(content: &mut StatusBarSettingsContent, on: bool) {
+    for item in TOGGLEABLE_ITEMS {
+        (item.write)(content, on);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -94,14 +83,24 @@ mod tests {
             line_endings_button: false,
             active_encoding_button: settings::EncodingDisplayOptions::NonUtf8,
             claude_usage_button: true,
+            claude_usage_polling: true,
             codex_usage_button: false,
             copilot_usage_button: true,
             antigravity_usage_button: false,
             opencode_go_usage_button: true,
             gemini_usage_button: true,
             cursor_usage_button: true,
+            minimax_usage_button: true,
+            zcode_usage_button: true,
+            deepseek_usage_button: true,
+            grok_usage_button: true,
+            kimi_usage_button: true,
+            mistral_vibe_usage_button: true,
+            muse_usage_button: true,
             cursor_usage_from_keychain: false,
             agent_usage_display: settings::AgentUsageDisplay::Detailed,
+            agent_usage_percent: settings::AgentUsagePercent::Used,
+            agent_usage_format: String::new(),
             activity_indicator: true,
             active_toolchain_button: true,
             vim_mode_button: true,
@@ -123,11 +122,18 @@ mod tests {
             vec![
                 "Claude Usage",
                 "Codex Usage",
-                "Copilot Usage",
+                "Gemini Usage",
                 "Antigravity Usage",
                 "OpenCode Go Usage",
-                "Gemini CLI Usage",
-                "Cursor Usage"
+                "Kimi Usage",
+                "MiniMax Usage",
+                "Grok Usage",
+                "ZCode Usage",
+                "Muse Usage",
+                "Mistral Vibe Usage",
+                "Cursor Usage",
+                "Copilot Usage",
+                "DeepSeek Balance"
             ]
         );
     }
@@ -149,11 +155,18 @@ mod tests {
             vec![
                 ("Claude Usage", true),
                 ("Codex Usage", false),
-                ("Copilot Usage", true),
+                ("Gemini Usage", true),
                 ("Antigravity Usage", false),
                 ("OpenCode Go Usage", true),
-                ("Gemini CLI Usage", true),
-                ("Cursor Usage", true)
+                ("Kimi Usage", true),
+                ("MiniMax Usage", true),
+                ("Grok Usage", true),
+                ("ZCode Usage", true),
+                ("Muse Usage", true),
+                ("Mistral Vibe Usage", true),
+                ("Cursor Usage", true),
+                ("Copilot Usage", true),
+                ("DeepSeek Balance", true)
             ],
             "the fixture switches Codex and Antigravity off, and the menu must say so"
         );
@@ -174,6 +187,13 @@ mod tests {
                 content.opencode_go_usage_button.is_some(),
                 content.gemini_usage_button.is_some(),
                 content.cursor_usage_button.is_some(),
+                content.minimax_usage_button.is_some(),
+                content.zcode_usage_button.is_some(),
+                content.deepseek_usage_button.is_some(),
+                content.grok_usage_button.is_some(),
+                content.kimi_usage_button.is_some(),
+                content.mistral_vibe_usage_button.is_some(),
+                content.muse_usage_button.is_some(),
                 content.cursor_usage_from_keychain.is_some(),
                 content.show_active_file.is_some(),
                 content.active_language_button.is_some(),

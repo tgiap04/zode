@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,21 +14,60 @@ use project::{AgentId, Project};
 use util::{ResultExt as _, command::CommandHost};
 use workspace::{RemoteConnectionIdentity, StatusBarSettings, item::Settings as _};
 
+pub(crate) use crate::usage_agents::LocalAgent;
 use crate::{
-    Outcome, SourceState, UNAVAILABLE_FOR_CONNECTION, UsageWindow, antigravity, claude, copilot,
-    cursor, gemini, live_claude, opencode_go,
+    AgentUsageSettings, Failure, FailureKind, Outcome, SourceState, UNAVAILABLE_FOR_CONNECTION,
+    UsageWindow, WindowKind,
+    account_left_spent::LeftSpent,
+    api_spend::SpendReads,
+    claude,
+    claude_holds::ClaudeHolds,
+    codex_guard::CodexGuard,
+    credential_fingerprint::CredentialWatch,
+    live_claude,
     usage_cache::{self, Restored, UsageCache},
-    usage_is_shown,
     usage_keychain::KeychainPrompts,
-    usage_local_reads::LocalReads,
-    usage_parts::{Part, Wanted, read_parts},
+    usage_machine::{Machine, ReaderMemory},
+    usage_parts::{Part, READS_THIS_MACHINE},
+    usage_readings_store::{ReadingLog, ReadingsFile},
+    usage_result_policy,
+    usage_schedule::{Agent, Pace},
     usage_sign_in::SignIn,
+    usage_status_copy::{ACCOUNT_IN_USE_CHANGED, FROM_LAST_SESSION, SIGN_IN_CHANGED, SWITCHED_OFF},
     usage_window_ages::WindowAges,
+    zcode_team::TeamMemory,
 };
+
+mod claude_switch;
+pub(crate) mod inactive;
+#[cfg(test)]
+mod inactive_rules_tests;
+#[cfg(test)]
+mod inactive_tests;
+mod noticing;
+mod polling;
+#[cfg(test)]
+mod presence_tests;
+#[cfg(test)]
+mod read_flow_tests;
+mod reading;
+pub(crate) mod recording;
+mod refresh_one;
+mod reports_before_reset;
+pub(crate) mod resetting;
+pub(crate) mod saved_keys;
+mod spending;
+#[cfg(test)]
+mod spending_tests;
+mod switching;
+
+use reading::Queued;
+use reports_before_reset::ReportsBeforeReset;
+use resetting::Resetting;
 
 /// Where a provider's source, home and last switch are kept: the order of
 /// [`Provider::ALL`].
-fn provider_index(provider: Provider) -> usize {
+pub(crate) fn provider_index(provider: Provider) -> usize {
     match provider {
         Provider::Claude => 0,
         Provider::Codex => 1,
@@ -57,26 +96,12 @@ impl Heard {
     }
 }
 
-/// How often the quota is re-read while some window has the user's attention.
-///
-/// Claude's endpoint offers no push, so polling is the only way its numbers stay
-/// current. A minute is short enough that a reset is noticed soon after it
-/// happens and long enough that it is not traffic worth thinking about.
-const POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// How often a session that only repeats itself is looked at again.
+const CONFIRMATION_INTERVAL: chrono::Duration = chrono::Duration::seconds(30);
 
-/// How recent an attempt has to be for a window regaining focus to trust it
-/// rather than ask again.
-///
-/// Regaining focus used to fetch unconditionally, so alt-tabbing in and out five
-/// times was five requests in a few seconds — against an undocumented endpoint
-/// this editor shares with the Claude Code CLI on one token. A manual refresh is
-/// never throttled: the whole point of pressing it is to distrust what is on
-/// screen.
-const ACTIVATION_MIN_INTERVAL: Duration = Duration::from_secs(30);
-
-/// Longest Claude's reads are put off after the endpoint refused for tempo,
-/// whatever the server asked for.
-const RATE_LIMIT_WAIT_CAP: Duration = Duration::from_secs(30 * 60);
+fn confirmation_due(reported_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    reported_at.is_none_or(|at| now < at || now - at >= CONFIRMATION_INTERVAL)
+}
 
 /// How long a look at which account is selected is trusted, since another Zode
 /// process can select another.
@@ -114,217 +139,6 @@ fn announce_switch(switched: &crate::account_switch::Switched, cx: &mut App) {
     );
 }
 
-/// Whether an ask came from a person, a window regaining focus or the poll
-/// loop, which decides whether it may be skipped.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum PollReason {
-    /// A window regained focus. Skippable when an attempt was made recently.
-    Activation,
-    /// The poll loop came round.
-    Tick,
-    /// Someone pressed refresh. Never skipped.
-    Manual,
-}
-
-/// How Claude's quota is being read, decided by what the endpoint last said.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ClaudePolling {
-    /// The last read worked, or none has been made.
-    Reading,
-    /// The last read failed for a reason that asking at the usual pace does
-    /// not make worse.
-    Failing(claude::Unavailable),
-    /// Refused for tempo: no read before `until`.
-    BackingOff { refusals: u32, until: DateTime<Utc> },
-    /// The token was refused. Reads go no further than the keychain until
-    /// Claude Code holds a different token or someone presses refresh.
-    Halted(claude::TokenFingerprint),
-    /// This machine's sign-in was not given: nobody answered the prompt in
-    /// time, or it was refused.
-    Unanswered,
-}
-
-/// What the next read does about Claude.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ClaudeAsk {
-    Skip,
-    /// Read, but send nothing while Claude Code still holds `refused`.
-    Ask {
-        refused: Option<claude::TokenFingerprint>,
-    },
-}
-
-pub(crate) fn claude_ask(
-    polling: &ClaudePolling,
-    reason: PollReason,
-    now: DateTime<Utc>,
-) -> ClaudeAsk {
-    match polling {
-        _ if reason == PollReason::Manual => ClaudeAsk::Ask { refused: None },
-        ClaudePolling::Reading | ClaudePolling::Failing(_) => ClaudeAsk::Ask { refused: None },
-        ClaudePolling::BackingOff { until, .. } if now < *until => ClaudeAsk::Skip,
-        ClaudePolling::BackingOff { .. } => ClaudeAsk::Ask { refused: None },
-        ClaudePolling::Halted(refused) => ClaudeAsk::Ask {
-            refused: Some(*refused),
-        },
-        // Whether the keychain is asked is up to `KeychainPrompts`, which sees
-        // a sign-in change.
-        ClaudePolling::Unanswered => ClaudeAsk::Ask { refused: None },
-    }
-}
-
-/// The pace after an answer. `jitter`, in `0..1`, takes up to a quarter off a
-/// wait the server did not name, so every machine refused at once does not
-/// come back at once.
-pub(crate) fn next_claude_polling(
-    previous: &ClaudePolling,
-    answer: &Result<Vec<UsageWindow>, claude::Unavailable>,
-    now: DateTime<Utc>,
-    jitter: f64,
-) -> ClaudePolling {
-    match answer {
-        Ok(_) => ClaudePolling::Reading,
-        Err(claude::Unavailable::Unauthorized(token)) => ClaudePolling::Halted(*token),
-        Err(claude::Unavailable::CredentialsUnanswered) => ClaudePolling::Unanswered,
-        Err(claude::Unavailable::RateLimited { retry_after }) => {
-            let refusals = match previous {
-                ClaudePolling::BackingOff { refusals, .. } => refusals.saturating_add(1),
-                _ => 1,
-            };
-            let wait = rate_limit_wait(refusals, *retry_after, jitter);
-            let until = chrono::Duration::from_std(wait)
-                .ok()
-                .and_then(|wait| now.checked_add_signed(wait))
-                .unwrap_or(now);
-            ClaudePolling::BackingOff { refusals, until }
-        }
-        Err(other) => ClaudePolling::Failing(other.clone()),
-    }
-}
-
-/// How long to wait after the `refusals`-th refusal in a row: what the server
-/// asked for when it said, else double the poll interval per refusal. Both are
-/// capped.
-pub(crate) fn rate_limit_wait(
-    refusals: u32,
-    retry_after: Option<Duration>,
-    jitter: f64,
-) -> Duration {
-    // A refusal that says "retry after 0" names no wait: honouring it would ask
-    // again on the very next tick and be refused again, every minute.
-    if let Some(asked) = retry_after.filter(|asked| !asked.is_zero()) {
-        return asked.min(RATE_LIMIT_WAIT_CAP);
-    }
-    let doublings = refusals.min(16);
-    let wait = POLL_INTERVAL
-        .saturating_mul(2u32.pow(doublings))
-        .min(RATE_LIMIT_WAIT_CAP);
-    wait.mul_f64(1.0 - 0.25 * jitter.clamp(0.0, 1.0))
-}
-
-/// What to log when the pace changes. Nothing while it stays the same, so a
-/// refusal that lasts all day is one line, not one a minute.
-pub(crate) fn claude_polling_change(
-    previous: &ClaudePolling,
-    next: &ClaudePolling,
-    now: DateTime<Utc>,
-) -> Option<(log::Level, String)> {
-    match (previous, next) {
-        (ClaudePolling::Reading, ClaudePolling::Reading) => None,
-        (_, ClaudePolling::Reading) => Some((log::Level::Info, "claude usage: reading again".into())),
-        (ClaudePolling::Failing(before), ClaudePolling::Failing(after)) if before == after => None,
-        (_, ClaudePolling::Failing(reason)) => Some((
-            log::Level::Warn,
-            format!("claude usage: no read ({reason:?})"),
-        )),
-        (ClaudePolling::BackingOff { .. }, ClaudePolling::BackingOff { .. }) => None,
-        (_, ClaudePolling::BackingOff { until, .. }) => Some((
-            log::Level::Warn,
-            format!(
-                "claude usage: rate limited; the next read waits {}s",
-                (*until - now).num_seconds().max(0)
-            ),
-        )),
-        (ClaudePolling::Unanswered, ClaudePolling::Unanswered) => None,
-        (_, ClaudePolling::Unanswered) => Some((
-            log::Level::Warn,
-            "claude usage: the sign-in was not given; a keychain prompt is not raised again until refresh or a new sign-in"
-                .into(),
-        )),
-        (ClaudePolling::Halted(_), ClaudePolling::Halted(_)) => None,
-        (_, ClaudePolling::Halted(_)) => Some((
-            log::Level::Warn,
-            "claude usage: the endpoint refused the sign-in (401); reads stop until Claude Code signs in again or refresh is pressed".into(),
-        )),
-    }
-}
-
-/// A number in `0..1` that differs from call to call, for spreading waits.
-fn jitter() -> f64 {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let bits = std::collections::hash_map::RandomState::new()
-        .build_hasher()
-        .finish();
-    (bits >> 11) as f64 / (1u64 << 53) as f64
-}
-
-/// The agents whose quota is read only from this machine's own files and
-/// CLIs. A remote host's are never read: nothing on the far side has been
-/// taught to answer for them, so there they stay absent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum LocalAgent {
-    Copilot,
-    Antigravity,
-    OpenCodeGo,
-    Gemini,
-    Cursor,
-}
-
-impl LocalAgent {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::Copilot,
-        Self::Antigravity,
-        Self::OpenCodeGo,
-        Self::Gemini,
-        Self::Cursor,
-    ];
-
-    pub(crate) fn agent_id(self) -> &'static str {
-        match self {
-            Self::Copilot => project::COPILOT_AGENT_ID,
-            Self::Antigravity => project::ANTIGRAVITY_AGENT_ID,
-            Self::OpenCodeGo => project::OPENCODE_AGENT_ID,
-            Self::Gemini => project::GEMINI_AGENT_ID,
-            Self::Cursor => project::CURSOR_AGENT_ID,
-        }
-    }
-
-    /// The agents the user wants read.
-    pub(crate) fn shown(settings: &StatusBarSettings) -> Vec<Self> {
-        Self::ALL
-            .into_iter()
-            .filter(|agent| usage_is_shown(agent.agent_id(), settings))
-            .collect()
-    }
-
-    /// `cursor_keychain` is the user's opt-in to reading Cursor's sign-in from
-    /// the macOS keychain, which raises a system prompt the first time.
-    pub(crate) async fn read(
-        self,
-        http_client: Arc<dyn http_client::HttpClient>,
-        executor: gpui::BackgroundExecutor,
-        cursor_keychain: bool,
-    ) -> Outcome {
-        match self {
-            Self::Copilot => copilot::fetch(executor).await,
-            Self::Antigravity => antigravity::fetch(executor).await,
-            Self::OpenCodeGo => opencode_go::fetch(http_client, executor).await,
-            Self::Gemini => gemini::fetch(http_client, executor).await,
-            Self::Cursor => cursor::fetch(http_client, executor, cursor_keychain).await,
-        }
-    }
-}
-
 /// What the background step of a live report found: whose account is in use.
 pub(crate) struct LiveLookup {
     generation: u64,
@@ -333,7 +147,7 @@ pub(crate) struct LiveLookup {
     found: anyhow::Result<(Option<PathBuf>, Option<SignIn>)>,
 }
 
-struct GlobalAgentUsageStore(Entity<AgentUsageStore>);
+pub(crate) struct GlobalAgentUsageStore(pub(crate) Entity<AgentUsageStore>);
 
 impl Global for GlobalAgentUsageStore {}
 
@@ -363,9 +177,13 @@ enum UsageHost {
     Remote {
         /// What the host is shown as in a reason.
         label: SharedString,
+        /// The connection's identity, which two hosts of one name do not share.
+        connection: SharedString,
         /// Oldest first. A project leaves the moment it is released, so a
         /// read never waits on a connection whose window has closed.
         projects: Vec<RemoteProject>,
+        /// The last of them was released, so there is nobody to read for.
+        released: bool,
     },
     /// A project reached through the relay, whose host is a device of its
     /// own: it cannot be asked from here, and this machine's account would be
@@ -385,6 +203,7 @@ pub(crate) enum FetchTarget {
     ThisMachine,
     Host {
         label: SharedString,
+        connection: SharedString,
         host: Task<anyhow::Result<Arc<dyn CommandHost>>>,
     },
     /// A remote store with no connected project to ask through.
@@ -417,25 +236,56 @@ pub(crate) struct AgentUsageStore {
     /// The read in flight is the first, or one a person asked for. The others
     /// replace numbers already on screen, so they are not shown as under way.
     show_progress: bool,
-    /// When a read was last *attempted*, whatever came back.
-    ///
-    /// Deliberately not "when a read last succeeded": the question the throttle
-    /// asks is "have I already asked recently", and answering it with success
-    /// would invert the whole thing. `Outcome::Keep` never sets a source's
-    /// `fetched_at` and `Outcome::Clear` nulls it, so a persistent 429 would
-    /// leave every activation unthrottled, and each one now costs a retry chain
-    /// rather than one request.
+    /// When the last read of everything went out, which the next regular poll
+    /// is counted from. `None` until one has.
     last_polled_at: Option<DateTime<Utc>>,
-    /// The pace Claude is read at, set by its last answer.
-    claude_polling: ClaudePolling,
-    /// The interval loop, held so it stops when no window is active.
+    /// What the schedule knows of each source, in their order.
+    paces: [Pace; 2 + LocalAgent::ALL.len()],
+    /// Whether any read has begun.
+    has_read: bool,
+    /// Whether the read under way answers a press of refresh.
+    by_hand: bool,
+    /// What the read under way asks.
+    reading: Vec<Agent>,
+    /// Those of them that have answered.
+    answered: Vec<Agent>,
+    /// What is to be asked after this read.
+    queued: Option<Queued>,
+    /// A sign-in was written while a read was under way, to be looked at again
+    /// after it.
+    sign_in_unread: bool,
+    /// The timer, held so it stops when no window is active.
     _poll: Option<Task<()>>,
+    /// Why Claude's last read gave nothing.
+    claude_trouble: Option<claude::Unavailable>,
+    /// The user's switch for asking the server about Claude, as last seen.
+    claude_switch: bool,
+    /// Claude's windows a running session changed while the server was being
+    /// asked.
+    claude_reported_in_flight: Vec<WindowKind>,
+    /// What may stand in for a request to Claude.
+    holds: ClaudeHolds,
+    /// What may keep Codex's token from being sent again.
+    codex_guard: CodexGuard,
+    /// The accounts switches moved off, which are not gone back to yet.
+    left_spent: LeftSpent,
+    /// Today's spend of the sign-ins that bill an API key.
+    spend_reads: SpendReads,
+    /// This machine's sign-in files as the last reads found them.
+    watch: CredentialWatch,
+    /// The agents shown when the settings last changed.
+    last_shown: Vec<Agent>,
+    _settings: Option<Subscription>,
+    #[cfg(test)]
+    clock: Option<(DateTime<Utc>, Instant)>,
     _fetch: Option<Task<()>>,
     /// When each provider's other accounts were last looked at, in the order
     /// of [`Provider::ALL`].
     last_switch_attempts: [Option<DateTime<Utc>>; 2],
     /// The home of the account each provider's numbers are of, in that order.
     read_homes: [Option<PathBuf>; 2],
+    /// What is held of each provider's accounts for the lists of them.
+    others: [crate::inactive_accounts::Others; 2],
     /// Who was signed in there, where that is known.
     signed_in: [Option<SignIn>; 2],
     /// Claude's account in use as last looked up, `None` until it has been.
@@ -451,11 +301,17 @@ pub(crate) struct AgentUsageStore {
     claude_rejected: Vec<(SignIn, Instant)>,
     /// The age of those of Claude's windows that differ from their source's.
     claude_ages: WindowAges,
-    _switch: Option<Task<()>>,
-    /// When the local-only agents were last asked.
-    local_reads: LocalReads,
+    /// The automatic switch under way of each provider.
+    _switch: [Option<Task<()>>; 2],
+    /// Counts what may have changed who is saved or signed in, for the bars,
+    /// which look at the files then and not at every notice.
+    account_changes: usize,
+    /// Counts up with each secret saved or deleted.
+    secret_changes: usize,
     /// Where numbers are saved. Only this machine's store has one.
     cache: Option<UsageCache>,
+    /// Where every good read is added to.
+    history: Option<Entity<ReadingLog>>,
     /// The writes to it under way, each waiting for the one before.
     cache_write: Option<Task<()>>,
     /// The load of the saved numbers, dropped when they are about to be of
@@ -465,9 +321,32 @@ pub(crate) struct AgentUsageStore {
     heard: [Heard; 2],
     #[cfg(test)]
     switch_checks: usize,
+    /// What each read asked, in order.
+    #[cfg(test)]
+    reads: Vec<Vec<Agent>>,
+    /// The machine the readers of saved keys are given, `None` in a test that
+    /// stood none in, where they are given nothing.
+    machine: Option<Machine>,
+    /// What ZCode's reader learned of a Team plan.
+    team_memory: TeamMemory,
+    /// What the readers of other tools' sign-ins remember.
+    reader_memory: ReaderMemory,
+    /// The options those readers read with, as last seen.
+    read_options: Option<AgentUsageSettings>,
+    /// The agents of the read under way whose answer no longer holds.
+    superseded: Vec<Agent>,
+    /// Stands in for a connected project of a remote store.
+    #[cfg(test)]
+    stand_in_host: Option<Arc<dyn CommandHost>>,
     /// Bumped where Claude's numbers move to another account or sign-in, so
     /// that what was looked up or read before is not applied after.
     claude_generation: u64,
+    /// Bumped where Zode moves Codex to another account, so that a read begun
+    /// before answers for nobody.
+    codex_generation: u64,
+    /// The resets being used, and how that goes.
+    resetting: Resetting,
+    reports_before_reset: ReportsBeforeReset,
     #[cfg(test)]
     live_lookups: usize,
 }
@@ -485,8 +364,12 @@ impl AgentUsageStore {
         let store = cx.new(|cx| {
             let mut store = Self::new();
             // A test build reads and writes none of the user's files.
-            if Self::may_read_usage() && !cfg!(test) {
-                store.attach_cache(UsageCache::of_the_user(), cx);
+            if READS_THIS_MACHINE {
+                let cache = UsageCache::of_the_user();
+                let file = ReadingsFile::beside(&cache.file);
+                store.history = Some(ReadingLog::of_the_app(file, cx));
+                store.attach_cache(cache, cx);
+                store.follow_settings(cx);
             }
             store
         });
@@ -538,11 +421,20 @@ impl AgentUsageStore {
         let store = match existing {
             Some(store) => store,
             None => {
-                let store = cx.new(|_| {
-                    Self::with_host(UsageHost::Remote {
+                let store = cx.new(|cx| {
+                    let mut store = Self::with_host(UsageHost::Remote {
                         label,
+                        connection: identity.stable_key().into(),
                         projects: Vec::new(),
-                    })
+                        released: false,
+                    });
+                    if READS_THIS_MACHINE {
+                        let numbers = UsageCache::of_the_user().file;
+                        let file = ReadingsFile::beside(&numbers);
+                        store.history = Some(ReadingLog::of_the_app(file, cx));
+                        store.follow_settings(cx);
+                    }
+                    store
                 });
                 cx.default_global::<RemoteAgentUsageStores>()
                     .0
@@ -563,7 +455,13 @@ impl AgentUsageStore {
             let now = Utc::now();
             // The local-only agents are absent here, as on any other host.
             for source in store.sources.iter_mut().filter(|source| !source.absent) {
-                source.apply(Outcome::Clear(UNAVAILABLE_FOR_CONNECTION.into()), now);
+                source.apply(
+                    Outcome::Clear(
+                        Failure::new(FailureKind::UsageUnavailable, UNAVAILABLE_FOR_CONNECTION)
+                            .unavailable(),
+                    ),
+                    now,
+                );
             }
             store
         });
@@ -572,7 +470,12 @@ impl AgentUsageStore {
     }
 
     fn register(&mut self, project: &Entity<Project>, cx: &mut Context<Self>) {
-        let UsageHost::Remote { projects, .. } = &mut self.host else {
+        let UsageHost::Remote {
+            projects,
+            released: host_released,
+            ..
+        } = &mut self.host
+        else {
             return;
         };
         let project_id = project.entity_id();
@@ -580,14 +483,20 @@ impl AgentUsageStore {
             return;
         }
         let released = cx.observe_release(project, move |this, _, _| {
-            if let UsageHost::Remote { projects, .. } = &mut this.host {
+            if let UsageHost::Remote {
+                projects, released, ..
+            } = &mut this.host
+            {
                 projects.retain(|known| known.project != project_id);
                 // Nobody left to show this host's numbers to.
                 if projects.is_empty() {
+                    *released = true;
                     this._poll = None;
+                    this.queued = None;
                 }
             }
         });
+        *host_released = false;
         projects.push(RemoteProject {
             project: project_id,
             handle: project.downgrade(),
@@ -600,7 +509,20 @@ impl AgentUsageStore {
         match &self.host {
             UsageHost::ThisMachine => Some(FetchTarget::ThisMachine),
             UsageHost::Unreachable => None,
-            UsageHost::Remote { label, projects } => {
+            UsageHost::Remote {
+                label,
+                connection,
+                projects,
+                ..
+            } => {
+                #[cfg(test)]
+                if let Some(host) = &self.stand_in_host {
+                    return Some(FetchTarget::Host {
+                        label: label.clone(),
+                        connection: connection.clone(),
+                        host: Task::ready(Ok(host.clone())),
+                    });
+                }
                 let connected = projects.iter().find_map(|known| {
                     known
                         .handle
@@ -610,6 +532,7 @@ impl AgentUsageStore {
                 Some(match connected {
                     Some(project) => FetchTarget::Host {
                         label: label.clone(),
+                        connection: connection.clone(),
                         host: project.update(cx, |project, cx| project.command_host(cx)),
                     },
                     None => FetchTarget::NoConnection,
@@ -628,7 +551,8 @@ impl AgentUsageStore {
     /// given is asked for again only from the panel's refresh, and the panel
     /// opens from the bar.
     pub(crate) fn says_why_nothing_is_shown(&self) -> bool {
-        self.speaks_for_another_machine() || self.claude_polling == ClaudePolling::Unanswered
+        self.speaks_for_another_machine()
+            || self.claude_trouble == Some(claude::Unavailable::CredentialsUnanswered)
     }
 
     /// A store for the host named `label`, with no project and no tasks.
@@ -636,7 +560,9 @@ impl AgentUsageStore {
     pub(crate) fn test_for_host(label: &str) -> Self {
         Self::with_host(UsageHost::Remote {
             label: SharedString::from(label.to_string()),
+            connection: SharedString::from(label.to_string()),
             projects: Vec::new(),
+            released: false,
         })
     }
 
@@ -659,6 +585,14 @@ impl AgentUsageStore {
         Self::new()
     }
 
+    /// A store of this machine's over the files of `cache`, with no tasks.
+    #[cfg(test)]
+    pub(crate) fn test_with_cache(cache: UsageCache) -> Self {
+        let mut store = Self::new();
+        store.cache = Some(cache);
+        store
+    }
+
     /// The sources, for a test that asserts on one directly.
     #[cfg(test)]
     pub(crate) fn source_at(&self, index: usize) -> &SourceState {
@@ -670,16 +604,44 @@ impl AgentUsageStore {
         self.cache.is_some()
     }
 
-    /// Plants a loop handle, so a test can assert what drops it.
+    /// The agents of each read begun.
+    #[cfg(test)]
+    pub(crate) fn reads_asked(&self) -> Vec<Vec<Agent>> {
+        self.reads.clone()
+    }
+
+    /// Puts a read of `agents` that a person asked for under way.
+    #[cfg(test)]
+    pub(crate) fn begin_test_read(&mut self, agents: Vec<Agent>) {
+        self.fetching = true;
+        self.has_read = true;
+        self.show_progress = true;
+        self.reading = agents;
+        self.answered.clear();
+    }
+
+    /// Puts a read of `agents` that nobody asked for under way.
+    #[cfg(test)]
+    pub(crate) fn begin_test_background_read(&mut self, agents: Vec<Agent>) {
+        self.begin_test_read(agents);
+        self.show_progress = false;
+    }
+
+    /// Plants a timer handle, so a test can assert what drops it.
     #[cfg(test)]
     pub(crate) fn plant_poll_task(&mut self, task: Task<()>) {
         self._poll = Some(task);
     }
 
-    /// Whether a loop is held.
+    /// Whether a timer is held.
     #[cfg(test)]
     pub(crate) fn is_polling(&self) -> bool {
         self._poll.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reported_in_flight(&self) -> usize {
+        self.claude_reported_in_flight.len()
     }
 
     #[cfg(test)]
@@ -688,13 +650,25 @@ impl AgentUsageStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn claude_polling(&self) -> &ClaudePolling {
-        &self.claude_polling
+    pub(crate) fn set_claude_trouble(&mut self, trouble: claude::Unavailable) {
+        self.claude_trouble = Some(trouble);
     }
 
     #[cfg(test)]
-    pub(crate) fn set_claude_polling(&mut self, polling: ClaudePolling) {
-        self.claude_polling = polling;
+    pub(crate) fn pace(&self, index: usize) -> Pace {
+        self.paces[index]
+    }
+
+    /// Gives the readers of saved keys a machine to read.
+    #[cfg(test)]
+    pub(crate) fn stand_in_machine(&mut self, machine: Machine) {
+        self.machine = Some(machine);
+    }
+
+    /// Ties the store's clock to the executor's, which a test can move.
+    #[cfg(test)]
+    pub(crate) fn follow_test_clock(&mut self, cx: &App) {
+        self.clock = Some((Utc::now(), cx.background_executor().now()));
     }
 
     #[cfg(test)]
@@ -706,9 +680,10 @@ impl AgentUsageStore {
     #[cfg(test)]
     pub(crate) fn mark_fetching(&mut self) {
         self.fetching = true;
+        self.has_read = true;
     }
 
-    /// Stamps the last attempt, for a test driving the throttle.
+    /// Stamps the last read of everything, for a test driving the timer.
     #[cfg(test)]
     pub(crate) fn set_last_polled_at(&mut self, at: Option<DateTime<Utc>>) {
         self.last_polled_at = at;
@@ -727,34 +702,66 @@ impl AgentUsageStore {
             ]
             .into_iter()
             .chain(
-                LocalAgent::ALL.map(|agent| {
-                    SourceState::new_absent(AgentId::new(agent.agent_id().to_string()))
-                }),
+                LocalAgent::ALL
+                    .map(|agent| SourceState::new_absent(AgentId::new(agent.row().id.to_string()))),
             )
             .collect(),
             fetching: false,
             show_progress: false,
             last_polled_at: None,
-            claude_polling: ClaudePolling::Reading,
+            paces: Default::default(),
+            has_read: false,
+            by_hand: false,
+            reading: Vec::new(),
+            answered: Vec::new(),
+            queued: None,
+            sign_in_unread: false,
             _poll: None,
+            claude_trouble: None,
+            claude_switch: true,
+            claude_reported_in_flight: Vec::new(),
+            holds: ClaudeHolds::of_the_app(),
+            codex_guard: CodexGuard::of_the_app(),
+            left_spent: LeftSpent::of_the_app(),
+            spend_reads: SpendReads::default(),
+            watch: CredentialWatch::default(),
+            last_shown: Vec::new(),
+            _settings: None,
+            #[cfg(test)]
+            clock: None,
             _fetch: None,
             last_switch_attempts: Default::default(),
             read_homes: Default::default(),
+            others: Default::default(),
             signed_in: Default::default(),
             claude_selected: None,
             claude_selected_at: None,
             claude_unnamed: false,
             claude_rejected: Vec::new(),
             claude_ages: WindowAges::default(),
-            _switch: None,
-            local_reads: LocalReads::default(),
+            _switch: Default::default(),
+            account_changes: 0,
+            secret_changes: 0,
             cache: None,
+            history: None,
             cache_write: None,
             _restore: None,
             heard: Default::default(),
             #[cfg(test)]
             switch_checks: 0,
+            #[cfg(test)]
+            reads: Vec::new(),
+            machine: Machine::this(),
+            team_memory: TeamMemory::default(),
+            reader_memory: ReaderMemory::default(),
+            read_options: None,
+            superseded: Vec::new(),
+            #[cfg(test)]
+            stand_in_host: None,
             claude_generation: 0,
+            codex_generation: 0,
+            resetting: Resetting::default(),
+            reports_before_reset: ReportsBeforeReset::default(),
             #[cfg(test)]
             live_lookups: 0,
         }
@@ -779,119 +786,7 @@ impl AgentUsageStore {
         cfg!(test) || !cfg!(feature = "test-support")
     }
 
-    /// A window gained focus.
-    ///
-    /// Every indicator in that window reports the same activation, so this is
-    /// called once per indicator for one event. The throttle below is what
-    /// collapses those into a single request.
-    pub(crate) fn window_activated(&mut self, cx: &mut Context<Self>) {
-        self.start_polling(PollReason::Activation, cx);
-    }
-
-    /// A window lost focus.
-    ///
-    /// Asks gpui which window is active rather than keeping a set of them here.
-    /// A set would go stale: closing a window fires no deactivation — the
-    /// observers run from the platform's active-status change alone — so a
-    /// window closed while active would leave its id behind for ever and the
-    /// application would keep polling on behalf of a window nobody has.
-    ///
-    /// Moving between two windows keeps polling, because the other one is active
-    /// by the time this runs.
-    pub(crate) fn window_deactivated(&mut self, cx: &mut Context<Self>) {
-        if !Self::should_keep_polling(cx) {
-            self._poll = None;
-        }
-    }
-
-    /// Whether anyone is still looking.
-    ///
-    /// The single question both the deactivation path and the loop's own tick
-    /// ask, so the two cannot drift apart on what "still wanted" means.
-    pub(crate) fn should_keep_polling(cx: &App) -> bool {
-        cx.active_window().is_some()
-    }
-
-    /// A person pressed refresh.
-    pub(crate) fn refresh_now(&mut self, cx: &mut Context<Self>) {
-        cx.default_global::<KeychainPrompts>().clear();
-        // A read already under way answers this press too, so it is shown
-        // rather than asked for a second time.
-        if self.fetching {
-            self.show_progress = true;
-            cx.notify();
-        }
-        self.start_polling(PollReason::Manual, cx);
-    }
-
-    /// (Re)starts the interval loop, fetching first unless the ask may be skipped.
-    ///
-    /// Assigning over `_poll` drops any previous loop, so this can be called
-    /// freely — on activation, or after a manual refresh — without stacking
-    /// timers.
-    fn start_polling(&mut self, reason: PollReason, cx: &mut Context<Self>) {
-        if !Self::may_read_usage() || matches!(self.host, UsageHost::Unreachable) {
-            return;
-        }
-        if !self.should_fetch(reason, Utc::now()) {
-            // Still ensure a loop exists: it was dropped when the last window lost
-            // focus, so without this the numbers would never refresh again.
-            if self._poll.is_none() {
-                self.restart_timer(cx);
-            }
-            return;
-        }
-        self.refresh(reason, cx);
-        self.restart_timer(cx);
-    }
-
-    /// Whether an ask should become a request.
-    ///
-    /// Pure, and separate from `refresh`, because this is the decision that keeps
-    /// eight indicators from becoming eight requests — and the only part of that
-    /// claim provable without a network.
-    pub(crate) fn should_fetch(&self, reason: PollReason, now: DateTime<Utc>) -> bool {
-        if self.is_fetching() {
-            return false;
-        }
-        if reason == PollReason::Manual {
-            return true;
-        }
-        let Ok(cutoff) = chrono::Duration::from_std(ACTIVATION_MIN_INTERVAL) else {
-            return true;
-        };
-        !self
-            .last_polled_at
-            .is_some_and(|polled_at| now - polled_at < cutoff)
-    }
-
-    /// The interval loop on its own, with no immediate fetch.
-    fn restart_timer(&mut self, cx: &mut Context<Self>) {
-        self._poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(POLL_INTERVAL).await;
-                // The backstop for a window closed while active, which fires no
-                // deactivation for anyone to notice. An activation starts a
-                // fresh loop, so returning here costs nothing but the tick.
-                if !cx.update(|cx| Self::should_keep_polling(cx)) {
-                    return;
-                }
-                let carry_on = this
-                    .update(cx, |this, cx| {
-                        // The countdowns are worked out as the bar is drawn, and
-                        // a tick that reads nothing would leave them standing.
-                        cx.notify();
-                        this.refresh(PollReason::Tick, cx)
-                    })
-                    .is_ok();
-                if !carry_on {
-                    return;
-                }
-            }
-        }));
-    }
-
-    /// Which agents a refresh should actually ask.
+    /// Which of Claude and Codex have their buttons on.
     pub(crate) fn agents_to_fetch(settings: &StatusBarSettings) -> (bool, bool) {
         (settings.claude_usage_button, settings.codex_usage_button)
     }
@@ -901,79 +796,7 @@ impl AgentUsageStore {
     /// `Clear`, not `Keep`: it nulls the source's windows along with skipping the
     /// request, releasing the memory the same way an entitlement failure does.
     pub(crate) fn disabled_outcome() -> Outcome {
-        Outcome::Clear("switched off in status bar settings".into())
-    }
-
-    /// What this read does about Claude.
-    pub(crate) fn claude_ask(
-        &self,
-        claude_on: bool,
-        reason: PollReason,
-        now: DateTime<Utc>,
-    ) -> Option<ClaudeAsk> {
-        claude_on.then(|| claude_ask(&self.claude_polling, reason, now))
-    }
-
-    /// What a read made now asks, or `None` when there is nothing to ask.
-    fn wanted(
-        &mut self,
-        settings: &StatusBarSettings,
-        reason: PollReason,
-        now: DateTime<Utc>,
-    ) -> Option<Wanted> {
-        let (claude_on, codex) = Self::agents_to_fetch(settings);
-        let local_shown = LocalAgent::shown(settings);
-        let local_due = self.local_reads.take_due(&local_shown, reason, now);
-        let claude = self.claude_ask(claude_on, reason, now);
-        let asks_claude = matches!(claude, Some(ClaudeAsk::Ask { .. }));
-        (asks_claude || codex || !local_shown.is_empty()).then(|| Wanted {
-            claude,
-            codex,
-            local_shown,
-            local_due,
-            cursor_keychain: settings.cursor_usage_from_keychain,
-            cache: self.cache.clone(),
-            prompts: KeychainPrompts::default(),
-        })
-    }
-
-    /// Reads every agent's quota once, concurrently.
-    ///
-    /// The reads run on the background executor: they spawn `codex`, may shell
-    /// out to the keychain, and wait on HTTP, and any one of those blocking
-    /// for a moment is a moment the whole UI does not draw.
-    fn refresh(&mut self, reason: PollReason, cx: &mut Context<Self>) {
-        if self.fetching {
-            return;
-        }
-
-        let prompts = cx.default_global::<KeychainPrompts>().clone();
-        let settings = StatusBarSettings::get_global(cx);
-        let Some(mut wanted) = self.wanted(settings, reason, Utc::now()) else {
-            // Returning before `fetching` and `last_polled_at` are stamped keeps
-            // a read of nothing from counting as an attempt.
-            return;
-        };
-
-        let Some(target) = self.fetch_target(cx) else {
-            return;
-        };
-
-        self.show_progress = reason == PollReason::Manual || self.last_polled_at.is_none();
-        self.fetching = true;
-        // Stamped here rather than on the answer: this is the moment a request
-        // goes out, and it is requests the throttle is trying not to duplicate.
-        self.last_polled_at = Some(Utc::now());
-        cx.notify();
-
-        wanted.prompts = prompts;
-        let parts = read_parts(
-            target,
-            wanted,
-            cx.http_client(),
-            cx.background_executor().clone(),
-        );
-        self.apply_parts(parts, cx);
+        Outcome::Clear(Failure::new(FailureKind::UsageUnavailable, SWITCHED_OFF).unavailable())
     }
 
     /// Draws each answer of a read as it arrives, and ends the read after the
@@ -984,37 +807,68 @@ impl AgentUsageStore {
         cx: &mut Context<Self>,
     ) {
         let generation = self.claude_generation;
+        let codex_generation = self.codex_generation;
+        self.claude_reported_in_flight.clear();
         self._fetch = Some(cx.spawn(async move |this, cx| {
             let mut parts = std::pin::pin!(parts);
             while let Some(part) = parts.next().await {
+                let part = part.with_plain_names();
                 let applied = this.update(cx, |this, cx| {
-                    if this.overtaken(&part, generation) {
+                    if this.overtaken(&part, generation, codex_generation) {
                         return;
                     }
-                    let now = Utc::now();
+                    this.note_answered(&part);
+                    this.note_codex_answered(&part);
+                    let now = this.now(cx);
                     if matches!(part, Part::Claude { home: Some(_), .. }) {
                         this.claude_selected_at = Some(cx.background_executor().now());
                     }
-                    this.remember(&part, now, cx);
-                    this.apply_part(part, now);
+                    let settled = this.settle(part, now);
+                    if let Some(part) = settled.part {
+                        let provider = match part {
+                            Part::Claude { .. } => Some(Provider::Claude),
+                            Part::Codex { .. } => Some(Provider::Codex),
+                            Part::Local(..) => None,
+                        };
+                        let good = this.good_read(&part);
+                        let reset_news = this.reset_news(&part);
+                        this.remember(&part, now, cx);
+                        this.apply_part(part, now);
+                        this.keep_reported(settled.kept);
+                        if let Some(good) = good {
+                            this.record_read(good, cx);
+                        }
+                        if let Some(news) = reset_news {
+                            this.follow_open_reset(news, now, cx);
+                        }
+                        if let Some(provider) = provider {
+                            this.follow_api_spend(provider, cx);
+                        }
+                    }
                     cx.notify();
                 });
                 if applied.is_err() {
                     return;
                 }
             }
-            this.update(cx, |this, cx| {
-                this.stop_reading();
-                this.switch_spent_accounts(cx);
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.finish_read(cx)).ok();
         }));
     }
 
-    /// Whether `part`, of a read begun at `generation`, is of an account or a
-    /// sign-in Claude's numbers have since moved away from.
-    fn overtaken(&self, part: &Part, generation: u64) -> bool {
+    /// Whether `part`, of a read begun at these generations, is of an account
+    /// or a sign-in the numbers have since moved away from.
+    fn overtaken(&self, part: &Part, generation: u64, codex_generation: u64) -> bool {
+        if matches!(part, Part::Codex { .. }) {
+            return codex_generation != self.codex_generation;
+        }
+        if let Part::Local(agent, _) = part {
+            return self.superseded.contains(&Agent::Local(*agent));
+        }
+        // Until the account chosen since is read, what is held is still of the
+        // one before, whose answer it would match.
+        if self.superseded.contains(&Agent::Claude) {
+            return true;
+        }
         let Part::Claude {
             home: Some(home),
             sign_in,
@@ -1046,7 +900,7 @@ impl AgentUsageStore {
                     if saved.provider == Provider::Claude {
                         this.claude_selected_at = Some(cx.background_executor().now());
                     }
-                    this.restore(saved);
+                    this.restore(saved, Utc::now());
                 }
                 cx.notify();
             })
@@ -1055,7 +909,7 @@ impl AgentUsageStore {
     }
 
     /// Shows saved numbers, marked as such, where no read has answered.
-    fn restore(&mut self, saved: Restored) {
+    fn restore(&mut self, saved: Restored, now: DateTime<Utc>) {
         let index = provider_index(saved.provider);
         match self.heard[index] {
             Heard::Nothing => {}
@@ -1077,11 +931,22 @@ impl AgentUsageStore {
             self.claude_ages.restored(&saved.windows, &saved.read_at);
         }
         let source = &mut self.sources[index];
-        source.windows = saved.windows;
-        source.fetched_at = saved.read_at.into_iter().max();
+        let fetched_at = saved.read_at.into_iter().max();
+        source.windows = match &source.failure {
+            Some(failure) => usage_result_policy::retain(
+                source.agent.as_ref(),
+                saved.windows,
+                fetched_at,
+                failure,
+                now,
+            ),
+            None => saved.windows,
+        };
+        source.plan = saved.plan.filter(|_| !source.windows.is_empty());
+        source.fetched_at = fetched_at;
         source
-            .reason
-            .get_or_insert_with(|| usage_cache::RESTORED_REASON.into());
+            .failure
+            .get_or_insert_with(|| Failure::new(FailureKind::Deferred, FROM_LAST_SESSION));
     }
 
     /// Writes what `part` changes of the saved numbers.
@@ -1110,25 +975,38 @@ impl AgentUsageStore {
         }));
     }
 
-    /// Moves off an account that has run out. Asks the other accounts only when
-    /// one has, and then not at every tick: a spent account stays so for hours.
-    fn switch_spent_accounts(&mut self, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        {
-            self.switch_checks += 1;
-        }
-        let now = Utc::now();
-        if !matches!(self.host, UsageHost::ThisMachine) {
-            return;
-        }
-        let spent: Vec<_> = [(Provider::Claude, 0), (Provider::Codex, 1)]
+    /// Nothing has answered for `agent` since it was last switched on.
+    pub(crate) fn is_unread(&self, agent: LocalAgent) -> bool {
+        self.paces[Agent::Local(agent).source_index()].is_unread()
+    }
+
+    /// Counts up whenever who is saved or signed in may have changed.
+    pub(crate) fn account_changes(&self) -> usize {
+        self.account_changes
+    }
+
+    /// The accounts in use that have run out, and are due another look.
+    pub(crate) fn spent_accounts(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Vec<(Provider, usize, Option<PathBuf>, Vec<UsageWindow>)> {
+        [(Provider::Claude, 0), (Provider::Codex, 1)]
             .into_iter()
+            // A time ahead of the clock, which was set back, holds nothing.
             .filter(|(_, index)| {
-                self.last_switch_attempts[*index].is_none_or(|at| now - at >= SWITCH_INTERVAL)
+                self.last_switch_attempts[*index]
+                    .is_none_or(|at| at > now || now - at >= SWITCH_INTERVAL)
+            })
+            .filter(|(provider, _)| !self.is_using_reset(*provider))
+            // Numbers on screen before anything answered for the account are of
+            // the one before it. With Claude not polled, sessions report them.
+            .filter(|(provider, index)| {
+                !self.paces[*index].is_unread()
+                    || (*provider == Provider::Claude && !self.claude_switch)
             })
             .filter_map(|(provider, index)| {
                 let source = &self.sources[index];
-                let spent = source.reason.is_none()
+                let spent = source.failure.is_none()
                     && crate::account_switch::quota(&source.windows)
                         .is_some_and(|quota| quota.exhausted(now));
                 spent.then(|| {
@@ -1136,85 +1014,7 @@ impl AgentUsageStore {
                     (provider, index, home, source.windows.clone())
                 })
             })
-            .collect();
-        if spent.is_empty() {
-            return;
-        }
-        let http_client = cx.http_client();
-        let executor = cx.background_executor().clone();
-        let prompts = cx.default_global::<KeychainPrompts>().clone();
-        self._switch = Some(cx.spawn(async move |this, cx| {
-            for (provider, index, home, windows) in spent {
-                match crate::account_switch::may_switch(provider, &executor).await {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(error) => {
-                        log::warn!("switching accounts failed: {error:#}");
-                        continue;
-                    }
-                }
-                let noted = this.update(cx, |this, _| {
-                    this.last_switch_attempts[index] = Some(now);
-                });
-                if noted.is_err() {
-                    return;
-                }
-                let switched = crate::account_switch::switch_if_spent(
-                    provider,
-                    home,
-                    windows,
-                    prompts.clone(),
-                    http_client.clone(),
-                    executor.clone(),
-                    now,
-                )
-                .await;
-                match switched {
-                    Ok(Some(switched)) => {
-                        cx.update(|cx| announce_switch(&switched, cx));
-                        this.update(cx, |this, cx| {
-                            this.read_switched_account(switched.provider, cx)
-                        })
-                        .ok();
-                    }
-                    Ok(None) => {}
-                    Err(error) => log::warn!("switching accounts failed: {error:#}"),
-                }
-            }
-        }));
-    }
-
-    /// Reads afresh after Zode itself moved `provider` to another account.
-    pub(crate) fn read_switched_account(&mut self, provider: Provider, cx: &mut Context<Self>) {
-        if provider == Provider::Claude {
-            self.read_new_account(cx);
-            return;
-        }
-        // What is known about Claude's account still holds.
-        self.last_switch_attempts[provider_index(provider)] = None;
-        self._fetch = None;
-        self.stop_reading();
-        if Self::may_read_usage() && !matches!(self.host, UsageHost::Unreachable) {
-            self.refresh(PollReason::Tick, cx);
-            self.restart_timer(cx);
-        }
-    }
-
-    /// Reads afresh after another account was chosen: how long to leave the one
-    /// before alone says nothing about this one.
-    pub(crate) fn read_new_account(&mut self, cx: &mut Context<Self>) {
-        self.claude_polling = ClaudePolling::Reading;
-        self.last_switch_attempts = Default::default();
-        self.claude_selected = None;
-        self.claude_rejected.clear();
-        self.claude_generation += 1;
-        // One under way is about the account before, and so is a load of the
-        // saved numbers.
-        self._fetch = None;
-        self._restore = None;
-        self.stop_reading();
-        // Not `refresh_now`: Zode gets here by itself too.
-        self.start_polling(PollReason::Manual, cx);
+            .collect()
     }
 
     /// Drops the numbers of an account that is no longer the one read, so that
@@ -1225,7 +1025,7 @@ impl AgentUsageStore {
             return;
         };
         self.read_homes[index] = home;
-        self.drop_numbers(provider, "another account is in use now", now);
+        self.drop_numbers(provider, ACCOUNT_IN_USE_CHANGED, now);
     }
 
     /// As [`Self::note_home`], for another sign-in under the same home: a
@@ -1235,7 +1035,7 @@ impl AgentUsageStore {
         // One that cannot be told says nothing: the file that names it may be
         // half written.
         if sign_in.names_who() && held.as_ref().is_some_and(|held| held != sign_in) {
-            self.drop_numbers(provider, "another account is signed in now", now);
+            self.drop_numbers(provider, SIGN_IN_CHANGED, now);
         }
     }
 
@@ -1248,7 +1048,10 @@ impl AgentUsageStore {
             self.claude_rejected.clear();
             self.claude_generation += 1;
         }
-        self.sources[index].apply(Outcome::Clear(reason.into()), now);
+        self.sources[index].apply(
+            Outcome::Clear(Failure::new(FailureKind::Deferred, reason)),
+            now,
+        );
     }
 
     /// Settles whose numbers a source holds before `outcome` is folded into it.
@@ -1264,9 +1067,8 @@ impl AgentUsageStore {
             if let Some(home) = &home {
                 self.claude_selected = Some(home.clone());
             }
-            match outcome {
-                Outcome::Keep(_) => self.claude_ages.doubt(),
-                _ => self.claude_ages.clear(),
+            if !matches!(outcome, Outcome::Keep(_)) {
+                self.claude_ages.clear();
             }
             // A read settles who is signed in, for the tabs passed over too.
             self.claude_rejected.clear();
@@ -1304,9 +1106,10 @@ impl AgentUsageStore {
             } => {
                 self.note_read(Provider::Claude, home, sign_in, &outcome, now);
                 self.heard[provider_index(Provider::Claude)].note(&outcome);
+                self.paces[Agent::Claude.source_index()].note(Agent::Claude, &outcome, now);
                 self.sources[provider_index(Provider::Claude)].apply(outcome, now);
                 if let Some(answer) = &answer {
-                    self.record_claude_answer(answer, now, jitter());
+                    self.note_claude_answer(answer);
                 }
             }
             Part::Codex {
@@ -1316,6 +1119,7 @@ impl AgentUsageStore {
             } => {
                 self.note_read(Provider::Codex, home, sign_in, &outcome, now);
                 self.heard[provider_index(Provider::Codex)].note(&outcome);
+                self.paces[Agent::Codex.source_index()].note(Agent::Codex, &outcome, now);
                 self.sources[provider_index(Provider::Codex)].apply(outcome, now);
             }
             Part::Local(agent, outcome) => self.apply_local(agent, outcome, now),
@@ -1326,11 +1130,18 @@ impl AgentUsageStore {
     /// session is under the account in use. The polling is left as it is.
     pub(crate) fn take_live_claude(
         &mut self,
+        session: &Path,
         reported: Vec<UsageWindow>,
         account_home: Option<PathBuf>,
         launched_as: Option<SignIn>,
         cx: &mut Context<Self>,
     ) {
+        let session = session.to_path_buf();
+        let now = self.now(cx);
+        self.reports_before_reset.note(&session, &reported, now);
+        let reported =
+            self.reports_before_reset
+                .without_lifted(&session, reported, launched_as.as_ref());
         let Some(lookup) = self.live_lookup(&reported, &account_home, launched_as.clone(), cx)
         else {
             return;
@@ -1338,7 +1149,7 @@ impl AgentUsageStore {
         cx.spawn(async move |this, cx| {
             let found = lookup.await;
             this.update(cx, |this, cx| {
-                this.apply_live_claude(reported, launched_as, found, cx)
+                this.apply_live_claude(&session, reported, launched_as, found, cx)
             })
             .ok();
         })
@@ -1377,8 +1188,14 @@ impl AgentUsageStore {
                 .as_ref()
                 .is_none_or(|held| *held == launched_as)
         {
-            let mut windows = self.sources[index].windows.clone();
-            if live_claude::merge(&mut windows, reported).is_empty() {
+            let source = &self.sources[index];
+            let mut windows = source.windows.clone();
+            if self
+                .merge_reported(&mut windows, reported, Some(&launched_as))
+                .is_empty()
+                && !(confirmation_due(source.reported_at, Utc::now())
+                    && live_claude::confirms(&windows, reported))
+            {
                 return None;
             }
         }
@@ -1400,6 +1217,7 @@ impl AgentUsageStore {
 
     pub(crate) fn apply_live_claude(
         &mut self,
+        session: &Path,
         reported: Vec<UsageWindow>,
         launched_as: Option<SignIn>,
         lookup: LiveLookup,
@@ -1422,7 +1240,7 @@ impl AgentUsageStore {
         let Some(signed_in) = signed_in.filter(SignIn::names_who) else {
             return;
         };
-        let now = Utc::now();
+        let now = self.now(cx);
         // Chosen or signed in and not read yet: what is shown is another's.
         let held = self.claude_generation;
         self.note_home(Provider::Claude, Some(selected), now);
@@ -1441,52 +1259,77 @@ impl AgentUsageStore {
             }
             return;
         }
+        // A reset may have ended while the account was looked up.
+        let reported =
+            self.reports_before_reset
+                .without_lifted(session, reported, Some(&signed_in));
+        let mut windows = std::mem::take(&mut self.sources[index].windows);
+        let taken = self.merge_reported(&mut windows, &reported, Some(&signed_in));
         let source = &mut self.sources[index];
-        let taken = live_claude::merge(&mut source.windows, &reported);
-        if taken.is_empty() {
-            return;
+        source.windows = windows;
+        let news = !taken.is_empty();
+        if !news {
+            // Nothing to draw or save, but the session still stands by what is
+            // shown, which is what keeps it past a read that fails.
+            if !live_claude::confirms(&source.windows, &reported) {
+                return;
+            }
+            if source.failure.is_none() {
+                source.reported_at = Some(now);
+                return;
+            }
         }
-        for kind in taken {
+        for &kind in &taken {
             self.claude_ages.reported(kind, now);
+            if !self.claude_reported_in_flight.contains(&kind) {
+                self.claude_reported_in_flight.push(kind);
+            }
         }
         // A window the report leaves out, or only repeats, is as old as it was.
         let read_at = *source.fetched_at.get_or_insert(now);
-        if self.claude_ages.all_reported(&source.windows) {
-            source.reason = None;
-        }
+        source.reported_at = Some(now);
+        // A session that answers ends the mark and the retries of a failed read,
+        // and a window that has reset does not come back as current with them.
+        source.windows = usage_result_policy::current(std::mem::take(&mut source.windows), now);
+        source.failure = None;
         source.absent = false;
+        // Shown for the failure, which is over.
+        source.api_spend = None;
+        self.paces[index].note_reported();
         // A read begun before this is of whoever it names, not of who was held.
         if self.signed_in[index].as_ref() != Some(&signed_in) {
             self.signed_in[index] = Some(signed_in.clone());
             self.claude_generation += 1;
         }
         self.heard[index] = Heard::Answer;
-        let (ages, unnamed) = (&self.claude_ages, self.claude_unnamed);
-        let entry = usage_cache::Entry::aged(
-            signed_in,
-            source
-                .windows
-                .iter()
-                .filter(|window| !unnamed || ages.from_report(window))
-                .map(|window| (window, ages.read_at(window).unwrap_or(read_at))),
-            now,
-        );
-        self.save(Provider::Claude, entry, cx);
-        cx.notify();
-    }
-
-    /// Sets Claude's pace from its answer, and says so when it changes.
-    pub(crate) fn record_claude_answer(
-        &mut self,
-        answer: &Result<Vec<UsageWindow>, claude::Unavailable>,
-        now: DateTime<Utc>,
-        jitter: f64,
-    ) {
-        let next = next_claude_polling(&self.claude_polling, answer, now, jitter);
-        if let Some((level, line)) = claude_polling_change(&self.claude_polling, &next, now) {
-            log::log!(level, "{line}");
+        // A confirmation changes no number, so what is saved stands.
+        let account = signed_in.history_account().map(str::to_string);
+        // Only what the report brought is of this moment.
+        let brought: Vec<_> = source
+            .windows
+            .iter()
+            .filter(|window| window.label.is_none() && taken.contains(&window.kind))
+            .cloned()
+            .collect();
+        let agent = source.agent.clone();
+        if news {
+            let (ages, unnamed) = (&self.claude_ages, self.claude_unnamed);
+            let entry = usage_cache::Entry::aged(
+                signed_in,
+                source
+                    .windows
+                    .iter()
+                    .filter(|window| !unnamed || ages.from_report(window))
+                    .map(|window| (window, ages.read_at(window).unwrap_or(read_at))),
+                now,
+            )
+            .map(|entry| entry.with_plan(source.plan.as_ref()));
+            self.save(Provider::Claude, entry, cx);
         }
-        self.claude_polling = next;
+        if let Some(account) = account {
+            self.record_history(&agent, &account, &brought, cx);
+        }
+        cx.notify();
     }
 
     /// Both providers' answers at once, ending the read: how a test puts the
@@ -1499,16 +1342,20 @@ impl AgentUsageStore {
     }
 
     fn stop_reading(&mut self) {
+        self.reading.clear();
+        self.answered.clear();
         self.fetching = false;
         self.show_progress = false;
     }
 
     /// Folds one local-only agent's outcome into its source.
     pub(crate) fn apply_local(&mut self, agent: LocalAgent, outcome: Outcome, now: DateTime<Utc>) {
+        let agent_read = Agent::Local(agent);
+        self.paces[agent_read.source_index()].note(agent_read, &outcome, now);
         if let Some(source) = self
             .sources
             .iter_mut()
-            .find(|source| source.agent.as_ref() == agent.agent_id())
+            .find(|source| source.agent.as_ref() == agent.row().id)
         {
             source.apply(outcome, now);
         }
@@ -1519,7 +1366,19 @@ impl AgentUsageStore {
         self.fetching
     }
 
-    /// Whether the indicator and the panel show a read as under way.
+    /// Whether any read has begun, so that an agent with nothing has been
+    /// asked.
+    pub(crate) fn has_read(&self) -> bool {
+        self.has_read
+    }
+
+    /// Whether a read somebody pressed refresh for is under way.
+    pub(crate) fn is_refreshing_by_hand(&self) -> bool {
+        self.fetching && self.by_hand
+    }
+
+    /// Whether a read under way is one to be shown.
+    #[cfg(test)]
     pub(crate) fn is_spinning(&self) -> bool {
         self.fetching && self.show_progress
     }
@@ -1530,20 +1389,23 @@ impl AgentUsageStore {
     }
 }
 
-/// Reads this machine's quota afresh after the user chose another account. Does
-/// nothing when no usage is shown.
-pub fn account_changed(cx: &mut App) {
+/// Reads this machine's quota afresh after the user chose another account of
+/// `provider`. Does nothing when no usage is shown.
+pub fn account_changed(provider: Provider, cx: &mut App) {
     let Some(store) = cx.try_global::<GlobalAgentUsageStore>() else {
         return;
     };
     let store = store.0.clone();
-    store.update(cx, |store, cx| store.read_new_account(cx));
+    store.update(cx, |store, cx| store.read_new_account(provider, cx));
 }
 
 /// Takes Claude's numbers from the status line of a session that runs under the
-/// account whose home is `account_home`, `None` for the CLI's own sign-in. Does
-/// nothing when no usage is shown, or Claude's is switched off.
+/// account whose home is `account_home`, `None` for the CLI's own sign-in.
+/// `session` is a folder of that session alone, by which its reports are told
+/// from another's. Does nothing when no usage is shown, or Claude's is switched
+/// off.
 pub fn claude_status_line(
+    session: &Path,
     report: &[u8],
     account_home: Option<PathBuf>,
     sign_in: Option<&SignIn>,
@@ -1560,7 +1422,7 @@ pub fn claude_status_line(
     if !reported.is_empty() {
         let sign_in = sign_in.cloned();
         store.update(cx, |store, cx| {
-            store.take_live_claude(reported, account_home, sign_in, cx)
+            store.take_live_claude(session, reported, account_home, sign_in, cx)
         });
     }
 }
@@ -1599,26 +1461,63 @@ pub fn install_unread_store(
 }
 
 /// Finds an account a session that ran out under the one at `spent_home` can
-/// go on under. See [`crate::account_switch::account_with_room`].
+/// go on under, which is none of `refused`. See [`crate::account_switch::account_with_room`].
 pub fn account_with_room(
     provider: Provider,
     spent_home: Option<std::path::PathBuf>,
+    refused: Vec<Option<std::path::PathBuf>>,
+    limit: agent_toolkit::usage_limits::UsageLimit,
     cx: &App,
 ) -> gpui::Task<anyhow::Result<Option<crate::AccountWithRoom>>> {
     let http_client = cx.http_client();
     let executor = cx.background_executor().clone();
-    cx.spawn(async move |cx| {
-        // Made here when nothing has polled yet, so it is remembered all the same.
-        let prompts = cx.update(|cx| cx.default_global::<KeychainPrompts>().clone());
-        let (found, switched) = crate::account_switch::account_with_room(
+    let (held, since) = cx
+        .try_global::<GlobalAgentUsageStore>()
+        .map(|store| {
+            let store = store.0.read(cx);
+            (
+                store.seen_accounts(limit.model),
+                store.resetting.out.since(),
+            )
+        })
+        .unwrap_or_default();
+    room_under_the_switch(ClaudeHolds::of_the_app(), cx, move |prompts| {
+        crate::account_switch::account_with_room(
             provider,
             spent_home,
+            refused,
+            limit,
+            held,
             prompts,
             http_client,
             executor,
             Utc::now(),
+            since,
         )
-        .await?;
+    })
+}
+
+/// Has `find` look for a spare account with the user's switch already taken up
+/// by `holds`, and tells of a switch it made.
+fn room_under_the_switch<Finding>(
+    holds: ClaudeHolds,
+    cx: &App,
+    find: impl FnOnce(KeychainPrompts) -> Finding + 'static,
+) -> gpui::Task<anyhow::Result<Option<crate::AccountWithRoom>>>
+where
+    Finding: Future<
+        Output = anyhow::Result<(
+            Option<crate::AccountWithRoom>,
+            Option<crate::account_switch::Switched>,
+        )>,
+    >,
+{
+    cx.spawn(async move |cx| {
+        // Likewise the switch: this may be the first read of the session.
+        cx.update(|cx| holds.set_polling(StatusBarSettings::get_global(cx).claude_usage_polling));
+        // Made here when nothing has polled yet, so it is remembered all the same.
+        let prompts = cx.update(|cx| cx.default_global::<KeychainPrompts>().clone());
+        let (found, switched) = find(prompts).await?;
         if let Some(switched) = switched {
             cx.update(|cx| {
                 announce_switch(&switched, cx);
@@ -1635,276 +1534,114 @@ pub fn account_with_room(
 }
 
 #[cfg(test)]
-mod tests {
+mod reach_tests;
+
+#[cfg(test)]
+pub(crate) mod tests {
     use super::*;
-    use crate::codex;
+    use crate::{
+        codex,
+        usage_parts::{Ask, Wanted, read_parts},
+        usage_schedule::{self, Trigger},
+    };
     #[cfg(unix)]
     use futures::FutureExt as _;
     use futures::channel::mpsc;
+    use std::time::Duration;
 
     fn seconds(count: i64) -> chrono::Duration {
         chrono::Duration::seconds(count)
     }
 
-    fn rate_limited(
-        retry_after: Option<Duration>,
-    ) -> Result<Vec<UsageWindow>, claude::Unavailable> {
-        Err(claude::Unavailable::RateLimited { retry_after })
+    #[test]
+    fn a_line_is_logged_when_the_reads_start_or_stop_failing() {
+        use claude::Unavailable;
+
+        let token = claude::TokenFingerprint::of("fake-token");
+        let limited = Unavailable::RateLimited {
+            retry_after: Some(Duration::from_secs(300)),
+        };
+        let longer = Unavailable::RateLimited {
+            retry_after: Some(Duration::from_secs(900)),
+        };
+        let blink = Unavailable::Request("blink".into());
+        let down = Unavailable::Request("down".into());
+        let refused = Unavailable::Unauthorized(token);
+        let level = |previous: Option<&Unavailable>, next: Option<&Unavailable>| {
+            claude_switch::trouble_change(previous, next).map(|(level, _)| level)
+        };
+
+        assert_eq!(level(None, None), None);
+        assert_eq!(level(None, Some(&limited)), Some(log::Level::Warn));
+        assert_eq!(level(Some(&limited), Some(&longer)), None);
+        assert_eq!(level(Some(&longer), None), Some(log::Level::Info));
+        assert_eq!(level(Some(&blink), Some(&blink)), None);
+        assert_eq!(level(Some(&blink), Some(&down)), Some(log::Level::Warn));
+        assert_eq!(level(None, Some(&refused)), Some(log::Level::Warn));
+        assert_eq!(level(Some(&refused), Some(&refused)), None);
     }
 
-    /// The server's own wait is honoured: no read before it is up, the first
-    /// tick after it reads again.
-    #[test]
-    fn a_rate_limit_waits_as_long_as_the_server_asked() {
+    /// A read of Claude as `apply_part` gets it, having failed with `trouble`.
+    fn claude_failed(trouble: claude::Unavailable) -> Part {
+        Part::Claude {
+            outcome: Outcome::from_claude(Err(trouble.clone()), None),
+            answer: Some(Err(trouble)),
+            home: None,
+            sign_in: None,
+        }
+    }
+
+    #[gpui::test]
+    fn a_rate_limit_puts_claude_off_until_the_server_said(cx: &mut gpui::TestAppContext) {
+        init_settings(cx);
+        let store = cx.new(|_| AgentUsageStore::test_new());
         let now = Utc::now();
-        let polling = next_claude_polling(
-            &ClaudePolling::Reading,
-            &rate_limited(Some(Duration::from_secs(300))),
-            now,
-            0.5,
-        );
-        assert_eq!(
-            polling,
-            ClaudePolling::BackingOff {
-                refusals: 1,
-                until: now + seconds(300)
+        store.update(cx, |store, cx| {
+            store.apply_part(
+                claude_failed(claude::Unavailable::RateLimited {
+                    retry_after: Some(Duration::from_secs(1800)),
+                }),
+                now,
+            );
+            let states = store.states(StatusBarSettings::get_global(cx));
+            let asks_claude = |trigger, after: i64| {
+                usage_schedule::plan(&states, trigger, now + seconds(after))
+                    .agents
+                    .contains(&Agent::Claude)
+            };
+            for trigger in [Trigger::Activation, Trigger::Scheduled, Trigger::Retry] {
+                assert!(!asks_claude(trigger, 1790), "{trigger:?}");
             }
-        );
-        for reason in [PollReason::Tick, PollReason::Activation] {
-            assert_eq!(
-                claude_ask(&polling, reason, now + seconds(299)),
-                ClaudeAsk::Skip
+            assert!(asks_claude(Trigger::Retry, 1810));
+            assert!(asks_claude(Trigger::Manual, 1), "a person is not held back");
+        });
+    }
+
+    #[gpui::test]
+    fn a_sign_in_not_given_is_said_where_the_bar_is_empty(cx: &mut gpui::TestAppContext) {
+        let store = cx.new(|_| AgentUsageStore::test_new());
+        store.update(cx, |store, _| {
+            assert!(!store.says_why_nothing_is_shown());
+            store.apply_part(
+                claude_failed(claude::Unavailable::CredentialsUnanswered),
+                Utc::now(),
             );
-            assert_eq!(
-                claude_ask(&polling, reason, now + seconds(300)),
-                ClaudeAsk::Ask { refused: None }
+            assert!(store.says_why_nothing_is_shown());
+            store.apply_part(
+                claude_failed(claude::Unavailable::NoCredentials),
+                Utc::now(),
             );
-        }
-        assert_eq!(
-            claude_ask(&polling, PollReason::Manual, now),
-            ClaudeAsk::Ask { refused: None },
-            "a person pressing refresh is never held back"
-        );
+            assert!(!store.says_why_nothing_is_shown());
+        });
     }
 
-    #[test]
-    fn a_retry_after_of_zero_backs_off_as_if_no_wait_were_named() {
-        assert_eq!(
-            rate_limit_wait(1, Some(Duration::ZERO), 0.0),
-            rate_limit_wait(1, None, 0.0),
-            "\"ask again now\" while refusing is no wait at all: the next tick would be refused too"
-        );
-    }
-
-    #[test]
-    fn a_rate_limit_with_no_wait_named_doubles_up_to_a_cap() {
-        assert_eq!(rate_limit_wait(1, None, 0.0), Duration::from_secs(120));
-        assert_eq!(rate_limit_wait(2, None, 0.0), Duration::from_secs(240));
-        assert_eq!(rate_limit_wait(40, None, 0.0), RATE_LIMIT_WAIT_CAP);
-        assert_eq!(
-            rate_limit_wait(1, Some(Duration::from_secs(24 * 3600)), 0.0),
-            RATE_LIMIT_WAIT_CAP,
-            "a day-long Retry-After is capped"
-        );
-
-        let jittered = rate_limit_wait(3, None, 0.999);
-        assert!(jittered < Duration::from_secs(480) && jittered >= Duration::from_secs(360));
-
-        let now = Utc::now();
-        let first = next_claude_polling(&ClaudePolling::Reading, &rate_limited(None), now, 0.0);
-        let second = next_claude_polling(&first, &rate_limited(None), now, 0.0);
-        assert_eq!(
-            second,
-            ClaudePolling::BackingOff {
-                refusals: 2,
-                until: now + seconds(240)
-            },
-            "a second refusal in a row waits longer"
-        );
-    }
-
-    /// A 401 stops the reads that would only repeat it. The keychain is still
-    /// read, so a new sign-in is picked up; a person pressing refresh asks the
-    /// endpoint again whatever the token.
-    #[test]
-    fn a_refused_sign_in_stops_reading_until_it_changes_or_a_person_asks() {
-        let now = Utc::now();
-        let token = claude::TokenFingerprint::of("fake-token");
-        let polling = next_claude_polling(
-            &ClaudePolling::Reading,
-            &Err(claude::Unavailable::Unauthorized(token)),
-            now,
-            0.0,
-        );
-        assert_eq!(polling, ClaudePolling::Halted(token));
-        for reason in [PollReason::Tick, PollReason::Activation] {
-            assert_eq!(
-                claude_ask(&polling, reason, now + seconds(3600)),
-                ClaudeAsk::Ask {
-                    refused: Some(token)
-                }
-            );
-        }
-        assert_eq!(
-            claude_ask(&polling, PollReason::Manual, now),
-            ClaudeAsk::Ask { refused: None }
-        );
-        assert_eq!(
-            next_claude_polling(&polling, &Ok(Vec::new()), now, 0.0),
-            ClaudePolling::Reading
-        );
-    }
-
-    #[test]
-    fn a_sign_in_not_given_is_left_to_the_keychain_s_memory() {
-        let now = Utc::now();
-        let polling = next_claude_polling(
-            &ClaudePolling::Reading,
-            &Err(claude::Unavailable::CredentialsUnanswered),
-            now,
-            0.0,
-        );
-        assert_eq!(polling, ClaudePolling::Unanswered);
-        // The read goes ahead as far as `KeychainPrompts`, which holds it back
-        // until the sign-in changes or a person asks.
-        for reason in [PollReason::Tick, PollReason::Activation] {
-            assert_eq!(
-                claude_ask(&polling, reason, now),
-                ClaudeAsk::Ask { refused: None }
-            );
-        }
-    }
-
-    /// One line when the pace changes, none while it holds.
-    #[test]
-    fn the_pace_is_logged_once_per_change() {
-        let now = Utc::now();
-        let token = claude::TokenFingerprint::of("fake-token");
-        let backing_off = ClaudePolling::BackingOff {
-            refusals: 1,
-            until: now + seconds(120),
-        };
-        let later = ClaudePolling::BackingOff {
-            refusals: 2,
-            until: now + seconds(240),
-        };
-        let blink = ClaudePolling::Failing(claude::Unavailable::Request("blink".into()));
-        let other = ClaudePolling::Failing(claude::Unavailable::Request("down".into()));
-
-        let level = |previous: &ClaudePolling, next: &ClaudePolling| {
-            claude_polling_change(previous, next, now).map(|(level, _)| level)
-        };
-        assert_eq!(
-            level(&ClaudePolling::Reading, &ClaudePolling::Reading),
-            None
-        );
-        assert_eq!(
-            level(&ClaudePolling::Reading, &backing_off),
-            Some(log::Level::Warn)
-        );
-        assert_eq!(level(&backing_off, &later), None);
-        assert_eq!(
-            level(&later, &ClaudePolling::Reading),
-            Some(log::Level::Info)
-        );
-        assert_eq!(level(&blink, &blink), None);
-        assert_eq!(level(&blink, &other), Some(log::Level::Warn));
-        assert_eq!(
-            level(&ClaudePolling::Reading, &ClaudePolling::Halted(token)),
-            Some(log::Level::Warn)
-        );
-        assert_eq!(
-            level(&ClaudePolling::Halted(token), &ClaudePolling::Halted(token)),
-            None
-        );
-    }
-
-    /// The store holds the pace between reads: a refusal skips the next tick.
-    #[test]
-    fn the_store_skips_claude_while_backing_off() {
-        let now = Utc::now();
-        let mut store = AgentUsageStore::test_new();
-        assert_eq!(
-            store.claude_ask(true, PollReason::Tick, now),
-            Some(ClaudeAsk::Ask { refused: None })
-        );
-
-        store.record_claude_answer(&rate_limited(None), now, 0.0);
-
-        assert_eq!(
-            store.claude_ask(true, PollReason::Tick, now + seconds(60)),
-            Some(ClaudeAsk::Skip)
-        );
-        assert_eq!(store.claude_ask(false, PollReason::Tick, now), None);
-    }
-
-    fn store_with(last_polled_at: Option<DateTime<Utc>>, fetching: bool) -> AgentUsageStore {
-        let mut store = AgentUsageStore::new();
-        store.last_polled_at = last_polled_at;
-        store.fetching = fetching;
-        store
-    }
-
-    /// The whole point of the store: a window full of workspaces is one request.
-    ///
-    /// Eight indicators each report the same window's activation. The first ask
-    /// becomes a request and stamps the attempt; the other seven land inside the
-    /// throttle and must not.
-    #[test]
-    fn one_window_of_eight_indicators_asks_once() {
-        let now = Utc::now();
-        let mut store = store_with(None, false);
-
-        assert!(
-            store.should_fetch(PollReason::Activation, now),
-            "the first activation of a session has nothing on screen to trust"
-        );
-
-        // What `refresh` stamps when it lets a request out.
-        store.last_polled_at = Some(now);
-
-        for indicator in 2..=8 {
-            assert!(
-                !store.should_fetch(PollReason::Activation, now),
-                "indicator {indicator} in the same window must not become a second request"
-            );
-        }
-    }
-
-    #[test]
-    fn a_fetch_in_flight_blocks_every_reason() {
-        let now = Utc::now();
-        let store = store_with(None, true);
-
-        assert!(!store.should_fetch(PollReason::Activation, now));
-        assert!(
-            !store.should_fetch(PollReason::Manual, now),
-            "two requests for one intention is the shape of a queue"
-        );
-    }
-
-    #[test]
-    fn a_person_is_never_throttled() {
-        let now = Utc::now();
-        let store = store_with(Some(now), false);
-
-        assert!(
-            !store.should_fetch(PollReason::Activation, now),
-            "a fresh attempt makes regaining focus skippable"
-        );
-        assert!(
-            store.should_fetch(PollReason::Manual, now),
-            "the whole point of pressing refresh is to distrust what is on screen"
-        );
-    }
-
-    /// The loop is held while a window is active and dropped when none is.
+    /// The timer is held while a window is active and dropped when none is.
     ///
     /// Asked of gpui rather than of a set kept here, because closing a window
     /// fires no deactivation: a set would keep the dead id and this application
     /// would poll for ever on behalf of a window nobody has.
     #[gpui::test]
-    fn the_loop_is_held_only_while_a_window_is_active(cx: &mut gpui::TestAppContext) {
+    fn the_timer_is_held_only_while_a_window_is_active(cx: &mut gpui::TestAppContext) {
         let store = cx.new(|_| AgentUsageStore::test_new());
         let (_root, cx) = cx.add_window_view(|_, _| gpui::Empty);
         // The harness opens a window without focusing it; the platform does that
@@ -1921,7 +1658,7 @@ mod tests {
             store.window_deactivated(cx);
             assert!(
                 store.is_polling(),
-                "one indicator reporting its window must not stop a loop the \
+                "one indicator reporting its window must not stop a timer the \
                  application still wants"
             );
         });
@@ -1936,30 +1673,192 @@ mod tests {
             store.window_deactivated(cx);
             assert!(
                 !store.is_polling(),
-                "with no window active the loop must go, or it polls at a machine \
+                "with no window active the timer must go, or it polls at a machine \
                  nobody is sitting at"
             );
         });
     }
 
-    #[test]
-    fn the_throttle_lapses_after_the_interval() {
-        let now = Utc::now();
-        let store = store_with(Some(now), false);
-
-        let just_inside = now + chrono::Duration::seconds(29);
-        let just_outside = now + chrono::Duration::seconds(31);
-
-        assert!(!store.should_fetch(PollReason::Activation, just_inside));
-        assert!(store.should_fetch(PollReason::Activation, just_outside));
+    /// A store whose reads do no I/O: a host with no connected project, so
+    /// every read fails at once. Its clock is the executor's.
+    pub(super) fn timed_store(cx: &mut gpui::TestAppContext) -> Entity<AgentUsageStore> {
+        init_settings(cx);
+        cx.new(|cx| {
+            let mut store = AgentUsageStore::test_for_host("Ubuntu-22.04");
+            store.follow_test_clock(cx);
+            store
+        })
     }
 
-    fn a_window(percent: u8) -> crate::UsageWindow {
+    /// A window of the app, in front.
+    pub(super) fn watched(cx: &mut gpui::TestAppContext) -> &mut gpui::VisualTestContext {
+        let (_root, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx
+    }
+
+    pub(super) fn reads(
+        store: &Entity<AgentUsageStore>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> usize {
+        store.read_with(cx, |store, _| store.reads.len())
+    }
+
+    pub(super) fn wait(cx: &mut gpui::VisualTestContext, after: u64) {
+        cx.executor().advance_clock(Duration::from_secs(after));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_first_read_is_a_second_after_the_first_window(cx: &mut gpui::TestAppContext) {
+        let store = timed_store(cx);
+        let cx = watched(cx);
+        for _ in 0..8 {
+            store.update(cx, |store, cx| store.window_activated(cx));
+        }
+        assert_eq!(reads(&store, cx), 0);
+        wait(cx, 1);
+        assert_eq!(reads(&store, cx), 1, "eight indicators, one read");
+    }
+
+    /// Everything off, so that only the schedule's own times are seen.
+    #[gpui::test]
+    fn the_regular_poll_is_a_quarter_hour_after_the_last(cx: &mut gpui::TestAppContext) {
+        let store = timed_store(cx);
+        switch_every_usage_off(cx);
+        let cx = watched(cx);
+        store.update(cx, |store, cx| store.window_activated(cx));
+        wait(cx, 1);
+        let polled = |cx: &mut gpui::VisualTestContext| {
+            store.read_with(cx, |store, _| store.last_polled_at())
+        };
+        let first = polled(cx).expect("the first read");
+
+        wait(cx, 14 * 60 + 59);
+        assert_eq!(polled(cx), Some(first));
+        wait(cx, 2);
+        let second = polled(cx).expect("the regular poll");
+        assert!(second - first >= chrono::Duration::minutes(15), "{second}");
+    }
+
+    #[gpui::test]
+    fn a_failed_read_is_tried_again_after_half_a_minute_then_a_minute(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let store = timed_store(cx);
+        let cx = watched(cx);
+        store.update(cx, |store, cx| store.window_activated(cx));
+        wait(cx, 1);
+        assert_eq!(reads(&store, cx), 1);
+
+        // Due 30, 60 and 120 seconds after the read before.
+        for (quiet, expected) in [(29, 2), (58, 3), (118, 4)] {
+            wait(cx, quiet);
+            assert_eq!(reads(&store, cx), expected - 1);
+            wait(cx, 2);
+            assert_eq!(reads(&store, cx), expected);
+        }
+    }
+
+    #[gpui::test]
+    fn no_timer_runs_and_nothing_is_read_while_no_window_is_active(cx: &mut gpui::TestAppContext) {
+        let store = timed_store(cx);
+        let cx = watched(cx);
+        store.update(cx, |store, cx| store.window_activated(cx));
+        wait(cx, 1);
+        cx.deactivate_window();
+        store.update(cx, |store, cx| store.window_deactivated(cx));
+
+        wait(cx, 24 * 60 * 60);
+        assert_eq!(reads(&store, cx), 1);
+        store.update(cx, |store, cx| store.refresh_now(cx));
+        cx.run_until_parked();
+        store.read_with(cx, |store, _| {
+            assert!(!store.is_polling(), "a press sets no timer for nobody");
+        });
+    }
+
+    /// Coming back reads what is five minutes old and no sooner, and a person
+    /// is never made to wait.
+    #[gpui::test]
+    fn coming_back_reads_only_after_five_minutes(cx: &mut gpui::TestAppContext) {
+        let store = timed_store(cx);
+        let cx = watched(cx);
+        store.update(cx, |store, cx| {
+            store.refresh_now(cx);
+            store.apply_parts(
+                futures::stream::iter([
+                    claude_part(windows(1), None),
+                    codex_part(windows(2), None),
+                ]),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(reads(&store, cx), 1);
+
+        wait(cx, 4 * 60 + 59);
+        store.update(cx, |store, cx| store.window_activated(cx));
+        cx.run_until_parked();
+        assert_eq!(reads(&store, cx), 1);
+        wait(cx, 2);
+        store.update(cx, |store, cx| store.window_activated(cx));
+        cx.run_until_parked();
+        assert_eq!(reads(&store, cx), 2);
+
+        store.update(cx, |store, cx| store.refresh_now(cx));
+        cx.run_until_parked();
+        assert_eq!(reads(&store, cx), 3);
+    }
+
+    /// A read asked for while another is under way follows it only when that
+    /// one does not cover it and a person or the regular poll asked.
+    #[gpui::test]
+    fn a_read_under_way_holds_back_another(cx: &mut gpui::TestAppContext) {
+        init_settings(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let only = |agent| usage_schedule::Plan {
+            agents: vec![agent],
+            full: false,
+        };
+        store.update(cx, |store, cx| {
+            store.read(only(Agent::Codex), false, false, cx);
+            store.read(only(Agent::Codex), true, false, cx);
+            assert_eq!(store.queued, None, "covered by the read under way");
+            store.read(only(Agent::Claude), false, false, cx);
+            assert_eq!(store.queued, None, "due again soon enough");
+            store.read(only(Agent::Claude), true, false, cx);
+            let queued = Queued {
+                plan: only(Agent::Claude),
+                forced: vec![Agent::Claude],
+                pressed: false,
+                by_hand: false,
+            };
+            assert_eq!(store.queued, Some(queued));
+        });
+        cx.run_until_parked();
+        store.read_with(cx, |store, _| {
+            assert_eq!(store.reads.len(), 2);
+            assert!(!store.is_fetching());
+        });
+    }
+
+    /// What a host that could not be asked answers for an agent.
+    fn unreachable_host() -> Outcome {
+        Outcome::Keep(Failure::new(
+            FailureKind::Network,
+            UNAVAILABLE_FOR_CONNECTION,
+        ))
+    }
+
+    pub(super) fn a_window(percent: u8) -> crate::UsageWindow {
         crate::UsageWindow {
             percent,
             resets_at: None,
             label: None,
             kind: crate::WindowKind::Session,
+            short_of_full: false,
         }
     }
 
@@ -1974,13 +1873,18 @@ mod tests {
     /// Reads all there is to read from `target`, and collects the answers.
     async fn read_all(target: FetchTarget, cx: &mut gpui::TestAppContext) -> Answers {
         let wanted = Wanted {
-            claude: Some(ClaudeAsk::Ask { refused: None }),
-            codex: true,
+            claude: Ask::Read,
+            codex: Ask::Read,
             local_shown: LocalAgent::ALL.to_vec(),
             local_due: LocalAgent::ALL.to_vec(),
+            handed: Vec::new(),
             cursor_keychain: false,
             cache: None,
             prompts: Default::default(),
+            holds: Default::default(),
+            resets: Default::default(),
+            watch: Default::default(),
+            codex_guard: Default::default(),
         };
         let http_client = http_client::FakeHttpClient::with_404_response();
         let parts = read_parts(target, wanted, http_client, cx.executor())
@@ -2033,14 +1937,18 @@ mod tests {
 
         store.apply_local(
             LocalAgent::Copilot,
-            Outcome::Windows(vec![a_window(12)]),
+            Outcome::Windows(vec![a_window(12)].into()),
             now,
         );
         let shown = copilot(&store);
         assert!(!shown.absent);
         assert_eq!(shown.windows, vec![a_window(12)]);
 
-        store.apply_local(LocalAgent::Copilot, Outcome::Keep("blink".into()), now);
+        store.apply_local(
+            LocalAgent::Copilot,
+            Outcome::Keep(crate::Failure::from("blink")),
+            now,
+        );
         assert_eq!(
             copilot(&store).windows,
             vec![a_window(12)],
@@ -2049,7 +1957,7 @@ mod tests {
 
         store.apply_local(LocalAgent::Copilot, Outcome::Absent, now);
         let gone = copilot(&store);
-        assert!(gone.absent && gone.windows.is_empty() && gone.reason.is_none());
+        assert!(gone.absent && gone.windows.is_empty() && gone.failure.is_none());
         assert!(!store.source_at(0).absent && !store.source_at(1).absent);
     }
 
@@ -2057,7 +1965,7 @@ mod tests {
     fn numbers_do_not_outlive_the_account_they_are_of() {
         let now = Utc::now();
         let mut store = AgentUsageStore::test_new();
-        let full = || Outcome::Windows(vec![a_window(100)]);
+        let full = || Outcome::Windows(vec![a_window(100)].into());
         let work = Some(PathBuf::from("/accounts/work"));
 
         store.note_home(Provider::Claude, Some(None), now);
@@ -2103,7 +2011,7 @@ mod tests {
         }
     }
 
-    async fn local_project(cx: &mut gpui::TestAppContext) -> Entity<Project> {
+    pub(super) async fn local_project(cx: &mut gpui::TestAppContext) -> Entity<Project> {
         cx.update(|cx| {
             if !cx.has_global::<settings::SettingsStore>() {
                 let settings_store = settings::SettingsStore::test(cx);
@@ -2151,15 +2059,15 @@ mod tests {
         let now = Utc::now();
         remote_store.update(cx, |store, _| {
             store.apply(
-                Outcome::Windows(vec![a_window(71)]),
-                Outcome::Keep("unchanged".into()),
+                Outcome::Windows(vec![a_window(71)].into()),
+                Outcome::Keep(crate::Failure::from("unchanged")),
                 now,
             );
         });
         local_store.update(cx, |store, _| {
             store.apply(
-                Outcome::Windows(vec![a_window(4)]),
-                Outcome::Keep("unchanged".into()),
+                Outcome::Windows(vec![a_window(4)].into()),
+                Outcome::Keep(crate::Failure::from("unchanged")),
                 now,
             );
         });
@@ -2201,10 +2109,7 @@ mod tests {
         let outcomes = (outcomes.claude, outcomes.codex);
         assert_eq!(
             outcomes,
-            (
-                Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
-                Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
-            )
+            (Some(unreachable_host()), Some(unreachable_host()),)
         );
     }
 
@@ -2215,6 +2120,7 @@ mod tests {
         let outcomes = read_all(
             FetchTarget::Host {
                 label: "Ubuntu-22.04".into(),
+                connection: "Ubuntu-22.04".into(),
                 host: Task::ready(Err(anyhow::anyhow!("Ubuntu-22.04 is not connected"))),
             },
             cx,
@@ -2224,10 +2130,7 @@ mod tests {
         let outcomes = (outcomes.claude, outcomes.codex);
         assert_eq!(
             outcomes,
-            (
-                Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
-                Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
-            )
+            (Some(unreachable_host()), Some(unreachable_host()),)
         );
     }
 
@@ -2240,6 +2143,7 @@ mod tests {
         let outcomes = read_all(
             FetchTarget::Host {
                 label: "Ubuntu-22.04".into(),
+                connection: "Ubuntu-22.04".into(),
                 host: Task::ready(Ok(disconnected)),
             },
             cx,
@@ -2247,31 +2151,49 @@ mod tests {
         .await;
         assert_local_agents_are_absent(&outcomes);
         let outcomes = (outcomes.claude, outcomes.codex);
+        let unreachable = Some(Outcome::Keep(
+            Failure::new(FailureKind::Network, UNAVAILABLE_FOR_CONNECTION)
+                .on_host(Some("Ubuntu-22.04")),
+        ));
         assert_eq!(
             outcomes,
-            (
-                Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
-                Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
-            ),
+            (unreachable.clone(), unreachable),
             "a host that could not run the read is unavailable, not signed out"
         );
 
-        assert_eq!(
-            Outcome::from_claude(
-                Err(claude::Unavailable::NoCredentials),
-                Some("Ubuntu-22.04")
+        for (outcome, label) in [
+            (
+                Outcome::from_claude(
+                    Err(claude::Unavailable::NoCredentials),
+                    Some("Ubuntu-22.04"),
+                ),
+                "Sign in again",
             ),
-            Outcome::Clear("not signed in on Ubuntu-22.04".into())
-        );
-        assert_eq!(
-            Outcome::from_codex(Err(codex::Unavailable::NotInstalled), Some("Ubuntu-22.04")),
-            Outcome::Clear("codex CLI not installed on Ubuntu-22.04".into())
-        );
-        assert_eq!(
-            Outcome::from_claude(Err(claude::Unavailable::NoCredentials), None),
-            Outcome::Clear("no Claude Code sign-in was found on this machine".into()),
-            "this machine's wording is unchanged"
-        );
+            (
+                Outcome::from_codex(Err(codex::Unavailable::NotInstalled), Some("Ubuntu-22.04")),
+                "Usage unavailable",
+            ),
+        ] {
+            let Outcome::Clear(failure) = outcome else {
+                panic!("nothing to keep on a host with no sign-in: {outcome:?}");
+            };
+            let agent = if label == "Sign in again" {
+                project::CLAUDE_CODE_AGENT_ID
+            } else {
+                project::CODEX_AGENT_ID
+            };
+            let copy = crate::status_copy(agent, &failure);
+            assert_eq!(copy.label.as_str(), label, "no host name in the label");
+            assert!(copy.detail.contains("Ubuntu-22.04"), "{}", copy.detail);
+        }
+
+        let Outcome::Clear(here) =
+            Outcome::from_claude(Err(claude::Unavailable::NoCredentials), None)
+        else {
+            panic!("no sign-in on this machine clears");
+        };
+        assert_eq!(here.kind, FailureKind::MissingCredentials);
+        assert_eq!(here.host, None);
     }
 
     /// A guest's agents run on the guest's own machine, so a collaborator's
@@ -2292,22 +2214,26 @@ mod tests {
     #[gpui::test]
     fn an_automatic_codex_switch_leaves_claude_as_it_was(cx: &mut gpui::TestAppContext) {
         init_settings(cx);
-        switch_every_usage_off(cx);
-        let store = cx.new(|_| AgentUsageStore::test_new());
-        let waiting = ClaudePolling::BackingOff {
-            refusals: 2,
-            until: Utc::now() + seconds(600),
-        };
-        let polling = |provider, cx: &mut gpui::TestAppContext| {
-            store.update(cx, |store, cx| {
-                store.set_claude_polling(waiting.clone());
-                store.read_switched_account(provider, cx);
-                store.claude_polling().clone()
-            })
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let now = Utc::now();
+        let waiting = store.update(cx, |store, _| {
+            store.apply_part(
+                claude_failed(claude::Unavailable::RateLimited {
+                    retry_after: Some(Duration::from_secs(600)),
+                }),
+                now,
+            );
+            store.pace(0)
+        });
+        let pace = |provider, cx: &mut gpui::TestAppContext| {
+            store.update(cx, |store, cx| store.read_switched_account(provider, cx));
+            cx.run_until_parked();
+            store.read_with(cx, |store, _| store.pace(0))
         };
 
-        assert_eq!(polling(Provider::Codex, cx), waiting);
-        assert_eq!(polling(Provider::Claude, cx), ClaudePolling::Reading);
+        assert_eq!(pace(Provider::Codex, cx), waiting);
+        assert!(!waiting.may_ask(now));
+        assert!(pace(Provider::Claude, cx).may_ask(now));
     }
 
     /// Choosing an account is another keychain item, and no press of refresh.
@@ -2334,7 +2260,7 @@ mod tests {
         assert!(asked().await);
         assert!(!asked().await);
 
-        store.update(cx, |store, cx| store.read_new_account(cx));
+        store.update(cx, |store, cx| store.read_new_account(Provider::Claude, cx));
         cx.run_until_parked();
         assert!(!asked().await, "another account was chosen");
 
@@ -2368,21 +2294,47 @@ mod tests {
 
         for _ in 0..2 {
             let store = machine.started(cx);
-            store.update(cx, |store, cx| store.refresh(PollReason::Tick, cx));
+            store.update(cx, |store, cx| store.run(Trigger::Scheduled, cx));
             cx.run_until_parked();
         }
 
         assert_eq!(asked.lock().unwrap().len(), 1);
     }
 
-    fn init_settings(cx: &mut gpui::TestAppContext) {
+    pub(crate) fn init_settings(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
             cx.set_global(settings_store);
         });
     }
 
-    fn switch_every_usage_off(cx: &mut gpui::TestAppContext) {
+    /// Leaves Claude and Codex, whose homes a test makes up. The others' readers
+    /// look into this machine's own folders and run its own CLIs, so a test of
+    /// this machine's store must never start them.
+    pub(crate) fn switch_local_usage_off(cx: &mut gpui::TestAppContext) {
+        use gpui::UpdateGlobal as _;
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let status_bar = content.status_bar.get_or_insert_default();
+                    status_bar.copilot_usage_button = Some(false);
+                    status_bar.antigravity_usage_button = Some(false);
+                    status_bar.opencode_go_usage_button = Some(false);
+                    status_bar.gemini_usage_button = Some(false);
+                    status_bar.cursor_usage_button = Some(false);
+                    status_bar.minimax_usage_button = Some(false);
+                    status_bar.zcode_usage_button = Some(false);
+                    status_bar.deepseek_usage_button = Some(false);
+                    status_bar.grok_usage_button = Some(false);
+                    status_bar.kimi_usage_button = Some(false);
+                    status_bar.mistral_vibe_usage_button = Some(false);
+                    status_bar.muse_usage_button = Some(false);
+                });
+            });
+        });
+    }
+
+    pub(super) fn switch_every_usage_off(cx: &mut gpui::TestAppContext) {
         use gpui::UpdateGlobal as _;
         cx.update(|cx| {
             settings::SettingsStore::update_global(cx, |store, cx| {
@@ -2395,7 +2347,7 @@ mod tests {
         });
     }
 
-    /// A read the poll loop or a focused window made is nobody's to wait for,
+    /// A read the timer or a focused window made is nobody's to wait for,
     /// so it turns nothing; one a person asked for does. A host with no
     /// connected project is read through nothing, so these reads do no I/O.
     #[gpui::test]
@@ -2406,29 +2358,31 @@ mod tests {
             store.read_with(cx, |store, _| (store.is_fetching(), store.is_spinning()))
         };
 
-        store.update(cx, |store, cx| store.refresh(PollReason::Activation, cx));
+        let poll = |cx: &mut gpui::TestAppContext| {
+            store.update(cx, |store, cx| store.run(Trigger::Scheduled, cx));
+        };
+
+        store.update(cx, |store, cx| store.run(Trigger::Activation, cx));
         assert_eq!(state(cx), (true, true), "the first load");
         cx.run_until_parked();
         assert_eq!(state(cx), (false, false), "its answer was applied");
 
-        for reason in [PollReason::Tick, PollReason::Activation] {
-            store.update(cx, |store, cx| store.refresh(reason, cx));
-            assert_eq!(state(cx), (true, false), "a background read, {reason:?}");
-            cx.run_until_parked();
-        }
+        poll(cx);
+        assert_eq!(state(cx), (true, false), "a background read");
+        cx.run_until_parked();
 
         store.update(cx, |store, cx| store.refresh_now(cx));
         assert_eq!(state(cx), (true, true), "a person asked");
         cx.run_until_parked();
         assert_eq!(state(cx), (false, false), "its answer was applied");
 
-        store.update(cx, |store, cx| store.refresh(PollReason::Tick, cx));
+        poll(cx);
         store.update(cx, |store, cx| store.refresh_now(cx));
         assert_eq!(state(cx), (true, true), "asked during a background read");
         cx.run_until_parked();
         assert_eq!(state(cx), (false, false), "its answer was applied");
 
-        store.update(cx, |store, cx| store.refresh(PollReason::Tick, cx));
+        poll(cx);
         assert_eq!(
             state(cx),
             (true, false),
@@ -2440,14 +2394,26 @@ mod tests {
     /// before, so it takes its spinner with it.
     #[gpui::test]
     fn another_account_ends_the_spinner_of_the_read_before(cx: &mut gpui::TestAppContext) {
+        use gpui::UpdateGlobal as _;
         init_settings(cx);
+        // Claude alone is asked: a read of another agent would go on.
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .status_bar
+                        .get_or_insert_default()
+                        .codex_usage_button = Some(false);
+                });
+            });
+        });
         let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
         store.update(cx, |store, cx| store.refresh_now(cx));
         assert!(store.read_with(cx, |store, _| store.is_spinning()));
 
         // With nothing left to read, no new read takes the old one's place.
         switch_every_usage_off(cx);
-        store.update(cx, |store, cx| store.read_new_account(cx));
+        store.update(cx, |store, cx| store.read_new_account(Provider::Claude, cx));
 
         store.read_with(cx, |store, _| {
             assert!(!store.is_fetching());
@@ -2474,23 +2440,27 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
 
-        store.update(cx, |store, cx| store.restart_timer(cx));
+        store.update(cx, |store, cx| {
+            store.follow_test_clock(cx);
+            store.set_last_polled_at(Some(store.now(cx)));
+            store.arm(cx);
+        });
         cx.run_until_parked();
         assert_eq!(redraws.get(), 0, "not before the interval is up");
 
         for expected in 1..=2 {
-            cx.executor().advance_clock(POLL_INTERVAL);
+            cx.executor().advance_clock(polling::REDRAW_INTERVAL);
             cx.run_until_parked();
             assert_eq!(redraws.get(), expected, "one redraw an interval");
         }
 
         cx.deactivate_window();
-        cx.executor().advance_clock(POLL_INTERVAL * 3);
+        cx.executor().advance_clock(polling::REDRAW_INTERVAL * 3);
         cx.run_until_parked();
         assert_eq!(redraws.get(), 2, "nothing is redrawn for nobody");
     }
 
-    fn claude_part(outcome: Outcome, home: Option<Option<PathBuf>>) -> Part {
+    pub(super) fn claude_part(outcome: Outcome, home: Option<Option<PathBuf>>) -> Part {
         Part::Claude {
             outcome,
             answer: None,
@@ -2499,7 +2469,7 @@ mod tests {
         }
     }
 
-    fn codex_part(outcome: Outcome, home: Option<Option<PathBuf>>) -> Part {
+    pub(super) fn codex_part(outcome: Outcome, home: Option<Option<PathBuf>>) -> Part {
         Part::Codex {
             outcome,
             home,
@@ -2507,13 +2477,13 @@ mod tests {
         }
     }
 
-    fn windows(percent: u8) -> Outcome {
-        Outcome::Windows(vec![a_window(percent)])
+    pub(super) fn windows(percent: u8) -> Outcome {
+        Outcome::Windows(vec![a_window(percent)].into())
     }
 
     /// A read under way whose answers the test hands over one at a time. The
     /// store is a remote host's, so nothing about it touches this machine.
-    fn read_under_way(
+    pub(super) fn read_under_way(
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<AgentUsageStore>, mpsc::UnboundedSender<Part>) {
         init_settings(cx);
@@ -2527,7 +2497,11 @@ mod tests {
         (store, parts)
     }
 
-    fn answer(parts: &mpsc::UnboundedSender<Part>, part: Part, cx: &mut gpui::TestAppContext) {
+    pub(super) fn answer(
+        parts: &mpsc::UnboundedSender<Part>,
+        part: Part,
+        cx: &mut gpui::TestAppContext,
+    ) {
         parts.unbounded_send(part).expect("the read is under way");
         cx.run_until_parked();
     }
@@ -2568,17 +2542,23 @@ mod tests {
         let host: Arc<dyn CommandHost> =
             Arc::new(crate::test_support::RecordingHost::running("exec sleep 5"));
         let wanted = Wanted {
-            claude: Some(ClaudeAsk::Ask { refused: None }),
-            codex: false,
+            claude: Ask::Read,
+            codex: Ask::Off,
             local_shown: Vec::new(),
             local_due: Vec::new(),
+            handed: Vec::new(),
             cursor_keychain: false,
             cache: None,
             prompts: Default::default(),
+            holds: Default::default(),
+            resets: Default::default(),
+            watch: Default::default(),
+            codex_guard: Default::default(),
         };
         let mut parts = std::pin::pin!(read_parts(
             FetchTarget::Host {
                 label: "Ubuntu-22.04".into(),
+                connection: "Ubuntu-22.04".into(),
                 host: Task::ready(Ok(host)),
             },
             wanted,
@@ -2617,7 +2597,10 @@ mod tests {
 
         store.update(cx, |store, _| {
             store.apply_part(
-                claude_part(Outcome::Keep("blink".into()), Some(work.clone())),
+                claude_part(
+                    Outcome::Keep(crate::Failure::from("blink")),
+                    Some(work.clone()),
+                ),
                 now,
             );
             assert!(
@@ -2635,7 +2618,10 @@ mod tests {
             );
 
             store.apply_part(
-                codex_part(Outcome::Keep("blink".into()), Some(work.clone())),
+                codex_part(
+                    Outcome::Keep(crate::Failure::from("blink")),
+                    Some(work.clone()),
+                ),
                 now,
             );
             assert!(store.source_at(1).windows.is_empty());
@@ -2673,7 +2659,10 @@ mod tests {
 
         answer(
             &parts,
-            claude_part(Outcome::Keep("the request timed out".into()), None),
+            claude_part(
+                Outcome::Keep(crate::Failure::from("the request timed out")),
+                None,
+            ),
             cx,
         );
         assert_eq!(
@@ -2688,7 +2677,11 @@ mod tests {
         assert_eq!(state(cx), (false, false));
         store.read_with(cx, |store, _| {
             assert_eq!(
-                store.source_at(0).reason.as_ref().map(SharedString::as_str),
+                store
+                    .source_at(0)
+                    .failure
+                    .as_ref()
+                    .map(|failure| failure.message.as_str()),
                 Some("the request timed out")
             );
         });
@@ -2702,7 +2695,7 @@ mod tests {
 
         // With nothing left to read, no new read takes the old one's place.
         switch_every_usage_off(cx);
-        store.update(cx, |store, cx| store.read_new_account(cx));
+        store.update(cx, |store, cx| store.read_new_account(Provider::Claude, cx));
         cx.run_until_parked();
 
         assert!(parts.is_closed(), "no answer of the old read can arrive");
@@ -2724,40 +2717,35 @@ mod tests {
         });
     }
 
-    /// What a read asks, as `refresh` asks it: nothing here is run.
+    /// What a window coming back would read: nothing here is run.
     #[gpui::test]
-    fn a_read_asks_only_the_local_agents_that_are_due(cx: &mut gpui::TestAppContext) {
+    fn a_local_agent_is_read_once_its_answer_is_five_minutes_old(cx: &mut gpui::TestAppContext) {
         init_settings(cx);
         show_only_antigravity(cx);
         let store = cx.new(|_| AgentUsageStore::test_new());
         let now = Utc::now();
-        let due = |reason, after: i64, cx: &mut gpui::TestAppContext| {
+        let antigravity = Agent::Local(LocalAgent::Antigravity);
+        let due = |trigger, after: i64, cx: &mut gpui::TestAppContext| {
             store.update(cx, |store, cx| {
-                let settings = StatusBarSettings::get_global(cx);
-                store
-                    .wanted(settings, reason, now + seconds(after))
-                    .map(|wanted| wanted.local_due)
-                    .unwrap_or_default()
+                let states = store.states(StatusBarSettings::get_global(cx));
+                usage_schedule::plan(&states, trigger, now + seconds(after)).agents
             })
         };
 
-        assert_eq!(due(PollReason::Tick, 0, cx), vec![LocalAgent::Antigravity]);
-        assert_eq!(due(PollReason::Tick, 60, cx), Vec::new());
-        assert_eq!(
-            due(PollReason::Tick, 300, cx),
-            vec![LocalAgent::Antigravity]
-        );
-        assert_eq!(
-            due(PollReason::Manual, 310, cx),
-            vec![LocalAgent::Antigravity]
-        );
+        assert_eq!(due(Trigger::Activation, 0, cx), vec![antigravity]);
+        store.update(cx, |store, _| {
+            store.apply_local(LocalAgent::Antigravity, windows(12), now)
+        });
+        assert_eq!(due(Trigger::Activation, 299, cx), Vec::new());
+        assert_eq!(due(Trigger::Activation, 300, cx), vec![antigravity]);
+        assert_eq!(due(Trigger::Manual, 1, cx), vec![antigravity]);
 
         switch_every_usage_off(cx);
-        assert_eq!(due(PollReason::Tick, 320, cx), Vec::new());
+        assert_eq!(due(Trigger::Activation, 2, cx), Vec::new());
         show_only_antigravity(cx);
         assert_eq!(
-            due(PollReason::Tick, 330, cx),
-            vec![LocalAgent::Antigravity],
+            due(Trigger::Activation, 3, cx),
+            vec![antigravity],
             "switched off and on again, it is read at once"
         );
     }
@@ -2767,13 +2755,18 @@ mod tests {
     async fn an_agent_not_due_keeps_its_numbers(cx: &mut gpui::TestAppContext) {
         let now = Utc::now();
         let wanted = Wanted {
-            claude: None,
-            codex: false,
+            claude: Ask::Off,
+            codex: Ask::Off,
             local_shown: vec![LocalAgent::Antigravity],
             local_due: Vec::new(),
+            handed: Vec::new(),
             cursor_keychain: false,
             cache: None,
             prompts: Default::default(),
+            holds: Default::default(),
+            resets: Default::default(),
+            watch: Default::default(),
+            codex_guard: Default::default(),
         };
         let parts = read_parts(
             FetchTarget::ThisMachine,
@@ -2795,7 +2788,7 @@ mod tests {
             store
                 .source_states()
                 .into_iter()
-                .find(|source| source.agent.as_ref() == agent.agent_id())
+                .find(|source| source.agent.as_ref() == agent.row().id)
                 .expect("every local agent has a source")
         };
         let antigravity = source(LocalAgent::Antigravity);
@@ -2825,7 +2818,10 @@ mod tests {
             assert_eq!(said.len(), 2, "Claude and Codex say why");
             for source in said {
                 assert_eq!(
-                    source.reason.as_ref().map(SharedString::as_str),
+                    source
+                        .failure
+                        .as_ref()
+                        .map(|failure| failure.message.as_str()),
                     Some(UNAVAILABLE_FOR_CONNECTION)
                 );
                 assert!(source.windows.is_empty());

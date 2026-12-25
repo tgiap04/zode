@@ -10,8 +10,6 @@ struct Aged {
     kind: WindowKind,
     label: Option<SharedString>,
     read_at: DateTime<Utc>,
-    /// A report changed it since the last read said anything.
-    reported: bool,
     /// A report gave it, whatever has failed since.
     from_report: bool,
 }
@@ -40,7 +38,6 @@ impl WindowAges {
                 kind: window.kind,
                 label: window.label.clone(),
                 read_at: *read_at,
-                reported: false,
                 from_report: false,
             })
             .collect();
@@ -54,16 +51,8 @@ impl WindowAges {
             kind,
             label: None,
             read_at: now,
-            reported: true,
             from_report: true,
         });
-    }
-
-    /// A read failed, so what reports confirmed before it is in doubt again.
-    pub(crate) fn doubt(&mut self) {
-        for aged in &mut self.0 {
-            aged.reported = false;
-        }
     }
 
     pub(crate) fn read_at(&self, window: &UsageWindow) -> Option<DateTime<Utc>> {
@@ -78,12 +67,5 @@ impl WindowAges {
         self.0
             .iter()
             .any(|aged| aged.from_report && aged.is(window))
-    }
-
-    /// Whether reports have confirmed every one of `windows`.
-    pub(crate) fn all_reported(&self, windows: &[UsageWindow]) -> bool {
-        windows
-            .iter()
-            .all(|window| self.0.iter().any(|aged| aged.reported && aged.is(window)))
     }
 }

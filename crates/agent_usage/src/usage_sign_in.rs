@@ -12,6 +12,9 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+use zeroize::Zeroizing;
+
+use crate::codex_auth::{Login, parse_login};
 
 /// Whose numbers these are.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +39,17 @@ impl SignIn {
         self.signed_in_as.is_some()
     }
 
+    /// What an account's history of readings goes by: its home where Zode keeps
+    /// one, which its removal names too, and who is signed in otherwise.
+    pub(crate) fn history_account(&self) -> Option<&str> {
+        self.home.as_deref().or(self.signed_in_as.as_deref())
+    }
+
+    /// The hash of who is signed in, the same under every home.
+    pub(crate) fn person(&self) -> Option<&str> {
+        self.signed_in_as.as_deref()
+    }
+
     /// Who is signed in at `home`, or at `own_home` for the CLI's own sign-in,
     /// hashed with the key in `key_file`. Without that key nothing is told, so
     /// that nothing is saved which a guess could be checked against. Blocking,
@@ -47,19 +61,12 @@ impl SignIn {
         key_file: &Path,
         lock_file: &Path,
     ) -> Self {
-        let moved = std::env::var_os(Provider::Claude.home_variable());
-        static WARNED: AtomicBool = AtomicBool::new(false);
-        let key = match key(key_file, lock_file) {
-            Ok(key) => key,
-            Err(error) => {
-                if let Some(warning) = key_warning(&WARNED, &error) {
-                    log::warn!("{warning}");
-                }
-                return Self {
-                    home: None,
-                    signed_in_as: None,
-                };
-            }
+        let moved = crate::usage_parts::machine_variable(Provider::Claude.home_variable());
+        let Some(key) = install_key(key_file, lock_file) else {
+            return Self {
+                home: None,
+                signed_in_as: None,
+            };
         };
         Self {
             home: home.map(|home| digest(&key, &home.to_string_lossy())),
@@ -69,15 +76,54 @@ impl SignIn {
     }
 }
 
-/// Who is signed in at `home`. For Claude the organization counts too: one
-/// address can have a plan of its own and a seat in an organization.
+/// `value` hashed with the key that goes with the saved numbers in `numbers`,
+/// for what is kept under a name that must not say what it stands for. `None`
+/// without the key. Blocking.
+pub(crate) fn hashed(value: &str, numbers: &Path) -> Option<String> {
+    let key = install_key(
+        &numbers.with_extension("key"),
+        &numbers.with_extension("lock"),
+    )?;
+    Some(digest(&key, value))
+}
+
+/// This install's key, `None` where it cannot be had, which is logged once.
+fn install_key(key_file: &Path, lock_file: &Path) -> Option<String> {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    match key(key_file, lock_file) {
+        Ok(key) => Some(key),
+        Err(error) => {
+            if let Some(warning) = key_warning(&WARNED, &error) {
+                log::warn!("{warning}");
+            }
+            None
+        }
+    }
+}
+
+/// The account Claude Code notes as signed in at `home`. Blocking.
+fn claude_account(home: &Path, moved: Option<&OsStr>) -> Option<Value> {
+    let contents = std::fs::read(accounts::claude_state_file(home, moved)).ok()?;
+    let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&contents);
+    let mut state: Value = serde_json::from_slice(contents).ok()?;
+    state.get_mut("oauthAccount").map(Value::take)
+}
+
+/// The organization the Claude account at `home` belongs to. Blocking.
+pub(crate) fn claude_organization(home: &Path) -> Option<String> {
+    let moved = crate::usage_parts::machine_variable(Provider::Claude.home_variable());
+    let account = claude_account(home, moved.as_deref())?;
+    let organization = account.get("organizationUuid")?.as_str()?.trim();
+    (!organization.is_empty()).then(|| organization.to_string())
+}
+
+/// Who is signed in at `home`. For Claude the organization counts too, and for
+/// Codex the account: one address can have a plan of its own and a seat in an
+/// organization. `None` where that cannot be read.
 pub(crate) fn identity(provider: Provider, home: &Path, moved: Option<&OsStr>) -> Option<String> {
     match provider {
         Provider::Claude => {
-            let contents = std::fs::read(accounts::claude_state_file(home, moved)).ok()?;
-            let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&contents);
-            let state: Value = serde_json::from_slice(contents).ok()?;
-            let account = state.get("oauthAccount")?;
+            let account = claude_account(home, moved)?;
             let email = account.get("emailAddress")?.as_str()?;
             let organization = account
                 .get("organizationUuid")
@@ -85,7 +131,22 @@ pub(crate) fn identity(provider: Provider, home: &Path, moved: Option<&OsStr>) -
                 .unwrap_or_default();
             Some(format!("{email}\n{organization}"))
         }
-        Provider::Codex => accounts::signed_in_as(provider, home),
+        Provider::Codex => {
+            let contents = Zeroizing::new(std::fs::read(home.join("auth.json")).ok()?);
+            let account = match parse_login(&contents)? {
+                Login::ChatGpt(tokens) => tokens.account_id,
+                Login::Other => None,
+            };
+            let email = accounts::signed_in_as(provider, home);
+            if email.is_none() && account.is_none() {
+                return None;
+            }
+            Some(format!(
+                "{}\n{}",
+                email.unwrap_or_default(),
+                account.as_ref().map_or("", |account| account.as_str())
+            ))
+        }
     }
 }
 

@@ -133,6 +133,7 @@ impl Reports {
 pub(crate) fn report(hooks: &mut AgentHooks, cx: &mut App) {
     if let Some(report) = hooks.take_status_line() {
         agent_usage::claude_status_line(
+            hooks.directory(),
             &report.contents,
             report.account_home,
             report.sign_in.as_ref(),

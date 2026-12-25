@@ -124,7 +124,7 @@ pub(crate) struct HookLaunch {
 pub(crate) struct AgentHooks {
     agent: HookedAgent,
     /// Removed with the tab, and the events file with it.
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     events: PathBuf,
     read_to: u64,
     asking: bool,
@@ -175,7 +175,7 @@ impl AgentHooks {
         Ok((
             Self {
                 agent,
-                _dir: dir,
+                dir,
                 events,
                 read_to: 0,
                 asking: false,
@@ -235,6 +235,11 @@ impl AgentHooks {
     }
 
     /// What the status line reported since the last call.
+    /// The tab's own folder, which no other tab shares.
+    pub(crate) fn directory(&self) -> &Path {
+        self.dir.path()
+    }
+
     pub(crate) fn take_status_line(&mut self) -> Option<status_line::Report> {
         self.status_line.as_mut()?.take_new()
     }

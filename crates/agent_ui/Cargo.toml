@@ -15,8 +15,9 @@ path = "src/agent_ui.rs"
 # Lets another crate's tests stock the shared session store instead of
 # sweeping the real transcripts under the user's home directory, and build
 # agent tabs without spawning a CLI (`AgentView::test_new`, the `simulate_*`
-# hooks, `SessionIntent`).
-test-support = []
+# hooks, `SessionIntent`). The usage crate comes along, so that such a test
+# reads no account of the machine it runs on.
+test-support = ["agent_usage/test-support"]
 
 [dependencies]
 agent_host.workspace = true
@@ -62,12 +63,15 @@ uuid.workspace = true
 which.workspace = true
 workspace.workspace = true
 zode_actions.workspace = true
+zeroize.workspace = true
+zode_credentials_provider.workspace = true
 
 [dev-dependencies]
 agent_usage = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 terminal = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
+credentials_provider.workspace = true
 db = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }

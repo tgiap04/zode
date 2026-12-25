@@ -2,11 +2,14 @@ use std::time::SystemTime;
 
 use agent_toolkit::token_stats::{self, Cache, Report, Spent};
 use chrono::{Local, Utc};
-use gpui::{Context, Render, SharedString, Window};
+use gpui::{AppContext as _, Context, Entity, Render, SharedString, Window};
 use ui::{ProgressBar, prelude::*};
 use util::ResultExt as _;
 
-use super::parts::{Fallible, card, empty, muted, page, section};
+use super::{
+    parts::{Fallible, card, empty, muted, page, section},
+    quota_history::QuotaHistory,
+};
 
 const RANGES: [i64; 3] = [7, 30, 90];
 
@@ -17,6 +20,7 @@ pub(super) struct UsagePage {
     cache: Option<Cache>,
     report: Option<Report>,
     problem: Option<SharedString>,
+    history: Entity<QuotaHistory>,
 }
 
 impl Fallible for UsagePage {
@@ -47,6 +51,7 @@ impl UsagePage {
             cache: None,
             report: None,
             problem: None,
+            history: cx.new(QuotaHistory::new),
         }
     }
 
@@ -104,7 +109,7 @@ fn by_cost(mut list: Vec<(String, Spent)>) -> Vec<(String, Spent)> {
 
 impl Render for UsagePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = page(
+        let body = page(
             "Tokens & Cost",
             "From the Claude and Codex transcripts on this machine. The cost is what the tokens \
              would come to at API prices; a subscription is not billed this way.",
@@ -121,35 +126,55 @@ impl Render for UsagePage {
                 this.sum(cx);
             }))
         })));
+        body.children(self.tokens(cx)).child(self.history.clone())
+    }
+}
+
+impl UsagePage {
+    /// What the transcripts say, or why they say nothing yet.
+    fn tokens(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut parts = Vec::new();
         let Some(report) = &self.report else {
-            return body.when(self.problem.is_none(), |body| {
-                body.child(muted("Reading transcripts…"))
-            });
+            if self.problem.is_none() {
+                parts.push(muted("Reading transcripts…").into_any_element());
+            }
+            return parts;
         };
         if report.total.requests == 0 {
-            return body.child(empty(
-                IconName::HistoryRerun,
-                "Nothing used in this time",
-                "Choose a longer time, or come back after working with Claude Code or Codex",
-                cx,
-            ));
+            parts.push(
+                empty(
+                    IconName::HistoryRerun,
+                    "Nothing used in this time",
+                    "Choose a longer time, or come back after working with Claude Code or Codex",
+                    cx,
+                )
+                .into_any_element(),
+            );
+            return parts;
         }
         let total = &report.total;
-        body = body
-            .child(h_flex().gap_3().children([
-                tile("Cost", cost(total), cx),
-                tile("Input", short(total.tokens.input), cx),
-                tile("Output", short(total.tokens.output), cx),
-                tile("Cache read", short(total.tokens.cache_read), cx),
-                tile("Requests", short(total.requests), cx),
-            ]))
-            .when(total.unpriced > 0, |body| {
-                body.child(muted(format!(
+        parts.push(
+            h_flex()
+                .gap_3()
+                .children([
+                    tile("Cost", cost(total), cx),
+                    tile("Input", short(total.tokens.input), cx),
+                    tile("Output", short(total.tokens.output), cx),
+                    tile("Cache read", short(total.tokens.cache_read), cx),
+                    tile("Requests", short(total.requests), cx),
+                ])
+                .into_any_element(),
+        );
+        if total.unpriced > 0 {
+            parts.push(
+                muted(format!(
                     "{} tokens are from models whose price Zode does not know, and are left out \
                      of the cost.",
                     short(total.unpriced)
-                )))
-            });
+                ))
+                .into_any_element(),
+            );
+        }
         let models = by_cost(
             report
                 .by_model
@@ -175,9 +200,10 @@ impl Render for UsagePage {
             ("By project", projects.into_iter().take(20).collect()),
             ("By day", days),
         ] {
-            body = body.child(section(title).child(card(lines(title, list, cx), cx)));
+            let rows = card(lines(title, list, cx), cx);
+            parts.push(section(title).child(rows).into_any_element());
         }
-        body
+        parts
     }
 }
 

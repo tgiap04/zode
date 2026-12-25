@@ -43,6 +43,8 @@ ui.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+# So that building `agent_ui` for a test reads no account of this machine.
+agent_usage = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 # For `SettingsStore::test` and `update_user_settings`: the setting is a
 # user-facing switch, so the tests read it through a real store rather than

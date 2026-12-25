@@ -8,8 +8,9 @@ use gpui::{AppContext as _, Entity, TestAppContext};
 
 use crate::{
     Outcome, SourceState, UsageWindow, WindowKind, claude,
-    usage_cache::{Entry, RESTORED_REASON, UsageCache, restore},
+    usage_cache::{Entry, UsageCache, restore},
     usage_parts::{Part, signed_in_through},
+    usage_status_copy::FROM_LAST_SESSION,
     usage_store::AgentUsageStore,
 };
 
@@ -141,6 +142,7 @@ fn window(percent: u8, resets_at: Option<DateTime<Utc>>) -> UsageWindow {
         resets_at,
         label: None,
         kind: WindowKind::Session,
+        short_of_full: false,
     }
 }
 
@@ -162,7 +164,7 @@ fn codex_part(outcome: Outcome, cache: &UsageCache) -> Part {
 }
 
 fn windows(percent: u8) -> Outcome {
-    Outcome::Windows(vec![window(percent, None)])
+    Outcome::Windows(vec![window(percent, None)].into())
 }
 
 fn read(store: &Entity<AgentUsageStore>, parts: Vec<Part>, cx: &mut TestAppContext) {
@@ -177,7 +179,10 @@ fn claude_source(store: &Entity<AgentUsageStore>, cx: &mut TestAppContext) -> So
 }
 
 fn reason(source: &SourceState) -> Option<&str> {
-    source.reason.as_ref().map(gpui::SharedString::as_str)
+    source
+        .failure
+        .as_ref()
+        .map(|failure| failure.message.as_str())
 }
 
 fn percents(source: &SourceState) -> Vec<u8> {
@@ -259,6 +264,7 @@ fn windows_past_their_reset_are_dropped() {
         resets_at: None,
         label: Some("Fable".into()),
         kind: WindowKind::Span(std::time::Duration::from_secs(18_000)),
+        short_of_full: false,
     };
     let kept = [window(20, Some(now + hour)), scoped.clone()];
     let entry_of_three = entry(&[window(90, Some(now)), kept[0].clone(), scoped]);
@@ -274,8 +280,8 @@ fn windows_past_their_reset_are_dropped() {
 #[gpui::test]
 async fn the_saved_file_names_nobody(cx: &mut TestAppContext) {
     use crate::{
-        usage_parts::{Wanted, read_parts},
-        usage_store::{ClaudeAsk, FetchTarget},
+        usage_parts::{Ask, Wanted, read_parts},
+        usage_store::FetchTarget,
     };
     use futures::StreamExt as _;
 
@@ -288,13 +294,18 @@ async fn the_saved_file_names_nobody(cx: &mut TestAppContext) {
             .body(r#"{"limits":[{"kind":"session","percent":41}]}"#.to_string().into())?)
     });
     let wanted = Wanted {
-        claude: Some(ClaudeAsk::Ask { refused: None }),
-        codex: false,
+        claude: Ask::Read,
+        codex: Ask::Off,
         local_shown: Vec::new(),
         local_due: Vec::new(),
+        handed: Vec::new(),
         cursor_keychain: false,
         cache: Some(machine.cache.clone()),
         prompts: Default::default(),
+        holds: Default::default(),
+        resets: Default::default(),
+        watch: Default::default(),
+        codex_guard: Default::default(),
     };
     // Codex is switched off in that read, which would delete its entry.
     let mut parts = read_parts(FetchTarget::ThisMachine, wanted, client, cx.executor())
@@ -323,6 +334,49 @@ async fn the_saved_file_names_nobody(cx: &mut TestAppContext) {
     }
 }
 
+/// The plan is saved with the windows; a figure of money from an earlier run
+/// would be taken for today's, so none is.
+#[gpui::test]
+fn the_plan_is_saved_with_the_numbers_and_money_is_not(cx: &mut TestAppContext) {
+    let machine = Machine::new();
+    let answer = Outcome::Windows(crate::Reading {
+        windows: vec![window(40, None)],
+        plan: Some("max_20x".into()),
+        balance: Some(crate::Balance::Money(crate::Money {
+            minor: 987_654,
+            exponent: 2,
+            currency: "XTS".into(),
+        })),
+        ..Default::default()
+    });
+    let store = machine.started(cx);
+    read(&store, vec![claude_part(answer, None, &machine.cache)], cx);
+    assert!(claude_source(&store, cx).balance.is_some());
+
+    let saved = machine.contents();
+    assert!(saved.contains("max_20x"), "{saved}");
+    for money in ["987654", "XTS", "balance", "spend"] {
+        assert!(!saved.contains(money), "{money} in {saved}");
+    }
+
+    let restored = claude_source(&machine.started(cx), cx);
+    assert_eq!(percents(&restored), vec![40]);
+    assert_eq!(restored.plan, Some("max_20x".into()));
+    assert_eq!(restored.balance, None);
+}
+
+#[gpui::test]
+fn numbers_saved_without_a_plan_are_restored_without_one(cx: &mut TestAppContext) {
+    let machine = Machine::new();
+    machine.saved(None, 40, Utc::now());
+    assert!(!machine.contents().contains("plan"));
+
+    let source = claude_source(&machine.started(cx), cx);
+
+    assert_eq!(percents(&source), vec![40]);
+    assert_eq!(source.plan, None);
+}
+
 #[gpui::test]
 fn saved_numbers_show_as_stale_until_a_live_answer_replaces_them(cx: &mut TestAppContext) {
     let machine = Machine::new();
@@ -333,7 +387,7 @@ fn saved_numbers_show_as_stale_until_a_live_answer_replaces_them(cx: &mut TestAp
 
     let source = claude_source(&store, cx);
     assert_eq!(percents(&source), vec![40]);
-    assert_eq!(reason(&source), Some(RESTORED_REASON));
+    assert_eq!(reason(&source), Some(FROM_LAST_SESSION));
     assert_eq!(source.fetched_at, Some(read_at));
 
     read(
@@ -363,7 +417,11 @@ fn saved_numbers_never_replace_what_a_read_has_said(cx: &mut TestAppContext) {
     let cleared = cx.new(|_| AgentUsageStore::test_new());
     cleared.update(cx, |store, _| {
         store.apply_part(
-            claude_part(Outcome::Clear("signed out".into()), None, &machine.cache),
+            claude_part(
+                Outcome::Clear(crate::Failure::from("signed out")),
+                None,
+                &machine.cache,
+            ),
             Utc::now(),
         )
     });
@@ -377,7 +435,13 @@ fn saved_numbers_never_replace_what_a_read_has_said(cx: &mut TestAppContext) {
 fn a_read_that_failed_first_still_shows_the_saved_numbers_of_that_account(cx: &mut TestAppContext) {
     let machine = Machine::new();
     machine.saved(None, 40, Utc::now());
-    let failed = |home| claude_part(Outcome::Keep("blink".into()), home, &machine.cache);
+    let failed = |home| {
+        claude_part(
+            Outcome::Keep(crate::Failure::from("blink")),
+            home,
+            &machine.cache,
+        )
+    };
 
     let store = cx.new(|_| AgentUsageStore::test_new());
     store.update(cx, |store, _| store.apply_part(failed(None), Utc::now()));
@@ -394,6 +458,35 @@ fn a_read_that_failed_first_still_shows_the_saved_numbers_of_that_account(cx: &m
     assert!(claude_source(&other, cx).windows.is_empty());
 }
 
+/// How long numbers outlive a failure does not turn on whether the saved file
+/// or the failed read came first.
+#[gpui::test]
+fn old_saved_numbers_do_not_come_back_beside_a_failure(cx: &mut TestAppContext) {
+    let machine = Machine::new();
+    machine.saved(None, 40, Utc::now() - chrono::Duration::hours(5));
+    let failed = || {
+        claude_part(
+            Outcome::Keep(crate::Failure::from("blink")),
+            None,
+            &machine.cache,
+        )
+    };
+
+    let failed_first = cx.new(|_| AgentUsageStore::test_new());
+    failed_first.update(cx, |store, _| store.apply_part(failed(), Utc::now()));
+    machine.attach(&failed_first, cx);
+
+    let restored_first = machine.started(cx);
+    assert_eq!(percents(&claude_source(&restored_first, cx)), vec![40]);
+    read(&restored_first, vec![failed()], cx);
+
+    for store in [failed_first, restored_first] {
+        let source = claude_source(&store, cx);
+        assert_eq!(percents(&source), Vec::<u8>::new());
+        assert_eq!(reason(&source), Some("blink"));
+    }
+}
+
 /// The first failed read of the restored account must not look like a change
 /// of account, which would drop the numbers.
 #[gpui::test]
@@ -403,7 +496,13 @@ fn restored_numbers_of_an_account_survive_its_failed_read(cx: &mut TestAppContex
     machine.saved(Some(&machine.work_home), 40, Utc::now());
     let store = machine.started(cx);
 
-    let failed = |home| claude_part(Outcome::Keep("blink".into()), home, &machine.cache);
+    let failed = |home| {
+        claude_part(
+            Outcome::Keep(crate::Failure::from("blink")),
+            home,
+            &machine.cache,
+        )
+    };
     read(&store, vec![failed(Some(machine.work_home.clone()))], cx);
     assert_eq!(percents(&claude_source(&store, cx)), vec![40]);
 
@@ -419,7 +518,7 @@ fn numbers_saved_for_another_account_are_not_shown(cx: &mut TestAppContext) {
     let store = machine.started(cx);
 
     let source = claude_source(&store, cx);
-    assert!(source.windows.is_empty() && source.reason.is_none());
+    assert!(source.windows.is_empty() && source.failure.is_none());
 }
 
 #[gpui::test]
@@ -437,7 +536,7 @@ fn a_cleared_answer_deletes_that_provider_s_entry(cx: &mut TestAppContext) {
     );
     assert!(machine.holds("claude") && machine.holds("codex"));
 
-    let failed = claude_part(Outcome::Keep("blink".into()), None, cache);
+    let failed = claude_part(Outcome::Keep(crate::Failure::from("blink")), None, cache);
     read(&store, vec![failed], cx);
     assert!(machine.holds("claude"), "a failed read says nothing");
 
@@ -472,7 +571,7 @@ fn a_damaged_file_restores_nothing_and_is_replaced(cx: &mut TestAppContext) {
         write(&machine.cache.file, damaged);
         let store = machine.started(cx);
         let source = claude_source(&store, cx);
-        assert!(source.windows.is_empty() && source.reason.is_none());
+        assert!(source.windows.is_empty() && source.failure.is_none());
 
         read(
             &store,
@@ -535,7 +634,7 @@ fn another_account_stops_a_restore_under_way(cx: &mut TestAppContext) {
 
     store.update(cx, |store, cx| {
         store.attach_cache(machine.cache, cx);
-        store.read_new_account(cx);
+        store.read_new_account(Provider::Claude, cx);
     });
     cx.run_until_parked();
 
@@ -614,21 +713,26 @@ fn a_broken_key_is_made_again() {
 async fn a_sign_in_that_changes_during_a_read_is_given_to_neither(cx: &mut TestAppContext) {
     let machine = Machine::new();
     let executor = cx.background_executor.clone();
+    let watch = crate::credential_fingerprint::CredentialWatch::default();
     let through = |read| {
         signed_in_through(
+            &watch,
             Some(&machine.cache),
             Provider::Claude,
             None,
+            &machine.cache.claude_home,
             &executor,
             read,
         )
     };
-    let ((), steady) = through(futures::future::ready(()).boxed_local()).await;
+    let ((), steady) = through(futures::future::ready(()).boxed_local())
+        .await
+        .expect("a home that answers");
     assert!(steady.is_some(), "the control");
 
     let home = machine.cache.claude_home.clone();
     let login = async move { sign_in_claude(&home, OTHER_EMAIL) }.boxed_local();
-    let ((), changed) = through(login).await;
+    let ((), changed) = through(login).await.expect("a home that answers");
 
     assert_eq!(changed, None);
 }
@@ -637,8 +741,8 @@ async fn a_sign_in_that_changes_during_a_read_is_given_to_neither(cx: &mut TestA
 async fn the_poll_leaves_a_refused_keychain_alone_while_the_file_serves(cx: &mut TestAppContext) {
     use crate::{
         usage_keychain::KeychainPrompts,
-        usage_parts::{Wanted, read_parts},
-        usage_store::{ClaudeAsk, FetchTarget},
+        usage_parts::{Ask, Wanted, read_parts},
+        usage_store::FetchTarget,
     };
     use futures::StreamExt as _;
     use std::sync::{
@@ -665,13 +769,18 @@ async fn the_poll_leaves_a_refused_keychain_alone_while_the_file_serves(cx: &mut
     });
     let poll = |cx: &mut TestAppContext| {
         let wanted = Wanted {
-            claude: Some(ClaudeAsk::Ask { refused: None }),
-            codex: false,
+            claude: Ask::Read,
+            codex: Ask::Off,
             local_shown: Vec::new(),
             local_due: Vec::new(),
+            handed: Vec::new(),
             cursor_keychain: false,
             cache: Some(machine.cache.clone()),
             prompts: prompts.clone(),
+            holds: Default::default(),
+            resets: Default::default(),
+            watch: Default::default(),
+            codex_guard: Default::default(),
         };
         read_parts(
             FetchTarget::ThisMachine,
@@ -690,7 +799,7 @@ async fn the_poll_leaves_a_refused_keychain_alone_while_the_file_serves(cx: &mut
     let from_the_file = |outcomes: Vec<Outcome>| {
         matches!(
             outcomes.as_slice(),
-            [Outcome::Windows(windows)] if windows.len() == 1 && windows[0].percent == 42
+            [Outcome::Windows(reading)] if reading.windows.len() == 1 && reading.windows[0].percent == 42
         )
     };
 
@@ -709,7 +818,10 @@ async fn the_poll_leaves_a_refused_keychain_alone_while_the_file_serves(cx: &mut
     std::fs::remove_file(machine.work_home.join(".credentials.json")).unwrap();
     assert_eq!(
         poll(cx).await,
-        [Outcome::Keep("sign-in not read; refresh to retry".into())]
+        [Outcome::Keep(crate::Failure::new(
+            crate::FailureKind::KeychainUnavailable,
+            "sign-in not read; refresh to retry"
+        ))]
     );
     assert_eq!(asked.lock().unwrap().len(), 2);
     assert_eq!(requests.load(Ordering::SeqCst), 3);

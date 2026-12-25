@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use agent_toolkit::accounts::Provider;
+use agent_toolkit::accounts::{Provider, home_named};
 use agent_usage::SignIn;
 use collections::HashMap;
 use gpui::{AppContext as _, AsyncApp, Entity};
@@ -178,11 +178,13 @@ pub(super) fn launch_in(
     let variable = |name: &str| set(environment.get(name).cloned().or_else(|| own(name)));
     let home_variable = Provider::Claude.home_variable();
     let own_home = set(own(home_variable));
-    let config_home = account_home.map(Path::to_path_buf).unwrap_or_else(|| {
-        own_home
-            .as_ref()
-            .map_or_else(|| user_home.join(".claude"), PathBuf::from)
-    });
+    let config_home = match (account_home, &own_home) {
+        (Some(home), _) => home.to_path_buf(),
+        // The CLI takes a relative one from the folder it runs in, while the
+        // numbers on screen are those of the default home.
+        (None, Some(home)) => home_named(home.into())?,
+        (None, None) => user_home.join(".claude"),
+    };
     // The shell the CLI starts in reads the user's profile, which has the last
     // word over what Zode sets for an account.
     let expected_home = account_home

@@ -465,7 +465,51 @@ pub mod overlay {
     pub const STATUS_BAR_GAP: f32 = 8.;
     /// The space between a status item's own parts, such as a bar and its words.
     pub const STATUS_BAR_ITEM_GAP: f32 = 6.;
-    pub const USAGE_BAR_WIDTH: f32 = 28.;
+    pub const USAGE_BAR_WIDTH: f32 = 48.;
+    pub const USAGE_BAR_HEIGHT: f32 = 6.;
+    /// Between two usage chips, by how much each says.
+    pub const USAGE_CHIP_GAP_DETAILED: f32 = 12.;
+    pub const USAGE_CHIP_GAP_COMPACT: f32 = 14.;
+    /// The usage item gives way to its neighbours down to this.
+    pub const USAGE_AREA_MIN_WIDTH: f32 = 64.;
+    /// How far past its bounds the usage row may draw before it is cut off.
+    pub const USAGE_CLIP_MARGIN: f32 = 3.;
+    /// The `+N` pill that stands for the chips that do not fit.
+    pub const USAGE_MORE_HEIGHT: f32 = 16.;
+    pub const USAGE_MORE_PADDING_X: f32 = 6.;
+    /// The usage popover: its width, the least left of the window's on the
+    /// sides, and its distance above the bar.
+    pub const USAGE_PANEL_WIDTH: f32 = 440.;
+    pub const USAGE_PANEL_MARGIN: f32 = 16.;
+    pub const USAGE_PANEL_OFFSET: f32 = 8.;
+    /// What the popover leaves of the window's height for the bar and above.
+    pub const USAGE_PANEL_BOTTOM_ROOM: f32 = 64.;
+    pub const USAGE_PANEL_ROW_PADDING_X: f32 = 14.;
+    pub const USAGE_PANEL_ROW_PADDING_Y: f32 = 10.;
+    pub const USAGE_PANEL_HEADER_PADDING_TOP: f32 = 12.;
+    pub const USAGE_PANEL_HEADER_PADDING_BOTTOM: f32 = 8.;
+    pub const USAGE_PANEL_ROW_GAP: f32 = 10.;
+    /// Where a line under a row's name starts: the icon and the gap after it.
+    pub const USAGE_PANEL_INDENT: f32 = 30.;
+    pub const USAGE_PANEL_ICON_BOX: f32 = 20.;
+    pub const USAGE_PANEL_ICON_RADIUS: f32 = 6.;
+    pub const USAGE_PANEL_NAME_SIZE: f32 = 13.;
+    pub const USAGE_PANEL_STATUS_SIZE: f32 = 11.;
+    pub const USAGE_PANEL_SMALL_SIZE: f32 = 10.;
+    pub const USAGE_PANEL_VALUE_SIZE: f32 = 12.;
+    pub const USAGE_PANEL_VALUE_WIDTH: f32 = 36.;
+    pub const USAGE_PANEL_POOL_MAX_WIDTH: f32 = 96.;
+    pub const USAGE_PANEL_METER_BAR: f32 = 28.;
+    pub const USAGE_PANEL_SUMMARY_BAR: f32 = 30.;
+    pub const USAGE_PANEL_BAR_HEIGHT: f32 = 5.;
+    /// A row's detail beside the list: the space between the two, and its bars.
+    pub const USAGE_DETAIL_GAP: f32 = 4.;
+    pub const USAGE_DETAIL_BAR_HEIGHT: f32 = 6.;
+    /// The gauge of a row in the account list, and its stacked windows.
+    pub const USAGE_GAUGE_WIDTH: f32 = 192.;
+    pub const USAGE_GAUGE_LABEL_WIDTH: f32 = 36.;
+    pub const USAGE_GAUGE_BAR_HEIGHT: f32 = 4.;
+    pub const USAGE_OPTIONS_WIDTH: f32 = 240.;
 }
 
 /// A one-pixel ring drawn just inside a parent's padding box.

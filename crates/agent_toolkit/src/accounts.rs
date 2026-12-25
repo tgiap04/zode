@@ -8,7 +8,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
@@ -26,6 +26,12 @@ use sha2::{Digest as _, Sha256};
 pub enum Provider {
     Claude,
     Codex,
+}
+
+/// The home a CLI's own variable names, `None` where that is no full path: a
+/// relative one is another folder for each program that goes by it.
+pub fn home_named(value: OsString) -> Option<PathBuf> {
+    Some(PathBuf::from(value)).filter(|home| home.is_absolute())
 }
 
 impl Provider {
@@ -53,8 +59,8 @@ impl Provider {
             Self::Codex => ".codex",
         };
         std::env::var_os(self.home_variable())
-            .filter(|home| !home.is_empty())
-            .map_or_else(|| util::paths::home_dir().join(directory), PathBuf::from)
+            .and_then(home_named)
+            .unwrap_or_else(|| util::paths::home_dir().join(directory))
     }
 
     fn shared_directories(self) -> &'static [&'static str] {
@@ -526,17 +532,20 @@ pub fn sign_out_of_keyring(
         return Ok(());
     }
     let config = match std::fs::read(home.join("config.toml")) {
-        Ok(config) => codex_config(&config)?,
+        Ok(config) => config,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let store = config
-        .get("cli_auth_credentials_store")
-        .and_then(toml_edit::Item::as_str);
-    if !matches!(store, Some("keyring" | "auto")) {
+    if !codex_keeps_sign_in_in_keyring(&config)? {
         return Ok(());
     }
-    let mut logout = util::command::new_std_command(codex)
+    let mut logout = util::command::new_std_command(codex);
+    // `cmd`, which runs npm's shims, looks for the `node` they start in the
+    // current folder first unless told not to.
+    if cfg!(windows) {
+        logout.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
+    let mut logout = logout
         .arg("logout")
         .env(Provider::Codex.home_variable(), &home)
         // A project's own Codex settings have no say in this.
@@ -559,6 +568,16 @@ pub fn sign_out_of_keyring(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Whether a Codex with this `config.toml` keeps its sign-in in the system's
+/// keyring, or may choose to.
+pub fn codex_keeps_sign_in_in_keyring(config: &[u8]) -> Result<bool> {
+    let store = codex_config(config)?;
+    let store = store
+        .get("cli_auth_credentials_store")
+        .and_then(toml_edit::Item::as_str);
+    Ok(matches!(store, Some("keyring" | "auto")))
 }
 
 /// The keychain item Claude Code signs in to on macOS. For a config directory
@@ -598,13 +617,13 @@ pub fn signed_in_as(provider: Provider, home: &Path) -> Option<String> {
 }
 
 /// The file Claude Code keeps who is signed in under `home` in. `moved` is what
-/// `CLAUDE_CONFIG_DIR` holds.
+/// `CLAUDE_CONFIG_DIR` holds; a relative one moves nothing, as in [`home_named`].
 ///
 /// Claude's rule is `join(CLAUDE_CONFIG_DIR || user home, ".claude.json")`: the
 /// default home keeps it beside the directory, and a file left inside it by a
 /// run that named it is out of date.
 pub fn claude_state_file(home: &Path, moved: Option<&OsStr>) -> PathBuf {
-    let moved = moved.is_some_and(|moved| !moved.is_empty());
+    let moved = moved.is_some_and(|moved| home_named(moved.to_os_string()).is_some());
     match home.parent() {
         Some(parent) if !moved && home.file_name().is_some_and(|name| name == ".claude") => {
             parent.join(".claude.json")
@@ -777,9 +796,10 @@ mod tests {
 
     #[test]
     fn a_new_account_starts_from_the_state_claude_itself_reads() {
-        for (moved, theme) in [(None, "beside"), (Some(OsStr::new("named")), "inside")] {
+        for (named, theme) in [(false, "beside"), (true, "inside")] {
             let dir = tempfile::tempdir().unwrap();
             let own = dir.path().join(".claude");
+            let moved = named.then_some(own.as_os_str());
             write(&own.join(".claude.json"), r#"{"theme":"inside"}"#);
             write(&dir.path().join(".claude.json"), r#"{"theme":"beside"}"#);
             let home = dir.path().join("account");
@@ -940,6 +960,15 @@ mod tests {
         format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#)
     }
 
+    #[test]
+    fn only_a_full_path_names_a_cli_s_home() {
+        let full = std::env::temp_dir().join("made-up-home");
+        assert_eq!(home_named(full.clone().into_os_string()), Some(full));
+        for other in ["", "made-up-home", "../made-up-home", "./"] {
+            assert_eq!(home_named(other.into()), None, "{other:?}");
+        }
+    }
+
     /// A run with `CLAUDE_CONFIG_DIR` set to the default home leaves a file in
     /// it, which a `/login` without the variable does not write.
     #[test]
@@ -955,10 +984,12 @@ mod tests {
             signed_in_where(Provider::Claude, &home, None).as_deref(),
             Some("now@example.com")
         );
-        for moved in [None, Some(OsStr::new(""))] {
+        // Zode goes by the default home for a relative one, so by its name too.
+        for moved in ["", ".claude", "made-up/home", "./"] {
             assert_eq!(
-                claude_state_file(&home, moved),
-                dir.path().join(".claude.json")
+                claude_state_file(&home, Some(OsStr::new(moved))),
+                dir.path().join(".claude.json"),
+                "{moved:?}"
             );
         }
     }
@@ -1145,6 +1176,47 @@ mod tests {
             std::fs::read_to_string(&seen).unwrap().trim(),
             format!("logout {}", home.display())
         );
+    }
+
+    /// `cmd` runs npm's shim, and would take a `node` from the account's folder.
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "a test may block")]
+    fn signing_out_runs_nothing_that_lies_in_the_account_s_folder() {
+        // Some terminals set the variable for all they start, this one maybe,
+        // so the test is run by a process of its own that has none.
+        const VARIABLE: &str = "NoDefaultCurrentDirectoryInExePath";
+        const INNER: &str = "ZODE_TEST_SIGNING_OUT";
+        if std::env::var_os(INNER).is_none() {
+            let output = util::command::new_std_command(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("accounts::tests::signing_out_runs_nothing_that_lies_in_the_account_s_folder")
+                .env(INNER, "1")
+                .env_remove(VARIABLE)
+                .output()
+                .unwrap();
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{printed}");
+            assert!(printed.contains("1 passed"), "{printed}");
+            return;
+        }
+
+        let homes = homes(Provider::Codex);
+        let home = home(&homes.root, &homes.account).unwrap();
+        write(
+            &home.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"",
+        );
+        write(
+            &home.join("planted-node.cmd"),
+            "@echo planted>\"%~dp0ran.txt\"\r\n",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("codex.cmd");
+        write(&codex, "@call planted-node 2>nul\r\n@exit /b 0\r\n");
+
+        sign_out_of_keyring(&homes.root, &homes.account, &codex, Duration::from_secs(20)).unwrap();
+        assert!(!home.join("ran.txt").exists());
     }
 
     #[test]

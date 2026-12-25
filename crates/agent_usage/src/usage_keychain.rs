@@ -2,7 +2,7 @@
 //! automatic read raises the keychain's prompt for one of those again.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -11,7 +11,7 @@ use agent_toolkit::accounts::Provider;
 use gpui::{BackgroundExecutor, Global};
 use zeroize::Zeroizing;
 
-use crate::usage_sign_in::identity;
+use crate::{usage_cli, usage_keyring::SECURITY, usage_sign_in::identity};
 
 /// The items left unanswered, by the account's home, `None` for the CLI's own,
 /// each with who was signed in then.
@@ -22,6 +22,8 @@ type Unanswered = HashMap<Option<PathBuf>, Option<String>>;
 #[derive(Clone, Default)]
 pub(crate) struct KeychainPrompts {
     unanswered: Arc<Mutex<Unanswered>>,
+    /// Other tools' entries nobody answered for, by service and account.
+    left: Arc<Mutex<HashSet<(&'static str, &'static str)>>>,
     /// Answers in `security`'s place.
     #[cfg(test)]
     stand_in: Option<StandIn>,
@@ -46,7 +48,7 @@ impl KeychainPrompts {
         unanswered: impl FnOnce(&Answer) -> bool,
     ) -> Option<Answer> {
         let signed_in_at = home.unwrap_or(own_home).to_path_buf();
-        let moved = std::env::var_os(Provider::Claude.home_variable());
+        let moved = crate::usage_parts::machine_variable(Provider::Claude.home_variable());
         // Asked before the read, so that a `/login` while the prompt stands
         // lets the next one through.
         let who = executor
@@ -84,12 +86,12 @@ impl KeychainPrompts {
             return (code, Zeroizing::new(stdout));
         }
         // Never run by a test: the keychain is the person's own.
-        if !cfg!(all(target_os = "macos", not(test))) {
+        if !(crate::usage_parts::READS_THIS_MACHINE && cfg!(target_os = "macos")) {
             return (None, Zeroizing::new(Vec::new()));
         }
         executor
             .spawn(async move {
-                let output = util::command::new_command("security")
+                let output = usage_cli::neutral_command(Path::new(SECURITY))
                     .args(["find-generic-password", "-s", &service, "-w"])
                     // A read given up on must not leave it waiting for ever.
                     .kill_on_drop(true)
@@ -133,6 +135,20 @@ impl KeychainPrompts {
     /// A person asked, so the next read may prompt them.
     pub(crate) fn clear(&self) {
         self.items().clear();
+        self.left().clear();
+    }
+
+    /// Notes that another tool's entry was not given.
+    pub(crate) fn leave(&self, service: &'static str, account: &'static str) {
+        self.left().insert((service, account));
+    }
+
+    pub(crate) fn is_left(&self, service: &'static str, account: &'static str) -> bool {
+        self.left().contains(&(service, account))
+    }
+
+    fn left(&self) -> MutexGuard<'_, HashSet<(&'static str, &'static str)>> {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn items(&self) -> MutexGuard<'_, Unanswered> {

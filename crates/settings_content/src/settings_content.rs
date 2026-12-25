@@ -212,6 +212,9 @@ pub struct SettingsContent {
     /// Translating the selected text with a keyboard shortcut.
     pub translate: Option<TranslateSettingsContent>,
 
+    /// How the usage of agents with a saved key is asked for.
+    pub agent_usage: Option<AgentUsageSettingsContent>,
+
     /// A map of log scopes to the desired log level.
     /// Useful for filtering out noisy logs or enabling more verbose logging.
     ///

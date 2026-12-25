@@ -1,6 +1,6 @@
 //! Antigravity's quota, as `agy usage` reports it.
 //!
-//! No token is read here: only `agy` can authenticate against its quota
+//! No token is used here: only `agy` can authenticate against its quota
 //! endpoint with the Google credential it keeps in the OS keychain, and its
 //! `usage` subcommand does that silently, never by opening a browser. Before
 //! asking it, this checks -- without reading the secret -- that a credential
@@ -8,19 +8,28 @@
 //!
 //! Ported from Orca's `rate-limits/providers/antigravity` (MIT).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use gpui::BackgroundExecutor;
 use serde_json::Value;
-use util::command::{Stdio, new_command};
+use zeroize::Zeroizing;
 
-use crate::{Outcome, UsageWindow, WindowKind};
+use crate::{
+    Failure, FailureKind, Outcome, UsageWindow, WindowKind,
+    usage_account_key::account_key,
+    usage_cli::{Call, NotRun, Programs},
+    usage_keyring::SECURITY,
+    usage_reading::AccountKey,
+    usage_secrets::Secret,
+    zcode_credentials::read_capped,
+};
 
 /// Before this, `agy usage` was not a subcommand: older builds take the word
 /// as a prompt, which spends a billed model turn.
 const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 5, 22);
+const TOKEN_FILE_LIMIT: usize = 1024 * 1024;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 /// A warm read takes two to three seconds; a cold one also self-checks.
 const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -44,7 +53,25 @@ const AMBIGUOUS_SIGN_IN_PHRASE: &str = "please sign in to view account usage";
 const NO_QUOTA_PHRASE: &str = "no quota summary is available for this account";
 const AGY_ERROR_PREFIX: &str = "AGY_ERROR:";
 
-const NO_QUOTA: &str = "this plan reports no quota windows";
+const SIGNED_OUT: &str =
+    "Antigravity usage is not available. Sign in with `agy` to report this account’s quota.";
+const NO_QUOTA: &str =
+    "Antigravity usage is not available. agy reported no quota for this account.";
+const RATE_LIMITED: &str = "Antigravity usage is not available right now. The Antigravity API is \
+                            rate-limiting this account.";
+const NOT_ENTITLED: &str = "Antigravity usage is not available. This account is signed in but not \
+                            entitled to Antigravity quota.";
+const SERVER_ERROR: &str = "Antigravity usage is not available right now. The Antigravity API \
+                            returned a server error.";
+const UNVERIFIED: &str = "Antigravity usage is not available right now. Could not verify \
+                          Antigravity sign-in. Try refreshing again; if this keeps happening, run \
+                          `agy` to sign in.";
+const PROXY_AUTH: &str = "Antigravity usage is not available. The network proxy requires \
+                          authentication (HTTP 407).";
+const UNREAD: &str =
+    "Antigravity usage is not available. The Antigravity CLI did not report a quota.";
+const TIMED_OUT: &str =
+    "Antigravity usage is not available. The Antigravity CLI did not answer in time.";
 
 /// Whether agy holds a login on this machine, as far as can be told without
 /// reading it.
@@ -58,7 +85,7 @@ pub enum Credentials {
 
 /// Why `agy usage` gave no reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Failure {
+pub enum ReadFailure {
     SignedOut,
     Other(Outcome),
 }
@@ -101,6 +128,7 @@ fn window_from_bucket(bucket: &Value, group: &str) -> Option<UsageWindow> {
         resets_at: reset_instant(bucket.get("reset_time")),
         label: Some(group.to_string().into()),
         kind,
+        short_of_full: false,
     })
 }
 
@@ -151,7 +179,7 @@ pub fn parse_usage(stdout: &str) -> Option<Vec<UsageWindow>> {
         .find_map(|envelope| parse_envelope(&envelope))
 }
 
-fn classify_structured(line: &str) -> Option<Failure> {
+fn classify_structured(line: &str) -> Option<ReadFailure> {
     let payload = line.split_once(AGY_ERROR_PREFIX)?.1.trim();
     let error: Value = serde_json::from_str(payload).ok()?;
     let status = error
@@ -161,87 +189,150 @@ fn classify_structured(line: &str) -> Option<Failure> {
         .to_uppercase();
     let code = error.get("error_code").and_then(Value::as_u64);
     if status == "UNAUTHENTICATED" || code == Some(401) {
-        Some(Failure::SignedOut)
+        Some(ReadFailure::SignedOut)
     } else if status == "PERMISSION_DENIED" || code == Some(403) {
-        Some(Failure::Other(Outcome::Clear(NO_QUOTA.into())))
+        Some(ReadFailure::Other(Outcome::Keep(Failure::new(
+            FailureKind::NoSubscription,
+            NOT_ENTITLED,
+        ))))
     } else if status == "RESOURCE_EXHAUSTED" || code == Some(429) {
-        Some(Failure::Other(Outcome::Keep("asked too often".into())))
+        Some(ReadFailure::Other(Outcome::Keep(Failure::new(
+            FailureKind::RateLimited,
+            RATE_LIMITED,
+        ))))
     } else if code.is_some_and(|code| (500..600).contains(&code)) {
-        Some(Failure::Other(Outcome::Keep(
-            "the usage endpoint answered an error".into(),
-        )))
+        Some(ReadFailure::Other(Outcome::Keep(Failure::new(
+            FailureKind::Server,
+            SERVER_ERROR,
+        ))))
     } else {
         None
     }
 }
 
+/// Whether `output`, in lower case, reports an HTTP 407 from a proxy. The
+/// number alone is not enough: it has to stand on a line about the proxy.
+fn asks_for_proxy_credentials(output: &str) -> bool {
+    output.contains("proxy authentication required")
+        || output.lines().any(|line| {
+            let has = |word: &str| {
+                line.split(|character: char| !character.is_ascii_alphanumeric())
+                    .any(|found| found == word)
+            };
+            has("407") && has("proxy")
+        })
+}
+
 /// Why agy gave no reading, from what it printed. Its text is never shown:
 /// it can name the account.
-pub fn classify_failure(stdout: &str, stderr: &str) -> Failure {
+pub fn classify_failure(stdout: &str, stderr: &str) -> ReadFailure {
     let output = format!("{stdout}\n{stderr}");
     if let Some(failure) = output.lines().find_map(classify_structured) {
         return failure;
     }
     let lower = output.to_lowercase();
-    if lower.contains(AMBIGUOUS_SIGN_IN_PHRASE) {
-        Failure::Other(Outcome::Keep("the sign-in could not be verified".into()))
+    if asks_for_proxy_credentials(&lower) {
+        ReadFailure::Other(Outcome::Keep(Failure::new(
+            FailureKind::Network,
+            PROXY_AUTH,
+        )))
+    } else if lower.contains(AMBIGUOUS_SIGN_IN_PHRASE) {
+        ReadFailure::Other(Outcome::Keep(Failure::new(
+            FailureKind::UsageUnavailable,
+            UNVERIFIED,
+        )))
     } else if SIGNED_OUT_PHRASES
         .iter()
         .any(|phrase| lower.contains(phrase))
     {
-        Failure::SignedOut
+        ReadFailure::SignedOut
     } else if lower.contains(NO_QUOTA_PHRASE) {
-        Failure::Other(Outcome::Clear(NO_QUOTA.into()))
+        ReadFailure::Other(no_quota())
     } else {
-        Failure::Other(Outcome::Keep("agy did not report a quota".into()))
+        ReadFailure::Other(Outcome::Keep(Failure::new(FailureKind::Parse, UNREAD)))
     }
 }
 
 /// What to show for a failed read. Signed out with a credential on file is a
 /// sign-in that has lapsed; signed out with none is an agy nobody signed into.
-pub fn failure_outcome(failure: Failure, credentials: Credentials) -> Outcome {
+pub fn failure_outcome(failure: ReadFailure, credentials: Credentials) -> Outcome {
     match (failure, credentials) {
-        (Failure::SignedOut, Credentials::Present) => Outcome::Clear("sign in again in agy".into()),
-        (Failure::SignedOut, _) => Outcome::Absent,
-        (Failure::Other(outcome), _) => outcome,
+        (ReadFailure::SignedOut, Credentials::Present) => {
+            Outcome::Clear(Failure::new(FailureKind::MissingCredentials, SIGNED_OUT))
+        }
+        (ReadFailure::SignedOut, _) => Outcome::Absent,
+        (ReadFailure::Other(outcome), _) => outcome,
     }
+}
+
+fn no_quota() -> Outcome {
+    Outcome::Clear(Failure::new(FailureKind::UsageUnavailable, NO_QUOTA).unavailable())
 }
 
 /// What a successful read shows.
 pub fn reading_outcome(windows: Vec<UsageWindow>) -> Outcome {
     if windows.is_empty() {
-        Outcome::Clear(NO_QUOTA.into())
+        no_quota()
     } else {
-        Outcome::Windows(windows)
+        Outcome::Windows(windows.into())
     }
 }
 
-/// Whether a token file agy keeps when it bypasses the keychain exists.
-fn token_file_present(home: &Path) -> bool {
+/// The token files agy keeps when it bypasses the keychain.
+fn token_files(home: &Path) -> impl Iterator<Item = PathBuf> + use<> {
     let directory = home.join(".gemini").join("antigravity-cli");
     ["antigravity-oauth-token", "antigravity-oauth-token-unified"]
-        .iter()
-        .any(|name| directory.join(name).is_file())
+        .into_iter()
+        .map(move |name| directory.join(name))
+        .filter(|file| file.is_file())
+}
+
+/// Whose the token files are: by the token that outlives a renewal where they
+/// have one, else by all they hold, so that a changed file is another account.
+/// `None` for a sign-in in the keychain, whose owner cannot be told without
+/// asking for the secret.
+fn account(home: &Path) -> Option<AccountKey> {
+    let files: Vec<_> = token_files(home)
+        .filter_map(|file| read_capped(&file, TOKEN_FILE_LIMIT).ok())
+        .map(|content| {
+            let lasting = serde_json::from_slice(&content)
+                .ok()
+                .and_then(refresh_token);
+            lasting.unwrap_or_else(|| Zeroizing::new(String::from_utf8_lossy(&content).into()))
+        })
+        .collect();
+    let parts: Vec<&str> = files.iter().map(|file| file.as_str()).collect();
+    (!parts.is_empty()).then(|| account_key(&parts))
+}
+
+fn refresh_token(file: Value) -> Option<Secret> {
+    [Some(&file), file.get("token")]
+        .into_iter()
+        .flatten()
+        .find_map(|held| held.get("refresh_token")?.as_str())
+        .map(|token| Zeroizing::new(token.to_string()))
 }
 
 /// Whether the keychain holds an item for either of agy's sign-in slots.
 ///
 /// `find-generic-password` without `-w` or `-g` reads attributes only, which
 /// never asks for the keychain password.
-async fn keychain_item_present(executor: &BackgroundExecutor) -> Credentials {
+async fn keychain_item_present(programs: &Programs, executor: &BackgroundExecutor) -> Credentials {
     const ITEM_NOT_FOUND: i32 = 44;
     let mut missing = 0;
     for account in ["antigravity", "antigravity-unified"] {
-        let mut command = new_command("/usr/bin/security");
-        command
-            .args(["find-generic-password", "-s", "gemini", "-a", account])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        match run_within(executor, &mut command, VERSION_TIMEOUT).await {
-            Some(output) if output.status.success() => return Credentials::Present,
-            Some(output) if output.status.code() == Some(ITEM_NOT_FOUND) => missing += 1,
+        let call = Call {
+            program: SECURITY.into(),
+            args: ["find-generic-password", "-s", "gemini", "-a", account]
+                .map(Into::into)
+                .to_vec(),
+            env: Vec::new(),
+            deadline: VERSION_TIMEOUT,
+            limit: crate::usage_cli::OUTPUT_LIMIT,
+        };
+        match programs.run(executor, call).await {
+            Ok(ran) if ran.code == Some(0) => return Credentials::Present,
+            Ok(ran) if ran.code == Some(ITEM_NOT_FOUND) => missing += 1,
             _ => {}
         }
     }
@@ -252,89 +343,132 @@ async fn keychain_item_present(executor: &BackgroundExecutor) -> Credentials {
     }
 }
 
-async fn credentials(executor: &BackgroundExecutor) -> Credentials {
+async fn credentials(
+    home: &Path,
+    programs: &Programs,
+    executor: &BackgroundExecutor,
+) -> Credentials {
+    let home = home.to_path_buf();
     let file = executor
-        .spawn(async { token_file_present(util::paths::home_dir()) })
+        .spawn(async move { token_files(&home).next().is_some() })
         .await;
     if file {
         Credentials::Present
     } else if cfg!(target_os = "macos") {
-        keychain_item_present(executor).await
+        keychain_item_present(programs, executor).await
     } else {
         Credentials::Unknown
     }
 }
 
-async fn run_within(
-    executor: &BackgroundExecutor,
-    command: &mut util::command::Command,
-    timeout: Duration,
-) -> Option<std::process::Output> {
-    let output = async { command.output().await.ok() };
-    let deadline = async {
-        executor.timer(timeout).await;
-        None
-    };
-    smol::future::or(output, deadline).await
+/// What to show instead of asking an `agy` of `version` for its quota, `None`
+/// where it can be asked.
+fn version_outcome(version: Option<(u64, u64, u64)>) -> Option<Outcome> {
+    match version {
+        Some(version) if supports_usage_subcommand(version) => None,
+        Some(_) => {
+            let (major, minor, patch) = MIN_USAGE_VERSION;
+            let failure = Failure::new(
+                FailureKind::UsageUnavailable,
+                format!("needs agy {major}.{minor}.{patch} or newer"),
+            );
+            Some(Outcome::Clear(failure.unavailable()))
+        }
+        None => {
+            let failure = Failure::new(
+                FailureKind::UsageUnavailable,
+                "the agy version could not be read",
+            );
+            Some(Outcome::Keep(failure.unavailable()))
+        }
+    }
 }
 
 /// Reads Antigravity's quota from the `agy` on this machine.
 pub async fn fetch(executor: BackgroundExecutor) -> Outcome {
-    let Some(agy) = executor.spawn(async { which::which("agy").ok() }).await else {
+    read(&Programs::default(), util::paths::home_dir(), executor).await
+}
+
+pub(crate) async fn read(
+    programs: &Programs,
+    home: &Path,
+    executor: BackgroundExecutor,
+) -> Outcome {
+    // Before `agy` runs, which may renew them.
+    let whose = executor
+        .spawn({
+            let home = home.to_path_buf();
+            async move { account(&home) }
+        })
+        .await;
+    let outcome = ask(programs, home, executor).await;
+    match whose {
+        Some(whose) => outcome.of_account(whose),
+        None => outcome,
+    }
+}
+
+async fn ask(programs: &Programs, home: &Path, executor: BackgroundExecutor) -> Outcome {
+    let found = executor
+        .spawn({
+            let programs = programs.clone();
+            async move { programs.find("agy") }
+        })
+        .await;
+    let Some(agy) = found else {
         return Outcome::Absent;
     };
-    let credentials = credentials(&executor).await;
+    let credentials = credentials(home, programs, &executor).await;
     match credentials {
         Credentials::Missing => return Outcome::Absent,
         Credentials::Unknown if cfg!(target_os = "macos") => {
-            return Outcome::Keep("the keychain could not be checked".into());
+            let failure = Failure::new(
+                FailureKind::KeychainUnavailable,
+                "the keychain could not be checked",
+            );
+            return Outcome::Keep(failure.unavailable());
         }
         _ => {}
     }
 
-    let agy_command = |args: &[&str]| {
-        let mut command = new_command(&agy);
-        command
-            .args(args)
+    let call = |args: &[&'static str], deadline| {
+        let call = Call {
+            program: agy.clone(),
+            args: args.iter().copied().map(Into::into).collect(),
             // The updater must not run, or replace the binary, during a read.
-            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        command
+            env: vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "true".into())],
+            deadline,
+            limit: crate::usage_cli::REPLY_LIMIT,
+        };
+        programs.run(&executor, call)
     };
 
-    let version = run_within(&executor, &mut agy_command(&["--version"]), VERSION_TIMEOUT)
+    let version = call(&["--version"], VERSION_TIMEOUT)
         .await
-        .filter(|output| output.status.success())
-        .and_then(|output| {
-            parse_version(&String::from_utf8_lossy(&output.stdout))
-                .or_else(|| parse_version(&String::from_utf8_lossy(&output.stderr)))
+        .ok()
+        .filter(|ran| ran.code == Some(0))
+        .and_then(|ran| {
+            parse_version(&String::from_utf8_lossy(&ran.stdout))
+                .or_else(|| parse_version(&String::from_utf8_lossy(&ran.stderr)))
         });
-    match version {
-        Some(version) if supports_usage_subcommand(version) => {}
-        Some(_) => {
-            let (major, minor, patch) = MIN_USAGE_VERSION;
-            return Outcome::Clear(format!("needs agy {major}.{minor}.{patch} or newer").into());
-        }
-        None => return Outcome::Keep("the agy version could not be read".into()),
+    if let Some(outcome) = version_outcome(version) {
+        return outcome;
     }
 
-    let Some(output) = run_within(
-        &executor,
-        &mut agy_command(&["usage", "--output-format", "json"]),
-        USAGE_TIMEOUT,
-    )
-    .await
-    else {
-        return Outcome::Keep("agy did not answer in time".into());
+    let ran = match call(&["usage", "--output-format", "json"], USAGE_TIMEOUT).await {
+        Ok(ran) => ran,
+        Err(NotRun::TooLarge) => {
+            return Outcome::Keep(Failure::new(FailureKind::Parse, UNREAD));
+        }
+        Err(NotRun::Failed | NotRun::TimedOut) => {
+            return Outcome::Keep(Failure::new(FailureKind::UsageUnavailable, TIMED_OUT));
+        }
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&ran.stdout);
     match parse_usage(&stdout) {
         Some(windows) => reading_outcome(windows),
         None => failure_outcome(
-            classify_failure(&stdout, &String::from_utf8_lossy(&output.stderr)),
+            classify_failure(&stdout, &String::from_utf8_lossy(&ran.stderr)),
             credentials,
         ),
     }
@@ -348,6 +482,23 @@ mod tests {
         DateTime::parse_from_rfc3339(text)
             .map(|at| at.with_timezone(&Utc))
             .unwrap()
+    }
+
+    /// Orca's gate calls these `unavailable`, and a timeout or an unverified
+    /// sign-in a failed attempt.
+    #[test]
+    fn what_no_later_read_would_change_is_settled() {
+        assert_eq!(version_outcome(Some(MIN_USAGE_VERSION)), None);
+        for version in [Some((1, 0, 0)), None] {
+            let outcome = version_outcome(version).expect("not to be asked");
+            assert!(outcome.is_unavailable(), "{version:?}");
+        }
+        assert!(reading_outcome(Vec::new()).is_unavailable());
+        let failed =
+            |stderr: &str| failure_outcome(classify_failure("", stderr), Credentials::Present);
+        assert!(failed(NO_QUOTA_PHRASE).is_unavailable());
+        assert!(!failed(AMBIGUOUS_SIGN_IN_PHRASE).is_unavailable());
+        assert!(!failed("something else went wrong").is_unavailable());
     }
 
     /// Recorded from `agy usage --output-format json` 1.6.1, with log noise
@@ -367,6 +518,7 @@ mod tests {
                 resets_at: Some(at("2026-12-26T09:45:57Z")),
                 label: Some("Gemini Models".into()),
                 kind: WindowKind::Weekly,
+                short_of_full: false,
             }])
         );
     }
@@ -421,7 +573,10 @@ mod tests {
             parse_usage(r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}"#),
             Some(Vec::new())
         );
-        assert_eq!(reading_outcome(Vec::new()), Outcome::Clear(NO_QUOTA.into()));
+        assert_eq!(
+            reading_outcome(Vec::new()).cleared(),
+            Some(FailureKind::UsageUnavailable)
+        );
     }
 
     #[test]
@@ -437,50 +592,79 @@ mod tests {
     #[test]
     fn a_signed_out_agy_is_hidden_unless_a_credential_says_it_lapsed() {
         let signed_out = classify_failure("", "Error: not logged in. Run agy login.");
-        assert_eq!(signed_out, Failure::SignedOut);
+        assert_eq!(signed_out, ReadFailure::SignedOut);
         assert_eq!(
             failure_outcome(signed_out.clone(), Credentials::Unknown),
             Outcome::Absent,
             "signed out with nothing on file: not set up here"
         );
         assert_eq!(
-            failure_outcome(signed_out, Credentials::Present),
-            Outcome::Clear("sign in again in agy".into())
+            failure_outcome(signed_out, Credentials::Present).cleared(),
+            Some(FailureKind::MissingCredentials)
         );
         assert_eq!(
             classify_failure(
                 r#"AGY_ERROR: {"status":"UNAUTHENTICATED","error_code":401}"#,
                 ""
             ),
-            Failure::SignedOut
+            ReadFailure::SignedOut
+        );
+    }
+
+    #[test]
+    fn a_proxy_asking_for_credentials_is_a_network_failure() {
+        for output in [
+            "Get https://example.invalid: Proxy Authentication Required",
+            "proxy refused the connection: 407",
+        ] {
+            let ReadFailure::Other(outcome) = classify_failure("", output) else {
+                panic!("not a sign-out: {output}");
+            };
+            assert_eq!(outcome.kept(), Some(FailureKind::Network), "{output}");
+        }
+        assert_eq!(
+            match classify_failure("", "read 407 bytes") {
+                ReadFailure::Other(outcome) => outcome.kept(),
+                ReadFailure::SignedOut => None,
+            },
+            Some(FailureKind::Parse),
+            "a number alone names no proxy"
         );
     }
 
     #[test]
     fn other_failures_say_what_happened_without_echoing_agy() {
+        let other = |stdout: &str, stderr: &str| match classify_failure(stdout, stderr) {
+            ReadFailure::Other(outcome) => outcome,
+            ReadFailure::SignedOut => panic!("not a sign-out: {stdout}{stderr}"),
+        };
+        let structured = |payload: &str| other(&format!("AGY_ERROR: {payload}"), "");
         assert_eq!(
-            classify_failure(
-                r#"AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429}"#,
-                ""
-            ),
-            Failure::Other(Outcome::Keep("asked too often".into()))
+            structured(r#"{"status":"RESOURCE_EXHAUSTED","error_code":429}"#).kept(),
+            Some(FailureKind::RateLimited)
         );
         assert_eq!(
-            classify_failure(r#"AGY_ERROR: {"error_code":503}"#, ""),
-            Failure::Other(Outcome::Keep("the usage endpoint answered an error".into()))
+            structured(r#"{"status":"PERMISSION_DENIED","error_code":403}"#).kept(),
+            Some(FailureKind::NoSubscription)
         );
         assert_eq!(
-            classify_failure("", "Please sign in to view account usage."),
-            Failure::Other(Outcome::Keep("the sign-in could not be verified".into())),
+            structured(r#"{"error_code":503}"#).kept(),
+            Some(FailureKind::Server)
+        );
+        assert_eq!(
+            other("", "Please sign in to view account usage.").kept(),
+            Some(FailureKind::UsageUnavailable),
             "ambiguous: a revoked token or a transient refresh error"
         );
         assert_eq!(
-            classify_failure("", "No quota summary is available for this account."),
-            Failure::Other(Outcome::Clear(NO_QUOTA.into()))
+            other("", "No quota summary is available for this account.").cleared(),
+            Some(FailureKind::UsageUnavailable)
         );
-        assert_eq!(
-            classify_failure("", "someone@example.com ya29.secret-looking-token"),
-            Failure::Other(Outcome::Keep("agy did not report a quota".into()))
-        );
+        let Outcome::Keep(unread) = other("", "someone@example.com ya29.secret-looking-token")
+        else {
+            panic!("output that says nothing known keeps the numbers");
+        };
+        assert_eq!(unread.kind, FailureKind::Parse);
+        assert!(!unread.message.contains("ya29") && !unread.message.contains('@'));
     }
 }

@@ -9,61 +9,212 @@
 //!
 //! The two agents answer this question in completely different ways -- Claude
 //! over HTTP against an OAuth endpoint, Codex over JSON-RPC to a subprocess that
-//! holds its own credentials -- so they meet at [`UsageWindow`], a shape this
-//! crate owns rather than either vendor's.
+//! holds its own credentials, and over HTTP when that cannot answer -- so they
+//! meet at [`UsageWindow`], a shape this crate owns rather than either vendor's.
 
+mod account_left_spent;
 mod account_switch;
+mod account_switch_seen;
 pub mod antigravity;
+mod api_spend;
 pub mod claude;
+mod claude_credits;
+mod claude_holds;
+mod claude_plan;
+mod claude_reply;
+mod claude_reset_client;
+mod claude_reset_read;
+mod claude_resets;
+mod claude_version;
 pub mod codex;
+mod codex_auth;
+mod codex_backend;
+mod codex_failure;
+mod codex_guard;
+mod codex_host;
+mod codex_presence;
+mod codex_reset_client;
+mod codex_resets;
+mod codex_windows;
 pub mod copilot;
+mod credential_fingerprint;
 pub mod cursor;
+mod deepseek;
 pub mod gemini;
+mod grok;
+mod grok_auth;
+mod grok_billing;
+mod grok_cli;
+mod inactive_accounts;
+mod kimi;
+mod kimi_config;
+mod kimi_reply;
 mod live_claude;
 #[cfg(test)]
 mod live_claude_tests;
+mod minimax;
+mod minimax_cookie;
+mod minimax_reply;
+mod mistral_vibe;
+mod mistral_vibe_credentials;
+mod muse;
+mod muse_reply;
 pub mod opencode_go;
+mod opencode_go_console;
+mod opencode_go_console_reply;
+mod opencode_go_keys;
+mod reset_ledger;
+mod reset_outcome;
+mod retry_after;
 mod status_bar_items;
+mod usage_account_gauge;
+mod usage_account_key;
+#[cfg(test)]
+mod usage_account_key_tests;
+mod usage_account_list;
+#[cfg(test)]
+mod usage_agent_lists_tests;
+mod usage_agents;
+mod usage_app_server_lines;
+mod usage_balance;
 mod usage_bar_marks;
 mod usage_bar_slide;
+mod usage_blocked;
 mod usage_cache;
 #[cfg(test)]
 mod usage_cache_tests;
+mod usage_chip_values;
+mod usage_chips;
+mod usage_cli;
+mod usage_countdown;
+mod usage_detail;
+mod usage_empty_state;
+mod usage_failure_words;
+mod usage_fit;
+mod usage_fitted_row;
+mod usage_format_template;
+mod usage_formats;
+#[cfg(test)]
+mod usage_hidden_before_tests;
+mod usage_http;
 mod usage_keychain;
-mod usage_local_reads;
+mod usage_keyring;
+mod usage_machine;
+mod usage_options_menu;
+mod usage_order;
+mod usage_outside_text;
+#[cfg(test)]
+mod usage_outside_text_tests;
+mod usage_overflow_chip;
 pub mod usage_panel;
 mod usage_parts;
+mod usage_reading;
+mod usage_readings;
+mod usage_readings_store;
+mod usage_reset_button;
+mod usage_reset_job;
+mod usage_reset_prompt;
+mod usage_resets;
+mod usage_resets_out;
+mod usage_result_policy;
+mod usage_roster;
+mod usage_roster_metrics;
+mod usage_roster_view;
+mod usage_roster_windows;
+mod usage_row_contents;
+mod usage_row_refresh;
+mod usage_schedule;
+mod usage_secret_changes;
+mod usage_secret_entries;
+mod usage_secret_note;
+mod usage_secret_slots;
+mod usage_secrets;
+mod usage_session_bus;
+mod usage_settings;
 mod usage_sign_in;
+mod usage_source_card;
+mod usage_status_copy;
 mod usage_store;
+#[cfg(test)]
+mod usage_test_cli;
+#[cfg(test)]
+mod usage_test_keychain;
+#[cfg(test)]
+mod usage_test_server;
 mod usage_window_ages;
+mod zcode;
+mod zcode_app_files;
+mod zcode_cipher;
+mod zcode_credentials;
+mod zcode_team;
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
-use gpui::{Anchor, App, Context, Entity, Hsla, IntoElement, Render, Subscription, Window, div};
+use chrono::{DateTime, Local, Utc};
+use gpui::{
+    Anchor, App, Context, Entity, Hsla, IntoElement, Render, Subscription, Task, Window, div,
+};
 use project::AgentId;
 
 pub use crate::account_switch::AccountWithRoom;
+pub use crate::api_spend::ApiSpend;
+pub use crate::inactive_accounts::AccountsWatch;
 pub use crate::live_claude::MAX_STATUS_LINE_BYTES;
+pub use crate::status_bar_items::{any_usage_shown, set_all_usage_shown};
+pub use crate::usage_account_gauge::{AccountUsage, account_summary};
+use crate::usage_agents::LocalAgent;
+pub use crate::usage_agents::{DEEPSEEK_AGENT_ID, MINIMAX_AGENT_ID, ZCODE_AGENT_ID};
+pub use crate::usage_balance::{Balance, Money, Prepaid, PrepaidEntry, UnreadBalance};
+pub use crate::usage_cli::find_program;
+pub use crate::usage_formats::{
+    SpendAmount, format_api_spend, format_balance, format_money, format_token_count, plan_label,
+};
+pub use crate::usage_reading::{Credits, Failure, FailureKind, Reading};
+pub use crate::usage_readings::ReadingPoint;
+pub use crate::usage_reset_button::reset_control;
+pub use crate::usage_resets::{ResetCredits, Resets};
+pub use crate::usage_secrets::SecretState;
+pub use crate::usage_settings::{AgentUsageSettings, MiniMaxOptions};
 pub use crate::usage_sign_in::SignIn;
+pub use crate::usage_source_card::{
+    SourceStanding, UsageSource, refresh_usage_source, usage_source, usage_source_block,
+    usage_variable_is_set,
+};
+pub use crate::usage_status_copy::{StatusCopy, StatusTone, status_copy};
 use crate::usage_store::AgentUsageStore;
 #[cfg(any(test, feature = "test-support"))]
+pub use crate::usage_store::inactive::plant_account_usage;
+pub use crate::usage_store::inactive::{
+    account_usage, list_accounts_again, observe_account_usage, on_account_usage,
+    read_inactive_accounts, refresh_account_usage,
+};
+#[cfg(any(test, feature = "test-support"))]
 pub use crate::usage_store::install_unread_store;
+pub use crate::usage_store::recording::{ReadingSeries, account_removed, readings};
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::usage_store::resetting::plant_reset_offer;
+pub use crate::usage_store::resetting::{ResetButton, reset_button, use_reset};
+pub use crate::usage_store::saved_keys::{
+    SavedSecret, delete_usage_secret, save_usage_secret, saved_usage_secret, usage_secret_changes,
+};
 pub use crate::usage_store::{
     account_changed, account_with_room, claude_sign_in, claude_status_line,
 };
 use settings::AgentUsageDisplay;
-use ui::design_metrics::overlay;
 use ui::prelude::*;
-use ui::{
-    ButtonLike, CommonAnimationExt as _, ContextMenu, IconPosition, PopoverMenu, PopoverMenuHandle,
-    right_click_menu,
-};
+use ui::{ContextMenu, IconPosition, PopoverMenuHandle, right_click_menu};
+use util::ResultExt as _;
 use workspace::{ItemHandle, StatusBarSettings, StatusItemView, item::Settings as _};
 
-use crate::usage_bar_marks::{awaiting_first_answer, render_placeholder, render_stale_mark};
-use crate::usage_bar_slide::{BarKey, BarSlides, render_bar};
+use crate::usage_bar_slide::BarSlides;
+use crate::usage_chips::{Chip, ChipOptions, ChipWidth, chips};
+use crate::usage_countdown::next_change;
+use crate::usage_empty_state::{
+    SetupFiles, SetupFound, SetupOffer, nothing_set_up, render_empty_state,
+};
+use crate::usage_fitted_row::FittedRow;
 use crate::usage_panel::UsagePanel;
+use crate::usage_row_contents::{Forms, RowContents};
 
 gpui::actions!(
     agent_usage,
@@ -151,6 +302,19 @@ impl WindowKind {
     }
 }
 
+impl UsageWindow {
+    /// Nothing is left of it, by the number as it was given: as Orca, which
+    /// shows a rounded one.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.percent >= 100 && !self.short_of_full
+    }
+
+    /// How much of it is used, to compare with another reading of it.
+    pub(crate) fn used(&self) -> (u8, bool) {
+        (self.percent, !self.short_of_full)
+    }
+}
+
 /// One quota window, normalised away from whatever reported it.
 ///
 /// A window is "50% used, resets in 1h 17m" or "0% used, for the Fable model" --
@@ -165,6 +329,9 @@ pub struct UsageWindow {
     /// either a fraction or a percentage, and code that consumes it has to guess
     /// which. `limits[].percent` needs no guessing, so nothing here does either.
     pub percent: u8,
+    /// `percent` says 100 for a share that only rounds to it, so there is still
+    /// some left.
+    pub short_of_full: bool,
     /// When this window resets, for the windows that have a reset instant.
     ///
     /// `None` is a real answer, not missing data: a model-scoped weekly window
@@ -184,21 +351,21 @@ pub struct UsageWindow {
 
 /// What a source's answer means for what is on screen.
 ///
-/// The two sources fail in different vocabularies — an HTTP status on one side, a
-/// missing binary on the other — but the display only cares about three
-/// outcomes, so each source maps its own errors onto these and the indicator
-/// never learns either vocabulary.
+/// The sources fail in different vocabularies — an HTTP status on one side, a
+/// missing binary on the other — so each maps its own errors onto a
+/// [`Failure`] and says whether the numbers may stay. How long they stay and
+/// what is said are decided in one place each.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Fresh windows.
-    Windows(Vec<UsageWindow>),
+    Windows(Reading),
     /// Something went wrong, but the numbers already on screen are still the best
     /// available answer — a network blink, a timeout. Emptying the bar for these
     /// would make it flicker for no gain.
-    Keep(SharedString),
+    Keep(Failure),
     /// The numbers must go: the user is not entitled to them, or they describe a
     /// state that no longer exists. A stale figure here would be a wrong one.
-    Clear(SharedString),
+    Clear(Failure),
     /// The agent is not set up here -- not installed, never signed in, or on a
     /// plan with no quota -- so it gets no item and no panel row at all.
     ///
@@ -208,6 +375,34 @@ pub enum Outcome {
     Absent,
 }
 
+#[cfg(test)]
+impl Outcome {
+    /// Whether the failure is settled: nothing is to be had.
+    pub(crate) fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Keep(failure) | Self::Clear(failure) if failure.unavailable)
+    }
+
+    /// The kind of a failure that leaves the numbers, for a test.
+    pub(crate) fn kept(&self) -> Option<FailureKind> {
+        match self {
+            Self::Keep(failure) => Some(failure.kind),
+            _ => None,
+        }
+    }
+
+    /// The kind of a failure that takes the numbers away, for a test.
+    pub(crate) fn cleared(&self) -> Option<FailureKind> {
+        match self {
+            Self::Clear(failure) => Some(failure.kind),
+            _ => None,
+        }
+    }
+}
+
+/// What is said of a machine that has no Claude sign-in at all, which keeps
+/// Claude off the bar.
+pub(crate) const NO_CLAUDE_SIGN_IN: &str = "no Claude Code sign-in was found";
+
 /// What a source says when the remote host a project lives on could not be
 /// asked, or is one this app cannot run anything on.
 pub(crate) const UNAVAILABLE_FOR_CONNECTION: &str = "usage unavailable for this connection";
@@ -215,94 +410,113 @@ pub(crate) const UNAVAILABLE_FOR_CONNECTION: &str = "usage unavailable for this 
 impl Outcome {
     /// Claude's answer from the machine named `host`, `None` for this one.
     pub(crate) fn from_claude(
-        result: Result<Vec<UsageWindow>, claude::Unavailable>,
+        result: Result<Reading, claude::Unavailable>,
         host: Option<&str>,
     ) -> Self {
-        match result {
-            Ok(windows) => Outcome::Windows(windows),
-            // A failed request keeps what is there; anything else means the
-            // display is no longer warranted at all.
-            Err(claude::Unavailable::Request(reason)) => Outcome::Keep(reason),
-            // Keep, not Clear: being asked too often says nothing about whether
-            // the numbers already on screen are still true.
-            //
-            // It no longer says "retrying", because it no longer does: this
-            // endpoint refuses bursts, so asking again a second later was the
-            // burst. The next poll comes round on its own.
-            //
-            // Short on purpose. This lands in a 340px panel row beside the agent's
-            // name, and beside a countdown when there are stale numbers to report:
-            // "Resets in 27d 2h · <this>". A sentence there is a sentence nobody
-            // finishes reading — see `fixed_reasons_fit_the_panel_row`.
-            Err(claude::Unavailable::RateLimited { .. }) => Outcome::Keep("asked too often".into()),
-            // Keep: the numbers were true when last read. The reads stop until
-            // Claude Code signs in again or someone presses refresh, so the
-            // reason says what to do.
-            Err(claude::Unavailable::Unauthorized(_)) => {
-                Outcome::Keep("sign-in refused; refresh to retry".into())
-            }
-            // Also short. This one was 84 characters and would have overflowed
-            // the panel row on its own, which nobody had noticed because it only
-            // shows for a user who has set an ANTHROPIC_* variable.
-            Err(claude::Unavailable::RuntimeOverride) => {
-                Outcome::Clear("an ANTHROPIC_* override is set".into())
-            }
-            Err(claude::Unavailable::NoCredentials) => Outcome::Clear(match host {
-                // The panel row already names the agent, and a host name can
-                // take twenty characters of it.
-                Some(host) => format!("not signed in on {host}").into(),
-                None => "no Claude Code sign-in was found on this machine".into(),
-            }),
-            Err(claude::Unavailable::UnsupportedPlan) => {
-                Outcome::Clear("this plan reports no quota windows".into())
-            }
-            // Keep: a connection that drops for a moment says nothing about the
+        use FailureKind as Kind;
+        use claude::Unavailable as Claude;
+
+        const API_KEY_BILLING: &str = "No subscription plan — API key billing";
+
+        let (keeps, failure) = match result {
+            Ok(reading) => return Outcome::Windows(reading),
+            Err(Claude::Request(failure)) => (true, failure),
+            // Being asked too often says nothing about whether the numbers
+            // already on screen are still true.
+            Err(Claude::RateLimited { retry_after }) => (
+                true,
+                Failure::new(Kind::RateLimited, "Claude usage is rate limited right now.")
+                    .retry_after(retry_after, Utc::now()),
+            ),
+            Err(Claude::Unauthorized(_)) => (
+                true,
+                Failure::new(
+                    Kind::StaleToken,
+                    "Claude usage updates the next time Claude runs.",
+                ),
+            ),
+            Err(Claude::SignInEnded(_)) => (
+                false,
+                Failure::new(
+                    Kind::MissingCredentials,
+                    "Sign in again to use this account.",
+                ),
+            ),
+            Err(Claude::MissingScope) => (
+                true,
+                Failure::new(
+                    Kind::MissingScope,
+                    "OAuth token is missing the required user:profile scope.",
+                ),
+            ),
+            Err(Claude::RuntimeOverride) => (
+                false,
+                Failure::new(Kind::UsageUnavailable, API_KEY_BILLING).billed_by_api_key(),
+            ),
+            Err(Claude::NoCredentials) => (
+                false,
+                Failure::new(Kind::MissingCredentials, NO_CLAUDE_SIGN_IN),
+            ),
+            Err(Claude::UnsupportedPlan) => (
+                false,
+                Failure::new(Kind::NoSubscription, "this plan reports no quota windows"),
+            ),
+            // A connection that drops for a moment says nothing about the
             // numbers it last gave.
-            Err(claude::Unavailable::HostUnavailable) => {
-                Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())
-            }
-            Err(claude::Unavailable::CredentialsUnanswered) => {
-                Outcome::Keep("sign-in not read; refresh to retry".into())
-            }
-            Err(claude::Unavailable::CredentialsUnreadable) => Outcome::Clear(match host {
-                Some(host) => format!("sign-in on {host} is unreadable").into(),
-                None => "the sign-in is unreadable".into(),
-            }),
+            Err(Claude::HostUnavailable) => (
+                true,
+                Failure::new(Kind::Network, UNAVAILABLE_FOR_CONNECTION),
+            ),
+            Err(Claude::CredentialsUnanswered) => (
+                true,
+                Failure::new(
+                    Kind::KeychainUnavailable,
+                    "sign-in not read; refresh to retry",
+                ),
+            ),
+            Err(Claude::CredentialsUnreadable) => (
+                true,
+                Failure::new(Kind::KeychainUnavailable, "the sign-in is unreadable"),
+            ),
+        };
+        let failure = failure.on_host(host);
+        if keeps {
+            Outcome::Keep(failure)
+        } else {
+            Outcome::Clear(failure)
         }
     }
 
     /// Codex's answer from the machine named `host`, `None` for this one.
     pub(crate) fn from_codex(
-        result: Result<Vec<UsageWindow>, codex::Unavailable>,
+        result: Result<Reading, codex::Unavailable>,
         host: Option<&str>,
     ) -> Self {
-        match result {
-            Ok(windows) => Outcome::Windows(windows),
-            // Starting or reaching the app-server can fail transiently, so this
-            // keeps; a missing CLI or a payload this build cannot read will not
-            // fix itself between ticks, so those clear.
-            Err(codex::Unavailable::Failed(reason)) => Outcome::Keep(reason),
-            Err(codex::Unavailable::NotInstalled) => Outcome::Clear(match host {
-                Some(host) => format!("codex CLI not installed on {host}").into(),
-                None => "the codex CLI is not installed".into(),
-            }),
-            Err(codex::Unavailable::Unreadable(reason)) => Outcome::Clear(reason),
-            Err(codex::Unavailable::HostUnavailable) => {
-                Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())
-            }
+        let failure = match result {
+            Ok(reading) => return Outcome::Windows(reading),
+            Err(unavailable) => unavailable.failure().on_host(host),
+        };
+        // A missing CLI or sign-in, and a login with no usage to read, will not
+        // fix themselves between reads; everything else may.
+        match failure.kind {
+            FailureKind::CliUnavailable
+            | FailureKind::MissingCredentials
+            | FailureKind::StaleToken
+            | FailureKind::UsageUnavailable => Outcome::Clear(failure),
+            _ => Outcome::Keep(failure),
         }
     }
 }
 
-impl From<Result<Vec<UsageWindow>, claude::Unavailable>> for Outcome {
-    fn from(result: Result<Vec<UsageWindow>, claude::Unavailable>) -> Self {
-        Self::from_claude(result, None)
+impl<Answer: Into<Reading>> From<Result<Answer, claude::Unavailable>> for Outcome {
+    fn from(result: Result<Answer, claude::Unavailable>) -> Self {
+        Self::from_claude(result.map(Into::into), None)
     }
 }
 
 impl From<Result<Vec<UsageWindow>, codex::Unavailable>> for Outcome {
     fn from(result: Result<Vec<UsageWindow>, codex::Unavailable>) -> Self {
-        Self::from_codex(result, None)
+        Self::from_codex(result.map(Into::into), None)
     }
 }
 
@@ -316,11 +530,23 @@ impl From<Result<Vec<UsageWindow>, codex::Unavailable>> for Outcome {
 pub(crate) struct SourceState {
     pub(crate) agent: AgentId,
     pub(crate) windows: Vec<UsageWindow>,
+    pub(crate) plan: Option<SharedString>,
+    /// What the last good read said beside its windows.
+    pub(crate) balance: Option<Balance>,
+    /// Today's estimate, for a sign-in that bills an API key.
+    pub(crate) api_spend: Option<ApiSpend>,
     pub(crate) fetched_at: Option<DateTime<Utc>>,
+    /// When a running session last brought numbers of its own, which keeps
+    /// them past a read of the server that fails.
+    pub(crate) reported_at: Option<DateTime<Utc>>,
     /// Why there is nothing, or why what is there is not fresh.
-    pub(crate) reason: Option<SharedString>,
+    pub(crate) failure: Option<Failure>,
     /// Nothing to show and nothing to say: see [`Outcome::Absent`].
     pub(crate) absent: bool,
+    /// The resets the last good read said the account holds.
+    pub(crate) resets: Option<Resets>,
+    /// Whose the numbers are: see [`Reading::account`].
+    pub(crate) account: Option<usage_reading::AccountKey>,
 }
 
 impl SourceState {
@@ -328,9 +554,15 @@ impl SourceState {
         Self {
             agent,
             windows: Vec::new(),
+            plan: None,
+            balance: None,
+            api_spend: None,
             fetched_at: None,
-            reason: None,
+            reported_at: None,
+            failure: None,
             absent: false,
+            resets: None,
+            account: None,
         }
     }
 
@@ -342,44 +574,115 @@ impl SourceState {
         }
     }
 
+    /// Whether `failure` is Vibe's keyring not answering, which says neither
+    /// that anybody is signed in nor that somebody else is.
+    fn keyring_is_silent(&self, failure: &Failure) -> bool {
+        self.agent.as_ref() == usage_agents::MISTRAL_VIBE_AGENT_ID
+            && failure.kind == FailureKind::KeychainUnavailable
+            && failure.account.is_none()
+    }
+
     pub(crate) fn apply(&mut self, outcome: Outcome, now: DateTime<Utc>) {
+        let outcome = match outcome {
+            // Never read, so there may be no Vibe to speak of.
+            Outcome::Keep(failure)
+                if self.fetched_at.is_none() && self.keyring_is_silent(&failure) =>
+            {
+                Outcome::Absent
+            }
+            outcome => outcome,
+        };
         self.absent = matches!(outcome, Outcome::Absent);
         match outcome {
-            Outcome::Windows(windows) => {
-                self.windows = windows;
-                self.reason = None;
+            Outcome::Windows(reading) => {
+                self.windows = usage_result_policy::current(reading.windows, now);
+                self.plan = reading.plan;
+                self.balance = reading.balance;
+                self.api_spend = None;
+                self.failure = None;
                 self.fetched_at = Some(now);
+                self.reported_at = None;
+                self.resets = reading.resets;
+                self.account = reading.account;
             }
-            Outcome::Keep(reason) => {
-                self.reason = Some(reason);
+            Outcome::Keep(failure) => {
+                // Numbers known to be one account's say nothing under a
+                // failure of another, or of one that cannot be told.
+                let is_same = match (&self.account, &failure.account) {
+                    (Some(held), Some(asked)) => held.is_same(asked),
+                    (held, asked) => held.is_none() && asked.is_none(),
+                };
+                let is_silent = failure.sign_in_unread || self.keyring_is_silent(&failure);
+                if !is_same && !is_silent {
+                    self.forget_numbers();
+                }
+                self.keep_api_spend(&failure, now);
+                self.windows = usage_result_policy::retain(
+                    self.agent.as_ref(),
+                    std::mem::take(&mut self.windows),
+                    self.fetched_at.max(self.reported_at),
+                    &failure,
+                    now,
+                );
+                // A plan and money are shown only beside a window that is,
+                // but for a prepaid balance, which is all there is to show.
+                if self.windows.is_empty() {
+                    self.plan = None;
+                    self.resets = None;
+                    if matches!(self.balance, Some(Balance::Prepaid(_))) {
+                        self.expire_balance(&failure, now);
+                    } else {
+                        self.balance = None;
+                    }
+                }
+                self.failure = Some(failure);
             }
-            Outcome::Clear(reason) => {
-                self.windows.clear();
-                self.fetched_at = None;
-                self.reason = Some(reason);
+            Outcome::Clear(failure) => {
+                self.forget_numbers();
+                self.plan = failure.plan.clone();
+                self.keep_api_spend(&failure, now);
+                self.failure = Some(failure);
             }
             Outcome::Absent => {
-                self.windows.clear();
-                self.fetched_at = None;
-                self.reason = None;
+                self.forget_numbers();
+                self.api_spend = None;
+                self.failure = None;
             }
         }
     }
-}
 
-/// What the indicator draws.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Drawing {
-    /// Nothing at all, not even an empty box.
-    Nothing,
-    /// The numbers of every source that has some.
-    Numbers,
-    /// No numbers yet: a place held for each agent whose first answer is on its
-    /// way.
-    Loading,
-    /// The agents' marks alone, muted: every source the user wants has only a
-    /// reason, and the panel behind the click says it.
-    Reasons,
+    fn forget_numbers(&mut self) {
+        self.windows.clear();
+        self.plan = None;
+        self.balance = None;
+        self.fetched_at = None;
+        self.reported_at = None;
+        self.resets = None;
+        self.account = None;
+    }
+
+    /// Money is held as long as numbers read with it would be, and no longer.
+    pub(crate) fn expire_balance(&mut self, failure: &Failure, now: DateTime<Utc>) {
+        let read_at = self.fetched_at.max(self.reported_at);
+        if !usage_result_policy::still_kept(self.agent.as_ref(), read_at, failure, now) {
+            self.balance = None;
+        }
+    }
+
+    fn keep_api_spend(&mut self, failure: &Failure, now: DateTime<Utc>) {
+        let today = api_spend::day_of(now, &Local);
+        self.api_spend = api_spend::kept(self.api_spend.take(), failure, today);
+    }
+
+    /// The words a reading with a failure or an unlimited allowance goes by.
+    #[cfg(test)]
+    pub(crate) fn status_label(&self) -> Option<SharedString> {
+        match &self.failure {
+            Some(failure) => Some(status_copy(self.agent.as_ref(), failure).label),
+            None => (self.windows.is_empty() && self.balance == Some(Balance::Unlimited))
+                .then(|| "Unlimited".into()),
+        }
+    }
 }
 
 /// The status-bar indicator.
@@ -398,13 +701,38 @@ pub struct AgentUsageIndicator {
     /// Redraws this indicator when the shared numbers change.
     _observe: Subscription,
     _activation: Option<Subscription>,
+    /// Redraws when the offer to set up is put away, in this window or another.
+    _offer: Subscription,
     /// The panel's open/closed state, held here so an action can toggle it from
     /// outside the render.
     panel_handle: PopoverMenuHandle<UsagePanel>,
     /// What each usage bar last showed, to slide from.
     bar_slides: BarSlides,
+    /// Redraws at the instant beside it, when the bar next reads differently
+    /// without anything having been read.
+    wake: Option<(DateTime<Utc>, Task<()>)>,
+    /// The agents with an account saved in Zode.
+    saved_accounts: Vec<AgentId>,
+    /// The agents whose CLI had a sign-in file when last looked at.
+    signed_in: Vec<AgentId>,
+    /// The look under way. A later one replaces it, so that an older answer
+    /// cannot land after a newer one.
+    setup_read: Option<gpui::Task<()>>,
+    /// Why the accounts file last failed to read, so that it is said once.
+    saved_error: Option<String>,
+    /// Where to look for what is set up; `None` where nothing is to be looked
+    /// at, as in a test.
+    setup_files: Option<SetupFiles>,
+    /// The store's count when the files were last looked at for it.
+    seen_account_changes: usize,
+    #[cfg(test)]
+    saved_failures_logged: usize,
     #[cfg(test)]
     frames_requested: usize,
+    #[cfg(test)]
+    draws: usize,
+    #[cfg(test)]
+    wakes_spawned: usize,
 }
 
 impl AgentUsageIndicator {
@@ -439,27 +767,59 @@ impl AgentUsageIndicator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        SetupOffer::load(cx);
         let mut this = Self {
-            _observe: cx.observe(&store, |_, _, cx| cx.notify()),
+            _observe: cx.observe(&store, |this, _, cx| {
+                cx.notify();
+                // The store speaks up many times a read. It counts what may
+                // have changed an account: one saved or chosen, a read ended.
+                let changes = this.store.read(cx).account_changes();
+                if this.seen_account_changes != changes {
+                    this.seen_account_changes = changes;
+                    this.load_saved_accounts(cx);
+                }
+            }),
+            seen_account_changes: store.read(cx).account_changes(),
             store: store.clone(),
             _activation: None,
+            _offer: cx.observe_global::<SetupOffer>(|_, cx| cx.notify()),
             panel_handle: PopoverMenuHandle::default(),
             bar_slides: BarSlides::default(),
+            wake: None,
+            saved_accounts: Vec::new(),
+            signed_in: Vec::new(),
+            setup_read: None,
+            saved_error: None,
+            // A test must not read the user's own files.
+            setup_files: usage_parts::READS_THIS_MACHINE.then(SetupFiles::of_the_user),
+            #[cfg(test)]
+            saved_failures_logged: 0,
             #[cfg(test)]
             frames_requested: 0,
+            #[cfg(test)]
+            draws: 0,
+            #[cfg(test)]
+            wakes_spawned: 0,
         };
 
         // Polling follows the application's attention. Nothing about quota is
-        // urgent enough to justify a request every minute at a machine nobody is
-        // sitting at -- and coming back to a stale number would be worse than the
-        // request, which is why regaining focus asks at once rather than waiting
-        // for the next tick.
+        // urgent enough to read at a machine nobody is sitting at -- and coming
+        // back to a stale number would be worse than the request, which is why
+        // regaining focus reads what is due rather than waiting for the timer.
         //
         // Every indicator in a window reports that one window's activation, so
-        // the store is called once per indicator for one event and throttles
-        // them back down to a single request.
+        // the store is called once per indicator for one event, and the read the
+        // first call starts is what the others find under way.
         this._activation = Some(cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
+            if active {
+                // Draws again, and so waits for the next change.
+                cx.notify();
+                // An account may have been saved while the window was away.
+                this.load_saved_accounts(cx);
+            } else {
+                this.wake = None;
+            }
             this.store.update(cx, |store, cx| {
                 if active {
                     store.window_activated(cx);
@@ -478,64 +838,8 @@ impl AgentUsageIndicator {
         if window.is_window_active() {
             store.update(cx, |store, cx| store.window_activated(cx));
         }
+        this.load_saved_accounts(cx);
         this
-    }
-
-    /// Whether an agent is one the user has asked to see.
-    fn agent_is_enabled(agent: &AgentId, settings: &StatusBarSettings) -> bool {
-        usage_is_shown(agent.as_ref(), settings)
-    }
-
-    /// The sources with both something to say and permission to say it.
-    ///
-    /// A free function over a slice rather than a method: the numbers live in the
-    /// store now, and the indicator reads a snapshot of them per draw.
-    fn visible_sources<'a>(
-        sources: &'a [SourceState],
-        settings: &'a StatusBarSettings,
-    ) -> impl Iterator<Item = &'a SourceState> {
-        sources.iter().filter(move |source| {
-            !source.windows.is_empty() && Self::agent_is_enabled(&source.agent, settings)
-        })
-    }
-
-    /// Whether there is anything to draw.
-    ///
-    /// A source that answered but reported no windows counts as nothing: there is
-    /// no number to show, and an icon on its own would read as "0%". A source the
-    /// user has switched off counts as nothing for the same reason.
-    fn has_anything_to_show(sources: &[SourceState], settings: &StatusBarSettings) -> bool {
-        Self::visible_sources(sources, settings).next().is_some()
-    }
-
-    /// What the bar draws for `sources`.
-    ///
-    /// Silence is right for this machine: no sign-in here is most installs,
-    /// and the bar has never mentioned it. For another machine it hides why a
-    /// window that runs its agents there shows no numbers, and the reason --
-    /// which host, signed out or unreachable -- is the one thing to say.
-    /// `says_why` is the store's word on which of the two holds.
-    fn drawing(
-        sources: &[SourceState],
-        settings: &StatusBarSettings,
-        says_why: bool,
-        fetching: bool,
-    ) -> Drawing {
-        if Self::has_anything_to_show(sources, settings) {
-            return Drawing::Numbers;
-        }
-        if fetching && awaiting_first_answer(sources, settings).next().is_some() {
-            return Drawing::Loading;
-        }
-        let mut wanted = sources
-            .iter()
-            .filter(|source| !source.absent && Self::agent_is_enabled(&source.agent, settings))
-            .peekable();
-        if says_why && wanted.peek().is_some() && wanted.all(|source| source.reason.is_some()) {
-            Drawing::Reasons
-        } else {
-            Drawing::Nothing
-        }
     }
 
     /// Whether this indicator reads this machine's account, for a test in the
@@ -550,21 +854,6 @@ impl AgentUsageIndicator {
         self.panel_handle.clone()
     }
 
-    /// Whether to show a read as under way, for the panel's refresh glyph.
-    pub(crate) fn is_spinning(&self, cx: &App) -> bool {
-        self.store.read(cx).is_spinning()
-    }
-
-    /// The state as it stands, for the panel to render.
-    ///
-    /// A clone taken in one read rather than a borrow held across a render: the
-    /// panel is a separate entity, and reaching back into this one while it is
-    /// being drawn is the mistake this crate's neighbours have paid for more than
-    /// once.
-    pub(crate) fn source_snapshot(&self, cx: &App) -> Vec<SourceState> {
-        self.store.read(cx).source_states()
-    }
-
     /// Re-reads both agents now, at the panel's request.
     ///
     /// Restarts the loop rather than firing a bare fetch, so the next automatic
@@ -577,101 +866,79 @@ impl AgentUsageIndicator {
 impl Render for AgentUsageIndicator {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.bar_slides.next_draw();
-        // An empty `div()` and not `h_flex()`: the latter is still a flex box
-        // that the status bar's own gap applies to, so an "empty" item would
-        // still push its neighbours over by one gap.
+        #[cfg(test)]
+        {
+            self.draws += 1;
+        }
         let settings = StatusBarSettings::get_global(cx);
         // One read of the shared state per draw, rather than a borrow held while
         // the element tree is built.
         let store = self.store.read(cx);
         let sources = store.source_states();
-        let drawing = Self::drawing(
-            &sources,
-            settings,
-            store.says_why_nothing_is_shown(),
-            store.is_fetching(),
-        );
-        if drawing == Drawing::Nothing {
-            return div();
+        let now = Utc::now();
+        let options = ChipOptions {
+            display: settings.agent_usage_display,
+            percent: settings.agent_usage_percent,
+            template: &settings.agent_usage_format,
+            says_why: store.says_why_nothing_is_shown(),
+            fetching: store.is_fetching(),
+            saved: &self.saved_accounts,
+        };
+        let full = chips(&sources, settings, &options, now, ChipWidth::Full);
+        // Another machine's bar offers nothing to set up here.
+        let offers_setup = full.is_empty()
+            && !store.speaks_for_another_machine()
+            && !cx
+                .try_global::<SetupOffer>()
+                .is_some_and(|offer| offer.dismissed)
+            && nothing_set_up(
+                &sources,
+                settings,
+                &options,
+                &self.signed_in,
+                now,
+                store.has_read(),
+                store.is_fetching(),
+            );
+        let spinning = store.is_fetching();
+        let says_why = store.says_why_nothing_is_shown();
+        let by_hand = store.is_refreshing_by_hand();
+        let compact = settings.agent_usage_display == AgentUsageDisplay::Compact;
+        let percent = settings.agent_usage_percent;
+
+        self.wait_for_changes(&full, now, window, cx);
+        // An empty `div()` and not `h_flex()`: the latter is still a flex box
+        // that the status bar's own gap applies to, so an "empty" item would
+        // still push its neighbours over by one gap.
+        if full.is_empty() && !offers_setup {
+            return div().into_any_element();
+        }
+        if offers_setup {
+            return div()
+                .child(
+                    right_click_menu::<ContextMenu>("agent-usage-toggles")
+                        .menu(|window, cx| Self::build_toggle_menu(window, cx))
+                        .anchor(Anchor::BottomLeft)
+                        .attach(Anchor::TopLeft)
+                        .trigger(|_open, _window, _cx| h_flex().child(render_empty_state())),
+                )
+                .into_any_element();
         }
 
-        let now = Utc::now();
-        let spinning = store.is_spinning();
         let frame_at = cx.background_executor().now();
         let mut sliding = false;
-        let compact = settings.agent_usage_display == AgentUsageDisplay::Compact;
-        let groups = if drawing == Drawing::Loading {
-            awaiting_first_answer(&sources, settings)
-                .map(|source| render_placeholder(&source.agent))
-                .collect::<Vec<_>>()
-        } else if drawing == Drawing::Reasons {
-            sources
-                .iter()
-                .filter(|source| !source.absent && Self::agent_is_enabled(&source.agent, settings))
-                .map(|source| {
-                    h_flex().child(
-                        Icon::new(agent_icon(&source.agent))
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    )
+        let bars = full
+            .iter()
+            .map(|chip| {
+                chip.bar.map(|heading_to| {
+                    let (shown, moving) =
+                        self.bar_slides
+                            .percent(&chip.agent, f32::from(heading_to), frame_at);
+                    sliding |= moving;
+                    shown
                 })
-                .collect::<Vec<_>>()
-        } else {
-            let mut position = 0;
-            Self::visible_sources(&sources, settings)
-                .map(|source| {
-                    // Compact keeps one window per agent rather than one window
-                    // overall: which agent a number belongs to is the thing the icon
-                    // is there to say, and dropping an agent entirely would make its
-                    // icon disappear rather than its detail.
-                    let windows: Vec<&UsageWindow> = if compact {
-                        most_constrained(&source.windows, now).into_iter().collect()
-                    } else {
-                        source.windows.iter().collect()
-                    };
-                    let mut row = h_flex().gap_1().child(
-                        Icon::new(agent_icon(&source.agent))
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    );
-                    for (index, window) in windows.iter().copied().enumerate() {
-                        if index > 0 {
-                            row = row.child(
-                                Label::new("·").size(LabelSize::Caption).color(Color::Muted),
-                            );
-                        }
-                        let key = BarKey {
-                            agent: source.agent.clone(),
-                            kind: window.kind,
-                            label: window.label.clone(),
-                            nth: windows[..index]
-                                .iter()
-                                .filter(|earlier| {
-                                    earlier.kind == window.kind && earlier.label == window.label
-                                })
-                                .count(),
-                        };
-                        let (percent, moving) = self.bar_slides.percent(
-                            &key,
-                            f32::from(window.percent.min(100)),
-                            frame_at,
-                        );
-                        sliding |= moving;
-                        let fill = format!("agent-usage-fill-{}-{index}", source.agent.as_ref());
-                        row =
-                            row.child(render_window_item(window, now, percent, position, fill, cx));
-                        position += 1;
-                    }
-                    // A reason beside numbers means they are kept from before
-                    // a read that failed.
-                    if source.reason.is_some() {
-                        row = row.child(render_stale_mark(&source.agent));
-                    }
-                    row
-                })
-                .collect::<Vec<_>>()
-        };
-
+            })
+            .collect();
         // Asked only while a fill is on its way, so that nothing is drawn
         // again for bars that stand still.
         if sliding {
@@ -682,25 +949,25 @@ impl Render for AgentUsageIndicator {
             }
         }
 
-        let indicator = cx.weak_entity();
-        let panel_handle = self.panel_handle.clone();
-        // The toggle menu wraps the popover rather than the other way round: the
-        // popover owns the left click, and `right_click_menu` only claims the
-        // secondary button, so the two do not compete for the same gesture.
-        div().child(
-            right_click_menu::<ContextMenu>("agent-usage-toggles")
-                .menu(|window, cx| Self::build_toggle_menu(window, cx))
-                // Stated rather than left to the overflow clamp. Without this the
-                // menu's own corner defaults to `TopLeft` and it opens downward off
-                // the bottom of the window, then gets pushed back up by
-                // `snap_to_window_with_margin` -- which lands in roughly the right
-                // place today and stops doing so the moment the menu grows taller.
-                .anchor(Anchor::BottomLeft)
-                .attach(Anchor::TopLeft)
-                .trigger(move |_open, _window, _cx| {
-                    Self::render_trigger(indicator, groups, spinning, panel_handle)
-                }),
-        )
+        FittedRow::new(RowContents {
+            full,
+            narrower: std::cell::OnceCell::new(),
+            forms: Forms {
+                sources,
+                saved: self.saved_accounts.clone(),
+                says_why,
+                fetching: spinning,
+                now,
+            },
+            bars,
+            compact,
+            percent,
+            spinning,
+            by_hand,
+            indicator: cx.weak_entity(),
+            panel_handle: self.panel_handle.clone(),
+        })
+        .into_any_element()
     }
 }
 
@@ -725,80 +992,103 @@ fn refresh_glyph(spinning: bool) -> IconName {
 pub(crate) const REFRESH_ICON: IconName = IconName::RotateCw;
 
 impl AgentUsageIndicator {
-    /// The numbers, wrapped in the popover that opens the panel.
-    fn render_trigger(
-        indicator: gpui::WeakEntity<Self>,
-        groups: Vec<impl IntoElement + 'static>,
-        spinning: bool,
-        panel_handle: PopoverMenuHandle<UsagePanel>,
-    ) -> impl IntoElement {
-        // Read before the handle is moved into the menu closure below.
-        let indicator_id = indicator.entity_id();
-        PopoverMenu::new("agent-usage")
-            .menu(move |window, cx| {
-                let indicator = indicator.clone();
-                Some(cx.new(|cx| UsagePanel::new(indicator, window, cx)))
+    /// Draws again when time alone next changes the bar: a countdown's words,
+    /// numbers turning stale, yesterday's spend going at midnight. Nothing
+    /// waits while no window is active or nothing on the bar changes so.
+    fn wait_for_changes(
+        &mut self,
+        chips: &[Chip],
+        now: DateTime<Utc>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let resets: Vec<DateTime<Utc>> = chips
+            .iter()
+            .flat_map(|chip| chip.countdowns.iter().copied())
+            .collect();
+        let countdown = next_change(now, &resets)
+            .and_then(|delay| chrono::TimeDelta::from_std(delay).ok())
+            .map(|delay| now + delay);
+        let once = chips
+            .iter()
+            .filter_map(|chip| chip.changes_at)
+            .filter(|at| *at > now);
+        let next = countdown
+            .into_iter()
+            .chain(once)
+            .min()
+            .filter(|_| window.is_window_active());
+        let Some(at) = next else {
+            self.wake = None;
+            return;
+        };
+        // Every draw works the same instant out again.
+        if self
+            .wake
+            .as_ref()
+            .is_some_and(|(waited, _)| still_waits(*waited, at, now))
+        {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.wakes_spawned += 1;
+        }
+        let delay = (at - now).to_std().unwrap_or_default();
+        let wake = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| {
+                this.wake = None;
+                cx.notify();
             })
-            // Above and left-aligned: the item lives on a bar at the bottom of
-            // the window, so anywhere below it is off-screen.
-            .anchor(Anchor::BottomLeft)
-            .with_handle(panel_handle)
-            // A `ButtonLike` and not the bare row, because a popover trigger
-            // has to be able to show itself pressed while the panel is open --
-            // and it is the only button in this repo that takes arbitrary
-            // children, which is what a row of numbers is.
-            // `trigger`, not `trigger_with_tooltip`: the panel behind this click
-            // already says every one of the things a tooltip could -- which agent,
-            // when it was read, and why one is silent -- so a tooltip would be a
-            // second copy of the panel that appears whether you asked for it or not.
-            .trigger(
-                ButtonLike::new("agent-usage-trigger")
-                    .style(ButtonStyle::Subtle)
-                    .size(ButtonSize::None)
-                    .child(
-                        h_flex()
-                            .gap(rems_from_px(overlay::STATUS_BAR_GAP))
-                            .children(groups)
-                            // The refresh glyph is part of the same target
-                            // rather than a button beside it -- the whole group
-                            // reads as one control, which is what the reference
-                            // shows.
-                            .child({
-                                // The same two states the panel's own refresh
-                                // button draws, in the same vocabulary: the
-                                // glyph becomes `LoadCircle` and turns while a
-                                // read is shown as running. Colour alone said
-                                // "working" only to someone who already knew
-                                // what the two colours meant, and saying it
-                                // one way here and another way there is how a
-                                // mark stops carrying information.
-                                let icon = Icon::new(refresh_glyph(spinning))
-                                    .size(IconSize::Small)
-                                    .color(if spinning {
-                                        Color::Accent
-                                    } else {
-                                        Color::Muted
-                                    });
-                                if spinning {
-                                    // Keyed by the entity rather than by this
-                                    // call site's location. A window keeps its
-                                    // own element state, so two windows would
-                                    // not collide -- but this fork retains a
-                                    // workspace per project inside one window,
-                                    // and a caller-located id is one animation
-                                    // state for every indicator that ever draws
-                                    // under that roof.
-                                    icon.with_keyed_rotate_animation(
-                                        ("agent-usage-status-spinner", indicator_id),
-                                        2,
-                                    )
-                                    .into_any_element()
-                                } else {
-                                    icon.into_any_element()
-                                }
-                            }),
-                    ),
-            )
+            .log_err();
+        });
+        self.wake = Some((at, wake));
+    }
+
+    /// Reads which agents have a saved account or a CLI sign-in, off the main
+    /// thread. Both are this machine's, so another machine's bar has neither.
+    fn load_saved_accounts(&mut self, cx: &mut Context<Self>) {
+        let Some(files) = self
+            .setup_files
+            .clone()
+            .filter(|_| !self.store.read(cx).speaks_for_another_machine())
+        else {
+            return;
+        };
+        let look = cx.background_spawn(async move { files.look() });
+        self.setup_read = Some(cx.spawn(async move |this, cx| {
+            let found = look.await;
+            this.update(cx, |this, cx| this.take_up_setup(found, cx))
+                .log_err();
+        }));
+    }
+
+    fn take_up_setup(&mut self, found: SetupFound, cx: &mut Context<Self>) {
+        let saved = match found.saved {
+            Ok(saved) => {
+                self.saved_error = None;
+                saved
+            }
+            Err(error) => {
+                // The bar looks again on every change of the store.
+                let error = format!("{error:#}");
+                if self.saved_error.as_ref() != Some(&error) {
+                    log::error!("agent usage: the saved accounts were not read: {error}");
+                    self.saved_error = Some(error);
+                    #[cfg(test)]
+                    {
+                        self.saved_failures_logged += 1;
+                    }
+                }
+                self.saved_accounts.clone()
+            }
+        };
+        if self.saved_accounts != saved || self.signed_in != found.signed_in {
+            self.saved_accounts = saved;
+            self.signed_in = found.signed_in;
+            cx.notify();
+        }
     }
 
     /// The right-click menu: which agents' usage is shown.
@@ -843,6 +1133,12 @@ impl AgentUsageIndicator {
     }
 }
 
+/// Whether the wake set for `waited` still serves for the change at `at`.
+fn still_waits(waited: DateTime<Utc>, at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    // One already due has a timer that is late, as after the machine slept.
+    waited > now && (waited - at).abs() < chrono::TimeDelta::seconds(1)
+}
+
 /// Whether the user has asked to see `agent`'s usage.
 ///
 /// Named per agent rather than by index because that is how the settings name
@@ -852,39 +1148,7 @@ pub(crate) fn usage_is_shown(agent: &str, settings: &StatusBarSettings) -> bool 
     match agent {
         project::CLAUDE_CODE_AGENT_ID => settings.claude_usage_button,
         project::CODEX_AGENT_ID => settings.codex_usage_button,
-        project::COPILOT_AGENT_ID => settings.copilot_usage_button,
-        project::ANTIGRAVITY_AGENT_ID => settings.antigravity_usage_button,
-        project::OPENCODE_AGENT_ID => settings.opencode_go_usage_button,
-        project::GEMINI_AGENT_ID => settings.gemini_usage_button,
-        project::CURSOR_AGENT_ID => settings.cursor_usage_button,
-        _ => true,
-    }
-}
-
-/// The name an agent goes by in a tooltip.
-///
-/// A second copy of what `project::BUILTIN_AGENTS` carries, reached through it
-/// rather than duplicated: an id this build does not know still needs something
-/// readable, and the id itself is the honest fallback.
-fn agent_display_name(agent: &AgentId) -> String {
-    // The quota read for opencode is the Go plan's, which is not what the
-    // agent itself is called.
-    if agent.as_ref() == project::OPENCODE_AGENT_ID {
-        return OPENCODE_GO_NAME.to_string();
-    }
-    project::builtin_agent(agent.as_ref())
-        .map(|builtin| builtin.display_name.to_string())
-        .unwrap_or_else(|| agent.as_ref().to_string())
-}
-
-const OPENCODE_GO_NAME: &str = "OpenCode Go";
-
-/// The name an agent goes by where room is short, as in the panel header.
-fn agent_short_name(agent: &AgentId) -> String {
-    match agent.as_ref() {
-        project::CLAUDE_CODE_AGENT_ID => "Claude".to_string(),
-        project::OPENCODE_AGENT_ID => OPENCODE_GO_NAME.to_string(),
-        _ => agent_display_name(agent),
+        other => LocalAgent::named(other).is_none_or(|agent| (agent.row().toggle.read)(settings)),
     }
 }
 
@@ -896,16 +1160,14 @@ fn agent_short_name(agent: &AgentId) -> String {
 /// dependency on the whole conversation stack to share a handful of lines would
 /// cost more than it saves.
 fn agent_icon(agent: &AgentId) -> IconName {
+    if let Some(local) = LocalAgent::named(agent.as_ref()) {
+        return local.row().icon;
+    }
     match agent.as_ref() {
         project::CLAUDE_CODE_AGENT_ID => IconName::AiClaude,
         project::CODEX_AGENT_ID => IconName::AiOpenAi,
-        project::ANTIGRAVITY_AGENT_ID => IconName::AiAntigravity,
-        project::COPILOT_AGENT_ID => IconName::AiCopilot,
-        project::OPENCODE_AGENT_ID => IconName::AiOpencode,
         project::DROID_AGENT_ID => IconName::AiDroid,
         project::PI_AGENT_ID => IconName::AiPi,
-        project::GEMINI_AGENT_ID => IconName::AiGemini,
-        project::CURSOR_AGENT_ID => IconName::AiCursor,
         project::AMP_AGENT_ID => IconName::AiAmp,
         project::GOOSE_AGENT_ID => IconName::AiGoose,
         project::QWEN_CODE_AGENT_ID => IconName::AiQwen,
@@ -938,21 +1200,20 @@ pub fn render_window(window: &UsageWindow, now: DateTime<Utc>) -> String {
     rendered
 }
 
-/// How full a window is, for the colour of its bar.
+/// How full a window is, for the colour of its bar in a detail view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UsageLevel {
-    Normal,
+pub(crate) enum UsageTone {
+    Healthy,
     Warning,
-    Critical,
+    Urgent,
 }
 
-/// Warning from three quarters, critical from nine tenths: late enough that a
-/// normal day stays calm, early enough to change plans before the window stops.
-pub(crate) fn usage_level(percent: u8) -> UsageLevel {
-    match percent {
-        90.. => UsageLevel::Critical,
-        75.. => UsageLevel::Warning,
-        _ => UsageLevel::Normal,
+/// Warning from 80 % used and urgent from 90 %, whichever way it is stated.
+pub(crate) fn usage_tone(used: u8) -> UsageTone {
+    match used {
+        90.. => UsageTone::Urgent,
+        80.. => UsageTone::Warning,
+        _ => UsageTone::Healthy,
     }
 }
 
@@ -963,44 +1224,16 @@ pub(crate) struct UsageBarColors {
     pub fill: Hsla,
 }
 
-pub(crate) fn usage_bar_colors(level: UsageLevel, cx: &App) -> UsageBarColors {
+pub(crate) fn usage_bar_colors(tone: UsageTone, cx: &App) -> UsageBarColors {
     let status = cx.theme().status();
     UsageBarColors {
         track: cx.theme().colors().border,
-        fill: match level {
-            UsageLevel::Normal => status.success,
-            UsageLevel::Warning => status.warning,
-            UsageLevel::Critical => status.error,
+        fill: match tone {
+            UsageTone::Healthy => status.success,
+            UsageTone::Warning => status.warning,
+            UsageTone::Urgent => status.error,
         },
     }
-}
-
-/// One window on the status bar: a short bar of how full it is, then its words.
-///
-/// The bar says at a glance what the number says on reading -- and, by its
-/// colour, how close the window is to stopping you.
-fn render_window_item(
-    window: &UsageWindow,
-    now: DateTime<Utc>,
-    shown_percent: f32,
-    position: usize,
-    fill_selector: String,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let colors = usage_bar_colors(usage_level(window.percent), cx);
-    h_flex()
-        .gap(rems_from_px(overlay::STATUS_BAR_ITEM_GAP))
-        .child(
-            div()
-                .debug_selector(move || format!("agent-usage-bar-{position}"))
-                .w(px(overlay::USAGE_BAR_WIDTH))
-                .child(render_bar(shown_percent, colors, fill_selector)),
-        )
-        .child(
-            Label::new(render_window(window, now))
-                .size(LabelSize::Caption)
-                .color(Color::Muted),
-        )
 }
 
 /// Every window of one agent, joined the way the reference display joins them.
@@ -1080,10 +1313,12 @@ pub fn format_countdown(remaining: Duration) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::usage_chips::ChipWidth;
     use crate::usage_parts::Part;
-    use crate::usage_store::{AgentUsageStore, PollReason};
+    use crate::usage_store::AgentUsageStore;
+    use crate::{Balance, Reading};
 
     /// The countdown thresholds, including the one that produces nothing.
     ///
@@ -1153,18 +1388,21 @@ mod tests {
             resets_at: Some("2026-08-21T12:29:59.983789+00:00".parse().unwrap()),
             label: None,
             kind: WindowKind::Session,
+            short_of_full: false,
         };
         let weekly = UsageWindow {
             percent: 10,
             resets_at: Some("2026-08-27T23:59:59.983816+00:00".parse().unwrap()),
             label: None,
             kind: WindowKind::Weekly,
+            short_of_full: false,
         };
         let scoped = UsageWindow {
             percent: 0,
             resets_at: None,
             label: Some("Fable".into()),
             kind: WindowKind::Weekly,
+            short_of_full: false,
         };
 
         assert_eq!(render_window(&session, now), "53% used 1h 17m");
@@ -1188,6 +1426,7 @@ mod tests {
             resets_at: Some("2026-08-21T12:29:59+00:00".parse().unwrap()),
             label: None,
             kind: WindowKind::Session,
+            short_of_full: false,
         };
 
         assert_eq!(
@@ -1197,16 +1436,14 @@ mod tests {
         );
     }
 
-    /// The bar beside each number turns as the window fills: the colour has to
-    /// change before the number is the only thing that says you are nearly out.
     #[test]
-    fn the_bar_warns_from_three_quarters_and_alarms_from_nine_tenths() {
-        assert_eq!(usage_level(0), UsageLevel::Normal);
-        assert_eq!(usage_level(74), UsageLevel::Normal);
-        assert_eq!(usage_level(75), UsageLevel::Warning);
-        assert_eq!(usage_level(89), UsageLevel::Warning);
-        assert_eq!(usage_level(90), UsageLevel::Critical);
-        assert_eq!(usage_level(100), UsageLevel::Critical);
+    fn the_tone_warns_from_80_and_is_urgent_from_90() {
+        assert_eq!(usage_tone(0), UsageTone::Healthy);
+        assert_eq!(usage_tone(79), UsageTone::Healthy);
+        assert_eq!(usage_tone(80), UsageTone::Warning);
+        assert_eq!(usage_tone(89), UsageTone::Warning);
+        assert_eq!(usage_tone(90), UsageTone::Urgent);
+        assert_eq!(usage_tone(100), UsageTone::Urgent);
     }
 
     /// A window with neither a reset time nor a name is just its percentage.
@@ -1218,6 +1455,7 @@ mod tests {
             resets_at: None,
             label: None,
             kind: WindowKind::Unknown,
+            short_of_full: false,
         };
         assert_eq!(render_window(&bare, now), "42% used");
     }
@@ -1239,17 +1477,18 @@ mod tests {
         );
     }
 
-    fn a_window() -> UsageWindow {
+    pub(crate) fn a_window() -> UsageWindow {
         UsageWindow {
             percent: 53,
             resets_at: None,
             label: None,
             kind: WindowKind::Session,
+            short_of_full: false,
         }
     }
 
     fn nothing() -> Outcome {
-        Outcome::Clear("nothing here".into())
+        Outcome::Clear(crate::Failure::from("nothing here"))
     }
 
     /// Compact keeps the fullest window, not the first one.
@@ -1266,12 +1505,14 @@ mod tests {
                 resets_at: Some("2026-08-21T12:29:59+00:00".parse().unwrap()),
                 label: None,
                 kind: WindowKind::Session,
+                short_of_full: false,
             },
             UsageWindow {
                 percent: 88,
                 resets_at: Some("2026-08-27T23:59:59+00:00".parse().unwrap()),
                 label: None,
                 kind: WindowKind::Weekly,
+                short_of_full: false,
             },
         ];
 
@@ -1294,12 +1535,14 @@ mod tests {
             resets_at: Some("2026-08-21T12:00:00+00:00".parse().unwrap()),
             label: None,
             kind: WindowKind::Session,
+            short_of_full: false,
         };
         let later = UsageWindow {
             percent: 40,
             resets_at: Some("2026-08-27T12:00:00+00:00".parse().unwrap()),
             label: None,
             kind: WindowKind::Weekly,
+            short_of_full: false,
         };
 
         assert_eq!(
@@ -1327,12 +1570,14 @@ mod tests {
             resets_at: None,
             label: Some("Fable".into()),
             kind: WindowKind::Weekly,
+            short_of_full: false,
         };
         let counting = UsageWindow {
             percent: 40,
             resets_at: Some(now + chrono::Duration::hours(1)),
             label: None,
             kind: WindowKind::Session,
+            short_of_full: false,
         };
 
         assert_eq!(
@@ -1347,32 +1592,44 @@ mod tests {
         assert!(most_constrained(&[], Utc::now()).is_none());
     }
 
-    /// Switching an agent off hides that agent and only that agent.
+    /// Each agent on the bar and what its chip reads, in Detailed.
+    fn bar(sources: &[SourceState], settings: &StatusBarSettings) -> Vec<(String, String)> {
+        let options = crate::usage_chips::tests::detailed();
+        chips(sources, settings, &options, Utc::now(), ChipWidth::Full)
+            .iter()
+            .map(|chip| {
+                (
+                    chip.agent.as_ref().to_string(),
+                    crate::usage_chips::tests::text(chip),
+                )
+            })
+            .collect()
+    }
+
+    fn entry(agent: &str, text: &str) -> (String, String) {
+        (agent.to_string(), text.to_string())
+    }
+
+    const CLAUDE: &str = project::CLAUDE_CODE_AGENT_ID;
+    const CODEX: &str = project::CODEX_AGENT_ID;
+
     #[test]
     fn switching_one_agent_off_leaves_the_other_alone() {
         let mut store = AgentUsageStore::test_new();
         store.apply(
-            Outcome::Windows(vec![a_window()]),
-            Outcome::Windows(vec![a_window()]),
+            Outcome::Windows(vec![a_window()].into()),
+            Outcome::Windows(vec![a_window()].into()),
             Utc::now(),
         );
 
         let mut settings = all_agents_shown();
         settings.codex_usage_button = false;
 
-        let sources = store.source_states();
-        let visible: Vec<_> = AgentUsageIndicator::visible_sources(&sources, &settings)
-            .map(|source| source.agent.as_ref().to_string())
-            .collect();
         assert_eq!(
-            visible,
-            vec![project::CLAUDE_CODE_AGENT_ID.to_string()],
+            bar(&store.source_states(), &settings),
+            [entry(CLAUDE, "53% 5h")],
             "Codex is switched off; Claude is untouched"
         );
-        assert!(AgentUsageIndicator::has_anything_to_show(
-            &store.source_states(),
-            &settings
-        ));
     }
 
     /// Switching both off leaves nothing to draw — and nothing to right-click.
@@ -1384,8 +1641,8 @@ mod tests {
     fn switching_both_agents_off_leaves_nothing_at_all() {
         let mut store = AgentUsageStore::test_new();
         store.apply(
-            Outcome::Windows(vec![a_window()]),
-            Outcome::Windows(vec![a_window()]),
+            Outcome::Windows(vec![a_window()].into()),
+            Outcome::Windows(vec![a_window()].into()),
             Utc::now(),
         );
 
@@ -1394,7 +1651,7 @@ mod tests {
         settings.codex_usage_button = false;
 
         assert!(
-            !AgentUsageIndicator::has_anything_to_show(&store.source_states(), &settings),
+            bar(&store.source_states(), &settings).is_empty(),
             "no numbers, no icons, and no right-click target"
         );
     }
@@ -1404,7 +1661,7 @@ mod tests {
     /// Built rather than read from the global store, because `Settings::get_global`
     /// needs a settings store initialised in the test app and these are tests of
     /// the display rules, not of settings loading.
-    fn all_agents_shown() -> StatusBarSettings {
+    pub(crate) fn all_agents_shown() -> StatusBarSettings {
         StatusBarSettings {
             show: true,
             show_active_file: false,
@@ -1413,14 +1670,24 @@ mod tests {
             line_endings_button: false,
             active_encoding_button: settings::EncodingDisplayOptions::NonUtf8,
             claude_usage_button: true,
+            claude_usage_polling: true,
             codex_usage_button: true,
             copilot_usage_button: true,
             antigravity_usage_button: true,
             opencode_go_usage_button: true,
             gemini_usage_button: true,
             cursor_usage_button: true,
+            minimax_usage_button: true,
+            zcode_usage_button: true,
+            deepseek_usage_button: true,
+            grok_usage_button: true,
+            kimi_usage_button: true,
+            mistral_vibe_usage_button: true,
+            muse_usage_button: true,
             cursor_usage_from_keychain: false,
             agent_usage_display: AgentUsageDisplay::Detailed,
+            agent_usage_percent: settings::AgentUsagePercent::Used,
+            agent_usage_format: String::new(),
             activity_indicator: true,
             active_toolchain_button: true,
             vim_mode_button: true,
@@ -1480,8 +1747,8 @@ mod tests {
         let now = Utc::now();
         let mut store = AgentUsageStore::test_new();
         store.apply(
-            Outcome::Windows(vec![a_window()]),
-            Outcome::Windows(vec![a_window()]),
+            Outcome::Windows(vec![a_window()].into()),
+            Outcome::Windows(vec![a_window()].into()),
             now,
         );
 
@@ -1490,7 +1757,7 @@ mod tests {
         // to what a real second fetch would have returned.
         store.apply(
             AgentUsageStore::disabled_outcome(),
-            Outcome::Keep("still up to date".into()),
+            Outcome::Keep(crate::Failure::from("still up to date")),
             now,
         );
 
@@ -1521,34 +1788,41 @@ mod tests {
         let now = Utc::now();
 
         let mut store = AgentUsageStore::test_new();
-        store.apply(Outcome::Windows(vec![a_window()]), nothing(), now);
-        assert!(
-            AgentUsageIndicator::has_anything_to_show(&store.source_states(), &all_agents_shown()),
+        store.apply(Outcome::Windows(vec![a_window()].into()), nothing(), now);
+        assert_eq!(
+            bar(&store.source_states(), &all_agents_shown())[0],
+            entry(CLAUDE, "53% 5h"),
             "a good read shows numbers"
         );
 
         store.apply(
-            Outcome::Keep("the endpoint could not be reached".into()),
+            Outcome::Keep(crate::Failure::from("the endpoint could not be reached")),
             nothing(),
             now,
         );
-        assert!(
-            AgentUsageIndicator::has_anything_to_show(&store.source_states(), &all_agents_shown()),
+        assert_eq!(
+            bar(&store.source_states(), &all_agents_shown())[0],
+            entry(CLAUDE, "53% 5h"),
             "a transient failure must not empty the bar -- the panel carries the reason"
         );
         assert_eq!(
-            store.source_at(0).reason.as_ref().map(|r| r.as_ref()),
+            store
+                .source_at(0)
+                .failure
+                .as_ref()
+                .map(|failure| failure.message.as_str()),
             Some("the endpoint could not be reached"),
-            "and the reason is kept verbatim for the panel to show"
+            "and the failure is kept for the panel to speak of"
         );
 
         store.apply(
-            Outcome::Clear("no sign-in was found".into()),
+            Outcome::Clear(crate::Failure::from("no sign-in was found")),
             nothing(),
             now,
         );
-        assert!(
-            !AgentUsageIndicator::has_anything_to_show(&store.source_states(), &all_agents_shown()),
+        assert_eq!(
+            bar(&store.source_states(), &all_agents_shown()),
+            [entry(CLAUDE, "!"), entry(CODEX, "!")],
             "a number the user is no longer entitled to must go"
         );
         assert_eq!(
@@ -1565,9 +1839,9 @@ mod tests {
     #[test]
     fn each_source_maps_its_own_failures_onto_the_shared_outcomes() {
         assert!(matches!(
-            Outcome::from(Err::<_, claude::Unavailable>(claude::Unavailable::Request(
-                "blink".into()
-            ))),
+            Outcome::from(Err::<Vec<_>, claude::Unavailable>(
+                claude::Unavailable::Request("blink".into())
+            )),
             Outcome::Keep(_)
         ));
         for cleared in [
@@ -1599,168 +1873,56 @@ mod tests {
                 Outcome::from(Err::<Vec<_>, _>(codex::Unavailable::Unreadable(
                     "odd".into()
                 ))),
-                Outcome::Clear(_),
+                Outcome::Keep(_),
             ),
-            "a payload this build cannot read will not fix itself between ticks"
+            "a reply this build cannot read says nothing against the numbers it last read"
         );
     }
 
-    /// The reasons this crate writes itself have to fit a 340px panel row next to
-    /// the agent's name, and next to a countdown when there are stale numbers too.
-    /// The row truncates rather than overflowing now, but a truncated sentence
-    /// tells the reader nothing — so these stay short.
-    ///
-    /// The bound is the longest string that was already here when this was
-    /// written. It exists because a 61-character one was added and overflowed the
-    /// panel on sight, and writing it revealed a pre-existing 84-character one.
-    ///
-    /// **Scope, deliberately narrow.** This covers only the variants carrying a
-    /// fixed string. `Unavailable::Request` and `codex::Unavailable::Failed`
-    /// interpolate an OS error — `codex.rs` formats
-    /// `"codex app-server would not start: {error}"`, and a routine
-    /// `std::io::Error` message takes that past 70 characters. Those cannot be
-    /// bounded at compile time, so what protects the row for them is the layout's
-    /// `min_w_0` + `truncate`, not any promise about length. Do not read this test
-    /// as covering them.
+    /// What a failed read says beside an agent's name has to fit a 340px panel
+    /// row, and next to a countdown when there are stale numbers too. A
+    /// truncated sentence tells the reader nothing, so the labels stay short
+    /// however long the provider's own words are.
     #[test]
     fn fixed_reasons_fit_the_panel_row() {
+        use FailureKind::*;
         const BUDGET: usize = 48;
 
-        // A WSL distro's name, and an SSH host at the length one typically
-        // runs to.
-        const HOSTS: [&str; 2] = ["Ubuntu-22.04", "build-box.corp.local"];
-
-        let mut reasons = vec![
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RateLimited {
-                retry_after: None,
-            })),
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::Unauthorized(
-                claude::TokenFingerprint::of("fake-token"),
-            ))),
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RuntimeOverride)),
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::NoCredentials)),
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::UnsupportedPlan)),
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::CredentialsUnreadable)),
-            Outcome::from(Err::<Vec<_>, _>(codex::Unavailable::NotInstalled)),
-            Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
-            Outcome::Keep(crate::usage_cache::RESTORED_REASON.into()),
-        ];
-        for host in HOSTS {
-            for unavailable in [
-                claude::Unavailable::NoCredentials,
-                claude::Unavailable::CredentialsUnreadable,
-                claude::Unavailable::HostUnavailable,
+        let long = "x".repeat(200);
+        for agent in [
+            project::CLAUDE_CODE_AGENT_ID,
+            project::CODEX_AGENT_ID,
+            project::COPILOT_AGENT_ID,
+            project::ANTIGRAVITY_AGENT_ID,
+            project::CURSOR_AGENT_ID,
+            project::GEMINI_AGENT_ID,
+            project::OPENCODE_AGENT_ID,
+        ] {
+            for kind in [
+                Network,
+                Server,
+                RateLimited,
+                StaleToken,
+                MissingScope,
+                MissingCredentials,
+                KeychainUnavailable,
+                UsageUnavailable,
+                CliUnavailable,
+                NoSubscription,
+                DelegatedRefresh,
+                Deferred,
+                Parse,
+                Unknown,
+                NeedsPermission,
             ] {
-                reasons.push(Outcome::from_claude(Err(unavailable), Some(host)));
-            }
-            for unavailable in [
-                codex::Unavailable::NotInstalled,
-                codex::Unavailable::HostUnavailable,
-            ] {
-                reasons.push(Outcome::from_codex(Err(unavailable), Some(host)));
+                let label = status_copy(agent, &Failure::new(kind, long.clone())).label;
+                assert!(
+                    !label.is_empty() && label.chars().count() <= BUDGET,
+                    "{agent} {kind:?}: {label:?} is {} characters",
+                    label.chars().count()
+                );
             }
         }
-
-        for outcome in &reasons {
-            let reason = match outcome {
-                Outcome::Keep(reason) | Outcome::Clear(reason) => reason,
-                Outcome::Windows(_) | Outcome::Absent => continue,
-            };
-            assert!(
-                reason.chars().count() <= BUDGET,
-                "{reason:?} is {} characters; the panel row has room for about \
-                 {BUDGET} beside the agent's name",
-                reason.chars().count()
-            );
-        }
-    }
-
-    /// Regaining focus used to fetch unconditionally, so alt-tabbing in and out
-    /// was one request per tab — against an endpoint this editor shares with the
-    /// Claude Code CLI on one token. These are the conditions under which that
-    /// immediate fetch may be skipped.
-    #[test]
-    fn an_attempt_made_recently_lets_activation_skip_asking_again() {
-        let now = Utc::now();
-        let mut store = AgentUsageStore::test_new();
-
-        assert!(
-            store.should_fetch(PollReason::Activation, now),
-            "nothing has been asked yet — the first activation is the one the user \
-             notices, and it must not be the one that is skipped"
-        );
-
-        store.set_last_polled_at(Some(now));
-        assert!(
-            !store.should_fetch(PollReason::Activation, now),
-            "just asked"
-        );
-        assert!(
-            !store.should_fetch(PollReason::Activation, now + chrono::Duration::seconds(29)),
-            "still inside the window"
-        );
-        assert!(
-            store.should_fetch(PollReason::Activation, now + chrono::Duration::seconds(31)),
-            "past the window, ask again"
-        );
-    }
-
-    /// The throttle must key on the attempt, never on the answer.
-    ///
-    /// An earlier version asked "is every source's data fresh?" — which reads as
-    /// the careful choice and is exactly backwards. `Outcome::Keep` never stamps a
-    /// source, so a persistent 429 left the throttle permanently disengaged, and
-    /// every activation during an outage then cost a whole retry chain instead of
-    /// one request: the sustained-rate-limit case, the one this feature exists
-    /// for, made several times worse rather than better.
-    #[test]
-    fn a_failing_source_does_not_disengage_the_throttle() {
-        let now = Utc::now();
-        let mut store = AgentUsageStore::test_new();
-        store.set_last_polled_at(Some(now));
-
-        store.apply(
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RateLimited {
-                retry_after: None,
-            })),
-            Outcome::Keep("codex would not start".into()),
-            now,
-        );
-        assert!(
-            !store.should_fetch(PollReason::Activation, now),
-            "a 429 is still an attempt; asking again immediately is what earned it"
-        );
-        assert_eq!(
-            store.source_at(0).fetched_at,
-            None,
-            "and nothing about it made the data fresh — which is why the throttle \
-             must not be asking that question"
-        );
-    }
-
-    /// The common case, not an edge case: most users have no Codex CLI, so that
-    /// source is `Clear` forever and its `fetched_at` is `None` forever. Keying
-    /// the throttle on success would have meant it never engaged for them at all.
-    #[test]
-    fn a_source_that_will_never_answer_does_not_disengage_the_throttle() {
-        let now = Utc::now();
-        let mut store = AgentUsageStore::test_new();
-        store.set_last_polled_at(Some(now));
-
-        store.apply(
-            Outcome::Windows(Vec::new()),
-            Outcome::from(Err::<Vec<_>, _>(codex::Unavailable::NotInstalled)),
-            now,
-        );
-        assert_eq!(
-            store.source_at(1).fetched_at,
-            None,
-            "Clear nulls it, and an uninstalled CLI never un-nulls it"
-        );
-        assert!(
-            !store.should_fetch(PollReason::Activation, now),
-            "the throttle still works for a Claude-only user"
-        );
     }
 
     /// Being asked too often says nothing about whether the numbers already on
@@ -1770,13 +1932,17 @@ mod tests {
         let now = Utc::now();
         let mut store = AgentUsageStore::test_new();
         store.apply(
-            Outcome::Windows(vec![UsageWindow {
-                percent: 42,
-                resets_at: None,
-                label: None,
-                kind: WindowKind::Session,
-            }]),
-            Outcome::Windows(Vec::new()),
+            Outcome::Windows(
+                vec![UsageWindow {
+                    percent: 42,
+                    resets_at: None,
+                    label: None,
+                    kind: WindowKind::Session,
+                    short_of_full: false,
+                }]
+                .into(),
+            ),
+            Outcome::Windows(Vec::new().into()),
             now,
         );
 
@@ -1784,7 +1950,7 @@ mod tests {
             Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RateLimited {
                 retry_after: None,
             })),
-            Outcome::Windows(Vec::new()),
+            Outcome::Windows(Vec::new().into()),
             now,
         );
         assert_eq!(
@@ -1792,13 +1958,14 @@ mod tests {
             1,
             "the 42% must survive a 429"
         );
-        assert!(
+        assert_eq!(
             store
                 .source_at(0)
-                .reason
+                .status_label()
                 .as_ref()
-                .is_some_and(|reason| reason.contains("too often")),
-            "and the tooltip must say why it is not fresh"
+                .map(|label| label.as_str()),
+            Some("Limited"),
+            "and the panel must say why it is not fresh"
         );
     }
 
@@ -1811,23 +1978,25 @@ mod tests {
     fn one_agent_being_absent_does_not_hide_the_other() {
         let mut store = AgentUsageStore::test_new();
         store.apply(
-            Outcome::Windows(vec![a_window()]),
-            Outcome::Clear("the codex CLI is not installed".into()),
+            Outcome::Windows(vec![a_window()].into()),
+            Outcome::Clear(crate::Failure::from("the codex CLI is not installed")),
             Utc::now(),
         );
 
-        assert!(
-            AgentUsageIndicator::has_anything_to_show(&store.source_states(), &all_agents_shown()),
-            "Claude still reports"
-        );
-        assert!(
-            store.source_at(1).windows.is_empty(),
-            "and Codex contributes no row rather than an empty icon"
-        );
         assert_eq!(
-            store.source_at(1).reason.as_ref().map(|r| r.as_ref()),
+            bar(&store.source_states(), &all_agents_shown()),
+            [entry(CLAUDE, "53% 5h"), entry(CODEX, "!")],
+            "Claude still reports, and Codex's failure is marked"
+        );
+        assert!(store.source_at(1).windows.is_empty());
+        assert_eq!(
+            store
+                .source_at(1)
+                .failure
+                .as_ref()
+                .map(|failure| failure.message.as_str()),
             Some("the codex CLI is not installed"),
-            "the reason has to survive for the panel to explain the absence"
+            "the failure has to survive for the panel to explain the absence"
         );
         assert!(
             store.source_at(0).fetched_at.is_some(),
@@ -1835,26 +2004,31 @@ mod tests {
         );
     }
 
-    /// A successful read that reports no windows is nothing to show, not an error.
+    /// A successful read that reports no windows is the agent's mark alone, not
+    /// an error.
     #[test]
-    fn a_read_with_no_windows_shows_nothing_without_complaining() {
+    fn a_read_with_no_windows_is_the_mark_alone_without_complaining() {
         let mut store = AgentUsageStore::test_new();
-        store.apply(Outcome::Windows(vec![a_window()]), nothing(), Utc::now());
-        store.apply(Outcome::Windows(Vec::new()), nothing(), Utc::now());
+        store.apply(
+            Outcome::Windows(vec![a_window()].into()),
+            nothing(),
+            Utc::now(),
+        );
+        store.apply(Outcome::Windows(Vec::new().into()), nothing(), Utc::now());
 
-        assert!(!AgentUsageIndicator::has_anything_to_show(
-            &store.source_states(),
-            &all_agents_shown()
-        ));
+        assert_eq!(
+            bar(&store.source_states(), &all_agents_shown())[0],
+            entry(CLAUDE, "")
+        );
         assert!(
-            store.source_at(0).reason.is_none(),
+            store.source_at(0).failure.is_none(),
             "nothing went wrong, so nothing is reported as wrong"
         );
     }
 
     /// The indicator of `store`, drawn in a window nobody focused, so it
     /// starts no read.
-    fn drawn(
+    pub(crate) fn drawn(
         store: &Entity<AgentUsageStore>,
         cx: &mut gpui::TestAppContext,
     ) -> gpui::VisualTestContext {
@@ -1865,12 +2039,34 @@ mod tests {
         cx.clone()
     }
 
+    /// Writes the user's status bar settings, as the settings file would.
+    pub(crate) fn set_status_bar(
+        cx: &mut gpui::TestAppContext,
+        change: impl FnOnce(&mut settings::StatusBarSettingsContent),
+    ) {
+        use gpui::UpdateGlobal as _;
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    change(content.status_bar.get_or_insert_default())
+                });
+            });
+        });
+    }
+
+    pub(crate) fn init_detailed(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        set_status_bar(cx, |status_bar| {
+            status_bar.agent_usage_display = Some(AgentUsageDisplay::Detailed);
+        });
+    }
+
     const CLAUDE_PLACEHOLDER: &str = "agent-usage-loading-claude-acp";
     const CODEX_PLACEHOLDER: &str = "agent-usage-loading-codex-acp";
     const CLAUDE_STALE: &str = "agent-usage-stale-claude-acp";
     const CODEX_STALE: &str = "agent-usage-stale-codex-acp";
 
-    fn change(
+    pub(crate) fn change(
         store: &Entity<AgentUsageStore>,
         cx: &mut gpui::VisualTestContext,
         change: impl FnOnce(&mut AgentUsageStore),
@@ -1884,7 +2080,7 @@ mod tests {
 
     #[gpui::test]
     fn a_first_read_under_way_holds_the_agents_places(cx: &mut gpui::TestAppContext) {
-        init_theme(cx);
+        init_detailed(cx);
         let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
         let cx = &mut drawn(&store, cx);
         assert!(
@@ -1899,7 +2095,7 @@ mod tests {
         change(&store, cx, |store| {
             store.apply_part(
                 Part::Codex {
-                    outcome: Outcome::Clear("the codex CLI is not installed".into()),
+                    outcome: Outcome::Clear(crate::Failure::from("the codex CLI is not installed")),
                     home: None,
                     sign_in: None,
                 },
@@ -1915,7 +2111,7 @@ mod tests {
         change(&store, cx, |store| {
             store.apply_part(
                 Part::Claude {
-                    outcome: Outcome::Windows(vec![a_window()]),
+                    outcome: Outcome::Windows(vec![a_window()].into()),
                     answer: None,
                     home: None,
                     sign_in: None,
@@ -1924,19 +2120,19 @@ mod tests {
             )
         });
         assert!(cx.debug_bounds(CLAUDE_PLACEHOLDER).is_none());
-        assert!(cx.debug_bounds("agent-usage-bar-0").is_some());
+        assert!(cx.debug_bounds("agent-usage-bar-claude-acp").is_some());
     }
 
-    fn percent_of(percent: u8) -> UsageWindow {
+    pub(crate) fn percent_of(percent: u8) -> UsageWindow {
         UsageWindow {
             percent,
             ..a_window()
         }
     }
 
-    fn answered(windows: Vec<UsageWindow>) -> Part {
+    pub(crate) fn answered(windows: Vec<UsageWindow>) -> Part {
         Part::Claude {
-            outcome: Outcome::Windows(windows),
+            outcome: Outcome::Windows(windows.into()),
             answer: None,
             home: None,
             sign_in: None,
@@ -1957,19 +2153,19 @@ mod tests {
         change(store, cx, |_| {});
     }
 
-    const CLAUDE_FILL: &str = "agent-usage-fill-claude-acp-0";
-    const CODEX_FILL: &str = "agent-usage-fill-codex-acp-0";
+    const CLAUDE_FILL: &str = "agent-usage-fill-claude-acp";
+    const CODEX_FILL: &str = "agent-usage-fill-codex-acp";
 
     #[gpui::test]
     fn a_fill_slides_to_a_new_percentage_over_300_ms(cx: &mut gpui::TestAppContext) {
-        init_theme(cx);
+        init_detailed(cx);
         let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
         let cx = &mut drawn(&store, cx);
         change(&store, cx, |store| {
             store.apply_part(answered(vec![percent_of(25)]), Utc::now())
         });
         let old = fill_width(cx, CLAUDE_FILL);
-        assert_eq!(old, px(7.), "the first showing is not a slide");
+        assert_eq!(old, px(12.), "the first showing is not a slide");
 
         change(&store, cx, |store| {
             store.apply_part(answered(vec![percent_of(75)]), Utc::now())
@@ -1978,40 +2174,40 @@ mod tests {
 
         later(&store, 150, cx);
         let midway = fill_width(cx, CLAUDE_FILL);
-        assert!(midway > old && midway < px(21.), "{midway:?}");
+        assert!(midway > old && midway < px(36.), "{midway:?}");
 
         later(&store, 150, cx);
-        assert_eq!(fill_width(cx, CLAUDE_FILL), px(21.));
+        assert_eq!(fill_width(cx, CLAUDE_FILL), px(36.));
     }
 
     #[gpui::test]
     fn an_agent_appearing_before_another_does_not_move_its_fill(cx: &mut gpui::TestAppContext) {
-        init_theme(cx);
+        init_detailed(cx);
         let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
         let cx = &mut drawn(&store, cx);
         change(&store, cx, |store| {
             store.apply_part(
                 Part::Codex {
-                    outcome: Outcome::Windows(vec![percent_of(75)]),
+                    outcome: Outcome::Windows(vec![percent_of(75)].into()),
                     home: None,
                     sign_in: None,
                 },
                 Utc::now(),
             )
         });
-        assert_eq!(fill_width(cx, CODEX_FILL), px(21.));
+        assert_eq!(fill_width(cx, CODEX_FILL), px(36.));
 
         change(&store, cx, |store| {
             store.apply_part(answered(vec![percent_of(25)]), Utc::now())
         });
-        assert_eq!(fill_width(cx, CLAUDE_FILL), px(7.));
-        assert_eq!(fill_width(cx, CODEX_FILL), px(21.));
+        assert_eq!(fill_width(cx, CLAUDE_FILL), px(12.));
+        assert_eq!(fill_width(cx, CODEX_FILL), px(36.));
     }
 
     /// A frame asked for while nothing moves is a status bar drawn for ever.
     #[gpui::test]
     fn frames_are_asked_for_only_while_a_fill_is_moving(cx: &mut gpui::TestAppContext) {
-        init_theme(cx);
+        init_detailed(cx);
         let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
         let (indicator, cx) = cx.add_window_view({
             let store = store.clone();
@@ -2020,23 +2216,14 @@ mod tests {
         let frames = |cx: &mut gpui::VisualTestContext| {
             indicator.read_with(cx, |indicator, _| indicator.frames_requested)
         };
-        // Two windows nothing but their order tells apart.
-        let twins = |first: u8, second: u8| {
-            let unnamed = |percent| UsageWindow {
-                kind: WindowKind::Unknown,
-                ..percent_of(percent)
-            };
-            answered(vec![unnamed(first), unnamed(second)])
-        };
-
         change(&store, cx, |store| {
-            store.apply_part(twins(10, 60), Utc::now())
+            store.apply_part(answered(vec![percent_of(10)]), Utc::now())
         });
         later(&store, 10, cx);
         assert_eq!(frames(cx), 0, "nothing has changed since it was shown");
 
         change(&store, cx, |store| {
-            store.apply_part(twins(20, 60), Utc::now())
+            store.apply_part(answered(vec![percent_of(20)]), Utc::now())
         });
         assert!(frames(cx) > 0, "one is on its way");
 
@@ -2052,7 +2239,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         init_theme(cx);
-        let fresh = || Outcome::Windows(vec![a_window()]);
+        let fresh = || Outcome::Windows(vec![a_window()].into());
         let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
         let cx = &mut drawn(&store, cx);
 
@@ -2063,7 +2250,7 @@ mod tests {
 
         change(&store, cx, |store| {
             store.apply(
-                Outcome::Keep("the request timed out".into()),
+                Outcome::Keep(crate::Failure::from("the request timed out")),
                 fresh(),
                 Utc::now(),
             )
@@ -2084,10 +2271,10 @@ mod tests {
     #[gpui::test]
     fn applying_a_result_always_clears_the_in_flight_flag(cx: &mut gpui::TestAppContext) {
         for outcome in [
-            Outcome::Windows(vec![a_window()]),
-            Outcome::Windows(Vec::new()),
-            Outcome::Keep("blink".into()),
-            Outcome::Clear("gone".into()),
+            Outcome::Windows(vec![a_window()].into()),
+            Outcome::Windows(Vec::new().into()),
+            Outcome::Keep(crate::Failure::from("blink")),
+            Outcome::Clear(crate::Failure::from("gone")),
         ] {
             let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
             store.update(cx, |store, cx| {
@@ -2122,16 +2309,23 @@ mod tests {
     fn no_reason_reaching_the_screen_is_credential_shaped() {
         let mut store = AgentUsageStore::test_new();
         store.apply(
-            Outcome::Clear("no Claude Code sign-in was found on this machine".into()),
-            Outcome::Clear("the codex CLI is not installed".into()),
+            Outcome::Clear(crate::Failure::from(
+                "no Claude Code sign-in was found on this machine",
+            )),
+            Outcome::Clear(crate::Failure::from("the codex CLI is not installed")),
             Utc::now(),
         );
 
-        let now = Utc::now();
+        let options = crate::usage_roster::RowOptions {
+            display: AgentUsageDisplay::Detailed,
+            percent: settings::AgentUsagePercent::Used,
+            now: Utc::now(),
+        };
         for source in &store.source_states() {
-            // Through the panel's own renderer, because that is the only surface a
-            // reason reaches now that the status bar has no tooltip.
-            let shown = crate::usage_panel::UsagePanel::source_status(source, now);
+            // Through the panel's row model, which holds every word of a row and
+            // of its tooltips.
+            let row = crate::usage_roster::roster_row(source, &options);
+            let shown = format!("{:?}", row.body);
             assert!(!shown.is_empty(), "a silent agent still says why");
             for forbidden in ["Bearer", "sk-", "accessToken", "Authorization"] {
                 assert!(
@@ -2253,24 +2447,32 @@ mod tests {
         });
         let not_yet_read = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
 
-        let drawing_of = |store: &Entity<AgentUsageStore>,
-                          settings: &StatusBarSettings,
-                          cx: &mut gpui::TestAppContext| {
+        let bar_of = |store: &Entity<AgentUsageStore>,
+                      settings: &StatusBarSettings,
+                      cx: &mut gpui::TestAppContext| {
             store.read_with(cx, |store, _| {
-                AgentUsageIndicator::drawing(
+                let options = ChipOptions {
+                    says_why: store.says_why_nothing_is_shown(),
+                    fetching: store.is_fetching(),
+                    ..crate::usage_chips::tests::detailed()
+                };
+                chips(
                     &store.source_states(),
                     settings,
-                    store.speaks_for_another_machine(),
-                    store.is_fetching(),
+                    &options,
+                    Utc::now(),
+                    ChipWidth::Full,
                 )
+                .iter()
+                .map(crate::usage_chips::tests::text)
+                .collect::<Vec<_>>()
             })
         };
 
         let shown = all_agents_shown();
-        assert_eq!(drawing_of(&remote, &shown, cx), Drawing::Reasons);
-        assert_eq!(
-            drawing_of(&this_machine, &shown, cx),
-            Drawing::Nothing,
+        assert_eq!(bar_of(&remote, &shown, cx), ["--", "--"]);
+        assert!(
+            bar_of(&this_machine, &shown, cx).is_empty(),
             "no sign-in on this machine is most installs, and says nothing"
         );
 
@@ -2282,28 +2484,16 @@ mod tests {
                 Outcome::from(Err::<Vec<_>, _>(codex::Unavailable::NotInstalled)),
                 Utc::now(),
             );
-            store.set_claude_polling(crate::usage_store::ClaudePolling::Unanswered);
+            store.set_claude_trouble(claude::Unavailable::CredentialsUnanswered);
             store
         });
-        let says_why = |store: &Entity<AgentUsageStore>, cx: &mut gpui::TestAppContext| {
-            store.read_with(cx, |store, _| {
-                AgentUsageIndicator::drawing(
-                    &store.source_states(),
-                    &all_agents_shown(),
-                    store.says_why_nothing_is_shown(),
-                    store.is_fetching(),
-                )
-            })
-        };
-        assert_eq!(says_why(&this_machine, cx), Drawing::Nothing);
         assert_eq!(
-            says_why(&not_given, cx),
-            Drawing::Reasons,
+            bar_of(&not_given, &shown, cx),
+            ["!", "--"],
             "a sign-in that was not given can only be asked for again from the panel"
         );
-        assert_eq!(
-            drawing_of(&not_yet_read, &shown, cx),
-            Drawing::Nothing,
+        assert!(
+            bar_of(&not_yet_read, &shown, cx).is_empty(),
             "before the first read there is no reason to give"
         );
 
@@ -2311,71 +2501,370 @@ mod tests {
             codex_usage_button: false,
             ..all_agents_shown()
         };
-        assert_eq!(drawing_of(&remote, &claude_only, cx), Drawing::Reasons);
+        assert_eq!(bar_of(&remote, &claude_only, cx), ["--"]);
         let neither = StatusBarSettings {
             claude_usage_button: false,
             codex_usage_button: false,
             ..all_agents_shown()
         };
-        assert_eq!(
-            drawing_of(&remote, &neither, cx),
-            Drawing::Nothing,
+        assert!(
+            bar_of(&remote, &neither, cx).is_empty(),
             "switched off means silent, wherever the account is"
         );
 
         remote.update(cx, |store, _| {
             store.apply(
-                Outcome::Windows(vec![a_window()]),
-                Outcome::Keep("unchanged".into()),
+                Outcome::Windows(vec![a_window()].into()),
+                Outcome::Keep(crate::Failure::from("unchanged")),
                 Utc::now(),
             );
         });
-        assert_eq!(drawing_of(&remote, &shown, cx), Drawing::Numbers);
+        assert_eq!(bar_of(&remote, &shown, cx), ["53% 5h", "!"]);
     }
 
     /// The status bar puts a gap between items, so an item that returns a flex
     /// box rather than a bare `div` shifts everything beside it while showing
-    /// nothing — visible as a hole in the bar on any build where no agent is
-    /// configured, which is most of them.
+    /// nothing.
     #[gpui::test]
     fn an_indicator_with_no_data_shows_nothing(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
         let store = cx.new(|_| AgentUsageStore::test_new());
-
-        store.read_with(cx, |store, _| {
-            assert!(
-                !AgentUsageIndicator::has_anything_to_show(
-                    &store.source_states(),
-                    &all_agents_shown()
-                ),
-                "a fresh indicator has no source and therefore nothing to say"
-            );
-        });
+        let cx = &mut drawn(&store, cx);
+        assert!(cx.debug_bounds("agent-usage-trigger").is_none());
+        assert!(cx.debug_bounds("agent-usage-refresh").is_none());
+        assert!(
+            cx.debug_bounds("agent-usage-empty").is_none(),
+            "nothing has been asked yet, so nothing is known to be missing"
+        );
     }
 
-    /// An agent that answered but reported no windows is still nothing to show.
-    ///
-    /// This is the case a naive `!usage.is_empty()` gets wrong: the vector has an
-    /// entry, so the check passes, and the bar draws an agent icon with no number
-    /// beside it.
     #[gpui::test]
-    fn an_agent_with_no_windows_is_still_nothing_to_show(cx: &mut gpui::TestAppContext) {
-        // A source that answered with no windows: the vector has an entry, so a
-        // naive `!sources.is_empty()` would pass and draw an icon with no number.
-        let store = cx.new(|_| {
-            let mut store = AgentUsageStore::test_new();
-            store.apply(Outcome::Windows(Vec::new()), nothing(), Utc::now());
-            store
+    fn the_bar_is_one_button_with_a_refresh_button_beside_it(cx: &mut gpui::TestAppContext) {
+        init_detailed(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        change(&store, cx, |store| {
+            store.apply(
+                Outcome::Windows(vec![a_window()].into()),
+                Outcome::Windows(vec![a_window()].into()),
+                Utc::now(),
+            )
         });
+        let mut bounds = |selector| cx.debug_bounds(selector).expect(selector);
+        let trigger = bounds("agent-usage-trigger");
+        let refresh = bounds("agent-usage-refresh");
+        let unit = bounds("agent-usage-unit");
+        let claude = bounds("agent-usage-chip-claude-acp");
+        let codex = bounds("agent-usage-chip-codex-acp");
+        assert!(refresh.left() >= trigger.right(), "{refresh:?} {trigger:?}");
+        assert!(unit.right() <= claude.left(), "the unit word comes first");
+        assert!(claude.right() < codex.left(), "Claude leads a tie");
+    }
 
-        store.read_with(cx, |store, _| {
-            assert!(
-                !AgentUsageIndicator::has_anything_to_show(
-                    &store.source_states(),
-                    &all_agents_shown()
-                ),
-                "an icon with no percentage beside it reads as 0%, which is a lie"
+    /// A balance is not a percentage, so no word names it.
+    #[gpui::test]
+    fn the_unit_word_is_left_out_beside_balances_alone(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        change(&store, cx, |store| {
+            store.apply(
+                Outcome::Windows(Reading {
+                    balance: Some(Balance::Money(crate::Money {
+                        minor: 420,
+                        exponent: 2,
+                        currency: "USD".into(),
+                    })),
+                    ..Reading::from(Vec::new())
+                }),
+                Outcome::Clear(crate::Failure::from("nothing here")),
+                Utc::now(),
+            )
+        });
+        assert!(cx.debug_bounds("agent-usage-balance-claude-acp").is_some());
+        assert!(cx.debug_bounds("agent-usage-unit").is_none());
+    }
+
+    #[gpui::test]
+    fn the_refresh_button_is_inert_only_while_an_asked_for_read_runs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        // A read the app made for itself.
+        change(&store, cx, |store| store.mark_fetching());
+        assert!(!store.read_with(cx, |store, _| store.is_refreshing_by_hand()));
+
+        let refresh = cx
+            .debug_bounds("agent-usage-refresh")
+            .expect("the button is drawn");
+        cx.simulate_click(refresh.center(), gpui::Modifiers::default());
+        assert!(
+            store.read_with(cx, |store, _| store.is_refreshing_by_hand()),
+            "the press is answered by the read under way"
+        );
+    }
+
+    #[gpui::test]
+    fn a_countdown_is_waited_for_only_while_one_is_shown_in_an_active_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_detailed(cx);
+        let counted = || UsageWindow {
+            resets_at: Some(Utc::now() + chrono::TimeDelta::hours(3)),
+            ..a_window()
+        };
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let (indicator, cx) = cx.add_window_view({
+            let store = store.clone();
+            move |window, cx| AgentUsageIndicator::with_store(store, window, cx)
+        });
+        let waits = |cx: &mut gpui::VisualTestContext| {
+            indicator.read_with(cx, |indicator, _| indicator.wake.is_some())
+        };
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        change(&store, cx, |store| {
+            store.apply_part(answered(vec![counted()]), Utc::now())
+        });
+        assert!(waits(cx));
+
+        cx.deactivate_window();
+        cx.run_until_parked();
+        assert!(!waits(cx), "nobody is looking");
+
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(waits(cx));
+
+        change(&store, cx, |store| {
+            store.apply_part(answered(vec![a_window()]), Utc::now())
+        });
+        assert!(!waits(cx), "a window with no reset counts nothing down");
+    }
+
+    /// With every agent asked and none set up, the bar offers to set one up.
+    #[gpui::test]
+    fn a_bar_with_nothing_set_up_offers_to_set_it_up(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_new());
+        let cx = &mut drawn(&store, cx);
+        change(&store, cx, |store| {
+            store.mark_fetching();
+            store.apply(
+                Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::NoCredentials)),
+                Outcome::from(Err::<Vec<_>, _>(codex::Unavailable::NotInstalled)),
+                Utc::now(),
             );
         });
+        assert!(cx.debug_bounds("agent-usage-empty").is_some());
+        assert!(cx.debug_bounds("agent-usage-refresh").is_none());
+
+        cx.update(|_, cx| {
+            use gpui::UpdateGlobal as _;
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let status_bar = content.status_bar.get_or_insert_default();
+                    for item in crate::status_bar_items::TOGGLEABLE_ITEMS {
+                        (item.write)(status_bar, false);
+                    }
+                });
+            });
+        });
+        change(&store, cx, |_| {});
+        assert!(cx.debug_bounds("agent-usage-empty").is_none());
+    }
+
+    fn two_reads(store: &mut AgentUsageStore, claude: Outcome) {
+        store.apply(
+            claude,
+            Outcome::Windows(vec![a_window()].into()),
+            Utc::now(),
+        );
+    }
+
+    #[gpui::test]
+    fn the_unit_word_follows_the_percent_setting(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        change(&store, cx, |store| {
+            two_reads(store, Outcome::Windows(vec![a_window()].into()))
+        });
+        assert!(cx.debug_bounds("agent-usage-unit-used").is_some());
+        assert!(cx.debug_bounds("agent-usage-unit-remaining").is_none());
+
+        set_status_bar(cx, |status_bar| {
+            status_bar.agent_usage_percent = Some(settings::AgentUsagePercent::Remaining);
+        });
+        change(&store, cx, |_| {});
+        assert!(cx.debug_bounds("agent-usage-unit-remaining").is_some());
+        assert!(cx.debug_bounds("agent-usage-unit-used").is_none());
+    }
+
+    #[gpui::test]
+    fn a_second_press_on_refresh_does_nothing_while_the_first_is_answered(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        change(&store, cx, |store| store.mark_fetching());
+        let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _observe = cx.update(|_, cx| {
+            let notified = notified.clone();
+            cx.observe(&store, move |_, _| notified.set(notified.get() + 1))
+        });
+        let press = |cx: &mut gpui::VisualTestContext| {
+            let refresh = cx
+                .debug_bounds("agent-usage-refresh")
+                .expect("the button is drawn");
+            cx.simulate_click(refresh.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        press(cx);
+        let after_the_first = notified.get();
+        assert!(after_the_first > 0, "the first press reaches the store");
+        press(cx);
+        assert_eq!(notified.get(), after_the_first);
+    }
+
+    #[gpui::test]
+    fn the_icon_turns_only_while_a_read_is_under_way(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        change(&store, cx, |store| store.mark_fetching());
+        assert!(cx.debug_bounds("agent-usage-spinning").is_some());
+
+        change(&store, cx, |store| {
+            two_reads(store, Outcome::Windows(vec![a_window()].into()))
+        });
+        assert!(cx.debug_bounds("agent-usage-refresh").is_some());
+        assert!(cx.debug_bounds("agent-usage-spinning").is_none());
+    }
+
+    fn counted_in(hours: i64) -> UsageWindow {
+        UsageWindow {
+            resets_at: Some(Utc::now() + chrono::TimeDelta::hours(hours)),
+            ..a_window()
+        }
+    }
+
+    /// An indicator in an active window, where changes are waited for.
+    fn watched<'a>(
+        store: &Entity<AgentUsageStore>,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<AgentUsageIndicator>, &'a mut gpui::VisualTestContext) {
+        let store = store.clone();
+        let (indicator, cx) = cx
+            .add_window_view(move |window, cx| AgentUsageIndicator::with_store(store, window, cx));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        (indicator, cx)
+    }
+
+    #[gpui::test]
+    fn the_bar_is_drawn_again_when_a_countdown_next_changes(cx: &mut gpui::TestAppContext) {
+        init_detailed(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let (indicator, cx) = watched(&store, cx);
+        change(&store, cx, |store| {
+            store.apply_part(answered(vec![counted_in(3)]), Utc::now())
+        });
+        let draws = indicator.read_with(cx, |indicator, _| indicator.draws);
+        cx.executor().advance_clock(Duration::from_secs(61));
+        cx.run_until_parked();
+        assert!(indicator.read_with(cx, |indicator, _| indicator.draws) > draws);
+    }
+
+    #[gpui::test]
+    fn a_wake_is_kept_while_its_instant_is_unchanged(cx: &mut gpui::TestAppContext) {
+        init_detailed(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let (indicator, cx) = watched(&store, cx);
+        change(&store, cx, |store| {
+            store.apply_part(answered(vec![counted_in(3)]), Utc::now())
+        });
+        for _ in 0..3 {
+            change(&store, cx, |_| {});
+        }
+        assert_eq!(
+            indicator.read_with(cx, |indicator, _| indicator.wakes_spawned),
+            1
+        );
+    }
+
+    /// Compact counts nothing down, and the stale mark still has to appear.
+    #[gpui::test]
+    fn the_stale_mark_of_a_calm_failure_is_waited_for(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let (indicator, cx) = watched(&store, cx);
+        let waits = |cx: &mut gpui::VisualTestContext| {
+            indicator.read_with(cx, |indicator, _| indicator.wake.is_some())
+        };
+        change(&store, cx, |store| {
+            two_reads(store, Outcome::Windows(vec![a_window()].into()))
+        });
+        assert!(!waits(cx), "nothing on the bar changes by itself");
+        change(&store, cx, |store| {
+            let calm = crate::Failure::new(FailureKind::StaleToken, "waiting");
+            two_reads(store, Outcome::Keep(calm))
+        });
+        assert!(waits(cx));
+    }
+
+    /// "Hide from status bar" puts the card away and switches nothing off.
+    #[gpui::test]
+    fn hiding_the_offer_keeps_every_agent_s_switch_and_lasts(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let none_set_up = || {
+            let mut store = AgentUsageStore::test_new();
+            store.mark_fetching();
+            store.apply(
+                Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::NoCredentials)),
+                Outcome::from(Err::<Vec<_>, _>(codex::Unavailable::NotInstalled)),
+                Utc::now(),
+            );
+            store
+        };
+        let store = cx.new(|_| none_set_up());
+        let cx = &mut drawn(&store, cx);
+        let offer = cx.debug_bounds("agent-usage-empty").expect("the offer");
+        cx.simulate_mouse_move(offer.center(), None, gpui::Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let hide = cx
+            .debug_bounds("agent-usage-hide")
+            .expect("the card is open");
+        cx.simulate_click(hide.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("agent-usage-empty").is_none());
+        cx.update(|_, cx| {
+            let settings = StatusBarSettings::get_global(cx);
+            for item in crate::status_bar_items::TOGGLEABLE_ITEMS {
+                assert!((item.read)(settings), "{} stays on", item.label);
+            }
+        });
+
+        // The next run of the app has only what was written down.
+        cx.update(|_, cx| {
+            cx.remove_global::<crate::usage_empty_state::SetupOffer>();
+        });
+        let store = cx.new(|_| none_set_up());
+        let cx = &mut drawn(&store, cx);
+        assert!(cx.debug_bounds("agent-usage-empty").is_none());
+
+        // An agent set up afterwards shows.
+        change(&store, cx, |store| {
+            store.apply_part(answered(vec![a_window()]), Utc::now())
+        });
+        assert!(cx.debug_bounds("agent-usage-chip-claude-acp").is_some());
     }
 
     /// Copilot, Antigravity and OpenCode Go are on the bar only while they have
@@ -2387,26 +2876,32 @@ mod tests {
 
         let store = cx.new(|_| {
             let mut store = AgentUsageStore::test_new();
-            store.apply(Outcome::Windows(vec![a_window()]), nothing(), Utc::now());
+            store.apply(
+                Outcome::Windows(vec![a_window()].into()),
+                nothing(),
+                Utc::now(),
+            );
             store.apply_local(LocalAgent::Copilot, Outcome::Absent, Utc::now());
             store.apply_local(LocalAgent::Antigravity, Outcome::Absent, Utc::now());
             store.apply_local(
                 LocalAgent::OpenCodeGo,
-                Outcome::Windows(vec![a_window()]),
+                Outcome::Windows(vec![a_window()].into()),
                 Utc::now(),
             );
             store
         });
 
-        let visible = |settings: &StatusBarSettings, cx: &mut gpui::TestAppContext| {
+        let listed = |settings: &StatusBarSettings, cx: &mut gpui::TestAppContext| {
             store.read_with(cx, |store, _| {
-                AgentUsageIndicator::visible_sources(&store.source_states(), settings)
-                    .map(|source| source.agent.as_ref().to_string())
+                bar(&store.source_states(), settings)
+                    .into_iter()
+                    .filter(|(_, text)| text != "!")
+                    .map(|(agent, _)| agent)
                     .collect::<Vec<_>>()
             })
         };
         assert_eq!(
-            visible(&all_agents_shown(), cx),
+            listed(&all_agents_shown(), cx),
             vec![
                 project::CLAUDE_CODE_AGENT_ID.to_string(),
                 project::OPENCODE_AGENT_ID.to_string()
@@ -2418,7 +2913,7 @@ mod tests {
             ..all_agents_shown()
         };
         assert_eq!(
-            visible(&go_off, cx),
+            listed(&go_off, cx),
             vec![project::CLAUDE_CODE_AGENT_ID.to_string()]
         );
 
@@ -2433,19 +2928,14 @@ mod tests {
         });
         remote.read_with(cx, |store, _| {
             assert_eq!(
-                AgentUsageIndicator::drawing(
-                    &store.source_states(),
-                    &all_agents_shown(),
-                    true,
-                    false,
-                ),
-                Drawing::Reasons,
+                bar(&store.source_states(), &all_agents_shown()),
+                [entry(CLAUDE, "!"), entry(CODEX, "!")],
                 "an absent agent has no reason to give, and does not stop the others giving theirs"
             );
         });
     }
 
-    fn init_theme(cx: &mut gpui::TestAppContext) {
+    pub(crate) fn init_theme(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
             cx.set_global(settings_store);
@@ -2454,20 +2944,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_fill_follows_how_full_the_window_is_on_a_hairline_track(cx: &mut gpui::TestAppContext) {
+    fn a_detail_view_colours_its_fill_by_tone_on_a_hairline_track(cx: &mut gpui::TestAppContext) {
         init_theme(cx);
         cx.update(|cx| {
             let status = cx.theme().status().clone();
             let track = cx.theme().colors().border;
-            for (level, fill) in [
-                (UsageLevel::Normal, status.success),
-                (UsageLevel::Warning, status.warning),
-                (UsageLevel::Critical, status.error),
+            for (tone, fill) in [
+                (UsageTone::Healthy, status.success),
+                (UsageTone::Warning, status.warning),
+                (UsageTone::Urgent, status.error),
             ] {
                 assert_eq!(
-                    usage_bar_colors(level, cx),
+                    usage_bar_colors(tone, cx),
                     UsageBarColors { track, fill },
-                    "{level:?}"
+                    "{tone:?}"
                 );
             }
         });
@@ -2496,30 +2986,19 @@ mod tests {
         assert_eq!(glyph("some-unregistered-agent"), IconName::Sparkle);
     }
 
-    struct WindowItemView;
-
-    impl Render for WindowItemView {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let window = UsageWindow {
-                percent: 53,
-                resets_at: None,
-                label: None,
-                kind: WindowKind::Session,
-            };
-            render_window_item(&window, Utc::now(), 53., 0, "fill".into(), cx)
-        }
-    }
-
     #[gpui::test]
-    fn a_usage_bar_is_28_wide_and_4_high(cx: &mut gpui::TestAppContext) {
-        init_theme(cx);
-        let (_view, cx) = cx.add_window_view(|_, _| WindowItemView);
-        cx.run_until_parked();
+    fn a_usage_bar_is_48_wide_and_6_high(cx: &mut gpui::TestAppContext) {
+        init_detailed(cx);
+        let store = cx.new(|_| AgentUsageStore::test_for_host("Ubuntu-22.04"));
+        let cx = &mut drawn(&store, cx);
+        change(&store, cx, |store| {
+            store.apply_part(answered(vec![percent_of(53)]), Utc::now())
+        });
         let bar = cx
-            .debug_bounds("agent-usage-bar-0")
+            .debug_bounds("agent-usage-bar-claude-acp")
             .expect("the usage bar is drawn");
-        assert_eq!(bar.size.width, px(28.));
-        assert_eq!(bar.size.height, px(4.));
+        assert_eq!(bar.size.width, px(48.));
+        assert_eq!(bar.size.height, px(6.));
     }
 }
 
@@ -2529,7 +3008,6 @@ mod tests {
 pub(crate) mod test_support {
     use std::path::Path;
     use std::sync::Mutex;
-    #[cfg(unix)]
     use std::sync::OnceLock;
 
     use util::command::{Command, CommandHost};
@@ -2629,12 +3107,10 @@ pub(crate) mod test_support {
         }
     }
 
-    #[cfg(unix)]
     struct CapturingLogger {
         lines: Mutex<Vec<String>>,
     }
 
-    #[cfg(unix)]
     impl log::Log for CapturingLogger {
         fn enabled(&self, _metadata: &log::Metadata) -> bool {
             true
@@ -2649,14 +3125,12 @@ pub(crate) mod test_support {
         fn flush(&self) {}
     }
 
-    #[cfg(unix)]
     static LOGGER: OnceLock<CapturingLogger> = OnceLock::new();
 
     /// Every line logged in this test binary so far, at every level.
     ///
     /// Shared by the tests running beside the caller, so a caller asserts on
     /// what must never appear, plus a line only its own run could have written.
-    #[cfg(unix)]
     pub(crate) fn captured_log() -> Vec<String> {
         install_log_capture();
         LOGGER
@@ -2665,7 +3139,6 @@ pub(crate) mod test_support {
             .unwrap_or_default()
     }
 
-    #[cfg(unix)]
     pub(crate) fn install_log_capture() {
         let logger = LOGGER.get_or_init(|| CapturingLogger {
             lines: Mutex::new(Vec::new()),
@@ -2675,3 +3148,7 @@ pub(crate) mod test_support {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "usage_setup_read_tests.rs"]
+mod setup_read_tests;

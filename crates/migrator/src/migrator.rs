@@ -262,6 +262,7 @@ pub fn migrate_settings(text: &str) -> Result<Option<String>> {
         MigrationType::Json(migrations::m_2026_11_21::rename_zed_names_to_zode),
         MigrationType::Json(migrations::m_2026_12_02::move_themes_to_zode_dark_and_light),
         MigrationType::Json(migrations::m_2026_12_02::move_icon_theme_to_zode_icons),
+        MigrationType::Json(migrations::m_2026_12_25::keep_hidden_usage_hidden),
     ];
     run_migrations(text, migrations)
 }
@@ -5429,6 +5430,32 @@ mod tests {
             .unindent(),
             None,
         );
+    }
+
+    #[test]
+    fn test_keep_hidden_usage_hidden() {
+        let first = [
+            "claude",
+            "codex",
+            "copilot",
+            "antigravity",
+            "opencode_go",
+            "gemini",
+            "cursor",
+        ];
+        let mut status_bar: serde_json::Map<String, serde_json::Value> = first
+            .iter()
+            .map(|agent| (format!("{agent}_usage_button"), false.into()))
+            .collect();
+        let settings = |status_bar: &serde_json::Map<_, _>| {
+            serde_json::to_string_pretty(&serde_json::json!({ "status_bar": status_bar })).unwrap()
+        };
+        let migrated = migrate_settings(&settings(&status_bar)).unwrap().unwrap();
+        let migrated: serde_json::Value = serde_json_lenient::from_str(&migrated).unwrap();
+        assert_eq!(migrated["status_bar"]["muse_usage_button"], false);
+
+        status_bar.insert("claude_usage_button".into(), true.into());
+        assert_eq!(migrate_settings(&settings(&status_bar)).unwrap(), None);
     }
 
     #[test]

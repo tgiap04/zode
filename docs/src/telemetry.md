@@ -67,33 +67,48 @@ its own section below.
 
 ## Agent subscription quota
 
-The status bar can show how much of each coding agent's subscription quota is
-used — see [Agent Usage Indicator](./agent-usage.md) for the full picture.
-Unlike the requests above, this one is not triggered by an explicit action: the
-agents that are shown are read every 60 seconds while a window is focused. An
-agent you switch off, or one that is not set up on your machine, is not read.
+The status bar can show how much of each coding agent's quota or balance is
+used. See [Agent Usage Indicator](./agent-usage.md) for the full picture. Unlike
+the requests above, this one is not triggered by an explicit action: shown
+agents are read every 15 minutes while a window is focused, and sooner after a
+failure or when you come back. An agent you switch off, or one that is not set
+up, is not read.
 
 It carries no editor telemetry and never touches this build's (removed)
 telemetry pipeline. Each agent's own credential goes to that agent's own
-service and nowhere else:
+provider and nowhere else.
 
-- **Claude Code**: your Claude OAuth access token, read fresh from the keychain
-  or `~/.claude/.credentials.json` for each request to Anthropic's usage
-  endpoint.
-- **OpenCode Go**, **Gemini CLI** and **Cursor**: the key or sign-in that CLI
-  keeps on your machine, sent to `opencode.ai`, Google's
-  `cloudcode-pa.googleapis.com` and `cursor.com` respectively.
-- **Codex**, **GitHub Copilot** and **Antigravity**: nothing credential-shaped
-  leaves this editor. Zode runs `codex app-server`, `gh` and `agy`, and each
-  holds its own session.
+| Agent         | Contacted                                                        |
+| ------------- | ---------------------------------------------------------------- |
+| Claude        | `api.anthropic.com`                                              |
+| Codex         | through `codex app-server`; `chatgpt.com` when it cannot answer  |
+| Gemini        | `cloudcode-pa.googleapis.com`                                    |
+| Antigravity   | through `agy`                                                    |
+| OpenCode Go   | `opencode.ai`                                                    |
+| Kimi          | `api.kimi.com`, or the address in your Kimi configuration        |
+| MiniMax       | `platform.minimax.io`, or `minimaxi.com` and `minimax.cn`        |
+| Grok          | `cli-chat-proxy.grok.com`, or your override; through `grok`      |
+| ZCode         | `api.z.ai`, `open.bigmodel.cn` or `dev.bigmodel.cn`              |
+| Muse          | through `muse`                                                   |
+| Mistral Vibe  | `api.mistral.ai`                                                 |
+| Cursor        | `cursor.com`                                                     |
+| Copilot       | through `gh`, to the GitHub host of your Copilot CLI login       |
+| DeepSeek      | `api.deepseek.com`                                               |
 
-While a Claude Code tab runs, Zode also takes the percentages Claude Code
-reports in that tab. That is a file on your machine and makes no request.
+Using a limit reset, which you confirm each time, goes to `api.anthropic.com`
+or, for Codex, through `codex app-server` or to `chatgpt.com`.
 
-The last numbers for Claude Code and Codex are kept in `agent_usage.json` in
-Zode's state folder so that they show at the next start. It holds percentages
-and times, and the account only as hashes keyed to this installation: no token,
-email address or account id. See
+Keys in `DEEPSEEK_API_KEY`, `OPENCODE_API_KEY`, `OPENCODE_AUTH_CONTENT` and
+`MISTRAL_API_KEY` are used without asking, each for its own provider. While a
+Claude Code tab runs, Zode also takes the percentages it reports there. That is
+a file on your machine and makes no request.
+
+Zode keeps `agent_usage.json`, `agent_usage.key`, `agent_usage_readings.json`
+(14 days of history) and `agent_usage_resets.json` in its state folder. They
+hold percentages, times and hashed accounts: no token, key or e-mail address.
+The history also holds the display name of a remote host. Keys and cookies you
+save go to the system credential store (on a development build, a plain text
+file). See
 [Numbers kept between runs](./agent-usage.md#numbers-kept-between-runs).
 
 ## Verifying this yourself

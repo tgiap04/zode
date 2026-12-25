@@ -14,11 +14,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use gpui::BackgroundExecutor;
+use gpui::{BackgroundExecutor, SharedString};
 use serde::Deserialize;
-use util::command::{Stdio, new_command};
+use serde_json::Value;
 
-use crate::{Outcome, UsageWindow, WindowKind};
+use crate::{
+    Failure, FailureKind, Outcome, Reading, UsageWindow, WindowKind,
+    usage_cli::{Call, NotRun, Programs},
+};
 
 const GH_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -54,6 +57,9 @@ pub struct UserResponse {
     quota_reset_date_utc: Option<String>,
     quota_reset_date: Option<String>,
     quota_snapshots: Option<Snapshots>,
+    /// Read loosely: a plan written another way must not cost the windows.
+    access_type_sku: Option<Value>,
+    copilot_plan: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -109,8 +115,14 @@ struct CacheEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub enum GhRead {
     Answered(UserResponse),
-    /// `gh` is not installed or not signed in for the host.
+    /// `gh` is not signed in for the host.
     Unusable,
+    /// There is no `gh` to ask.
+    NotInstalled,
+    /// GitHub has no Copilot quota for this account.
+    NoSubscription,
+    /// `gh` answered with something that is not the quota reply.
+    Unreadable,
     RateLimited,
     Failed,
 }
@@ -327,6 +339,7 @@ fn window(
         resets_at,
         label: None,
         kind,
+        short_of_full: false,
     })
 }
 
@@ -351,54 +364,104 @@ pub fn windows_from(response: &UserResponse) -> Vec<UsageWindow> {
 fn answer(response: &UserResponse) -> Outcome {
     let windows = windows_from(response);
     if windows.is_empty() {
-        Outcome::Clear("this plan reports no quota windows".into())
+        Outcome::Clear(
+            Failure::new(
+                FailureKind::UsageUnavailable,
+                "this plan reports no quota windows",
+            )
+            .unavailable(),
+        )
     } else {
-        Outcome::Windows(windows)
+        Outcome::Windows(Reading {
+            windows,
+            plan: plan(response),
+            balance: None,
+            ..Default::default()
+        })
     }
 }
+
+/// The plan under the name GitHub sells it by. Ported from Orca's
+/// `formatCopilotPlanType` (MIT).
+fn plan(response: &UserResponse) -> Option<SharedString> {
+    let text = |value: &Option<Value>| {
+        value
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    if text(&response.access_type_sku).as_deref() == Some("free_limited_copilot") {
+        return Some("Free".into());
+    }
+    let raw = text(&response.copilot_plan)?;
+    let name = match raw.to_lowercase().as_str() {
+        "individual_max" | "copilot_max" => "Max",
+        "individual_pro" | "individual" | "copilot_pro" => "Pro",
+        "individual_pro_plus" | "copilot_pro_plus" => "Pro+",
+        "individual_free" | "free" => "Free",
+        "business" | "copilot_for_business" => "Business",
+        "enterprise" | "copilot_for_enterprise" => "Enterprise",
+        _ => return Some(raw.into()),
+    };
+    Some(name.into())
+}
+
+/// Said when there is no answer to show for the account the CLI uses.
+const UNREAD: &str = "Copilot CLI login found, but AI credits could not be read yet. Run a \
+                      Copilot CLI command or sign in to the same account with `gh auth login`.";
+const ANOTHER_ACCOUNT: &str = "GitHub CLI is signed in to another account than Copilot CLI.";
 
 /// What to show for the account the Copilot CLI uses, given what `gh` said and
 /// the CLI's own cached answer.
 ///
 /// `gh` may be signed into a different GitHub account than the Copilot CLI, and
-/// showing that other account's quota would be showing the wrong numbers.
+/// showing that other account's quota would be showing the wrong numbers. With
+/// no answer for this account the numbers on screen go too.
 pub fn decide(expected_login: &str, gh: GhRead, cached: Option<&UserResponse>) -> Outcome {
-    match gh {
+    let (kind, message) = match gh {
         GhRead::Answered(response)
             if response
                 .login
                 .as_deref()
                 .is_some_and(|login| login.eq_ignore_ascii_case(expected_login)) =>
         {
-            answer(&response)
+            return answer(&response);
         }
-        GhRead::Answered(_) => match cached {
-            Some(cached) => answer(cached),
-            None => Outcome::Clear("gh is signed into another account".into()),
-        },
-        GhRead::Unusable => match cached {
-            Some(cached) => answer(cached),
-            None => Outcome::Clear("sign gh into the Copilot account".into()),
-        },
-        GhRead::RateLimited => match cached {
-            Some(cached) => answer(cached),
-            None => Outcome::Keep("asked too often".into()),
-        },
-        GhRead::Failed => match cached {
-            Some(cached) => answer(cached),
-            None => Outcome::Keep("the usage could not be read".into()),
-        },
+        GhRead::Answered(_) => (FailureKind::UsageUnavailable, ANOTHER_ACCOUNT),
+        GhRead::Unusable => (FailureKind::MissingCredentials, UNREAD),
+        GhRead::NotInstalled => (FailureKind::CliUnavailable, UNREAD),
+        GhRead::NoSubscription => (FailureKind::NoSubscription, UNREAD),
+        GhRead::RateLimited => (FailureKind::RateLimited, UNREAD),
+        GhRead::Unreadable => (FailureKind::Parse, UNREAD),
+        GhRead::Failed => (FailureKind::Unknown, UNREAD),
+    };
+    match cached {
+        Some(cached) => answer(cached),
+        // Orca calls every read with no answer of its own `unavailable`.
+        None => Outcome::Clear(Failure::new(kind, message).unavailable()),
     }
+}
+
+/// Whether `text` names the HTTP status `code` as a word of its own.
+fn names_status(text: &str, code: &str) -> bool {
+    text.split(|character: char| !character.is_ascii_alphanumeric())
+        .any(|word| word == code || word.strip_prefix("http") == Some(code))
 }
 
 /// How a failed `gh api` call reads, from its error text. The text itself is
 /// never shown.
 pub fn classify_gh_failure(stderr: &str) -> GhRead {
     let lower = stderr.to_lowercase();
-    if lower.contains("401") || lower.contains("not logged") || lower.contains("auth login") {
+    if names_status(&lower, "401") || lower.contains("not logged") || lower.contains("auth login") {
         GhRead::Unusable
-    } else if lower.contains("429") || lower.contains("rate limit") {
+    // Ahead of the refusals: GitHub sends a rate limit as 403 as well, and
+    // that account has Copilot.
+    } else if names_status(&lower, "429") || lower.contains("rate limit") {
         GhRead::RateLimited
+    } else if names_status(&lower, "403") || names_status(&lower, "404") {
+        GhRead::NoSubscription
     } else {
         GhRead::Failed
     }
@@ -441,43 +504,46 @@ pub async fn fetch(executor: BackgroundExecutor) -> Outcome {
         return Outcome::Absent;
     };
     let host = normalize_host(login.as_ref().map(|login| login.host.as_str()));
-    let gh = read_through_gh(&executor, &host).await;
+    let gh = read_through_gh(&Programs::default(), &executor, &host).await;
     decide(&expected_login, gh, cached.as_ref())
 }
 
-async fn read_through_gh(executor: &BackgroundExecutor, host: &str) -> GhRead {
-    let Some(gh) = executor.spawn(async { which::which("gh").ok() }).await else {
-        return GhRead::Unusable;
+async fn read_through_gh(programs: &Programs, executor: &BackgroundExecutor, host: &str) -> GhRead {
+    let programs = programs.clone();
+    let found = executor
+        .spawn({
+            let programs = programs.clone();
+            async move { programs.find("gh") }
+        })
+        .await;
+    let Some(program) = found else {
+        return GhRead::NotInstalled;
     };
-    let mut command = new_command(gh);
-    // `--hostname` always, so an ambient GH_HOST cannot point the read at
-    // another GitHub.
-    command
-        .args(["api", "/copilot_internal/user", "--hostname", host])
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let output = async { Some(command.output().await) };
-    let timeout = async {
-        executor.timer(GH_TIMEOUT).await;
-        None
+    let call = Call {
+        program,
+        // `--hostname` always, so an ambient GH_HOST cannot point the read at
+        // another GitHub.
+        args: vec![
+            "api".into(),
+            "/copilot_internal/user".into(),
+            "--hostname".into(),
+            host.to_string().into(),
+        ],
+        env: vec![("GH_PROMPT_DISABLED", "1".into()), ("NO_COLOR", "1".into())],
+        deadline: GH_TIMEOUT,
+        limit: crate::usage_cli::REPLY_LIMIT,
     };
-    match smol::future::or(output, timeout).await {
-        Some(Ok(output)) if output.status.success() => {
-            match serde_json::from_slice::<UserResponse>(&output.stdout) {
+    match programs.run(executor, call).await {
+        Ok(ran) if ran.code == Some(0) => {
+            match serde_json::from_slice::<UserResponse>(&ran.stdout) {
                 Ok(response) => GhRead::Answered(response),
-                Err(_) => GhRead::Failed,
+                Err(_) => GhRead::Unreadable,
             }
         }
-        Some(Ok(output)) => classify_gh_failure(&String::from_utf8_lossy(&output.stderr)),
-        Some(Err(error)) => {
-            log::debug!("copilot usage: gh could not be started: {error}");
-            GhRead::Unusable
-        }
-        None => GhRead::Failed,
+        Ok(ran) => classify_gh_failure(&String::from_utf8_lossy(&ran.stderr)),
+        Err(NotRun::TooLarge) => GhRead::Unreadable,
+        Err(NotRun::Failed) => GhRead::NotInstalled,
+        Err(NotRun::TimedOut) => GhRead::Failed,
     }
 }
 
@@ -534,6 +600,43 @@ mod tests {
             normalize_host(Some("GHE.example.com:8443/path")),
             "ghe.example.com"
         );
+    }
+
+    #[gpui::test]
+    async fn gh_is_asked_at_the_host_of_the_login(cx: &mut gpui::TestAppContext) {
+        use crate::usage_test_cli::{FakePrograms, exited, printed};
+        use std::sync::Arc;
+
+        let read = async |answer: fn() -> Result<crate::usage_cli::Ran, NotRun>| {
+            let gh = Arc::new(FakePrograms::new(
+                vec![("gh", "made-up-gh".into())],
+                move |_| answer(),
+            ));
+            let read = read_through_gh(&gh.programs(), &cx.executor(), "ghe.example.com").await;
+            assert_eq!(
+                gh.runs(),
+                ["api /copilot_internal/user --hostname ghe.example.com"]
+            );
+            assert_eq!(gh.calls()[0].limit, 1024 * 1024);
+            read
+        };
+        assert!(matches!(
+            read(|| printed(r#"{"login":"someone"}"#)).await,
+            GhRead::Answered(_)
+        ));
+        assert!(matches!(
+            read(|| exited(1, "", "HTTP 429")).await,
+            GhRead::RateLimited
+        ));
+        assert!(matches!(
+            read(|| Err(NotRun::TooLarge)).await,
+            GhRead::Unreadable
+        ));
+        let none = Arc::new(FakePrograms::default());
+        assert!(matches!(
+            read_through_gh(&none.programs(), &cx.executor(), "github.com").await,
+            GhRead::NotInstalled
+        ));
     }
 
     #[test]
@@ -716,8 +819,8 @@ mod tests {
             r#"{{"login":"bizuser","quota_snapshots":{{"premium_interactions":{token_billed},"chat":{token_billed}}}}}"#
         ));
         assert_eq!(
-            decide("bizuser", GhRead::Answered(business), None),
-            Outcome::Clear("this plan reports no quota windows".into())
+            decide("bizuser", GhRead::Answered(business), None).cleared(),
+            Some(FailureKind::UsageUnavailable)
         );
     }
 
@@ -731,15 +834,15 @@ mod tests {
             r#"{"login":"work-user","quota_snapshots":{"premium_interactions":{"percent_remaining":7}}}"#,
         );
         match decide("work-user", GhRead::Answered(personal.clone()), Some(&work)) {
-            Outcome::Windows(windows) => assert_eq!(windows[0].percent, 93),
+            Outcome::Windows(reading) => assert_eq!(reading.windows[0].percent, 93),
             other => panic!("the Copilot CLI's own cached answer, not {other:?}"),
         }
         assert_eq!(
-            decide("work-user", GhRead::Answered(personal), None),
-            Outcome::Clear("gh is signed into another account".into())
+            decide("work-user", GhRead::Answered(personal), None).cleared(),
+            Some(FailureKind::UsageUnavailable)
         );
         match decide("Work-User", GhRead::Answered(work), None) {
-            Outcome::Windows(windows) => assert_eq!(windows[0].percent, 93),
+            Outcome::Windows(reading) => assert_eq!(reading.windows[0].percent, 93),
             other => panic!("logins compare without case, not {other:?}"),
         }
     }
@@ -753,19 +856,41 @@ mod tests {
             decide("work-user", GhRead::Failed, Some(&work)),
             Outcome::Windows(_)
         ));
-        assert_eq!(
-            decide("work-user", GhRead::Failed, None),
-            Outcome::Keep("the usage could not be read".into()),
-            "an HTTP error keeps what is on screen"
-        );
-        assert_eq!(
-            decide("work-user", GhRead::RateLimited, None),
-            Outcome::Keep("asked too often".into())
-        );
-        assert_eq!(
-            decide("work-user", GhRead::Unusable, None),
-            Outcome::Clear("sign gh into the Copilot account".into())
-        );
+        // With no answer for this login there is nothing to vouch for what is
+        // on screen.
+        for (read, kind) in [
+            (GhRead::Failed, FailureKind::Unknown),
+            (GhRead::RateLimited, FailureKind::RateLimited),
+            (GhRead::Unusable, FailureKind::MissingCredentials),
+            (GhRead::NotInstalled, FailureKind::CliUnavailable),
+            (GhRead::NoSubscription, FailureKind::NoSubscription),
+        ] {
+            assert_eq!(
+                decide("work-user", read.clone(), None).cleared(),
+                Some(kind),
+                "{read:?}"
+            );
+        }
+    }
+
+    /// Orca's fetcher calls every failed read with no answer of its own
+    /// `unavailable`.
+    #[test]
+    fn a_read_with_nothing_to_show_is_settled() {
+        let empty = response(r#"{"login":"work-user","quota_snapshots":{}}"#);
+        assert!(decide("work-user", GhRead::Answered(empty), None).is_unavailable());
+        for read in [
+            GhRead::Failed,
+            GhRead::RateLimited,
+            GhRead::NotInstalled,
+            GhRead::NoSubscription,
+            GhRead::Unreadable,
+        ] {
+            assert!(
+                decide("work-user", read.clone(), None).is_unavailable(),
+                "{read:?}"
+            );
+        }
     }
 
     #[test]
@@ -785,5 +910,84 @@ mod tests {
             GhRead::RateLimited
         );
         assert_eq!(classify_gh_failure("HTTP 502: Bad Gateway"), GhRead::Failed);
+        for refused in ["gh: Not Found (HTTP 404)", "HTTP 403: Forbidden"] {
+            assert_eq!(classify_gh_failure(refused), GhRead::NoSubscription);
+        }
+        assert_eq!(
+            classify_gh_failure("request 7c4041 failed"),
+            GhRead::Failed,
+            "digits inside an id are not a status"
+        );
+        // GitHub sends its rate limits as 403 too, which is not an account
+        // without Copilot.
+        for limited in [
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            // The id is not a status, whatever digits it has.
+            "gh: API rate limit exceeded for user ID 84015523. (HTTP 403)",
+            "gh: You have exceeded a secondary rate limit. (HTTP 403)",
+            "gh: Too Many Requests (HTTP 429)",
+        ] {
+            assert_eq!(
+                classify_gh_failure(limited),
+                GhRead::RateLimited,
+                "{limited}"
+            );
+        }
+        assert_eq!(
+            classify_gh_failure("gh: Forbidden (HTTP 403), request 8429AB"),
+            GhRead::NoSubscription
+        );
+    }
+
+    #[test]
+    fn the_plan_is_named_as_github_sells_it() {
+        for (sku, plan, expected) in [
+            (None, Some("individual_max"), Some("Max")),
+            (None, Some("copilot_max"), Some("Max")),
+            (None, Some("individual"), Some("Pro")),
+            (None, Some("individual_pro"), Some("Pro")),
+            (None, Some("copilot_pro"), Some("Pro")),
+            (None, Some("individual_pro_plus"), Some("Pro+")),
+            (None, Some("copilot_pro_plus"), Some("Pro+")),
+            (None, Some("free"), Some("Free")),
+            (None, Some("individual_free"), Some("Free")),
+            (None, Some(" Business "), Some("Business")),
+            (None, Some("copilot_for_business"), Some("Business")),
+            (None, Some("enterprise"), Some("Enterprise")),
+            (None, Some("copilot_for_enterprise"), Some("Enterprise")),
+            (None, Some(" Something_New "), Some("Something_New")),
+            (
+                Some("free_limited_copilot"),
+                Some("individual"),
+                Some("Free"),
+            ),
+            (Some("monthly_subscriber"), Some("individual"), Some("Pro")),
+            (None, Some("  "), None),
+            (None, None, None),
+        ] {
+            let reply = serde_json::json!({
+                "login": "workuser",
+                "access_type_sku": sku,
+                "copilot_plan": plan,
+                "quota_snapshots": {"chat": {"percent_remaining": 40}},
+            });
+            let read = GhRead::Answered(response(&reply.to_string()));
+            let Outcome::Windows(reading) = decide("workuser", read, None) else {
+                panic!("{sku:?} {plan:?} reads");
+            };
+            assert_eq!(reading.plan, expected.map(Into::into), "{sku:?} {plan:?}");
+        }
+    }
+
+    #[test]
+    fn a_plan_in_a_shape_nobody_expected_costs_only_the_plan() {
+        let read = response(
+            r#"{"login": "workuser", "access_type_sku": 7, "copilot_plan": {},
+                "quota_snapshots": {"chat": {"percent_remaining": 40}}}"#,
+        );
+        let Outcome::Windows(reading) = decide("workuser", GhRead::Answered(read), None) else {
+            panic!("the windows are still read");
+        };
+        assert_eq!((reading.windows.len(), reading.plan), (1, None));
     }
 }

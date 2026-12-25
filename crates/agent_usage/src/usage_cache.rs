@@ -12,15 +12,13 @@ use std::{
 use agent_toolkit::accounts::{self, Provider};
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
+use gpui::SharedString;
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 
 use crate::{
     Outcome, UsageWindow, WindowKind, account_switch, usage_parts::Part, usage_sign_in::SignIn,
 };
-
-/// What a source says while its numbers come from the file.
-pub(crate) const RESTORED_REASON: &str = "from last session";
 
 /// An older entry says too little about today's quota to be shown.
 const MAX_AGE: TimeDelta = TimeDelta::hours(24);
@@ -31,12 +29,19 @@ pub(crate) struct Entry {
     #[serde(flatten)]
     sign_in: SignIn,
     windows: Vec<SavedWindow>,
+    /// The plan these were read under. A balance or a spend is never saved: a
+    /// figure of money from an earlier run would be taken for today's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SavedWindow {
     kind: SavedKind,
     percent: u8,
+    /// Absent from what an earlier version saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    short_of_full: bool,
     resets_at: Option<DateTime<Utc>>,
     label: Option<String>,
     /// Each has its own: a running session brings some up to date and not
@@ -62,6 +67,7 @@ pub(crate) struct Restored {
     pub(crate) windows: Vec<UsageWindow>,
     /// When each of the windows was read.
     pub(crate) read_at: Vec<DateTime<Utc>>,
+    pub(crate) plan: Option<SharedString>,
 }
 
 impl SavedWindow {
@@ -76,6 +82,7 @@ impl SavedWindow {
         Some(Self {
             kind,
             percent: window.percent,
+            short_of_full: window.short_of_full,
             resets_at: window.resets_at,
             label: window.label.as_ref().map(ToString::to_string),
             read_at,
@@ -95,6 +102,7 @@ impl SavedWindow {
                 }
                 SavedKind::Unknown => WindowKind::Unknown,
             },
+            short_of_full: self.short_of_full,
         }
     }
 }
@@ -124,7 +132,17 @@ impl Entry {
         if !sign_in.identifies_an_account() || windows.is_empty() {
             return None;
         }
-        Some(Self { sign_in, windows })
+        Some(Self {
+            sign_in,
+            windows,
+            plan: None,
+        })
+    }
+
+    /// With the plan the windows were read under.
+    pub(crate) fn with_plan(mut self, plan: Option<&SharedString>) -> Self {
+        self.plan = plan.map(ToString::to_string);
+        self
     }
 }
 
@@ -170,11 +188,12 @@ pub(crate) fn change(part: &Part, now: DateTime<Utc>) -> Option<(Provider, Optio
         Part::Local(..) => return None,
     };
     match outcome {
-        Outcome::Windows(windows) => Some((
+        Outcome::Windows(reading) => Some((
             provider,
             sign_in
                 .clone()
-                .and_then(|sign_in| Entry::new(sign_in, windows, now)),
+                .and_then(|sign_in| Entry::new(sign_in, &reading.windows, now))
+                .map(|entry| entry.with_plan(reading.plan.as_ref())),
         )),
         Outcome::Clear(_) => Some((provider, None)),
         // The numbers saved are still the last ones read.
@@ -255,6 +274,7 @@ impl UsageCache {
                     }
                 };
                 let sign_in = self.sign_in(provider, home.as_deref());
+                let plan = entry.plan.clone().map(SharedString::from);
                 let (windows, read_at) = restore(entry, &sign_in, now)?;
                 Some(Restored {
                     provider,
@@ -262,6 +282,7 @@ impl UsageCache {
                     sign_in,
                     windows,
                     read_at,
+                    plan,
                 })
             })
             .collect()

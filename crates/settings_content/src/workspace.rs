@@ -499,6 +499,11 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub claude_usage_button: Option<bool>,
+    /// Whether to ask Claude's server for usage with your Claude Code login.
+    /// When off, only what a running Claude session reports is shown.
+    ///
+    /// Default: true
+    pub claude_usage_polling: Option<bool>,
     /// Whether to show Codex's subscription quota in the status bar.
     ///
     /// Default: true
@@ -523,6 +528,41 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub cursor_usage_button: Option<bool>,
+    /// Whether to show MiniMax's Coding Plan quota in the status bar.
+    /// Nothing shows until a key for it is found.
+    ///
+    /// Default: true
+    pub minimax_usage_button: Option<bool>,
+    /// Whether to show the GLM Coding Plan's quota in the status bar.
+    /// Nothing shows until a key for it is found.
+    ///
+    /// Default: true
+    pub zcode_usage_button: Option<bool>,
+    /// Whether to show DeepSeek's prepaid balance in the status bar.
+    /// Nothing shows until a key for it is found.
+    ///
+    /// Default: true
+    pub deepseek_usage_button: Option<bool>,
+    /// Whether to show Grok's quota in the status bar.
+    /// Nothing shows until the Grok CLI is installed and signed in.
+    ///
+    /// Default: true
+    pub grok_usage_button: Option<bool>,
+    /// Whether to show Kimi Code's quota in the status bar.
+    /// Nothing shows until the Kimi CLI is installed and signed in.
+    ///
+    /// Default: true
+    pub kimi_usage_button: Option<bool>,
+    /// Whether to show Mistral Vibe's monthly budget in the status bar.
+    /// Nothing shows until a Vibe sign-in or `MISTRAL_API_KEY` is found.
+    ///
+    /// Default: true
+    pub mistral_vibe_usage_button: Option<bool>,
+    /// Whether to show Muse's quota in the status bar.
+    /// Nothing shows until the Muse CLI is installed and signed in.
+    ///
+    /// Default: true
+    pub muse_usage_button: Option<bool>,
     /// Whether Cursor's usage may read Cursor Agent's sign-in from the macOS
     /// keychain, where Cursor Agent keeps it since mid-2026. macOS asks to allow
     /// the first read, so this is off until it is turned on.
@@ -531,8 +571,19 @@ pub struct StatusBarSettingsContent {
     pub cursor_usage_from_keychain: Option<bool>,
     /// How much of an agent's quota to show in the status bar.
     ///
-    /// Default: detailed
+    /// Default: compact
     pub agent_usage_display: Option<AgentUsageDisplay>,
+    /// Whether agent usage is stated as the share used or the share left.
+    ///
+    /// Default: used
+    pub agent_usage_percent: Option<AgentUsagePercent>,
+    /// A template that replaces each agent's numbers in the status bar, with
+    /// `{provider}`, `{plan}`, `{5h}`, `{7d}`, `{fable}`, `{30d}`, their
+    /// `.reset` and `.resetAt`, `{buckets}` and `{balance}`. A `[...]` part is
+    /// left out when a value inside it is missing.
+    ///
+    /// Default: "" (the numbers as usual)
+    pub agent_usage_format: Option<String>,
     /// Whether to show the activity indicator (background task spinner) in the status bar.
     ///
     /// Default: true
@@ -553,6 +604,47 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub app_version_button: Option<bool>,
+}
+
+impl StatusBarSettingsContent {
+    /// Whether every usage button that Zode first shipped with is switched off,
+    /// which back then hid agent usage as a whole.
+    fn first_usage_buttons_are_off(&self) -> bool {
+        [
+            self.claude_usage_button,
+            self.codex_usage_button,
+            self.copilot_usage_button,
+            self.antigravity_usage_button,
+            self.opencode_go_usage_button,
+            self.gemini_usage_button,
+            self.cursor_usage_button,
+        ]
+        .iter()
+        .all(|button| *button == Some(false))
+    }
+
+    /// Makes `change` to one of the first usage buttons. A file with all of
+    /// them off is read as one with the later agents off too, so a change that
+    /// makes or ends that state would switch agents nobody touched: those the
+    /// file does not name are written down as they stood.
+    pub fn change_first_usage_button(&mut self, change: impl FnOnce(&mut Self)) {
+        let were_off = self.first_usage_buttons_are_off();
+        change(self);
+        if self.first_usage_buttons_are_off() == were_off {
+            return;
+        }
+        for later in [
+            &mut self.minimax_usage_button,
+            &mut self.zcode_usage_button,
+            &mut self.deepseek_usage_button,
+            &mut self.grok_usage_button,
+            &mut self.kimi_usage_button,
+            &mut self.mistral_vibe_usage_button,
+            &mut self.muse_usage_button,
+        ] {
+            later.get_or_insert(!were_off);
+        }
+    }
 }
 
 /// What a left click on the rail's Agents button opens. A right click opens a
@@ -659,10 +751,129 @@ pub enum RailAgentMode {
 #[serde(rename_all = "snake_case")]
 pub enum AgentUsageDisplay {
     /// Every window each agent reports.
-    #[default]
     Detailed,
     /// Only the window closest to running out, per agent.
+    #[default]
     Compact,
+}
+
+/// Where usage is asked about, for the agents whose key or cookie the user
+/// saves. The keys and cookies are not settings: they live in the system
+/// keychain.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
+pub struct AgentUsageSettingsContent {
+    pub minimax: Option<MiniMaxUsageSettingsContent>,
+    pub glm: Option<GlmUsageSettingsContent>,
+    pub opencode_go: Option<OpenCodeGoUsageSettingsContent>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
+pub struct MiniMaxUsageSettingsContent {
+    /// Which MiniMax service the account belongs to.
+    ///
+    /// Default: overseas
+    pub endpoint: Option<MiniMaxEndpoint>,
+    /// The group to report, sent with a session cookie. Empty takes the one the
+    /// cookie names.
+    ///
+    /// Default: ""
+    pub group_id: Option<String>,
+    /// The models to report, separated by commas. The first one the account has
+    /// is shown.
+    ///
+    /// Default: "general"
+    pub models: Option<String>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
+pub struct GlmUsageSettingsContent {
+    /// Where a saved GLM Coding Plan API key was issued.
+    ///
+    /// Default: z_ai
+    pub plan_site: Option<GlmPlanSite>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
+pub struct OpenCodeGoUsageSettingsContent {
+    /// The workspace of the opencode.ai console whose usage is read with a
+    /// session cookie. Empty looks it up.
+    ///
+    /// Default: ""
+    pub workspace_id: Option<String>,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum MiniMaxEndpoint {
+    /// platform.minimax.io
+    #[default]
+    Overseas,
+    /// minimax.cn
+    Cn,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GlmPlanSite {
+    /// api.z.ai
+    #[default]
+    ZAi,
+    /// open.bigmodel.cn
+    Bigmodel,
+}
+
+/// Which side of an agent's quota a percentage states.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    PartialEq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantNames,
+    strum::VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentUsagePercent {
+    /// How much of a window has been used.
+    #[default]
+    Used,
+    /// How much of a window is left.
+    Remaining,
 }
 
 #[derive(

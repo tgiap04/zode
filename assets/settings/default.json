@@ -1765,6 +1765,33 @@
     // How long to wait for a translation, in seconds.
     "timeout_seconds": 20,
   },
+  // How the usage of agents with a saved key is asked for. The keys and
+  // cookies are never in this file: they are kept in the system keychain,
+  // except on a dev build, which keeps them as plain JSON in
+  // `development_credentials` in the config folder unless
+  // ZODE_DEVELOPMENT_USE_KEYCHAIN is set.
+  "agent_usage": {
+    "minimax": {
+      // Which MiniMax service the account belongs to: "overseas" or "cn".
+      "endpoint": "overseas",
+      // The group to report, sent with a session cookie. Empty takes the one
+      // the cookie names.
+      "group_id": "",
+      // The models to report, separated by commas. The first one the account
+      // has is shown.
+      "models": "general",
+    },
+    "glm": {
+      // Where a saved GLM Coding Plan API key was issued: "z_ai" or
+      // "bigmodel".
+      "plan_site": "z_ai",
+    },
+    "opencode_go": {
+      // The workspace of the opencode.ai console whose usage is read with a
+      // saved session cookie, as "wrk_…". Empty looks it up.
+      "workspace_id": "",
+    },
+  },
   // Status bar-related settings.
   "status_bar": {
     // Whether to show the status bar.
@@ -1781,6 +1808,10 @@
     "active_encoding_button": "non_utf8",
     // Whether to show Claude Code's subscription quota in the status bar.
     "claude_usage_button": true,
+    // Whether to use your Claude Code login to check usage, credits and
+    // inactive accounts. When off, only what a running Claude session reports
+    // is shown.
+    "claude_usage_polling": true,
     // Whether to show Codex's subscription quota in the status bar.
     "codex_usage_button": true,
     // Whether to show GitHub Copilot's premium request quota in the status bar.
@@ -1793,6 +1824,27 @@
     "gemini_usage_button": true,
     // Whether to show Cursor's monthly usage in the status bar.
     "cursor_usage_button": true,
+    // Whether to show MiniMax's Coding Plan quota in the status bar.
+    // Nothing shows until a key for it is found.
+    "minimax_usage_button": true,
+    // Whether to show the GLM Coding Plan's quota in the status bar.
+    // Nothing shows until a key for it is found.
+    "zcode_usage_button": true,
+    // Whether to show DeepSeek's prepaid balance in the status bar.
+    // Nothing shows until a key for it is found.
+    "deepseek_usage_button": true,
+    // Whether to show Grok's quota in the status bar. Nothing shows until
+    // the Grok CLI is installed and signed in.
+    "grok_usage_button": true,
+    // Whether to show Kimi Code's quota in the status bar. Nothing shows until
+    // the Kimi CLI is installed and signed in.
+    "kimi_usage_button": true,
+    // Whether to show Mistral Vibe's monthly budget in the status bar. Nothing
+    // shows until a Vibe sign-in or MISTRAL_API_KEY is found.
+    "mistral_vibe_usage_button": true,
+    // Whether to show Muse's quota in the status bar. Nothing shows until the
+    // Muse CLI is installed and signed in.
+    "muse_usage_button": true,
     // Whether Cursor's usage may read Cursor Agent's sign-in from the macOS
     // keychain. macOS asks to allow the first read, so this is off by default.
     "cursor_usage_from_keychain": false,
@@ -1801,7 +1853,12 @@
     //      "agent_usage_display": "detailed"
     // 2. Only the window closest to running out:
     //      "agent_usage_display": "compact"
-    "agent_usage_display": "detailed",
+    "agent_usage_display": "compact",
+    // Whether agent usage shows how much is "used" or how much is "remaining".
+    "agent_usage_percent": "used",
+    // A template that replaces each agent's numbers in the status bar, such as
+    // "{provider} {5h}[ ({5h.reset})]". Empty shows the numbers as usual.
+    "agent_usage_format": "",
     // Whether to show the activity indicator (background task spinner) in the status bar.
     "activity_indicator": true,
     // Whether to show the active toolchain button in the status bar.

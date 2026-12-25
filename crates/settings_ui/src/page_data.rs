@@ -3583,7 +3583,7 @@ fn search_and_files_page() -> SettingsPage {
 }
 
 fn window_and_layout_page() -> SettingsPage {
-    fn status_bar_section() -> [SettingsPageItem; 24] {
+    fn status_bar_section() -> [SettingsPageItem; 34] {
         [
             SettingsPageItem::SectionHeader("Status Bar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -3766,7 +3766,29 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .claude_usage_button = value;
+                            .change_first_usage_button(|status_bar| status_bar.claude_usage_button = value);
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Check Claude usage",
+                description: "Use your Claude Code login to check usage, credits and inactive accounts. Turn off for terminal readings only.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.claude_usage_polling"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .claude_usage_polling
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .claude_usage_polling = value;
                     },
                 }),
                 metadata: None,
@@ -3788,7 +3810,7 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .codex_usage_button = value;
+                            .change_first_usage_button(|status_bar| status_bar.codex_usage_button = value);
                     },
                 }),
                 metadata: None,
@@ -3810,7 +3832,7 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .copilot_usage_button = value;
+                            .change_first_usage_button(|status_bar| status_bar.copilot_usage_button = value);
                     },
                 }),
                 metadata: None,
@@ -3832,7 +3854,7 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .antigravity_usage_button = value;
+                            .change_first_usage_button(|status_bar| status_bar.antigravity_usage_button = value);
                     },
                 }),
                 metadata: None,
@@ -3854,14 +3876,14 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .opencode_go_usage_button = value;
+                            .change_first_usage_button(|status_bar| status_bar.opencode_go_usage_button = value);
                     },
                 }),
                 metadata: None,
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Gemini CLI Usage",
+                title: "Gemini Usage",
                 description: "Show Gemini CLI's quota in the status bar.",
                 field: Box::new(SettingField {
                     json_path: Some("status_bar.gemini_usage_button"),
@@ -3876,7 +3898,7 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .gemini_usage_button = value;
+                            .change_first_usage_button(|status_bar| status_bar.gemini_usage_button = value);
                     },
                 }),
                 metadata: None,
@@ -3898,7 +3920,161 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .cursor_usage_button = value;
+                            .change_first_usage_button(|status_bar| status_bar.cursor_usage_button = value);
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "MiniMax Usage",
+                description: "Show MiniMax's Coding Plan quota in the status bar, once a key for it is found.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.minimax_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .minimax_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .minimax_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "ZCode Usage",
+                description: "Show the GLM Coding Plan's quota in the status bar, once a key for it is found.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.zcode_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .zcode_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .zcode_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "DeepSeek Balance",
+                description: "Show DeepSeek's prepaid balance in the status bar, once a key for it is found.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.deepseek_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .deepseek_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .deepseek_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Grok Usage",
+                description: "Show Grok's quota in the status bar, once the Grok CLI is signed in.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.grok_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .grok_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .grok_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Kimi Usage",
+                description: "Show Kimi Code's quota in the status bar, once the Kimi CLI is signed in.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.kimi_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .kimi_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .kimi_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Mistral Vibe Usage",
+                description: "Show Mistral Vibe's monthly budget in the status bar, once a sign-in or key for it is found.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.mistral_vibe_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .mistral_vibe_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .mistral_vibe_usage_button = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Muse Usage",
+                description: "Show Muse's quota in the status bar, once the Muse CLI is signed in.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.muse_usage_button"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .muse_usage_button
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .muse_usage_button = value;
                     },
                 }),
                 metadata: None,
@@ -3943,6 +4119,50 @@ fn window_and_layout_page() -> SettingsPage {
                             .status_bar
                             .get_or_insert_default()
                             .agent_usage_display = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Usage percentages",
+                description: "Show usage as a percentage used or remaining.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.agent_usage_percent"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .agent_usage_percent
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .agent_usage_percent = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Agent Usage Format",
+                description: "A template such as {provider} {5h} that replaces each agent's numbers in the status bar. Empty shows the numbers as usual.",
+                field: Box::new(SettingField {
+                    json_path: Some("status_bar.agent_usage_format"),
+                    pick: |settings_content| {
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .agent_usage_format
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .status_bar
+                            .get_or_insert_default()
+                            .agent_usage_format = value;
                     },
                 }),
                 metadata: None,
@@ -10140,6 +10360,123 @@ mod tests {
         assert!(page.items.iter().any(|item| {
             matches!(item, SettingsPageItem::ActionLink(link) if link.title == "Manage Agents")
         }));
+    }
+
+    /// Every agent usage row is one the window can draw, with its default.
+    #[gpui::test]
+    fn the_agent_usage_rows_have_renderers_and_defaults(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            crate::init_renderers(cx);
+            let renderers = cx.default_global::<crate::SettingFieldRenderer>().clone();
+            let renderers = renderers.renderers.borrow();
+            let page = window_and_layout_page();
+            for path in [
+                "status_bar.agent_usage_display",
+                "status_bar.agent_usage_percent",
+                "status_bar.agent_usage_format",
+            ] {
+                let field = page
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        SettingsPageItem::SettingItem(row)
+                            if row.field.json_path() == Some(path) =>
+                        {
+                            Some(&row.field)
+                        }
+                        _ => None,
+                    })
+                    .expect(path);
+                assert!(
+                    renderers.contains_key(&crate::AnySettingField::type_id(field.as_ref())),
+                    "{path} has a renderer"
+                );
+                assert!(
+                    field.file_set_in(crate::SettingsUiFile::User, cx).1,
+                    "{path} has a value to show"
+                );
+            }
+        });
+    }
+
+    /// After usage was hidden as a whole by the released version, each row here
+    /// switches its own agent on and no other.
+    #[gpui::test]
+    fn a_usage_row_switches_on_its_own_agent_alone(cx: &mut gpui::TestAppContext) {
+        let first = [
+            "claude",
+            "codex",
+            "copilot",
+            "antigravity",
+            "opencode_go",
+            "gemini",
+            "cursor",
+        ];
+        let hidden = serde_json::json!({
+            "status_bar": first
+                .iter()
+                .map(|agent| (format!("{agent}_usage_button"), false.into()))
+                .collect::<serde_json::Map<_, _>>()
+        })
+        .to_string();
+        cx.update(|cx| {
+            let mut store = settings::SettingsStore::test(cx);
+            let page = window_and_layout_page();
+            let rows: Vec<_> = page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(row) => {
+                        let path = row.field.json_path()?;
+                        path.ends_with("_usage_button")
+                            .then(|| row.field.as_any().downcast_ref::<SettingField<bool>>())?
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rows.len(), 14);
+            // Each first row is also reset, which leaves it at its default, on.
+            let changes = rows.iter().map(|row| (row, Some(true))).chain(
+                rows.iter()
+                    .filter(|row| hidden.contains(row.json_path.unwrap().split('.').next_back().unwrap()))
+                    .map(|row| (row, None)),
+            );
+            for (row, value) in changes {
+                let text = store
+                    .new_text_for_update(hidden.clone(), |content| (row.write)(content, value))
+                    .expect("the file is changed");
+                store
+                    .set_user_settings(&text, cx)
+                    .result()
+                    .expect("the file is read");
+                let user = store
+                    .get_content_for_file(settings::SettingsFile::User)
+                    .expect("the user's settings");
+                let on: Vec<_> = rows
+                    .iter()
+                    .filter(|row| (row.pick)(user) != Some(&false))
+                    .map(|row| row.json_path)
+                    .collect();
+                assert_eq!(on, [row.json_path], "{value:?}");
+            }
+        });
+    }
+
+    /// One toggle has one name, here and in the status bar's own menu.
+    #[test]
+    fn gemini_s_row_is_named_as_in_the_menu() {
+        let page = window_and_layout_page();
+        let title = page.items.iter().find_map(|item| match item {
+            SettingsPageItem::SettingItem(row)
+                if row.field.json_path() == Some("status_bar.gemini_usage_button") =>
+            {
+                Some(row.title)
+            }
+            _ => None,
+        });
+        assert_eq!(title, Some("Gemini Usage"));
     }
 
     /// The Agents button rows show their default while nothing is set, so they

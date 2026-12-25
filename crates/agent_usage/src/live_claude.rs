@@ -10,7 +10,10 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{UsageWindow, WindowKind};
+use crate::{
+    FailureKind, Outcome, UsageWindow, WindowKind, usage_result_policy,
+    usage_schedule::{self, FRESH_GAP},
+};
 
 /// The most a status line report may weigh. A real one is a few kilobytes.
 pub const MAX_STATUS_LINE_BYTES: usize = 64 * 1024;
@@ -24,7 +27,7 @@ const CLOCK_SLACK: TimeDelta = TimeDelta::hours(24);
 
 /// Two reset times this close are of one window: the report gives whole seconds
 /// and the usage endpoint fractions of them.
-const SAME_RESET: TimeDelta = TimeDelta::seconds(60);
+pub(crate) const SAME_RESET: TimeDelta = TimeDelta::seconds(60);
 
 #[derive(Deserialize)]
 struct Report {
@@ -106,7 +109,29 @@ fn believable(
         resets_at: Some(resets_at),
         label: None,
         kind,
+        short_of_full: false,
     })
+}
+
+/// Whether every window of `reported` is what `windows` shows: neither news nor
+/// an idle session's old numbers.
+pub(crate) fn confirms(windows: &[UsageWindow], reported: &[UsageWindow]) -> bool {
+    !reported.is_empty()
+        && reported.iter().all(|report| {
+            windows.iter().any(|shown| {
+                shown.kind == report.kind
+                    && shown.label.is_none()
+                    && shown.used() == report.used()
+                    && same_reset(shown.resets_at, report.resets_at)
+            })
+        })
+}
+
+fn same_reset(one: Option<DateTime<Utc>>, other: Option<DateTime<Utc>>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => (one - other).abs() <= SAME_RESET,
+        (one, other) => one == other,
+    }
 }
 
 /// Takes into `windows` what of `reported` is news, and says which kinds that
@@ -125,8 +150,9 @@ pub(crate) fn merge(windows: &mut Vec<UsageWindow>, reported: &[UsageWindow]) ->
             Some(current) => match (window.resets_at, current.resets_at) {
                 (Some(new), Some(old)) if new < old - SAME_RESET => {}
                 (Some(new), Some(old)) if new <= old + SAME_RESET => {
-                    if window.percent > current.percent {
+                    if window.used() > current.used() {
                         current.percent = window.percent;
+                        current.short_of_full = window.short_of_full;
                         taken.push(window.kind);
                     }
                 }
@@ -150,4 +176,92 @@ pub(crate) fn merge(windows: &mut Vec<UsageWindow>, reported: &[UsageWindow]) ->
         }
     }
     taken
+}
+
+/// The numbers on screen that a running session brought or stands by.
+pub(crate) struct Live<'a> {
+    pub(crate) windows: &'a [UsageWindow],
+    /// When a session last brought or confirmed them.
+    pub(crate) reported_at: DateTime<Utc>,
+    /// The windows a session changed while the server was being asked.
+    pub(crate) during_read: &'a [WindowKind],
+}
+
+/// What a read of the server comes to beside those numbers.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Settlement {
+    /// The answer as the server gave it.
+    Server(Outcome),
+    /// What is shown stays, and the failure only says when to ask again.
+    Shown { retry_at: Option<DateTime<Utc>> },
+    /// The server's numbers, with these windows as the session has them.
+    Mixed {
+        outcome: Outcome,
+        kept: Vec<WindowKind>,
+    },
+}
+
+/// A failed read takes nothing from numbers a session brought of late, nor,
+/// for a sign-in that may never ask the server, from any it brought. A good one
+/// does not roll them back: the server can be behind the session.
+pub(crate) fn settle(outcome: Outcome, live: Option<Live>, now: DateTime<Utc>) -> Settlement {
+    let Some(live) = live else {
+        return Settlement::Server(outcome);
+    };
+    let recent = usage_schedule::age_of(live.reported_at, now)
+        .and_then(|age| age.to_std().ok())
+        .is_some_and(|age| age < FRESH_GAP);
+    let shown = usage_result_policy::current(live.windows.to_vec(), now);
+    match outcome {
+        Outcome::Keep(failure)
+            if !shown.is_empty() && (recent || failure.kind == FailureKind::MissingScope) =>
+        {
+            Settlement::Shown {
+                retry_at: failure.retry_at,
+            }
+        }
+        Outcome::Windows(mut reading) => {
+            let mut kept = Vec::new();
+            for window in shown.iter().filter(|window| window.label.is_none()) {
+                let server = reading
+                    .windows
+                    .iter_mut()
+                    .find(|server| server.kind == window.kind && server.label.is_none());
+                let changed_meanwhile = live.during_read.contains(&window.kind);
+                match server {
+                    Some(server)
+                        if changed_meanwhile
+                            || recent && server.percent > 0 && behind(server, window) =>
+                    {
+                        *server = window.clone();
+                        kept.push(window.kind);
+                    }
+                    None if changed_meanwhile => {
+                        merge(&mut reading.windows, std::slice::from_ref(window));
+                        kept.push(window.kind);
+                    }
+                    _ => {}
+                }
+            }
+            let outcome = Outcome::Windows(reading);
+            if kept.is_empty() {
+                Settlement::Server(outcome)
+            } else {
+                Settlement::Mixed { outcome, kept }
+            }
+        }
+        outcome => Settlement::Server(outcome),
+    }
+}
+
+/// Whether `server` is of an earlier window than `live`, or of the same one
+/// with less used, which within a window only goes up.
+fn behind(server: &UsageWindow, live: &UsageWindow) -> bool {
+    match (server.resets_at, live.resets_at) {
+        (Some(server_reset), Some(live_reset)) => {
+            server_reset < live_reset - SAME_RESET
+                || same_reset(Some(server_reset), Some(live_reset)) && server.used() < live.used()
+        }
+        _ => false,
+    }
 }

@@ -201,11 +201,15 @@ impl Drop for ProcessGroup {
 /// Kills every process in it when dropped: Windows has no process groups to
 /// signal, so the CLI is put in a job object, which its children join too.
 #[cfg(windows)]
-struct JobObject(windows::Win32::Foundation::HANDLE);
+pub struct JobObject(windows::Win32::Foundation::HANDLE);
+
+// SAFETY: a job's handle belongs to the process, not to the thread that made it.
+#[cfg(windows)]
+unsafe impl Send for JobObject {}
 
 #[cfg(windows)]
 impl JobObject {
-    fn holding(child: &impl std::os::windows::io::AsRawHandle) -> Result<Self> {
+    pub fn holding(child: &impl std::os::windows::io::AsRawHandle) -> Result<Self> {
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -227,6 +231,26 @@ impl JobObject {
             AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle()))?;
             Ok(job)
         }
+    }
+
+    /// Lets what is still in it live on.
+    pub fn release(self) -> Result<()> {
+        use windows::Win32::System::JobObjects::{
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: the handle is this struct's own, and the limits struct outlives
+        // the call that reads it.
+        unsafe {
+            SetInformationJobObject(
+                self.0,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                u32::try_from(std::mem::size_of_val(&limits))?,
+            )?;
+        }
+        Ok(())
     }
 }
 

@@ -1,19 +1,24 @@
 use std::{path::Path, time::Duration};
 
 use agent_toolkit::accounts::{self, Account, Accounts, Provider};
+use agent_usage::{AccountUsage, AccountsWatch};
 use anyhow::{Context as _, Result, ensure};
 use collections::HashMap;
-use gpui::{Context, Entity, PromptLevel, Render, SharedString, WeakEntity, Window};
+use gpui::{Context, Entity, PromptLevel, Render, SharedString, Subscription, WeakEntity, Window};
 use project::{
     AgentBinary, AgentId,
     agent_server_store::{CLAUDE_CODE_AGENT_ID, CODEX_AGENT_ID},
 };
-use ui::{Chip, SwitchField, prelude::*};
+use settings::{Settings as _, SettingsStore};
+use ui::{Chip, SwitchField, Tooltip, prelude::*};
 use ui_input::InputField;
 use util::ResultExt as _;
-use workspace::Workspace;
+use workspace::{StatusBarSettings, Workspace};
 
-use super::parts::{Fallible, agent_glyph, card, form, muted, page, remove_button, row, section};
+use super::{
+    parts::{Fallible, agent_glyph, card, form, muted, page, remove_button, row, section},
+    usage_sources::{Facts, UsageSources},
+};
 use crate::account_launch;
 
 /// How long removing an account waits for Codex to forget its sign-in.
@@ -26,7 +31,11 @@ pub(super) struct AccountsPage {
     /// under the provider's name.
     people: HashMap<String, Option<String>>,
     label: Entity<InputField>,
+    usage_sources: Entity<UsageSources>,
     problem: Option<SharedString>,
+    /// Held while the page is shown, so that the accounts' usage is read.
+    _usage_reads: [AccountsWatch; 2],
+    _subscriptions: [Subscription; 2],
 }
 
 impl Fallible for AccountsPage {
@@ -81,21 +90,47 @@ fn change(change: impl FnOnce(&mut Accounts) -> Result<()>) -> Result<Read> {
     read()
 }
 
+/// Removes `account` from the saved list, and says whether it was the one in use
+/// there: the page's own copy can be from before Zode moved to another.
+fn take_out(accounts: &mut Accounts, account: &Account) -> bool {
+    let was_in_use = accounts
+        .selected(account.provider)
+        .is_some_and(|selected| selected.id == account.id);
+    accounts.remove(&account.id);
+    was_in_use
+}
+
 impl AccountsPage {
     pub(super) fn new(
         workspace: WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut page = Self {
+        let mut page = Self::unread(workspace, window, cx);
+        page.reload(cx);
+        page
+    }
+
+    /// The page before the saved list is read from disk.
+    fn unread(
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
             workspace,
             accounts: Accounts::default(),
             people: HashMap::default(),
             label: cx.new(|cx| InputField::new(window, cx, "Name, such as Work")),
+            usage_sources: cx.new(|cx| UsageSources::new(Facts::of_this_run(cx), window, cx)),
             problem: None,
-        };
-        page.reload(cx);
-        page
+            _usage_reads: Provider::ALL
+                .map(|provider| agent_usage::read_inactive_accounts(provider, cx)),
+            _subscriptions: [
+                agent_usage::observe_account_usage(cx),
+                cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
+            ],
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -111,9 +146,9 @@ impl AccountsPage {
         Self::work(
             cx,
             move || change(|accounts| accounts.select(provider, id.as_deref())),
-            |this, read, cx| {
+            move |this, read, cx| {
                 this.show(read, cx);
-                agent_usage::account_changed(cx);
+                agent_usage::account_changed(provider, cx);
             },
         );
     }
@@ -139,6 +174,9 @@ impl AccountsPage {
             },
             move |this, (read, account), cx| {
                 this.show(read, cx);
+                // Its row in the popover, and its card here, are read with the
+                // others.
+                agent_usage::list_accounts_again(cx);
                 sign_in(workspace, account, handle, cx);
             },
         );
@@ -171,6 +209,8 @@ impl AccountsPage {
                 if let Some(why) = account_launch::in_use(&account, &home, cx) {
                     return this.fail(anyhow::anyhow!(why), cx);
                 }
+                let provider = account.provider;
+                let removed = home.clone();
                 Self::work(
                     cx,
                     move || {
@@ -183,14 +223,16 @@ impl AccountsPage {
                         // The sign-in first: an entry that is left can be
                         // removed again, a sign-in nobody lists cannot.
                         accounts::delete_home(&accounts::root(), &account)?;
-                        change(|accounts| {
-                            accounts.remove(&account.id);
+                        let mut was_in_use = false;
+                        let read = change(|accounts| {
+                            was_in_use = take_out(accounts, &account);
                             Ok(())
-                        })
+                        })?;
+                        Ok((read, was_in_use))
                     },
-                    |this, read, cx| {
+                    move |this, (read, was_in_use), cx| {
                         this.show(read, cx);
-                        agent_usage::account_changed(cx);
+                        agent_usage::account_removed(provider, removed, was_in_use, cx);
                     },
                 );
             })
@@ -219,9 +261,21 @@ impl AccountsPage {
             || "The sign-in your CLI has now".into(),
             |account| account.label.clone().into(),
         );
+        let usage = agent_usage::account_usage(provider, id.as_deref(), cx)
+            .map(|usage| usage_of(provider, id.clone(), &key, &usage, cx));
+        // Only the account in use has a reset to use.
+        let reset = agent_usage::reset_button(provider, id.as_deref(), cx).map(|button| {
+            agent_usage::reset_control(
+                format!("accounts-use-reset-{key}"),
+                &button,
+                move |_, window, cx| agent_usage::use_reset(provider, window, cx),
+            )
+        });
         let actions =
             h_flex()
                 .gap_1()
+                .children(usage)
+                .children(reset)
                 .when_some(account.cloned(), |actions, account| {
                     let to_remove = account.clone();
                     actions
@@ -264,6 +318,43 @@ impl AccountsPage {
     }
 }
 
+/// What an account's card says of its usage, and the way to read it again.
+fn usage_of(
+    provider: Provider,
+    id: Option<String>,
+    key: &str,
+    usage: &AccountUsage,
+    cx: &App,
+) -> Div {
+    let gauge = format!("accounts-usage-{key}");
+    let refresh = format!("accounts-usage-refresh-{key}");
+    let tooltip = match provider {
+        Provider::Claude => "Refresh Claude usage",
+        Provider::Codex => "Refresh Codex usage",
+    };
+    h_flex()
+        .gap_1()
+        .child(
+            div()
+                .debug_selector(move || gauge)
+                .child(agent_usage::account_summary(key, usage, cx)),
+        )
+        .children(usage.offers_refresh().then(|| {
+            let button = IconButton::new(
+                SharedString::from(format!("refresh-usage-{key}")),
+                IconName::RotateCw,
+            )
+            .icon_size(IconSize::Small)
+            .icon_color(Color::Muted)
+            .loading(usage.is_reading())
+            .tooltip(Tooltip::text(tooltip))
+            .on_click(move |_, _, cx| {
+                agent_usage::refresh_account_usage(provider, id.as_deref(), cx)
+            });
+            div().debug_selector(move || refresh).child(button)
+        }))
+}
+
 /// Has Codex drop a sign-in it keeps outside the account's home. The account is
 /// removed whether or not that works. Blocking.
 fn sign_out(account: &Account) {
@@ -271,7 +362,7 @@ fn sign_out(account: &Account) {
         return;
     }
     // Without its CLI there is no way to, and mostly nothing to do.
-    let Ok(codex) = which::which("codex") else {
+    let Some(codex) = agent_usage::find_program("codex") else {
         return;
     };
     accounts::sign_out_of_keyring(&accounts::root(), account, &codex, SIGN_OUT_LIMIT).log_err();
@@ -288,7 +379,10 @@ fn sign_in(
     cx.spawn(async move |this, cx| {
         let opened = open_sign_in(&workspace, account, window, cx).await;
         this.update(cx, |this, cx| match opened {
-            Ok(()) => this.reload(cx),
+            Ok(()) => {
+                this.reload(cx);
+                agent_usage::list_accounts_again(cx);
+            }
             Err(error) => this.fail(error, cx),
         })
         .ok();
@@ -336,6 +430,34 @@ async fn open_sign_in(
     Ok(())
 }
 
+/// Whether Claude is asked for its usage at all, or only heard from a running
+/// session.
+fn claude_usage_switch(cx: &App) -> Div {
+    let on = StatusBarSettings::get_global(cx).claude_usage_polling;
+    let switch = SwitchField::new(
+        "claude-usage-polling",
+        Some("Check Claude usage"),
+        Some(
+            "Use your Claude Code login to check usage, credits and inactive accounts. Turn off \
+             for terminal readings only."
+                .into(),
+        ),
+        on,
+        |state, _, cx| {
+            let on = state.selected();
+            settings::update_settings_file(<dyn fs::Fs>::global(cx), cx, move |content, _| {
+                content
+                    .status_bar
+                    .get_or_insert_default()
+                    .claude_usage_polling = Some(on);
+            });
+        },
+    );
+    form()
+        .debug_selector(|| "accounts-claude-polling".into())
+        .child(switch)
+}
+
 impl Render for AccountsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = page(
@@ -352,6 +474,9 @@ impl Render for AccountsPage {
                     self.render_account(provider, Some(account), cx)
                         .into_any_element(),
                 );
+            }
+            if provider == Provider::Claude {
+                rows.push(claude_usage_switch(cx).into_any_element());
             }
             body = body.child(section(name(provider)).child(card(rows, cx)));
         }
@@ -409,5 +534,10 @@ impl Render for AccountsPage {
             )),
         )
         .child(section("When a limit is reached").child(card([form().child(switch)], cx)))
+        .child(self.usage_sources.clone())
     }
 }
+
+#[cfg(test)]
+#[path = "accounts_page_tests.rs"]
+mod tests;

@@ -8,20 +8,7 @@ use std::{
 
 use gpui::{Div, ease_in_out};
 use project::AgentId;
-use ui::{design_metrics::badge, prelude::*};
-
-use crate::{UsageBarColors, WindowKind};
-
-/// Which bar this is, wherever it sits on the status bar.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct BarKey {
-    pub(crate) agent: AgentId,
-    pub(crate) kind: WindowKind,
-    pub(crate) label: Option<SharedString>,
-    /// Tells apart windows of one agent that share a kind and a label, which
-    /// would otherwise slide to and from each other for ever.
-    pub(crate) nth: usize,
-}
+use ui::{design_metrics::overlay, prelude::*};
 
 /// How long a fill takes to reach a new percentage.
 const SLIDE: Duration = Duration::from_millis(300);
@@ -46,11 +33,11 @@ impl Slide {
     }
 }
 
-/// The bars of the draw under way and of the one before it.
+/// The bars of the draw under way and of the one before it, one to an agent.
 #[derive(Default)]
 pub(crate) struct BarSlides {
-    before: HashMap<BarKey, Slide>,
-    drawn: HashMap<BarKey, Slide>,
+    before: HashMap<AgentId, Slide>,
+    drawn: HashMap<AgentId, Slide>,
 }
 
 impl BarSlides {
@@ -62,8 +49,8 @@ impl BarSlides {
 
     /// The percentage to draw at `now` for a bar heading to `percent`, and
     /// whether it is still on its way there.
-    pub(crate) fn percent(&mut self, key: &BarKey, percent: f32, now: Instant) -> (f32, bool) {
-        let slide = match self.before.get(key) {
+    pub(crate) fn percent(&mut self, agent: &AgentId, percent: f32, now: Instant) -> (f32, bool) {
+        let slide = match self.before.get(agent) {
             Some(slide) if slide.to == percent => *slide,
             // From wherever the fill has got to, so that a change during a
             // slide does not jump.
@@ -78,28 +65,31 @@ impl BarSlides {
                 started_at: now,
             },
         };
-        self.drawn.insert(key.clone(), slide);
+        self.drawn.insert(agent.clone(), slide);
         slide.at(now)
     }
 }
 
-/// The compact bar of `ui::ProgressBar`, drawn here so that its fill can be
-/// measured.
-pub(crate) fn render_bar(percent: f32, colors: UsageBarColors, fill_selector: String) -> Div {
-    let radius = px(badge::PROGRESS_COMPACT_RADIUS);
+/// An agent's mini bar. Grey whatever the use: the status bar is not coloured
+/// by how full a window is.
+pub(crate) fn render_bar(agent: &AgentId, percent: f32, cx: &App) -> Div {
+    let colors = cx.theme().colors();
+    let fill = colors.text_muted.opacity(0.4);
+    let bar_selector = format!("agent-usage-bar-{}", agent.as_ref());
+    let fill_selector = format!("agent-usage-fill-{}", agent.as_ref());
     div()
-        .w_full()
-        .h(px(badge::PROGRESS_COMPACT_HEIGHT))
-        .rounded(radius)
+        .debug_selector(move || bar_selector)
+        .w(px(overlay::USAGE_BAR_WIDTH))
+        .h(px(overlay::USAGE_BAR_HEIGHT))
+        .rounded_full()
         .overflow_hidden()
-        .bg(colors.track)
+        .bg(colors.border)
         .child(
             div()
                 .debug_selector(move || fill_selector)
                 .h_full()
-                .rounded(radius)
-                .bg(colors.fill)
-                // The sliver an empty window keeps, so that it reads as a bar.
-                .w(relative((percent / 100.).clamp(0.02, 1.))),
+                .rounded_full()
+                .bg(fill)
+                .w(relative((percent / 100.).clamp(0., 1.))),
         )
 }

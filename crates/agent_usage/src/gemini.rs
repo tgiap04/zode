@@ -11,23 +11,29 @@
 //! token back would be writing the CLI's credentials. Gemini CLI refreshes it
 //! whenever it runs, so the numbers come back with the next session.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use futures::AsyncReadExt as _;
-use gpui::BackgroundExecutor;
+use gpui::{BackgroundExecutor, SharedString};
 use http_client::{AsyncBody, HttpClient, Method, Request};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use crate::{Outcome, UsageWindow, WindowKind};
+use crate::{
+    Failure, FailureKind, Outcome, UsageWindow, WindowKind,
+    usage_account_key::{account_by, subject_of},
+    usage_http::{NoReply, capped_body},
+    usage_reading::AccountKey,
+    zcode_credentials::read_capped,
+};
 
 const LOAD_CODE_ASSIST_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
 const RETRIEVE_QUOTA_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
 /// Larger than any real credentials file or reply; past this it is not one.
-const MAX_FILE_BYTES: u64 = 1_000_000;
+const MAX_FILE_BYTES: usize = 1_000_000;
 const MAX_BODY_BYTES: usize = 1_000_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -36,6 +42,9 @@ pub struct GeminiCredentials {
     pub access_token: Zeroizing<String>,
     /// Milliseconds since the epoch, as Gemini CLI writes it.
     pub expires_at_ms: Option<i64>,
+    /// Whose it is: Google's id for the account, and the token that is renewed
+    /// least.
+    pub(crate) account: AccountKey,
 }
 
 /// Where Gemini CLI keeps its Google sign-in.
@@ -54,20 +63,38 @@ pub fn parse_credentials(text: &str) -> Option<GeminiCredentials> {
     if access_token.is_empty() {
         return None;
     }
+    let text = |name: &str| value.get(name).and_then(Value::as_str);
+    let subject = text("id_token").and_then(subject_of);
     Some(GeminiCredentials {
+        account: account_by(
+            "gemini",
+            [
+                subject.as_deref(),
+                text("refresh_token"),
+                Some(access_token),
+            ],
+        ),
         access_token: Zeroizing::new(access_token.to_string()),
         expires_at_ms: value.get("expiry_date").and_then(Value::as_i64),
     })
 }
 
-fn read_credentials() -> Option<GeminiCredentials> {
-    let path = credentials_path(util::paths::home_dir(), |name| std::env::var(name).ok());
-    let metadata = std::fs::metadata(&path).ok()?;
-    if metadata.len() > MAX_FILE_BYTES {
-        return None;
+/// `None` where nobody is signed in.
+fn read_credentials(path: &Path) -> Result<Option<GeminiCredentials>, Failure> {
+    let unread =
+        |kind| Failure::new(kind, "Gemini credentials file could not be read").of_unread_sign_in();
+    let content = match read_capped(path, MAX_FILE_BYTES) {
+        Ok(content) => content,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        Err(_) => return Err(unread(FailureKind::Unknown)),
+    };
+    let text = std::str::from_utf8(&content).map_err(|_| unread(FailureKind::Parse))?;
+    if !matches!(serde_json::from_str(text), Ok(Value::Object(_))) {
+        return Err(unread(FailureKind::Parse));
     }
-    let text = Zeroizing::new(std::fs::read_to_string(&path).ok()?);
-    parse_credentials(&text)
+    Ok(parse_credentials(text))
 }
 
 /// The Google Cloud project a `loadCodeAssist` reply names.
@@ -117,22 +144,40 @@ pub fn parse_quota(body: &str) -> Option<Vec<UsageWindow>> {
         resets_at,
         label: (!model.is_empty()).then(|| model.to_string().into()),
         kind: WindowKind::Unknown,
+        short_of_full: false,
     }])
 }
 
 /// What a quota reply means for the display. Its body is read for the numbers
 /// only and never shown: an authenticated endpoint's error can echo the token.
 pub fn outcome_for_quota(status: u16, body: &str) -> Outcome {
-    match status {
+    let (kind, message): (FailureKind, SharedString) = match status {
         200..=299 => match parse_quota(body) {
-            Some(windows) => Outcome::Windows(windows),
-            None => Outcome::Keep("the quota reply could not be read".into()),
+            Some(windows) => return Outcome::Windows(windows.into()),
+            None => (
+                FailureKind::Parse,
+                "the quota reply could not be read".into(),
+            ),
         },
-        401 => Outcome::Clear("sign-in refused; open Gemini CLI to sign in again".into()),
-        403 => Outcome::Clear("this account has no Gemini Code Assist quota".into()),
-        429 => Outcome::Keep("asked too often".into()),
-        status => Outcome::Keep(format!("the quota endpoint answered {status}").into()),
-    }
+        401 => (
+            FailureKind::StaleToken,
+            "sign-in refused; open Gemini CLI to sign in again".into(),
+        ),
+        403 => (
+            FailureKind::NoSubscription,
+            "this account has no Gemini Code Assist quota".into(),
+        ),
+        429 => (FailureKind::RateLimited, "asked too often".into()),
+        500..=599 => (
+            FailureKind::Server,
+            format!("Quota fetch failed ({status})").into(),
+        ),
+        _ => (
+            FailureKind::Unknown,
+            format!("Quota fetch failed ({status})").into(),
+        ),
+    };
+    Outcome::Keep(Failure::new(kind, message))
 }
 
 async fn post(
@@ -143,9 +188,10 @@ async fn post(
 ) -> Result<(u16, String), Outcome> {
     let authorization = Zeroizing::new(format!("Bearer {access_token}"));
     let Ok(mut authorization) = http_client::http::HeaderValue::from_str(&authorization) else {
-        return Err(Outcome::Clear(
-            "the stored sign-in is not a valid header".into(),
-        ));
+        return Err(Outcome::Clear(Failure::new(
+            FailureKind::MissingCredentials,
+            "the stored sign-in is not a valid header",
+        )));
     };
     // Keeps the token out of any header dump the HTTP layer logs.
     authorization.set_sensitive(true);
@@ -156,23 +202,40 @@ async fn post(
         .header("Accept", "application/json")
         .header("Authorization", authorization)
         .body(AsyncBody::from(body))
-        .map_err(|_| Outcome::Keep("the quota request could not be built".into()))?;
-    let mut response = http_client
-        .send(request)
-        .await
-        .map_err(|_| Outcome::Keep("the quota endpoint could not be reached".into()))?;
+        .map_err(|_| {
+            Outcome::Keep(Failure::new(
+                FailureKind::Unknown,
+                "the quota request could not be built",
+            ))
+        })?;
+    let mut response = http_client.send(request).await.map_err(|_| {
+        Outcome::Keep(Failure::new(
+            FailureKind::Network,
+            "the quota endpoint could not be reached",
+        ))
+    })?;
     let status = response.status().as_u16();
-    let mut body = String::new();
-    response
-        .body_mut()
-        .read_to_string(&mut body)
-        .await
-        .map_err(|_| Outcome::Keep("the quota reply could not be read".into()))?;
-    Ok((status, body))
+    let body = match capped_body(response.body_mut(), MAX_BODY_BYTES).await {
+        Ok(body) => body,
+        // The status of a refusal still says what it says.
+        Err(NoReply::TooLarge) if !(200..=299).contains(&status) => Vec::new(),
+        Err(no_reply) => {
+            let kind = match no_reply {
+                NoReply::TooLarge => FailureKind::Parse,
+                NoReply::TimedOut | NoReply::Unreachable => FailureKind::Network,
+            };
+            return Err(Outcome::Keep(Failure::new(
+                kind,
+                "the quota reply could not be read",
+            )));
+        }
+    };
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
 /// Asks for the quota of the account `access_token` signs into, with no
-/// deadline of its own (see `opencode_go::request_usage`).
+/// deadline of its own: a deadline is a policy, and under gpui's test executor a
+/// timer races the request on a virtual clock.
 pub async fn request_quota(
     http_client: Arc<dyn HttpClient>,
     access_token: &str,
@@ -204,7 +267,10 @@ pub async fn request_quota(
     // A Code Assist Standard or Enterprise seat is tied to the project the user
     // set for Gemini CLI, which the reply leaves out.
     let Some(project) = project.or(configured_project) else {
-        return Outcome::Clear("no Google Cloud project is set for Gemini CLI".into());
+        return Outcome::Keep(Failure::new(
+            FailureKind::UsageUnavailable,
+            "Gemini project ID not found",
+        ));
     };
     let request = serde_json::json!({ "project": project });
     match post(
@@ -229,23 +295,58 @@ pub fn is_expired(credentials: &GeminiCredentials, now: DateTime<Utc>) -> bool {
 
 /// Reads Gemini CLI's quota with the sign-in it keeps on this machine.
 pub async fn fetch(http_client: Arc<dyn HttpClient>, executor: BackgroundExecutor) -> Outcome {
-    let Some(credentials) = executor.spawn(async { read_credentials() }).await else {
-        return Outcome::Absent;
+    let path = credentials_path(util::paths::home_dir(), |name| std::env::var(name).ok());
+    fetch_from(path, http_client, executor).await
+}
+
+pub(crate) async fn fetch_from(
+    path: PathBuf,
+    http_client: Arc<dyn HttpClient>,
+    executor: BackgroundExecutor,
+) -> Outcome {
+    let credentials = match executor.spawn(async move { read_credentials(&path) }).await {
+        Ok(Some(credentials)) => credentials,
+        Ok(None) => return Outcome::Absent,
+        Err(failure) => return Outcome::Keep(failure),
     };
-    if is_expired(&credentials, Utc::now()) {
-        return Outcome::Keep(
-            "Gemini CLI's sign-in has lapsed; it renews when Gemini CLI runs".into(),
-        );
-    }
     let project = ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID"]
         .iter()
         .find_map(|name| std::env::var(name).ok())
         .map(|project| project.trim().to_string())
         .filter(|project| !project.is_empty());
+    read_with(&credentials, project, http_client, executor).await
+}
+
+pub(crate) async fn read_with(
+    credentials: &GeminiCredentials,
+    project: Option<String>,
+    http_client: Arc<dyn HttpClient>,
+    executor: BackgroundExecutor,
+) -> Outcome {
+    ask_with(credentials, project, http_client, executor)
+        .await
+        .of_account(credentials.account)
+}
+
+async fn ask_with(
+    credentials: &GeminiCredentials,
+    project: Option<String>,
+    http_client: Arc<dyn HttpClient>,
+    executor: BackgroundExecutor,
+) -> Outcome {
+    if is_expired(credentials, Utc::now()) {
+        return Outcome::Keep(Failure::new(
+            FailureKind::DelegatedRefresh,
+            "Gemini CLI's sign-in has lapsed; it renews when Gemini CLI runs",
+        ));
+    }
     let read = request_quota(http_client, &credentials.access_token, project);
     let timeout = async {
         executor.timer(REQUEST_TIMEOUT).await;
-        Outcome::Keep("the quota endpoint did not answer in time".into())
+        Outcome::Keep(Failure::new(
+            FailureKind::Network,
+            "the quota endpoint did not answer in time",
+        ))
     };
     smol::future::or(read, timeout).await
 }
@@ -253,6 +354,7 @@ pub async fn fetch(http_client: Arc<dyn HttpClient>, executor: BackgroundExecuto
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::AsyncReadExt as _;
     use http_client::{FakeHttpClient, Response};
 
     fn at(text: &str) -> DateTime<Utc> {
@@ -309,6 +411,7 @@ mod tests {
         let expiring = |ms: i64| GeminiCredentials {
             access_token: Zeroizing::new("t".into()),
             expires_at_ms: Some(ms),
+            account: [0; 32].into(),
         };
         assert!(is_expired(&expiring(now.timestamp_millis() + 30_000), now));
         assert!(!is_expired(
@@ -318,6 +421,7 @@ mod tests {
         let undated = GeminiCredentials {
             access_token: Zeroizing::new("t".into()),
             expires_at_ms: None,
+            account: [0; 32].into(),
         };
         assert!(!is_expired(&undated, now));
     }
@@ -349,6 +453,7 @@ mod tests {
                 resets_at: Some(at("2026-12-23T08:00:00Z")),
                 label: Some("gemini-2.5-pro".into()),
                 kind: WindowKind::Unknown,
+                short_of_full: false,
             }])
         );
         assert_eq!(parse_quota(r#"{"buckets":[]}"#), None);
@@ -357,15 +462,23 @@ mod tests {
 
     #[test]
     fn each_failure_says_what_happened_without_the_body() {
-        assert_eq!(
-            outcome_for_quota(401, "ya29.secret"),
-            Outcome::Clear("sign-in refused; open Gemini CLI to sign in again".into())
-        );
-        assert!(matches!(outcome_for_quota(429, ""), Outcome::Keep(_)));
-        match outcome_for_quota(500, "ya29.secret") {
-            Outcome::Keep(reason) => assert!(!reason.contains("ya29")),
-            other => panic!("{other:?}"),
+        for (status, kind) in [
+            (401, FailureKind::StaleToken),
+            (403, FailureKind::NoSubscription),
+            (429, FailureKind::RateLimited),
+            (500, FailureKind::Server),
+            (418, FailureKind::Unknown),
+        ] {
+            let Outcome::Keep(failure) = outcome_for_quota(status, "ya29.secret") else {
+                panic!("{status} keeps what is on screen");
+            };
+            assert_eq!(failure.kind, kind, "{status}");
+            assert!(!failure.message.contains("ya29"), "{status}");
         }
+        assert_eq!(
+            outcome_for_quota(200, "<html>").kept(),
+            Some(FailureKind::Parse)
+        );
     }
 
     #[gpui::test]
@@ -413,12 +526,16 @@ mod tests {
             .await;
         assert_eq!(
             outcome,
-            Outcome::Windows(vec![UsageWindow {
-                percent: 40,
-                resets_at: Some(at("2026-12-23T00:00:00Z")),
-                label: Some("gemini-2.5-pro".into()),
-                kind: WindowKind::Unknown,
-            }])
+            Outcome::Windows(
+                vec![UsageWindow {
+                    percent: 40,
+                    resets_at: Some(at("2026-12-23T00:00:00Z")),
+                    label: Some("gemini-2.5-pro".into()),
+                    kind: WindowKind::Unknown,
+                    short_of_full: false,
+                }]
+                .into()
+            )
         );
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 2);

@@ -203,14 +203,34 @@ fn a_launch_reads_the_settings_of_the_account_it_runs_under() {
     assert_eq!(own.places.config_home, Path::new("/users/made-up/.claude"));
     assert_eq!(own.places.cwd, Path::new("/work/project"));
 
-    let moved = [("CLAUDE_CONFIG_DIR", "/moved")];
+    // A full path on either system, unlike `/moved`.
+    let folder = std::env::temp_dir().join("made-up-moved");
+    let moved = [("CLAUDE_CONFIG_DIR", folder.to_str().expect("a plain path"))];
     let own = launched(&moved, &moved, None).expect("moved for Zode too");
-    assert_eq!(own.places.config_home, Path::new("/moved"));
+    assert_eq!(own.places.config_home, folder);
 
     for environment in [&[][..], &[("CLAUDE_CONFIG_DIR", "/accounts/work")][..]] {
         let work = launched(environment, &[], Some("/accounts/work")).expect("an account");
         assert_eq!(work.account_home, Some("/accounts/work".into()));
         assert_eq!(work.places.config_home, Path::new("/accounts/work"));
+    }
+}
+
+/// The CLI takes a relative home from the folder it runs in, and Zode goes by
+/// the default one: the tab's numbers would be taken for the wrong account's.
+#[test]
+fn a_relative_config_home_gets_no_status_line() {
+    for home in ["made-up-home", "./made-up-home", "../made-up-home"] {
+        let relative = [("CLAUDE_CONFIG_DIR", home)];
+        for environment in [&[][..], &relative[..]] {
+            assert!(
+                launched(environment, &relative, None).is_none(),
+                "{home} {environment:?}"
+            );
+        }
+        // Zode names an account it starts by its full path.
+        let work = [("CLAUDE_CONFIG_DIR", "/accounts/work")];
+        assert!(launched(&work, &relative, Some("/accounts/work")).is_some());
     }
 }
 

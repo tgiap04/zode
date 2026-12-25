@@ -18,14 +18,18 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use chrono::{DateTime, TimeZone as _, Utc};
-use futures::AsyncReadExt as _;
 use gpui::BackgroundExecutor;
 use http_client::{AsyncBody, HttpClient, Request};
 use serde_json::Value;
-use util::command::{Stdio, new_command};
 use zeroize::Zeroizing;
 
-use crate::{Outcome, UsageWindow, WindowKind};
+use crate::{
+    Balance, Failure, FailureKind, Outcome, Reading, UsageWindow, WindowKind, claude,
+    usage_account_key::account_key,
+    usage_cli::{Call, Programs},
+    usage_http::{NoReply, capped_body},
+    usage_keyring::SECURITY,
+};
 
 const USAGE_URL: &str = "https://cursor.com/api/usage-summary";
 const DASHBOARD_ORIGIN: &str = "https://cursor.com";
@@ -38,6 +42,7 @@ const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(30);
 const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 const SIGN_IN_AGAIN: &str = "sign-in refused; run `cursor-agent login`";
+const REQUEST_FAILED: &str = "Cursor usage request failed";
 
 /// A Cursor access token and what its JWT says about itself.
 pub struct CursorToken {
@@ -131,31 +136,27 @@ async fn token_from_keychain(executor: &BackgroundExecutor) -> Option<Zeroizing<
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let mut command = new_command("/usr/bin/security");
-    command
-        .args([
+    let call = Call {
+        program: SECURITY.into(),
+        args: [
             "find-generic-password",
             "-s",
             KEYCHAIN_SERVICE,
             "-a",
             KEYCHAIN_ACCOUNT,
             "-w",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let output = async { command.output().await.ok() };
-    let deadline = async {
-        executor.timer(KEYCHAIN_TIMEOUT).await;
-        None
+        ]
+        .map(Into::into)
+        .to_vec(),
+        env: Vec::new(),
+        deadline: KEYCHAIN_TIMEOUT,
+        limit: crate::usage_cli::OUTPUT_LIMIT,
     };
-    let output = smol::future::or(output, deadline).await?;
-    let stdout = Zeroizing::new(output.stdout);
-    if !output.status.success() {
+    let ran = Programs::default().run(executor, call).await.ok()?;
+    if ran.code != Some(0) {
         return None;
     }
-    let token = std::str::from_utf8(&stdout).ok()?.trim();
+    let token = std::str::from_utf8(&ran.stdout).ok()?.trim();
     (!token.is_empty()).then(|| Zeroizing::new(token.to_string()))
 }
 
@@ -277,6 +278,7 @@ pub fn parse_summary(body: &str) -> Option<Vec<UsageWindow>> {
             resets_at: end,
             label: None,
             kind: WindowKind::Span(length),
+            short_of_full: false,
         });
     }
     if let Some(on_demand) = usage
@@ -292,33 +294,78 @@ pub fn parse_summary(body: &str) -> Option<Vec<UsageWindow>> {
                 tag: "od",
                 name: "On-demand",
             },
+            short_of_full: false,
         });
     }
     Some(windows)
+}
+
+/// The windows of a usage summary with the plan it names. A seat flagged as
+/// unlimited is metered against nothing, which is an answer and not a failed
+/// read.
+fn parse_reading(body: &str) -> Option<Reading> {
+    if body.len() > MAX_BODY_BYTES {
+        return None;
+    }
+    let summary: Value = serde_json::from_str(body).ok()?;
+    let plan = summary
+        .get("membershipType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|plan| !plan.is_empty())
+        .map(|plan| plan.to_string().into());
+    let unlimited = summary.get("isUnlimited") == Some(&Value::Bool(true));
+    let windows = if unlimited {
+        // The figures such a seat still sends are measured against nothing.
+        Vec::new()
+    } else {
+        parse_summary(body)?
+    };
+    Some(Reading {
+        windows,
+        plan,
+        balance: unlimited.then_some(Balance::Unlimited),
+        ..Default::default()
+    })
 }
 
 /// What a reply means for the display. The body is read for the numbers only
 /// and never shown.
 pub fn outcome_for_reply(status: u16, body: &str) -> Outcome {
     match status {
-        200..=299 => match parse_summary(body) {
-            Some(windows) if !windows.is_empty() => Outcome::Windows(windows),
-            // Unlimited and enterprise seats report no allowance to measure.
-            Some(_) => Outcome::Absent,
-            None => Outcome::Keep("the usage reply could not be read".into()),
+        200..=299 => match parse_reading(body) {
+            Some(reading) if !reading.windows.is_empty() || reading.balance.is_some() => {
+                Outcome::Windows(reading)
+            }
+            Some(reading) => Outcome::Clear(
+                Failure::new(
+                    FailureKind::UsageUnavailable,
+                    "Cursor reported no usage allowance for this account",
+                )
+                .on_plan(reading.plan)
+                .unavailable(),
+            ),
+            None => Outcome::Keep(Failure::new(
+                FailureKind::Parse,
+                "the usage reply could not be read",
+            )),
         },
-        401 | 403 => Outcome::Clear(SIGN_IN_AGAIN.into()),
-        429 => Outcome::Keep("asked too often".into()),
-        status => Outcome::Keep(format!("the usage endpoint answered {status}").into()),
+        401 => Outcome::Keep(Failure::new(FailureKind::StaleToken, SIGN_IN_AGAIN)),
+        429 => Outcome::Keep(Failure::new(FailureKind::RateLimited, "asked too often")),
+        status => Outcome::Keep(Failure::new(
+            FailureKind::Server,
+            format!("the usage endpoint answered {status}"),
+        )),
     }
 }
 
 /// Asks for the usage of the account `token` signs into, with no deadline of
-/// its own (see `opencode_go::request_usage`).
+/// its own: a deadline is a policy, and under gpui's test executor a timer
+/// races the request on a virtual clock.
 pub async fn request_usage(http_client: Arc<dyn HttpClient>, token: &CursorToken) -> Outcome {
     let cookie = session_cookie(token);
     let Ok(mut cookie) = http_client::http::HeaderValue::from_str(&cookie) else {
-        return Outcome::Clear(SIGN_IN_AGAIN.into());
+        return Outcome::Clear(Failure::new(FailureKind::MissingCredentials, SIGN_IN_AGAIN));
     };
     // Keeps the token out of any header dump the HTTP layer logs.
     cookie.set_sensitive(true);
@@ -330,17 +377,42 @@ pub async fn request_usage(http_client: Arc<dyn HttpClient>, token: &CursorToken
         .header("Cookie", cookie)
         .body(AsyncBody::default())
     else {
-        return Outcome::Keep("the usage request could not be built".into());
+        return Outcome::Keep(Failure::new(
+            FailureKind::Unknown,
+            "the usage request could not be built",
+        ));
     };
     let Ok(mut response) = http_client.send(request).await else {
-        return Outcome::Keep("the usage endpoint could not be reached".into());
+        return Outcome::Keep(Failure::new(FailureKind::Network, REQUEST_FAILED));
     };
     let status = response.status().as_u16();
-    let mut body = String::new();
-    if response.body_mut().read_to_string(&mut body).await.is_err() {
-        return Outcome::Keep("the usage reply could not be read".into());
+    let wait = claude::retry_after(&response);
+    let body = match capped_body(response.body_mut(), MAX_BODY_BYTES).await {
+        Ok(body) => body,
+        // The status still says what it says, and no body is no reading.
+        Err(NoReply::TooLarge) => Vec::new(),
+        Err(NoReply::TimedOut | NoReply::Unreachable) => {
+            return Outcome::Keep(Failure::new(
+                FailureKind::Network,
+                "the usage reply could not be read",
+            ));
+        }
+    };
+    match outcome_for_reply(status, &String::from_utf8_lossy(&body)) {
+        Outcome::Keep(failure) if failure.kind == FailureKind::RateLimited => {
+            Outcome::Keep(failure.retry_after(wait, Utc::now()))
+        }
+        outcome => outcome,
     }
-    outcome_for_reply(status, &body)
+}
+
+/// What a sign-in the user has not let Zode look for gives.
+fn kept_in_keychain() -> Outcome {
+    Outcome::Clear(Failure::new(
+        FailureKind::NeedsPermission,
+        "Cursor Agent keeps its sign-in in the keychain; turn on \
+         Cursor Usage From Keychain to read it",
+    ))
 }
 
 /// Reads Cursor's usage with the sign-in Cursor Agent keeps on this machine.
@@ -353,24 +425,44 @@ pub async fn fetch(
     let token = match find_token(&executor, keychain_allowed).await {
         Found::Token(token) => token,
         Found::InKeychain => {
-            return Outcome::Clear(
-                "Cursor Agent keeps its sign-in in the keychain; turn on \
-                 Cursor Usage From Keychain to read it"
-                    .into(),
-            );
+            return kept_in_keychain();
         }
         Found::Nothing => return Outcome::Absent,
     };
+    read_with(&token, http_client, executor).await
+}
+
+pub(crate) async fn read_with(
+    token: &CursorToken,
+    http_client: Arc<dyn HttpClient>,
+    executor: BackgroundExecutor,
+) -> Outcome {
+    ask_with(token, http_client, executor)
+        .await
+        .of_account(account_key(&[&token.subject]))
+}
+
+async fn ask_with(
+    token: &CursorToken,
+    http_client: Arc<dyn HttpClient>,
+    executor: BackgroundExecutor,
+) -> Outcome {
     if token
         .expires_at
         .is_some_and(|expires| expires <= Utc::now())
     {
-        return Outcome::Clear("sign-in expired; run `cursor-agent login`".into());
+        return Outcome::Keep(Failure::new(
+            FailureKind::StaleToken,
+            "sign-in expired; run `cursor-agent login`",
+        ));
     }
-    let read = request_usage(http_client, &token);
+    let read = request_usage(http_client, token);
     let timeout = async {
         executor.timer(REQUEST_TIMEOUT).await;
-        Outcome::Keep("the usage endpoint did not answer in time".into())
+        Outcome::Keep(Failure::new(
+            FailureKind::Network,
+            "the usage endpoint did not answer in time",
+        ))
     };
     smol::future::or(read, timeout).await
 }
@@ -393,6 +485,14 @@ mod tests {
             encode(r#"{"alg":"HS256"}"#),
             encode(payload)
         )
+    }
+
+    #[test]
+    fn a_sign_in_behind_the_opt_in_asks_for_the_permission() {
+        assert_eq!(
+            kept_in_keychain().cleared(),
+            Some(FailureKind::NeedsPermission)
+        );
     }
 
     #[test]
@@ -466,6 +566,7 @@ mod tests {
                     resets_at: Some(at("2026-12-31T00:00:00Z")),
                     label: None,
                     kind: WindowKind::Span(Duration::from_secs(30 * 24 * 60 * 60)),
+                    short_of_full: false,
                 },
                 UsageWindow {
                     percent: 25,
@@ -475,6 +576,7 @@ mod tests {
                         tag: "od",
                         name: "On-demand"
                     },
+                    short_of_full: false,
                 },
             ]
         );
@@ -490,23 +592,119 @@ mod tests {
         let windows = parse_summary(body).unwrap();
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].percent, 75);
+    }
 
-        let nothing_metered = r#"{"individualUsage": {"plan": {"enabled": false}}}"#;
+    fn reading(body: &str) -> crate::Reading {
+        match outcome_for_reply(200, body) {
+            Outcome::Windows(reading) => reading,
+            outcome => panic!("{body}: {outcome:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_seat_flagged_unlimited_is_good_with_no_windows() {
+        // M4: a pool that is switched off says nothing of there being no limit.
+        for body in [
+            r#"{"membershipType": "team", "individualUsage": {"plan": {"enabled": false}}}"#,
+            r#"{"membershipType": "team", "individualUsage":
+                {"plan": {"enabled": false}, "overall": {"enabled": true}}}"#,
+        ] {
+            let now = Utc::now();
+            let mut source = crate::SourceState::new(project::AgentId::new(
+                project::CURSOR_AGENT_ID.to_string(),
+            ));
+            source.apply(outcome_for_reply(200, body), now);
+            assert_eq!(source.balance, None, "{body}");
+            assert_eq!(source.plan, Some("team".into()), "{body}");
+            let failure = source.failure.expect("no allowance");
+            assert!(failure.unavailable, "{body}");
+            assert_eq!(failure.kind, FailureKind::UsageUnavailable, "{body}");
+            assert_eq!(
+                failure.message.as_ref(),
+                "Cursor reported no usage allowance for this account"
+            );
+        }
+
+        for body in [
+            r#"{"membershipType": "enterprise", "isUnlimited": true}"#,
+            r#"{"membershipType": " enterprise ", "isUnlimited": true, "individualUsage": null}"#,
+            // The figures an unlimited seat still sends are not a quota.
+            r#"{"membershipType": "enterprise", "isUnlimited": true, "individualUsage":
+                {"plan": {"enabled": true, "totalPercentUsed": 4}}}"#,
+        ] {
+            let reading = reading(body);
+            assert!(reading.windows.is_empty(), "{body}");
+            assert_eq!(reading.balance, Some(crate::Balance::Unlimited), "{body}");
+            assert_eq!(reading.plan, Some("enterprise".into()), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_switched_off_plan_with_spending_on_demand_still_has_that_to_show() {
+        let reading = reading(
+            r#"{"individualUsage": {"plan": {"enabled": false},
+                "onDemand": {"enabled": true, "used": 1, "limit": 2}}}"#,
+        );
+        assert_eq!((reading.windows.len(), reading.balance), (1, None));
+        assert_eq!(reading.plan, None);
+    }
+
+    #[test]
+    fn a_metered_seat_names_its_plan_and_one_reporting_nothing_is_not_unlimited() {
+        let metered = reading(
+            r#"{"membershipType": "pro", "isUnlimited": false,
+                "individualUsage": {"plan": {"enabled": true, "totalPercentUsed": 10}}}"#,
+        );
+        assert_eq!(metered.plan, Some("pro".into()));
+        assert_eq!(metered.balance, None);
         assert_eq!(
-            outcome_for_reply(200, nothing_metered),
-            Outcome::Absent,
-            "an unlimited seat has nothing to show"
+            outcome_for_reply(200, r#"{"individualUsage": {}}"#).cleared(),
+            Some(FailureKind::UsageUnavailable)
+        );
+        assert_eq!(
+            outcome_for_reply(200, "{}").kept(),
+            Some(FailureKind::Parse)
         );
     }
 
     #[test]
-    fn a_refused_sign_in_clears_and_says_how_to_renew_it() {
+    fn each_refusal_names_its_kind_without_the_body() {
+        for (status, kind) in [
+            (401, FailureKind::StaleToken),
+            (403, FailureKind::Server),
+            (429, FailureKind::RateLimited),
+            (500, FailureKind::Server),
+        ] {
+            let Outcome::Keep(failure) = outcome_for_reply(status, "secret") else {
+                panic!("{status} keeps what is on screen");
+            };
+            assert_eq!(failure.kind, kind, "{status}");
+            assert!(!failure.message.contains("secret"), "{status}");
+        }
         assert_eq!(
-            outcome_for_reply(401, "secret"),
-            Outcome::Clear(SIGN_IN_AGAIN.into())
+            outcome_for_reply(200, "<html>").kept(),
+            Some(FailureKind::Parse)
         );
-        assert!(matches!(outcome_for_reply(429, ""), Outcome::Keep(_)));
-        assert!(matches!(outcome_for_reply(200, "<html>"), Outcome::Keep(_)));
+    }
+
+    #[gpui::test]
+    async fn a_rate_limit_carries_the_wait_cursor_asked_for(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let client = FakeHttpClient::create(|_| async move {
+            Ok(Response::builder()
+                .status(429)
+                .header("retry-after", "90")
+                .body("".into())
+                .unwrap())
+        });
+        let token = parse_token(&jwt(r#"{"sub":"auth0|user_1","exp":4102444800}"#)).unwrap();
+        let before = Utc::now();
+        let Outcome::Keep(limited) = request_usage(client, &token).await else {
+            panic!("a rate limit keeps");
+        };
+        assert_eq!(limited.kind, FailureKind::RateLimited);
+        let wait = limited.retry_at.expect("cursor named a wait") - before;
+        assert!((90..=91).contains(&wait.num_seconds()), "{wait}");
     }
 
     #[test]
@@ -536,7 +734,7 @@ mod tests {
         });
         let outcome = smol::block_on(request_usage(client, &token));
         assert!(
-            matches!(&outcome, Outcome::Windows(windows) if windows.len() == 1 && windows[0].percent == 10),
+            matches!(&outcome, Outcome::Windows(reading) if reading.windows.len() == 1 && reading.windows[0].percent == 10),
             "{outcome:?}"
         );
     }

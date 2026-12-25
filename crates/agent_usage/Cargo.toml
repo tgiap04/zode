@@ -14,7 +14,7 @@ workspace = true
 # deterministic test scheduler reports it as non-determinism when it does. With
 # this feature on, the indicator is built but never starts.
 [features]
-test-support = []
+test-support = ["db/test-support"]
 
 [lib]
 path = "src/agent_usage.rs"
@@ -25,35 +25,50 @@ doctest = false
 # what they are called -- `project` carries that -- but nothing about the agent
 # views themselves. Depending on `agent_ui` would tie a status-bar indicator to
 # the whole conversation stack.
+aes-gcm = { workspace = true, features = ["zeroize"] }
 agent_toolkit.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 chrono.workspace = true
+credentials_provider.workspace = true
+db.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
 http_client.workspace = true
 log.workspace = true
+menu.workspace = true
 paths.workspace = true
 smol.workspace = true
 project.workspace = true
+regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_json_lenient.workspace = true
 settings.workspace = true
 sha2.workspace = true
+toml.workspace = true
 ui.workspace = true
 urlencoding.workspace = true
 util.workspace = true
+uuid.workspace = true
+whoami.workspace = true
 which.workspace = true
 workspace.workspace = true
+zode_actions.workspace = true
+zode_credentials_provider.workspace = true
+zode_env_vars.workspace = true
 zeroize = { workspace = true, features = ["serde"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
 
 [dev-dependencies]
 # `workspace/test-support` because `project/test-support` brings
 # `RemoteConnectionIdentity::Mock` into being, and the arm handling it lives
 # behind that feature.
+db = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }

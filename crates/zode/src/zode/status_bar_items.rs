@@ -136,32 +136,15 @@ const AGENT_USAGE: ItemDescriptor = ItemDescriptor {
     id: "agent_usage",
     label: "Agent Usage",
     side: StatusBarSide::Left,
-    is_shown: |cx| {
-        let settings = StatusBarSettings::get_global(cx);
-        settings.claude_usage_button
-            || settings.codex_usage_button
-            || settings.copilot_usage_button
-            || settings.antigravity_usage_button
-            || settings.opencode_go_usage_button
-            || settings.gemini_usage_button
-            || settings.cursor_usage_button
-    },
+    is_shown: |cx| agent_usage::any_usage_shown(StatusBarSettings::get_global(cx)),
     // Governed by one key per agent. Per-agent granularity stays where
-    // it already lives -- the indicator's own right-click menu
-    // (`agent_usage::status_bar_items::TOGGLEABLE_ITEMS`) -- so this row
+    // it already lives -- the indicator's own right-click menu -- so this row
     // switches them all at once rather than duplicating those rows. That
     // also fixes a real dead end: switching every agent off there leaves the
     // indicator rendering nothing, with no in-app way back on; this row is
     // that way back.
     set_shown: |content, on| {
-        let status_bar = content.status_bar.get_or_insert_default();
-        status_bar.claude_usage_button = Some(on);
-        status_bar.codex_usage_button = Some(on);
-        status_bar.copilot_usage_button = Some(on);
-        status_bar.antigravity_usage_button = Some(on);
-        status_bar.opencode_go_usage_button = Some(on);
-        status_bar.gemini_usage_button = Some(on);
-        status_bar.cursor_usage_button = Some(on);
+        agent_usage::set_all_usage_shown(content.status_bar.get_or_insert_default(), on)
     },
 };
 

@@ -9,7 +9,13 @@ use chrono::{DateTime, Datelike as _, Days, NaiveDate, NaiveTime, TimeZone, Utc}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UsageLimit {
     pub resets_at: Option<DateTime<Utc>>,
+    /// The one model the limit counts against, while the others go on. `None`
+    /// is the whole account.
+    pub model: Option<&'static str>,
 }
+
+/// The models Claude Code names a limit of their own after.
+const ONE_MODEL_METERS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// What Claude writes in place of a reply when it is out: "You've hit your
 /// session limit \u{b7} resets 3pm (Asia/Tokyo)", with "Nov 20 at 3pm" for one
@@ -35,7 +41,10 @@ fn claude_in<Z: TimeZone>(
             .parse()
             .ok()
             .and_then(|seconds| DateTime::from_timestamp(seconds, 0));
-        return Some(UsageLimit { resets_at });
+        return Some(UsageLimit {
+            resets_at,
+            model: None,
+        });
     }
     let named = text.strip_prefix("You've hit your ")?;
     let (meter, rest) = named.split_once("limit")?;
@@ -46,7 +55,11 @@ fn claude_in<Z: TimeZone>(
     let resets_at = rest
         .split_once("resets ")
         .and_then(|(_, when)| reset(when, at, zone, zone_name));
-    Some(UsageLimit { resets_at })
+    let meter = meter.to_ascii_lowercase();
+    let model = ONE_MODEL_METERS
+        .into_iter()
+        .find(|model| meter.contains(model));
+    Some(UsageLimit { resets_at, model })
 }
 
 /// What Codex shows: "You've hit your usage limit. Upgrade to Pro (\u{2026}) or try
@@ -88,7 +101,11 @@ pub fn codex_screen<Z: TimeZone>(
     let resets_at = notice
         .split_once("try again at ")
         .and_then(|(_, when)| reset(when, now, zone, zone_name));
-    Some((notice, UsageLimit { resets_at }))
+    let limit = UsageLimit {
+        resets_at,
+        model: None,
+    };
+    Some((notice, limit))
 }
 
 /// The time `when` starts with, in the zone it names in brackets. `None` when
@@ -280,6 +297,26 @@ mod tests {
             claude_reset("Claude AI usage limit reached|1798000000"),
             DateTime::from_timestamp(1_798_000_000, 0)
         );
+    }
+
+    #[test]
+    fn a_limit_of_one_model_is_told_from_the_account_s() {
+        let model = |text: &str| claude_in(text, now(), &hanoi(), || None).expect(text).model;
+        for (text, expected) in [
+            ("You've hit your Opus limit \u{b7} resets 3pm", "opus"),
+            ("You've hit your weekly Sonnet limit", "sonnet"),
+            ("You've hit your Fable 5 limit", "fable"),
+        ] {
+            assert_eq!(model(text), Some(expected), "{text}");
+        }
+        for text in [
+            "You've hit your session limit \u{b7} resets 3pm",
+            "You've hit your weekly limit",
+            "You've hit your limit",
+            "Claude AI usage limit reached|1798000000",
+        ] {
+            assert_eq!(model(text), None, "{text}");
+        }
     }
 
     #[test]

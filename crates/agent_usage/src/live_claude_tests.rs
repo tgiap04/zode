@@ -8,10 +8,11 @@ use crate::{
     MAX_STATUS_LINE_BYTES, Outcome, SignIn, SourceState, UsageWindow, WindowKind,
     claude_status_line,
     live_claude::parse_status_line,
-    usage_cache::RESTORED_REASON,
     usage_cache_tests::{Machine, sign_in_claude_in},
     usage_parts::Part,
-    usage_store::{AgentUsageStore, ClaudePolling},
+    usage_schedule::{Agent, Trigger, plan},
+    usage_status_copy::FROM_LAST_SESSION,
+    usage_store::AgentUsageStore,
 };
 
 fn at(now: DateTime<Utc>, hours: i64) -> DateTime<Utc> {
@@ -41,6 +42,7 @@ fn window(kind: WindowKind, percent: u8, resets_at: DateTime<Utc>) -> UsageWindo
         resets_at: Some(resets_at),
         label: None,
         kind,
+        short_of_full: false,
     }
 }
 
@@ -190,8 +192,8 @@ impl Read {
             ),
         };
         let parts = vec![
-            part(Outcome::Windows(windows)),
-            part(Outcome::Keep("asked too often".into())),
+            part(Outcome::Windows(windows.into())),
+            part(Outcome::Keep(crate::Failure::from("asked too often"))),
         ];
         store.update(cx, |store, cx| {
             store.apply_parts(futures::stream::iter(parts), cx)
@@ -284,7 +286,7 @@ fn report_to(
 ) {
     let windows = parse_status_line(report, Utc::now());
     store.update(cx, |store, cx| {
-        store.take_live_claude(windows, home, launched, cx)
+        store.take_live_claude(std::path::Path::new("a-tab"), windows, home, launched, cx)
     });
     cx.run_until_parked();
 }
@@ -295,7 +297,7 @@ fn choose_work(read: &Read, cx: &mut TestAppContext) {
     nothing_shown(cx);
     read.machine.select_work();
     read.store
-        .update(cx, |store, cx| store.read_new_account(cx));
+        .update(cx, |store, cx| store.read_new_account(Provider::Claude, cx));
     cx.run_until_parked();
 }
 
@@ -322,7 +324,10 @@ fn percents(source: &SourceState) -> Vec<u8> {
 }
 
 fn reason(source: &SourceState) -> Option<&str> {
-    source.reason.as_ref().map(SharedString::as_str)
+    source
+        .failure
+        .as_ref()
+        .map(|failure| failure.message.as_str())
 }
 
 #[gpui::test]
@@ -336,8 +341,8 @@ fn a_report_updates_session_and_weekly_and_keeps_the_model_window(cx: &mut TestA
     assert_eq!(model, Some("Fable"));
     assert_eq!(
         reason(&claude),
-        Some("asked too often"),
-        "the model's window has not been confirmed"
+        None,
+        "the model's window, which only the server reports, keeps no mark alive"
     );
 }
 
@@ -467,18 +472,14 @@ fn a_live_update_is_saved_and_names_nobody(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_report_leaves_the_polling_schedule_alone(cx: &mut TestAppContext) {
     let read = Read::new(cx);
-    let until = Utc::now() + TimeDelta::minutes(20);
     let polled = Utc::now() - TimeDelta::seconds(50);
-    let backing_off = ClaudePolling::BackingOff { refusals: 3, until };
     read.store.update(cx, |store, _| {
-        store.set_claude_polling(backing_off.clone());
         store.set_last_polled_at(Some(polled));
     });
     read.report((55.0, read.session), (12.0, read.week), None, cx);
 
     assert_eq!(percents(&read.claude(cx)), [55, 12, 5], "the control");
     read.store.read_with(cx, |store, _| {
-        assert_eq!(store.claude_polling(), &backing_off);
         assert_eq!(store.last_polled_at(), Some(polled));
         assert!(!store.is_fetching());
         assert!(!store.is_polling());
@@ -514,12 +515,28 @@ fn the_shown_store_takes_a_report_while_claude_is_switched_on(cx: &mut TestAppCo
     };
 
     switch(false, cx);
-    cx.update(|cx| claude_status_line(&report, None, Some(&launched), cx));
+    cx.update(|cx| {
+        claude_status_line(
+            std::path::Path::new("a-tab"),
+            &report,
+            None,
+            Some(&launched),
+            cx,
+        )
+    });
     cx.run_until_parked();
     assert!(source(&store, cx).windows.is_empty());
 
     switch(true, cx);
-    cx.update(|cx| claude_status_line(&report, None, Some(&launched), cx));
+    cx.update(|cx| {
+        claude_status_line(
+            std::path::Path::new("a-tab"),
+            &report,
+            None,
+            Some(&launched),
+            cx,
+        )
+    });
     cx.run_until_parked();
     assert_eq!(percents(&source(&store, cx)), [8, 9]);
 }
@@ -564,7 +581,7 @@ fn a_read_that_fails_after_another_sign_in_keeps_none_of_the_numbers(cx: &mut Te
         let read = Read::new(cx);
         sign_in_claude_in(&read.machine.cache.claude_home, email, organization);
 
-        read.poll(Outcome::Keep("asked too often".into()), cx);
+        read.poll(Outcome::Keep(crate::Failure::from("asked too often")), cx);
 
         assert_eq!(
             percents(&read.claude(cx)),
@@ -586,29 +603,111 @@ fn a_report_of_a_sign_in_that_cannot_be_told_changes_nothing(cx: &mut TestAppCon
     read.assert_unchanged(&before, cx);
 }
 
+/// The model's window is the server's alone, so no report could ever confirm
+/// it.
 #[gpui::test]
-fn the_mark_stays_until_every_window_shown_is_confirmed(cx: &mut TestAppContext) {
-    let read = Read::of(false, cx);
+fn news_from_a_session_clears_the_mark_a_failed_read_left(cx: &mut TestAppContext) {
+    let read = Read::new(cx);
     read.report((55.0, read.session), (10.0, read.week), None, cx);
-    assert_eq!(percents(&read.claude(cx)), [55, 10]);
-    assert_eq!(
-        reason(&read.claude(cx)),
-        Some("asked too often"),
-        "the week was only repeated"
-    );
-
-    read.report((55.0, read.session), (11.0, read.week), None, cx);
+    assert_eq!(percents(&read.claude(cx)), [55, 10, 5]);
     assert_eq!(reason(&read.claude(cx)), None);
+}
 
-    // A read that fails puts both in doubt again.
-    read.poll(Outcome::Keep("asked too often".into()), cx);
-    read.report((55.0, read.session), (12.0, read.week), None, cx);
-    assert_eq!(reason(&read.claude(cx)), Some("asked too often"));
+#[gpui::test]
+fn a_confirmation_from_a_session_clears_the_mark_and_ends_the_retries(cx: &mut TestAppContext) {
+    let read = Read::new(cx);
+    let retried = |cx: &mut TestAppContext| {
+        let pace = read.store.read_with(cx, |store, _| store.pace(0));
+        let states = [(Agent::Claude, pace)];
+        !plan(&states, Trigger::Retry, Utc::now() + TimeDelta::hours(1))
+            .agents
+            .is_empty()
+    };
+    assert!(retried(cx), "the control");
+
+    read.report((40.0, read.session), (10.0, read.week), None, cx);
+
+    assert_eq!(percents(&read.claude(cx)), [40, 10, 5]);
+    assert_eq!(reason(&read.claude(cx)), None);
+    assert!(!retried(cx));
+}
+
+/// The switch away from a spent account passes over one whose numbers are
+/// marked.
+#[gpui::test]
+fn a_reported_full_window_counts_for_the_automatic_switch(cx: &mut TestAppContext) {
+    let read = Read::new(cx);
+    let spent = |cx: &mut TestAppContext| {
+        read.store
+            .read_with(cx, |store, _| store.spent_accounts(Utc::now()).len())
+    };
+    assert_eq!(spent(cx), 0, "the control");
+
+    read.report((100.0, read.session), (10.0, read.week), None, cx);
+
+    assert_eq!(spent(cx), 1);
+}
+
+/// Numbers read while who was signed in could not be told are nobody's to
+/// save, and a confirmation brings none of its own to save in their place.
+#[gpui::test]
+fn a_confirmation_leaves_the_saved_numbers_alone(cx: &mut TestAppContext) {
+    let read = Read::of(false, cx);
+    let before = read.machine.contents();
+    assert!(before.contains("40"), "{before}");
+    let shown = read.claude(cx).windows;
+    let unnamed = Part::Claude {
+        outcome: Outcome::Windows(shown.into()),
+        answer: None,
+        home: Some(None),
+        sign_in: None,
+    };
+    read.store.update(cx, |store, cx| {
+        store.apply_part(unnamed, Utc::now());
+        store.apply_part(
+            Part::Claude {
+                outcome: Outcome::Keep(crate::Failure::from("asked too often")),
+                answer: None,
+                home: Some(None),
+                sign_in: None,
+            },
+            Utc::now(),
+        );
+        cx.notify();
+    });
+
+    read.report((40.0, read.session), (10.0, read.week), None, cx);
+    cx.run_until_parked();
+
+    assert_eq!(reason(&read.claude(cx)), None, "the control");
+    assert_eq!(read.machine.contents(), before);
+}
+
+#[gpui::test]
+fn a_window_past_its_reset_does_not_come_back_unmarked(cx: &mut TestAppContext) {
+    let read = Read::of(false, cx);
+    let mut model = window(WindowKind::Weekly, 5, at(Utc::now(), 1));
+    model.label = Some("Fable".into());
+    read.poll(
+        Outcome::Windows(vec![window(WindowKind::Session, 40, read.session), model].into()),
+        cx,
+    );
+    read.poll(Outcome::Keep(crate::Failure::from("asked too often")), cx);
+    read.store
+        .update(cx, |store, cx| store.follow_test_clock(cx));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2 * 60 * 60));
+
+    read.report((55.0, read.session), (10.0, read.week), None, cx);
+
+    assert_eq!(percents(&read.claude(cx)), [55, 10]);
 }
 
 #[gpui::test]
 fn a_repeat_of_what_is_shown_is_not_news(cx: &mut TestAppContext) {
     let read = Read::new(cx);
+    let shown = read.claude(cx).windows;
+    read.poll(Outcome::Windows(shown.into()), cx);
     let before = read.snapshot(cx);
     let notified = std::rc::Rc::new(std::cell::Cell::new(0));
     let _subscription = cx.update(|cx| {
@@ -618,8 +717,52 @@ fn a_repeat_of_what_is_shown_is_not_news(cx: &mut TestAppContext) {
 
     read.report((40.0, read.session), (10.0, read.week), None, cx);
 
-    read.assert_unchanged(&before, cx);
+    assert_eq!(read.snapshot(cx), before);
+    assert_eq!(reason(&read.claude(cx)), None);
     assert_eq!(notified.get(), 0);
+}
+
+/// A session that goes on reporting the numbers on screen still confirms them,
+/// so a server that cannot be reached does not take them away.
+#[gpui::test]
+fn a_repeat_keeps_the_numbers_it_confirms_past_a_failed_read(cx: &mut TestAppContext) {
+    let read = Read::new(cx);
+    let an_hour_ago = Utc::now() - TimeDelta::hours(1);
+    let shown = read.claude(cx).windows;
+    let part = Part::Claude {
+        outcome: Outcome::Windows(shown.into()),
+        answer: None,
+        home: Some(None),
+        sign_in: Some(launched(&read.machine, None)),
+    };
+    read.store
+        .update(cx, |store, _| store.apply_part(part, an_hour_ago));
+
+    read.report((40.0, read.session), (10.0, read.week), None, cx);
+    read.poll(Outcome::Keep(crate::Failure::from("blink")), cx);
+
+    assert_eq!(percents(&read.claude(cx)), [40, 10, 5]);
+}
+
+/// A number lower than the one shown is an idle session's old news.
+#[gpui::test]
+fn a_stale_repeat_does_not_keep_old_numbers(cx: &mut TestAppContext) {
+    let read = Read::new(cx);
+    let an_hour_ago = Utc::now() - TimeDelta::hours(1);
+    let shown = read.claude(cx).windows;
+    let part = Part::Claude {
+        outcome: Outcome::Windows(shown.into()),
+        answer: None,
+        home: Some(None),
+        sign_in: Some(launched(&read.machine, None)),
+    };
+    read.store
+        .update(cx, |store, _| store.apply_part(part, an_hour_ago));
+
+    read.report((39.0, read.session), (10.0, read.week), None, cx);
+    read.poll(Outcome::Keep(crate::Failure::from("blink")), cx);
+
+    assert_eq!(percents(&read.claude(cx)), [0u8; 0]);
 }
 
 /// What a report does not carry gets no new read time, on screen or on disk.
@@ -630,7 +773,7 @@ fn a_report_leaves_the_age_of_the_windows_it_does_not_carry(cx: &mut TestAppCont
     let mut model = window(WindowKind::Weekly, 5, read.week);
     model.label = Some("Fable".into());
     let part = Part::Claude {
-        outcome: Outcome::Windows(vec![model]),
+        outcome: Outcome::Windows(vec![model].into()),
         answer: None,
         home: Some(None),
         sign_in: Some(launched(&read.machine, None)),
@@ -658,7 +801,7 @@ fn a_save_drops_the_windows_that_are_past_the_age_limit(cx: &mut TestAppContext)
     let mut model = window(WindowKind::Weekly, 5, read.week);
     model.label = Some("Fable".into());
     let part = Part::Claude {
-        outcome: Outcome::Windows(vec![model]),
+        outcome: Outcome::Windows(vec![model].into()),
         answer: None,
         home: Some(None),
         sign_in: Some(launched(&read.machine, None)),
@@ -673,10 +816,10 @@ fn a_save_drops_the_windows_that_are_past_the_age_limit(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn restored_numbers_stay_marked_while_a_report_leaves_one_out(cx: &mut TestAppContext) {
+fn a_report_takes_the_mark_off_restored_numbers(cx: &mut TestAppContext) {
     let read = Read::new(cx);
     let store = read.machine.started(cx);
-    assert_eq!(reason(&source(&store, cx)), Some(RESTORED_REASON));
+    assert_eq!(reason(&source(&store, cx)), Some(FROM_LAST_SESSION));
 
     let report = payload(
         (55.0, read.session.timestamp()),
@@ -686,7 +829,7 @@ fn restored_numbers_stay_marked_while_a_report_leaves_one_out(cx: &mut TestAppCo
     report_to(&store, &report, None, Some(launched), cx);
 
     assert_eq!(percents(&source(&store, cx)), [55, 12, 5]);
-    assert_eq!(reason(&source(&store, cx)), Some(RESTORED_REASON));
+    assert_eq!(reason(&source(&store, cx)), None);
 }
 
 /// The account, or who is signed in to it, can change while the account in use
@@ -716,15 +859,21 @@ async fn a_lookup_begun_before_a_change_of_account_is_discarded(cx: &mut TestApp
             sign_in_claude_in(&read.machine.cache.claude_home, "robin@example.com", "");
             let mut model = window(WindowKind::Weekly, 7, read.week);
             model.label = Some("Fable".into());
-            read.poll(Outcome::Windows(vec![model]), cx);
+            read.poll(Outcome::Windows(vec![model].into()), cx);
         } else {
             read.machine.select_work();
             read.store
-                .update(cx, |store, cx| store.read_new_account(cx));
+                .update(cx, |store, cx| store.read_new_account(Provider::Claude, cx));
         }
         let before = read.snapshot(cx);
         read.store.update(cx, |store, cx| {
-            store.apply_live_claude(reported, Some(launched), found, cx)
+            store.apply_live_claude(
+                std::path::Path::new("a-tab"),
+                reported,
+                Some(launched),
+                found,
+                cx,
+            )
         });
         cx.run_until_parked();
 
@@ -778,7 +927,7 @@ fn poll_under_way(
 fn a_poll_begun_before_a_login_does_not_undo_a_report(cx: &mut TestAppContext) {
     let read = Read::new(cx);
     let old = vec![window(WindowKind::Session, 40, read.session)];
-    let answer = poll_under_way(&read, Outcome::Windows(old), cx);
+    let answer = poll_under_way(&read, Outcome::Windows(old.into()), cx);
 
     sign_in_claude_in(&read.machine.cache.claude_home, "robin@example.com", "");
     read.report((3.0, read.session), (4.0, read.week), None, cx);
@@ -793,18 +942,21 @@ fn a_poll_begun_before_a_login_does_not_undo_a_report(cx: &mut TestAppContext) {
 }
 
 /// A report that changes nothing about who is signed in leaves a poll under
-/// way good.
+/// way good. The windows the report changed meanwhile are the newer ones; what
+/// only the server knows still lands.
 #[gpui::test]
 fn a_poll_of_the_same_sign_in_lands_after_a_report(cx: &mut TestAppContext) {
     let read = Read::new(cx);
-    let next = vec![window(WindowKind::Session, 60, read.session)];
-    let answer = poll_under_way(&read, Outcome::Windows(next), cx);
+    let mut model = window(WindowKind::Weekly, 7, read.week);
+    model.label = Some("Fable".into());
+    let next = vec![window(WindowKind::Session, 60, read.session), model];
+    let answer = poll_under_way(&read, Outcome::Windows(next.into()), cx);
 
     read.report((55.0, read.session), (12.0, read.week), None, cx);
     answer.send(()).ok();
     cx.run_until_parked();
 
-    assert_eq!(percents(&read.claude(cx)), [60]);
+    assert_eq!(percents(&read.claude(cx)), [55, 12, 7]);
 }
 
 /// As at a start: the first report is in before the first poll, under an
@@ -816,8 +968,11 @@ fn a_first_poll_lands_after_the_first_report(cx: &mut TestAppContext) {
     let work = Some(machine.work_home.clone());
     let store = machine.started(cx);
     let session = at(Utc::now(), 3);
+    let mut model = window(WindowKind::Weekly, 7, at(Utc::now(), 90));
+    model.label = Some("Fable".into());
+    let next = vec![window(WindowKind::Session, 60, session), model];
     let part = Part::Claude {
-        outcome: Outcome::Windows(vec![window(WindowKind::Session, 60, session)]),
+        outcome: Outcome::Windows(next.into()),
         answer: None,
         home: Some(work.clone()),
         sign_in: Some(launched(&machine, work.as_deref())),
@@ -838,7 +993,7 @@ fn a_first_poll_lands_after_the_first_report(cx: &mut TestAppContext) {
     answer.send(()).ok();
     cx.run_until_parked();
 
-    assert_eq!(percents(&source(&store, cx)), [60]);
+    assert_eq!(percents(&source(&store, cx)), [55, 12, 7]);
 }
 
 #[gpui::test]
@@ -847,11 +1002,14 @@ fn windows_read_under_no_name_are_not_saved_under_a_report_s(cx: &mut TestAppCon
     let mut model = window(WindowKind::Weekly, 7, read.week);
     model.label = Some("Fable".into());
     let part = Part::Claude {
-        outcome: Outcome::Windows(vec![
-            window(WindowKind::Session, 40, read.session),
-            window(WindowKind::Weekly, 10, read.week),
-            model,
-        ]),
+        outcome: Outcome::Windows(
+            vec![
+                window(WindowKind::Session, 40, read.session),
+                window(WindowKind::Weekly, 10, read.week),
+                model,
+            ]
+            .into(),
+        ),
         answer: None,
         home: Some(None),
         sign_in: None,
@@ -895,7 +1053,7 @@ fn a_tab_refused_for_its_sign_in_costs_one_lookup(cx: &mut TestAppContext) {
     }
 
     // A poll settles who is signed in, so the tab is looked at again.
-    read.poll(Outcome::Keep("asked too often".into()), cx);
+    read.poll(Outcome::Keep(crate::Failure::from("asked too often")), cx);
     assert_eq!(report(99.0, cx), 2);
 }
 
@@ -949,3 +1107,6 @@ fn a_selection_made_by_another_process_is_noticed_after_a_while(cx: &mut TestApp
 
     assert_eq!(report(97.0, cx), [97, 97]);
 }
+
+#[path = "live_claude_server_tests.rs"]
+mod server;

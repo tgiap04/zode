@@ -24,39 +24,29 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures::AsyncReadExt as _;
-use gpui::{BackgroundExecutor, SharedString};
-use http_client::{AsyncBody, HttpClient, Request};
+use gpui::BackgroundExecutor;
+use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request};
 use serde::Deserialize;
 use util::command::{CommandHost, Stdio};
 use zeroize::Zeroizing;
 
-use crate::{UsageWindow, WindowKind, usage_keychain::KeychainPrompts};
+use crate::usage_http::{NoReply, capped_body};
+use crate::usage_parts::machine_variable;
+use crate::{
+    Failure, FailureKind, Reading, UsageWindow, claude_credits,
+    claude_holds::{self, ClaudeHolds},
+    claude_plan, claude_reply,
+    claude_reset_read::AskGrants,
+    claude_version::ClaudeVersion,
+    usage_keychain::KeychainPrompts,
+};
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-const OAUTH_BETA: &str = "oauth-2025-04-20";
+pub(crate) const OAUTH_BETA: &str = "oauth-2025-04-20";
 
-/// How many times to ask, in total, before giving up on a transient answer.
-const MAX_ATTEMPTS: usize = 3;
-/// Waits between attempts, used when the server does not say how long to wait.
-const BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
-/// Ceiling on any single wait, including one the server asked for.
-///
-/// A `Retry-After` of ten minutes is a perfectly legal answer, and honouring it
-/// literally would hold a background task open long past the point where the
-/// 60-second poll makes the whole attempt moot. Clamping keeps the retry chain
-/// shorter than `POLL_INTERVAL`, so a retry never overlaps the next poll and
-/// doubles the load this exists to reduce.
-const MAX_WAIT: Duration = Duration::from_secs(5);
 /// Client-side statuses that mean "later", not "no": a request timeout and an
-/// early-data rejection.
-///
-/// 429 is deliberately absent. This endpoint limits on *burst* rather than on
-/// volume -- ten requests back to back are refused where the same ten spread out
-/// are not -- so asking again a second later is the burst, not the cure. One
-/// rejected request became three, which kept the limit engaged and made the next
-/// read likelier to fail than if nothing had been retried at all. A 429 is now
-/// final for that read; the next poll comes round on its own.
-const RETRYABLE_STATUSES: [u16; 2] = [408, 425];
+/// early-data rejection. They are asked about again as a server error is.
+const LATER_STATUSES: [u16; 2] = [408, 425];
 
 /// The environment variables that mean "I am not talking to my subscription".
 ///
@@ -86,6 +76,7 @@ const NO_CREDENTIALS_FILE_EXIT: i32 = 3;
 
 /// More than any credential file holds. Reading stops here rather than
 /// buffering whatever a host sends back.
+const MAX_USAGE_BYTES: usize = 1024 * 1024;
 const MAX_CREDENTIALS_BYTES: usize = 64 * 1024;
 
 /// Room for the one byte past the limit that tells a file too large from one
@@ -98,9 +89,9 @@ const CREDENTIAL_BUFFER_CAPACITY: usize = MAX_CREDENTIALS_BYTES + 1 + 32;
 /// a stopped WSL distro, which takes seconds.
 const HOST_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How long a whole read gets: the credentials, then every attempt and the
-/// waits between them. The store asks again only once a read has ended, so one
-/// that never ends stops every read after it.
+/// How long a whole read gets: the credentials, then the request. The store
+/// asks again only once a read has ended, so one that never ends stops every
+/// read after it.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the keychain's prompt is waited for: short of [`READ_TIMEOUT`], so
@@ -141,10 +132,10 @@ pub enum Unavailable {
     CredentialsUnanswered,
     /// Signed in, but on a plan with no quota windows to report.
     UnsupportedPlan,
-    /// The request or the parse failed. Carries a short reason, never a token.
-    Request(SharedString),
-    /// The endpoint refused for tempo rather than for cause, and kept refusing
-    /// across every attempt.
+    /// The request, the parse or a local read failed in a way that may pass.
+    /// Never carries a token.
+    Request(Failure),
+    /// The endpoint refused for tempo rather than for cause.
     ///
     /// Separate from [`Self::Request`] because it means something different to
     /// the person reading the tooltip: nothing is misconfigured and nothing is
@@ -155,25 +146,46 @@ pub enum Unavailable {
     /// Carries how long the server asked for, when it said, so the next read
     /// can wait that long instead of guessing.
     RateLimited { retry_after: Option<Duration> },
-    /// The endpoint refused the token (401). Asking again with the same token
+    /// The endpoint refused the token (401 or 403). Asking again with the same token
     /// gets the same answer, so it names which token, as a fingerprint, for the
     /// next read to tell whether Claude Code has signed in again since.
     Unauthorized(TokenFingerprint),
+    /// Refused, and Claude Code cannot renew this sign-in by itself: only
+    /// signing in again will do.
+    SignInEnded(TokenFingerprint),
+    /// The sign-in lacks the scope the usage endpoint asks for.
+    MissingScope,
+}
+
+fn request_failed(kind: FailureKind, message: &'static str) -> Unavailable {
+    Unavailable::Request(Failure::new(kind, message))
 }
 
 /// Which token an answer was about, without the token.
 ///
-/// A hash, held in memory and compared, never shown: [`Debug`] prints nothing
+/// A keyed hash, held in memory and compared, never shown or saved: [`Debug`] prints nothing
 /// of it. Enough to tell "the token that was refused" from "a new one".
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct TokenFingerprint(u64);
+pub struct TokenFingerprint {
+    digest: u64,
+    /// The refusal said the token is revoked, which no renewal repairs.
+    revoked: bool,
+}
 
 impl TokenFingerprint {
+    /// Whether both are of one token, whatever was said of it.
+    pub(crate) fn same_token(self, other: Self) -> bool {
+        self.digest == other.digest
+    }
+
     pub(crate) fn of(token: &str) -> Self {
-        use std::hash::Hasher as _;
-        let mut hasher = std::hash::DefaultHasher::new();
-        hasher.write(token.as_bytes());
-        Self(hasher.finish())
+        use std::hash::{BuildHasher as _, RandomState};
+        // One key for the run, so that a fingerprint names a token only here.
+        static KEY: std::sync::LazyLock<RandomState> = std::sync::LazyLock::new(RandomState::new);
+        Self {
+            digest: KEY.hash_one(token),
+            revoked: false,
+        }
     }
 }
 
@@ -199,66 +211,17 @@ struct OauthCredentials {
     /// still wipes the token it got through.
     #[serde(rename = "accessToken")]
     access_token: Option<Zeroizing<String>>,
+    /// Never sent anywhere: only whether there is one is read.
+    #[serde(rename = "refreshToken", default)]
+    refresh_token: Option<Zeroizing<String>>,
+    /// Milliseconds since the epoch. Read loosely, so that a shape this build
+    /// does not know costs the expiry and not the sign-in.
+    #[serde(rename = "refreshTokenExpiresAt", default)]
+    refresh_token_expires_at: Option<serde_json::Value>,
     #[serde(rename = "subscriptionType", default)]
     subscription_type: Option<String>,
     #[serde(rename = "rateLimitTier", default)]
     rate_limit_tier: Option<String>,
-}
-
-/// The response, read through `limits[]` and nothing else.
-///
-/// The payload also carries `five_hour` / `seven_day` (the same two windows in an
-/// older shape), a row of codenamed fields for unreleased features, and `spend` /
-/// `extra_usage` — money. Only `limits` is read: it is self-describing, it is
-/// where the model-scoped window lives, and its `percent` is an integer where
-/// `utilization` is a float of ambiguous scale.
-#[derive(Deserialize)]
-struct UsageResponse {
-    #[serde(default)]
-    limits: Vec<Limit>,
-}
-
-#[derive(Deserialize)]
-struct Limit {
-    /// What the endpoint calls this window: `session`, `weekly_all`,
-    /// `weekly_scoped`. Read as a free string rather than an enum so a kind this
-    /// build has never seen deserialises instead of failing the whole payload.
-    #[serde(default)]
-    kind: Option<String>,
-    #[serde(default)]
-    percent: Option<u8>,
-    #[serde(default)]
-    resets_at: Option<String>,
-    #[serde(default)]
-    scope: Option<Scope>,
-}
-
-impl Limit {
-    /// The kind, as this crate models it.
-    ///
-    /// Every weekly variant folds into one `Weekly`: `weekly_all` and
-    /// `weekly_scoped` differ in what they *cover*, and the cover is already said
-    /// by `scope.model.display_name` — repeating it in the kind would give two
-    /// sources for one fact.
-    fn window_kind(&self) -> WindowKind {
-        match self.kind.as_deref() {
-            Some("session") => WindowKind::Session,
-            Some(kind) if kind.starts_with("weekly") => WindowKind::Weekly,
-            _ => WindowKind::Unknown,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct Scope {
-    #[serde(default)]
-    model: Option<ScopedModel>,
-}
-
-#[derive(Deserialize)]
-struct ScopedModel {
-    #[serde(default)]
-    display_name: Option<String>,
 }
 
 /// Whether any override is in force, given a way to read the environment.
@@ -312,35 +275,29 @@ fn plan_is_supported(oauth: &OauthCredentials) -> bool {
 /// window where three belong, and a test written from the same misreading would
 /// agree.
 pub fn parse_windows(body: &str) -> Result<Vec<UsageWindow>, Unavailable> {
-    let response: UsageResponse = serde_json::from_str(body)
-        .map_err(|_| Unavailable::Request("the usage response could not be read".into()))?;
+    parse_reading(body).map(|reading| reading.windows)
+}
 
-    Ok(response
-        .limits
-        .into_iter()
-        .filter_map(|limit| {
-            let percent = limit.percent?.min(100);
-            let kind = limit.window_kind();
-            let resets_at = limit
-                .resets_at
-                .as_deref()
-                .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-                .map(|parsed| parsed.with_timezone(&Utc));
-            let label = limit
-                .scope
-                .and_then(|scope| scope.model)
-                .and_then(|model| model.display_name)
-                .filter(|name| !name.trim().is_empty())
-                .map(SharedString::from);
+/// [`parse_windows`] with the money the reply states beside them.
+pub(crate) fn parse_reading(body: &str) -> Result<Reading, Unavailable> {
+    let unreadable = |_| request_failed(FailureKind::Parse, "the usage response could not be read");
+    let reply: serde_json::Value = serde_json::from_str(body).map_err(unreadable)?;
+    if !reply.is_object() {
+        return Err(request_failed(
+            FailureKind::Parse,
+            "the usage response could not be read",
+        ));
+    }
 
-            Some(UsageWindow {
-                percent,
-                resets_at,
-                label,
-                kind,
-            })
-        })
-        .collect())
+    let mut windows = claude_reply::limit_windows(&reply);
+    claude_reply::add_windows(&reply, &mut windows);
+
+    Ok(Reading {
+        windows,
+        plan: None,
+        balance: claude_credits::balance(&reply),
+        ..Reading::default()
+    })
 }
 
 /// Said for a keychain that is locked where there is no file to read instead.
@@ -368,7 +325,7 @@ fn keychain_answer(code: Option<i32>, stdout: &[u8]) -> Keychain {
         Some(NO_PROMPT_ALLOWED) => Keychain::Locked,
         Some(AUTHORIZATION_FAILED | CANCELLED_BY_THE_PERSON) => Keychain::Refused,
         // A code nobody has named counts as a no, so that it cannot raise a
-        // prompt every minute.
+        // prompt at every read.
         Some(_) => Keychain::Refused,
     }
 }
@@ -383,7 +340,9 @@ fn kept_credentials(
         Keychain::Empty => file.ok_or(Unavailable::NoCredentials),
         // A failure that passes, and not a sign-out: the numbers on screen stay
         // and the next read asks again.
-        Keychain::Locked => file.ok_or_else(|| Unavailable::Request(KEYCHAIN_LOCKED.into())),
+        Keychain::Locked => {
+            file.ok_or_else(|| request_failed(FailureKind::KeychainUnavailable, KEYCHAIN_LOCKED))
+        }
         Keychain::Refused => file.ok_or(Unavailable::CredentialsUnanswered),
     }
 }
@@ -402,9 +361,8 @@ async fn read_credentials(
     prompts: &KeychainPrompts,
 ) -> Result<Credentials, Unavailable> {
     let ask = || async {
-        let moved = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .filter(|home| !home.is_empty())
-            .map(std::path::PathBuf::from);
+        let moved =
+            machine_variable("CLAUDE_CONFIG_DIR").and_then(agent_toolkit::accounts::home_named);
         let service = agent_toolkit::accounts::claude_keychain_service(home.or(moved.as_deref()));
         let answer = async {
             let (code, stdout) = prompts.security(executor, service).await;
@@ -449,32 +407,140 @@ async fn read_credentials(
 /// credentials are never read at all, which is the right outcome for a user who
 /// has pointed their CLI somewhere else.
 ///
-/// `refused` is the token the endpoint last refused. While Claude Code still
-/// holds that one, no request is made: the answer would be the same 401.
+/// `holds` is what may stand in for the request, `None` for the app's own.
+/// `resets` is given for the account in use, whose reset grants may be asked for
+/// too.
 pub(crate) async fn fetch(
     http_client: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
     home: Option<&Path>,
     own_home: &Path,
-    refused: Option<TokenFingerprint>,
+    holds: Option<&ClaudeHolds>,
     prompts: &KeychainPrompts,
-) -> Result<Vec<UsageWindow>, Unavailable> {
-    if home.is_none() && runtime_override_present(|key| std::env::var(key).ok()) {
+    resets: Option<AskResets>,
+) -> Result<Reading, Unavailable> {
+    let variable = |key: &str| machine_variable(key).and_then(|value| value.into_string().ok());
+    if home.is_none() && runtime_override_present(variable) {
         return Err(Unavailable::RuntimeOverride);
     }
+    let holds = holds.cloned().unwrap_or_else(ClaudeHolds::of_the_app);
+    // Before the sign-in is read, which may raise a prompt for nothing.
+    if holds.is_switched_off() {
+        return Err(claude_holds::switched_off());
+    }
+    let held_as = home.unwrap_or(own_home).to_string_lossy().into_owned();
+    let grants = resets.map(|resets| AskGrants {
+        explicit: resets.explicit,
+        version: resets.version,
+        executor: executor.clone(),
+        until: executor.now() + READ_TIMEOUT,
+    });
 
     read_then_ask(
         &executor,
         read_credentials(&executor, home, own_home, prompts),
-        |credentials| {
-            let executor = executor.clone();
-            async move {
-                let token = access_token(credentials)?;
-                fetch_unless_refused(http_client, executor, &token, refused).await
-            }
-        },
+        |credentials| ask_for(credentials, http_client, &holds, &held_as, grants),
     )
     .await
+}
+
+/// How the read of the account in use asks for its reset grants.
+#[derive(Default)]
+pub(crate) struct AskResets {
+    /// Whatever is used, as a person asked.
+    pub(crate) explicit: bool,
+    pub(crate) version: ClaudeVersion,
+}
+
+/// Claude Code's token under `home`, with which a reset is used. As for
+/// [`fetch`], there is none under an override.
+pub(crate) async fn token_in(
+    executor: &BackgroundExecutor,
+    home: Option<&Path>,
+    own_home: &Path,
+    prompts: &KeychainPrompts,
+) -> Result<Zeroizing<String>, Unavailable> {
+    let variable = |key: &str| machine_variable(key).and_then(|value| value.into_string().ok());
+    if home.is_none() && runtime_override_present(variable) {
+        return Err(Unavailable::RuntimeOverride);
+    }
+    access_token(read_credentials(executor, home, own_home, prompts).await?)
+}
+
+/// [`ask_for`] without the reset grants, as of any account but the one in use.
+async fn ask_with(
+    credentials: Credentials,
+    http_client: Arc<dyn HttpClient>,
+    holds: &ClaudeHolds,
+    held_as: &str,
+) -> Result<Reading, Unavailable> {
+    ask_for(credentials, http_client, holds, held_as, None).await
+}
+
+/// Asks for the quota with the sign-in in `credentials`, whose home the holds
+/// know as `held_as`, and with `grants` for what the account holds of resets.
+async fn ask_for(
+    credentials: Credentials,
+    http_client: Arc<dyn HttpClient>,
+    holds: &ClaudeHolds,
+    held_as: &str,
+    grants: Option<AskGrants>,
+) -> Result<Reading, Unavailable> {
+    let renewable = can_be_renewed(&credentials, Utc::now());
+    // Of the sign-in and not of the reply, so read before the token takes it.
+    let plan = credentials.oauth.as_ref().and_then(|oauth| {
+        claude_plan::plan(
+            oauth.subscription_type.as_deref(),
+            oauth.rate_limit_tier.as_deref(),
+        )
+    });
+    let token = access_token(credentials)?;
+    let request = async {
+        let reading = fetch_with_token(http_client.clone(), &token).await?;
+        Ok(match &grants {
+            Some(grants) => {
+                grants
+                    .beside(reading, &http_client, &token, holds, held_as)
+                    .await
+            }
+            None => reading,
+        })
+    };
+    let answer = holds
+        .admit_for(
+            held_as,
+            TokenFingerprint::of(&token),
+            grants.is_some(),
+            request,
+        )
+        .await;
+    // Debug, not warn: the store warns once when the reads start failing, back
+    // off or stop, rather than at every read for as long as they do.
+    if let Err(reason) = &answer {
+        log::debug!("claude usage: no read ({reason:?})");
+    }
+    match answer {
+        Err(Unavailable::Unauthorized(token)) if !renewable || token.revoked => {
+            Err(Unavailable::SignInEnded(token))
+        }
+        answer => answer.map(|reading| Reading { plan, ..reading }),
+    }
+}
+
+/// Whether Claude Code can renew this sign-in by itself the next time it runs.
+/// Its own test: there is a refresh token and it has not expired.
+fn can_be_renewed(credentials: &Credentials, now: DateTime<Utc>) -> bool {
+    credentials.oauth.as_ref().is_some_and(|oauth| {
+        oauth
+            .refresh_token
+            .as_ref()
+            .is_some_and(|token| !token.trim().is_empty())
+            && oauth
+                .refresh_token_expires_at
+                .as_ref()
+                .and_then(serde_json::Value::as_f64)
+                .is_none_or(|expires_at| expires_at > now.timestamp_millis() as f64)
+    })
 }
 
 /// Reads the credentials and then asks with them, within [`READ_TIMEOUT`].
@@ -482,9 +548,9 @@ async fn read_then_ask<Asked>(
     executor: &BackgroundExecutor,
     credentials: impl Future<Output = Result<Credentials, Unavailable>>,
     ask: impl FnOnce(Credentials) -> Asked,
-) -> Result<Vec<UsageWindow>, Unavailable>
+) -> Result<Reading, Unavailable>
 where
-    Asked: Future<Output = Result<Vec<UsageWindow>, Unavailable>>,
+    Asked: Future<Output = Result<Reading, Unavailable>>,
 {
     // Atomic because the read runs on the background executor.
     let signed_in = AtomicBool::new(false);
@@ -504,23 +570,35 @@ where
 }
 
 fn timed_out() -> Unavailable {
-    Unavailable::Request("the usage read timed out".into())
+    request_failed(FailureKind::Network, "the usage read timed out")
 }
 
-/// [`fetch`] for the account Claude Code is signed into on `host`.
+/// [`fetch`] for the account Claude Code is signed into on `host`, reached
+/// over `connection`: the holds go by that, since two hosts may share a name.
 ///
 /// Never falls back to this machine's keychain or file: a remote host that
 /// cannot be read shows nothing, because this machine's numbers would be
 /// another account's.
-pub async fn fetch_on_host(
+pub(crate) async fn fetch_on_host(
     http_client: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
     host: Arc<dyn CommandHost>,
-    refused: Option<TokenFingerprint>,
-) -> Result<Vec<UsageWindow>, Unavailable> {
+    connection: &str,
+    holds: Option<&ClaudeHolds>,
+) -> Result<Reading, Unavailable> {
     if runtime_override_present(|key| host.environment_variable(key)) {
         return Err(Unavailable::RuntimeOverride);
     }
+    let holds = holds.cloned().unwrap_or_else(ClaudeHolds::of_the_app);
+    if holds.is_switched_off() {
+        return Err(claude_holds::switched_off());
+    }
+    // No path of this machine's can be mistaken for it.
+    let held_as = format!(
+        "host://{connection}/{}",
+        host.environment_variable("CLAUDE_CONFIG_DIR")
+            .unwrap_or_default()
+    );
 
     let read = async {
         let deadline = async {
@@ -530,8 +608,7 @@ pub async fn fetch_on_host(
         };
         let credentials =
             smol::future::or(read_credentials_on_host(host.as_ref()), deadline).await?;
-        let token = access_token(credentials)?;
-        fetch_unless_refused(http_client, executor.clone(), &token, refused).await
+        ask_with(credentials, http_client, &holds, &held_as).await
     };
     within_deadline(&executor, read, timed_out).await
 }
@@ -540,27 +617,14 @@ pub async fn fetch_on_host(
 /// command it may be waiting on.
 async fn within_deadline(
     executor: &BackgroundExecutor,
-    read: impl std::future::Future<Output = Result<Vec<UsageWindow>, Unavailable>>,
+    read: impl std::future::Future<Output = Result<Reading, Unavailable>>,
     given_up: impl FnOnce() -> Unavailable,
-) -> Result<Vec<UsageWindow>, Unavailable> {
+) -> Result<Reading, Unavailable> {
     let timeout = async {
         executor.timer(READ_TIMEOUT).await;
         Err(given_up())
     };
     smol::future::or(read, timeout).await
-}
-
-async fn fetch_unless_refused(
-    http_client: Arc<dyn HttpClient>,
-    executor: BackgroundExecutor,
-    token: &str,
-    refused: Option<TokenFingerprint>,
-) -> Result<Vec<UsageWindow>, Unavailable> {
-    let fingerprint = TokenFingerprint::of(token);
-    if refused == Some(fingerprint) {
-        return Err(Unavailable::Unauthorized(fingerprint));
-    }
-    fetch_with_token(http_client, executor, token).await
 }
 
 /// The token in `credentials`, once the plan is known to have quota windows.
@@ -657,171 +721,117 @@ async fn read_bounded(
         .await
 }
 
-/// The request-and-retry half of [`fetch`], with the credential already in hand.
+/// The request half of [`fetch`], with the credential already in hand.
 ///
-/// Split out so a test can drive the retry behaviour: `fetch` reads the OS
-/// keychain and the user's home directory, neither of which a test can stub, and
-/// the retry policy is the part worth testing.
-async fn fetch_with_token(
+/// One request, whatever comes back: what passes by itself is asked about
+/// again by the store's retry timer, and the switch to another account, which
+/// has no timer, tries once more itself. A 429 least of all is asked twice, since
+/// this endpoint limits on *burst* rather than on volume -- ten requests back
+/// to back are refused where the same ten spread out are not -- and
+/// [`ClaudeHolds`] says when the next may be made.
+///
+/// Split out so a test can drive it: `fetch` reads the OS keychain and the
+/// user's home directory, neither of which a test can stub.
+pub(crate) async fn fetch_with_token(
     http_client: Arc<dyn HttpClient>,
-    executor: BackgroundExecutor,
     token: &str,
-) -> Result<Vec<UsageWindow>, Unavailable> {
-    // Attempt, wait, attempt -- but only for the answers that clear up on their
-    // own. A 429 leaves on the first one: see `RETRYABLE_STATUSES`.
-    let mut last_retryable = None;
-    for attempt in 0..MAX_ATTEMPTS {
-        match request_once(&http_client, token).await {
-            Attempt::Done(windows) => return Ok(windows),
-            Attempt::Fatal(reason) => return Err(give_up(reason, attempt + 1)),
-            Attempt::Retry { after, reason } => {
-                last_retryable = Some(reason);
-                let Some(backoff) = BACKOFF.get(attempt) else {
-                    break;
-                };
-                let wait = after.unwrap_or(*backoff).min(MAX_WAIT);
-                // Debug rather than warn: a timeout absorbed by a retry is the
-                // routine case this chain exists for, and a warning per
-                // occurrence would bury the one that actually reached the user.
-                log::debug!(
-                    "claude usage: attempt {} of {MAX_ATTEMPTS} was told to wait; retrying in {:?}",
-                    attempt + 1,
-                    wait
-                );
-                executor.timer(wait).await;
-            }
-        }
-    }
-
-    Err(give_up(
-        last_retryable.unwrap_or(Unavailable::RateLimited { retry_after: None }),
-        MAX_ATTEMPTS,
-    ))
-}
-
-/// Records a read that came back with nothing, and hands the reason on.
-///
-/// Every failing exit goes through here, including the one-attempt exits: a 429
-/// no longer reaches the end of the retry loop, and it is the failure a user is
-/// most likely to be asking about. Before this existed the status bar said
-/// "rate limited" and the log said nothing at all, so there was no way to tell a
-/// steady drip from a storm.
-///
-/// Debug, not warn: the store warns once when the reads start failing, back
-/// off or stop, rather than once a minute for as long as they do.
-fn give_up(reason: Unavailable, attempts: usize) -> Unavailable {
-    log::debug!("claude usage: no read after {attempts} attempt(s) ({reason:?})");
-    reason
-}
-
-/// One request, classified. Nothing here waits or retries — that is the caller's
-/// job, so this stays a straight line that a test can drive one answer at a time.
-enum Attempt {
-    Done(Vec<UsageWindow>),
-    /// Worth asking again. `after` is what the server asked for, when it said.
-    Retry {
-        after: Option<Duration>,
-        reason: Unavailable,
-    },
-    /// Asking again would not help, and for 401/403 would make it worse.
-    Fatal(Unavailable),
-}
-
-async fn request_once(http_client: &Arc<dyn HttpClient>, token: &str) -> Attempt {
+) -> Result<Reading, Unavailable> {
     let authorization = Zeroizing::new(format!("Bearer {token}"));
     let Ok(mut authorization) = http_client::http::HeaderValue::from_str(&authorization) else {
-        return Attempt::Fatal(Unavailable::Request(
-            "the access token is not a valid header".into(),
+        return Err(request_failed(
+            FailureKind::Unknown,
+            "the access token is not a valid header",
         ));
     };
     // Keeps the token out of any header dump the HTTP layer logs.
     authorization.set_sensitive(true);
-    let request = match Request::builder()
+    let request = Request::builder()
         .uri(USAGE_URL)
         .header("Accept", "application/json")
         .header("Authorization", authorization)
         .header("anthropic-beta", OAUTH_BETA)
+        // A redirect would carry the token to wherever it points.
+        .follow_redirects(RedirectPolicy::NoFollow)
         .body(AsyncBody::default())
-    {
-        Ok(request) => request,
-        Err(_) => {
-            return Attempt::Fatal(Unavailable::Request(
-                "the usage request could not be built".into(),
-            ));
-        }
-    };
+        .map_err(|_| {
+            request_failed(FailureKind::Unknown, "the usage request could not be built")
+        })?;
 
-    let mut response = match http_client.send(request).await {
-        Ok(response) => response,
-        // A transport failure is the other thing that clears up on its own.
-        Err(_) => {
-            return Attempt::Retry {
-                after: None,
-                reason: Unavailable::Request("the usage endpoint could not be reached".into()),
-            };
-        }
-    };
+    let mut response = http_client.send(request).await.map_err(|_| {
+        request_failed(
+            FailureKind::Network,
+            "the usage endpoint could not be reached",
+        )
+    })?;
 
     let status = response.status();
     if !status.is_success() {
-        // The status, never the body: an error body from an authenticated
-        // endpoint is exactly the sort of thing that echoes a credential back.
-        let reason = match status.as_u16() {
+        // The status, never the body's words: an error body from an
+        // authenticated endpoint is exactly the sort of thing that echoes a
+        // credential back.
+        let answered = format!("the usage endpoint answered {}", status.as_u16());
+        return Err(match status.as_u16() {
             429 => Unavailable::RateLimited {
                 retry_after: retry_after(&response),
             },
-            401 => Unavailable::Unauthorized(TokenFingerprint::of(token)),
-            status => Unavailable::Request(format!("the usage endpoint answered {status}").into()),
-        };
-        // 429 is a tempo problem, 5xx is the server's problem, and 408 and 425 are
-        // transient by definition — all four are worth asking again. Any other 4xx
-        // is about this request: retrying a 401 just spends the rate limit on an
-        // answer that will not change.
-        return if RETRYABLE_STATUSES.contains(&status.as_u16()) || status.is_server_error() {
-            Attempt::Retry {
-                after: retry_after(&response),
-                reason,
+            401 | 403 => refusal(&mut response, token).await,
+            code if status.is_server_error() || LATER_STATUSES.contains(&code) => {
+                Unavailable::Request(
+                    Failure::new(FailureKind::Server, answered)
+                        .retry_after(retry_after(&response), Utc::now()),
+                )
             }
-        } else {
-            Attempt::Fatal(reason)
-        };
+            _ => Unavailable::Request(Failure::new(FailureKind::UsageUnavailable, answered)),
+        });
     }
 
-    let mut body = String::new();
-    if response.body_mut().read_to_string(&mut body).await.is_err() {
-        return Attempt::Retry {
-            after: None,
-            reason: Unavailable::Request("the usage response could not be read".into()),
-        };
-    }
-
-    match parse_windows(&body) {
-        Ok(windows) => Attempt::Done(windows),
-        // A body that arrived but did not parse is a shape change, not a hiccup.
-        Err(reason) => Attempt::Fatal(reason),
-    }
+    let body = capped_body(response.body_mut(), MAX_USAGE_BYTES)
+        .await
+        .map_err(|no_reply| {
+            let kind = match no_reply {
+                NoReply::TooLarge => FailureKind::Parse,
+                NoReply::TimedOut | NoReply::Unreachable => FailureKind::Network,
+            };
+            request_failed(kind, "the usage response could not be read")
+        })?;
+    parse_reading(&String::from_utf8_lossy(&body))
 }
 
-/// `Retry-After` in seconds, when the server sent one that reads as seconds.
-///
-/// The header also allows an HTTP-date. That form is not parsed: pulling in a
-/// date parser for a hint that the backoff already covers is a poor trade, and
-/// an unparsed header falls back to the backoff rather than to zero.
-fn retry_after<T>(response: &http_client::Response<T>) -> Option<Duration> {
-    response
-        .headers()
-        .get("retry-after")?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(Duration::from_secs)
+/// More than enough of a refusal to find the two words looked for in it.
+const MAX_REFUSAL_BYTES: u64 = 4 * 1024;
+
+/// What a 401 or 403 refused. The body is searched and dropped, never kept:
+/// it can echo the credential.
+async fn refusal(response: &mut http_client::Response<AsyncBody>, token: &str) -> Unavailable {
+    let status = response.status().as_u16();
+    let mut body = Zeroizing::new(Vec::new());
+    let read = futures::AsyncReadExt::take(response.body_mut(), MAX_REFUSAL_BYTES)
+        .read_to_end(&mut body)
+        .await;
+    if let Err(error) = read {
+        log::debug!("claude usage: the body of a {status} could not be read: {error}");
+    }
+    let body = Zeroizing::new(String::from_utf8_lossy(&body).to_lowercase());
+    if status == 403 && body.contains("user:profile") {
+        return Unavailable::MissingScope;
+    }
+    Unavailable::Unauthorized(TokenFingerprint {
+        revoked: body.contains("revoked"),
+        ..TokenFingerprint::of(token)
+    })
+}
+
+/// The wait `response`'s `Retry-After` names, counted from now.
+pub(crate) fn retry_after<T>(response: &http_client::Response<T>) -> Option<Duration> {
+    let value = response.headers().get("retry-after")?.to_str().ok()?;
+    crate::retry_after::parse(value, Utc::now())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Outcome;
+    use crate::WindowKind;
 
     #[test]
     fn an_account_of_its_own_has_a_keychain_item_of_its_own() {
@@ -908,10 +918,10 @@ mod tests {
     }
 
     /// The bug this closes: one transient 429 used to leave the indicator blank
-    /// until the next poll, a minute later.
+    /// until the next poll.
     #[gpui::test]
     async fn a_429_is_not_retried_even_when_the_next_ask_would_have_worked(
-        cx: &mut gpui::TestAppContext,
+        _cx: &mut gpui::TestAppContext,
     ) {
         // Scripted to succeed on a second ask, to prove the second ask is not
         // made. This endpoint refuses bursts rather than volume -- ten requests
@@ -920,7 +930,7 @@ mod tests {
         // instead of riding it out.
         let (client, calls) = scripted(vec![429, 200], None);
         assert_eq!(
-            fetch_with_token(client, cx.executor(), "t").await,
+            fetch_with_token(client, "t").await,
             Err(Unavailable::RateLimited { retry_after: None }),
             "the first refusal is the answer"
         );
@@ -933,11 +943,11 @@ mod tests {
 
     #[gpui::test]
     async fn a_429_that_never_clears_reports_rate_limiting_and_stops(
-        cx: &mut gpui::TestAppContext,
+        _cx: &mut gpui::TestAppContext,
     ) {
         let (client, calls) = scripted(vec![429], None);
         assert_eq!(
-            fetch_with_token(client, cx.executor(), "t").await,
+            fetch_with_token(client, "t").await,
             Err(Unavailable::RateLimited { retry_after: None }),
             "the reason must say it is tempo, not a bare status code"
         );
@@ -948,18 +958,21 @@ mod tests {
         );
     }
 
-    /// A 5xx is the server's problem and clears up; a 401 is this request's
-    /// problem and will not. Retrying the second one spends the shared rate limit
-    /// on an answer that cannot change.
+    /// One read is one request: what passes by itself is the retry timer's to
+    /// ask about again, and three attempts inside each of its reads would be
+    /// three times the requests.
     #[gpui::test]
-    async fn a_server_error_retries_and_an_auth_error_does_not(cx: &mut gpui::TestAppContext) {
+    async fn a_server_error_and_an_auth_error_cost_one_request_each(
+        _cx: &mut gpui::TestAppContext,
+    ) {
         let (client, calls) = scripted(vec![503, 200], None);
-        assert!(fetch_with_token(client, cx.executor(), "t").await.is_ok());
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let failed = fetch_with_token(client, "t").await;
+        assert_eq!(Outcome::from(failed).kept(), Some(FailureKind::Server));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         let (client, calls) = scripted(vec![401], None);
         assert_eq!(
-            fetch_with_token(client, cx.executor(), "t").await,
+            fetch_with_token(client, "t").await,
             Err(Unavailable::Unauthorized(TokenFingerprint::of("t")))
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1, "401 must not be retried");
@@ -968,10 +981,10 @@ mod tests {
     /// The wait the server asks for is carried out, so the next read can honour
     /// it rather than guess.
     #[gpui::test]
-    async fn a_429_carries_the_wait_the_server_asked_for(cx: &mut gpui::TestAppContext) {
+    async fn a_429_carries_the_wait_the_server_asked_for(_cx: &mut gpui::TestAppContext) {
         let (client, calls) = scripted(vec![429], Some("120"));
         assert_eq!(
-            fetch_with_token(client, cx.executor(), "t").await,
+            fetch_with_token(client, "t").await,
             Err(Unavailable::RateLimited {
                 retry_after: Some(Duration::from_secs(120))
             })
@@ -979,34 +992,41 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    /// A token the endpoint already refused is not sent again; a new one is.
+    /// A token the endpoint already refused is not sent again, whoever asks; a
+    /// new one is.
     #[gpui::test]
-    async fn a_refused_token_is_not_sent_again(cx: &mut gpui::TestAppContext) {
+    async fn a_refused_token_is_not_sent_again(_cx: &mut gpui::TestAppContext) {
         let (client, calls) = scripted(vec![401, 200], None);
-        let refused = TokenFingerprint::of("old-token");
+        let holds = ClaudeHolds::default();
+        let refused = Err(Unavailable::Unauthorized(TokenFingerprint::of("old-token")));
+        for (token, expected, sent) in [
+            ("old-token", Some(&refused), 1),
+            ("old-token", Some(&refused), 1),
+            ("new-token", None, 2),
+        ] {
+            let request = fetch_with_token(client.clone(), token);
+            let answer = holds
+                .admit("home", TokenFingerprint::of(token), request)
+                .await;
+            match expected {
+                Some(expected) => assert_eq!(&answer, expected, "{token}"),
+                None => assert!(answer.is_ok(), "{answer:?}"),
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), sent, "{token}");
+        }
+    }
 
+    #[test]
+    fn a_fingerprint_is_keyed_and_so_not_the_plain_hash_of_its_token() {
+        use std::hash::Hasher as _;
+        let mut plain = std::hash::DefaultHasher::new();
+        plain.write(b"made-up-token");
+        assert!(TokenFingerprint::of("made-up-token").digest != plain.finish());
         assert_eq!(
-            fetch_unless_refused(client.clone(), cx.executor(), "old-token", Some(refused)).await,
-            Err(Unavailable::Unauthorized(refused))
+            TokenFingerprint::of("made-up-token"),
+            TokenFingerprint::of("made-up-token"),
+            "one key for the whole run"
         );
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "the same 401 was asked for again"
-        );
-
-        assert_eq!(
-            fetch_unless_refused(client.clone(), cx.executor(), "old-token", None).await,
-            Err(Unavailable::Unauthorized(refused)),
-            "a person pressing refresh asks again"
-        );
-        assert!(
-            fetch_unless_refused(client, cx.executor(), "new-token", Some(refused))
-                .await
-                .is_ok(),
-            "a new sign-in is read at once"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -1016,23 +1036,26 @@ mod tests {
         assert_ne!(fingerprint, TokenFingerprint::of("another-token"));
     }
 
-    /// 408 and 425 read as client errors but mean "later", not "no". Lumping them
-    /// in with 401 would turn a timeout into a permanent blank.
+    /// 408 and 425 read as client errors but mean "later", not "no", so they
+    /// are failures the retry timer takes up, as a server error is.
     #[gpui::test]
-    async fn a_timeout_or_early_data_rejection_is_retried(cx: &mut gpui::TestAppContext) {
-        for status in RETRYABLE_STATUSES {
+    async fn a_timeout_or_early_data_rejection_is_one_request_and_passes_by_itself(
+        _cx: &mut gpui::TestAppContext,
+    ) {
+        for status in [408, 425] {
             let (client, calls) = scripted(vec![status, 200], None);
-            assert!(
-                fetch_with_token(client, cx.executor(), "t").await.is_ok(),
-                "{status} should have been retried"
+            let failed = fetch_with_token(client, "t").await;
+            assert_eq!(
+                Outcome::from(failed).kept(),
+                Some(FailureKind::Server),
+                "{status}"
             );
-            assert_eq!(calls.load(Ordering::SeqCst), 2, "{status}");
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{status}");
         }
 
-        // The neighbours that must not be retried, so this cannot quietly widen.
         for status in [400u16, 401, 403, 404] {
             let (client, calls) = scripted(vec![status], None);
-            assert!(fetch_with_token(client, cx.executor(), "t").await.is_err());
+            assert!(fetch_with_token(client, "t").await.is_err());
             assert_eq!(
                 calls.load(Ordering::SeqCst),
                 1,
@@ -1042,17 +1065,245 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn an_absurd_retry_after_does_not_hold_the_task_open(cx: &mut gpui::TestAppContext) {
-        // 600s is a legal answer. Honouring it literally would outlive the
-        // 60-second poll that makes the whole attempt moot. Driven with a 408
-        // rather than a 429: a 429 no longer reaches the wait at all.
-        let (client, calls) = scripted(vec![408, 200], Some("600"));
-        assert!(fetch_with_token(client, cx.executor(), "t").await.is_ok());
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    async fn a_server_error_keeps_the_wait_it_names_capped_at_a_day(
+        _cx: &mut gpui::TestAppContext,
+    ) {
+        for (value, seconds) in [("600", 600), ("999999999", 86_400)] {
+            let (client, calls) = scripted(vec![503], Some(value));
+            let before = Utc::now();
+            let failed = fetch_with_token(client, "t").await;
+            let Outcome::Keep(failure) = Outcome::from(failed) else {
+                panic!("a server error keeps");
+            };
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            let retry_at = failure.retry_at.expect("the server named a wait");
+            let wait = chrono::TimeDelta::seconds(seconds);
+            assert!(retry_at >= before + wait && retry_at <= Utc::now() + wait);
+        }
+    }
+
+    /// A sign-in as Claude Code saves it, `extra` being its other fields.
+    fn signed_in_with(extra: &str) -> Credentials {
+        serde_json::from_str(&format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"t","subscriptionType":"max"{extra}}}}}"#
+        ))
+        .unwrap_or_else(|_| panic!("a credential file"))
+    }
+
+    const RENEWABLE: &str = r#","refreshToken":"r""#;
+
+    /// The plan is the sign-in's and the money is the reply's, and both are
+    /// still there when a young answer is given again.
+    #[gpui::test]
+    async fn a_reading_carries_the_sign_in_s_plan_and_the_reply_s_money(
+        _cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, calls) = answering(
+            200,
+            r#"{"limits": [], "spend": {"enabled": true,
+                "balance": {"amount_minor": 420, "currency": "USD", "exponent": 2}}}"#,
+        );
+        let holds = ClaudeHolds::default();
+        for _ in 0..2 {
+            let credentials = signed_in_with(r#","rateLimitTier":"default_claude_max_5x""#);
+            let reading = ask_with(credentials, client.clone(), &holds, "home")
+                .await
+                .expect("a reading");
+            assert_eq!(reading.plan, Some("max_5x".into()));
+            assert!(
+                matches!(&reading.balance, Some(crate::Balance::Money(money)) if money.minor == 420),
+                "{:?}",
+                reading.balance
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A client that answers every request with `status` and `body`, and
+    /// counts them.
+    fn answering(status: u16, body: &'static str) -> (Arc<dyn HttpClient>, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let client = FakeHttpClient::create(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Ok(Response::builder()
+                    .status(status)
+                    .body(body.to_string().into())
+                    .unwrap())
+            }
+        });
+        (client as Arc<dyn HttpClient>, calls)
+    }
+
+    /// An answer with no windows for the sign-ins these tests make.
+    fn no_windows_under_max() -> crate::Reading {
+        crate::Reading {
+            plan: Some("max".into()),
+            ..Vec::new().into()
+        }
+    }
+
+    async fn refusal_of(
+        credentials: Credentials,
+        status: u16,
+        body: &'static str,
+        _cx: &mut gpui::TestAppContext,
+    ) -> Result<crate::Reading, Unavailable> {
+        let (client, _) = answering(status, body);
+        ask_with(credentials, client, &ClaudeHolds::default(), "home").await
+    }
+
+    #[gpui::test]
+    async fn a_refused_token_waits_for_claude_code_while_the_sign_in_can_be_renewed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let later = (Utc::now() + chrono::Duration::days(1)).timestamp_millis();
+        let unexpired = format!(r#"{RENEWABLE},"refreshTokenExpiresAt":{later}"#);
+        for extra in [RENEWABLE, unexpired.as_str()] {
+            for status in [401, 403] {
+                assert_eq!(
+                    refusal_of(signed_in_with(extra), status, "", cx).await,
+                    Err(Unavailable::Unauthorized(TokenFingerprint::of("t"))),
+                    "{status} with {extra}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_refused_token_nothing_can_renew_ends_the_sign_in(cx: &mut gpui::TestAppContext) {
+        let earlier = (Utc::now() - chrono::Duration::days(1)).timestamp_millis();
+        let expired = format!(r#"{RENEWABLE},"refreshTokenExpiresAt":{earlier}"#);
+        for extra in ["", r#","refreshToken":"""#, expired.as_str()] {
+            for status in [401, 403] {
+                let refused = refusal_of(signed_in_with(extra), status, "", cx).await;
+                let outcome = Outcome::from(refused);
+                assert_eq!(
+                    outcome.cleared(),
+                    Some(FailureKind::MissingCredentials),
+                    "{status} with {extra}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_revoked_token_ends_the_sign_in_and_stays_so_when_not_sent_again(
+        _cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, calls) = answering(403, r#"{"error":{"message":"OAuth token revoked."}}"#);
+        let holds = ClaudeHolds::default();
+        let first = ask_with(signed_in_with(RENEWABLE), client.clone(), &holds, "home").await;
+        let Err(Unavailable::SignInEnded(token)) = first else {
+            panic!("a revoked token cannot be renewed: {first:?}");
+        };
+
+        let again = ask_with(signed_in_with(RENEWABLE), client, &holds, "home").await;
+        assert_eq!(again, Err(Unavailable::SignInEnded(token)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[gpui::test]
+    async fn a_token_without_the_profile_scope_says_so(cx: &mut gpui::TestAppContext) {
+        let body = r#"{"error":{"message":"missing scope user:profile"}}"#;
+        assert_eq!(
+            refusal_of(signed_in_with(RENEWABLE), 403, body, cx).await,
+            Err(Unavailable::MissingScope)
+        );
+    }
+
+    #[gpui::test]
+    async fn each_failed_request_names_its_kind(cx: &mut gpui::TestAppContext) {
+        for (status, body, kind) in [
+            (500, "", FailureKind::Server),
+            (404, "", FailureKind::UsageUnavailable),
+            (200, "<html>", FailureKind::Parse),
+        ] {
+            let failed = refusal_of(signed_in_with(RENEWABLE), status, body, cx).await;
+            assert_eq!(Outcome::from(failed).kept(), Some(kind), "{status}");
+        }
+        let unreachable = FakeHttpClient::create(|_| async { Err(anyhow::anyhow!("offline")) });
+        let failed = ask_with(
+            signed_in_with(RENEWABLE),
+            unreachable,
+            &ClaudeHolds::default(),
+            "home",
+        )
+        .await;
+        assert_eq!(Outcome::from(failed).kept(), Some(FailureKind::Network));
     }
 
     #[test]
-    fn retry_after_reads_seconds_and_ignores_anything_else() {
+    fn each_reason_there_is_no_reading_has_its_kind() {
+        use FailureKind as Kind;
+        let outcome = |unavailable| Outcome::from(Err::<Vec<UsageWindow>, _>(unavailable));
+        for (unavailable, kind) in [
+            (Unavailable::NoCredentials, Kind::MissingCredentials),
+            (Unavailable::UnsupportedPlan, Kind::NoSubscription),
+            (Unavailable::RuntimeOverride, Kind::UsageUnavailable),
+            (
+                Unavailable::SignInEnded(TokenFingerprint::of("t")),
+                Kind::MissingCredentials,
+            ),
+        ] {
+            assert_eq!(
+                outcome(unavailable.clone()).cleared(),
+                Some(kind),
+                "{unavailable:?}"
+            );
+        }
+        for (unavailable, kind) in [
+            (
+                Unavailable::Unauthorized(TokenFingerprint::of("t")),
+                Kind::StaleToken,
+            ),
+            (Unavailable::MissingScope, Kind::MissingScope),
+            (Unavailable::HostUnavailable, Kind::Network),
+            (
+                Unavailable::CredentialsUnanswered,
+                Kind::KeychainUnavailable,
+            ),
+            (
+                Unavailable::CredentialsUnreadable,
+                Kind::KeychainUnavailable,
+            ),
+        ] {
+            assert_eq!(
+                outcome(unavailable.clone()).kept(),
+                Some(kind),
+                "{unavailable:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_api_key_and_a_named_wait_are_said_on_the_failure() {
+        let Outcome::Clear(billed) =
+            Outcome::from(Err::<Vec<UsageWindow>, _>(Unavailable::RuntimeOverride))
+        else {
+            panic!("an override clears");
+        };
+        assert!(billed.api_key_billing);
+
+        let before = Utc::now();
+        let Outcome::Keep(limited) =
+            Outcome::from(Err::<Vec<UsageWindow>, _>(Unavailable::RateLimited {
+                retry_after: Some(Duration::from_secs(120)),
+            }))
+        else {
+            panic!("a rate limit keeps");
+        };
+        assert_eq!(limited.kind, FailureKind::RateLimited);
+        let wait = limited.retry_at.expect("the server named a wait") - before;
+        assert!(
+            (120..=121).contains(&wait.num_seconds()),
+            "{wait} is not the two minutes asked for"
+        );
+    }
+
+    #[test]
+    fn retry_after_reads_seconds_or_a_date() {
         let with = |value: &str| {
             let response = Response::builder()
                 .status(429)
@@ -1063,12 +1314,14 @@ mod tests {
         };
         assert_eq!(with("2"), Some(Duration::from_secs(2)));
         assert_eq!(with("  3 "), Some(Duration::from_secs(3)));
-        assert_eq!(
-            with("Wed, 21 Oct 2026 07:28:00 GMT"),
-            None,
-            "the HTTP-date form falls back to the backoff rather than to zero"
-        );
-        assert_eq!(with("-1"), None);
+        let soon = (Utc::now() + chrono::TimeDelta::seconds(120))
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string();
+        let wait = with(&soon).expect("a date is read").as_secs();
+        assert!((118..=120).contains(&wait), "{wait}");
+        for none in ["Wed, 21 Oct 2020 07:28:00 GMT", "-1", "soon"] {
+            assert_eq!(with(none), None, "{none}");
+        }
         assert_eq!(
             retry_after(&Response::builder().status(429).body(()).unwrap()),
             None
@@ -1280,6 +1533,8 @@ mod tests {
             access_token: Some(Zeroizing::new("unused".to_string())),
             subscription_type: Some(subscription.into()),
             rate_limit_tier: Some(tier.into()),
+            refresh_token: None,
+            refresh_token_expires_at: None,
         };
 
         assert!(plan_is_supported(&plan("team", "default_claude_max_5x")));
@@ -1335,6 +1590,27 @@ mod tests {
             }
         });
         (client as Arc<dyn HttpClient>, seen)
+    }
+
+    #[gpui::test]
+    async fn the_usage_request_follows_no_redirect(_cx: &mut gpui::TestAppContext) {
+        let follows = Arc::new(std::sync::Mutex::new(None));
+        let seen = follows.clone();
+        let client = FakeHttpClient::create(move |request| {
+            *seen.lock().unwrap() = Some(matches!(
+                request.extensions().get::<http_client::RedirectPolicy>(),
+                Some(http_client::RedirectPolicy::NoFollow)
+            ));
+            async move { Ok(Response::builder().status(500).body("".into()).unwrap()) }
+        });
+
+        fetch_with_token(client, "made-up-token").await.ok();
+
+        assert_eq!(
+            *follows.lock().unwrap(),
+            Some(true),
+            "NoFollow is asked for"
+        );
     }
 
     #[cfg(unix)]
@@ -1492,7 +1768,8 @@ mod tests {
             }
         });
 
-        smol::block_on(request_once(&client, REMOTE_TOKEN_FOR_EVERY_PLATFORM));
+        let refused = smol::block_on(fetch_with_token(client, REMOTE_TOKEN_FOR_EVERY_PLATFORM));
+        assert!(refused.is_err());
 
         assert_eq!(*seen.lock().unwrap(), vec![Some(true)]);
     }
@@ -1522,7 +1799,7 @@ mod tests {
         let (client, seen) = recording_client(200);
         let host = Arc::new(crate::test_support::RecordingHost::disconnected());
 
-        let result = fetch_on_host(client, cx.executor(), host.clone(), None).await;
+        let result = fetch_on_host(client, cx.executor(), host.clone(), "box", None).await;
 
         assert_eq!(result, Err(Unavailable::HostUnavailable));
         assert!(
@@ -1542,7 +1819,7 @@ mod tests {
                 .with_environment("ANTHROPIC_API_KEY", "set"),
         );
 
-        let result = fetch_on_host(client, cx.executor(), host.clone(), None).await;
+        let result = fetch_on_host(client, cx.executor(), host.clone(), "box", None).await;
 
         assert_eq!(result, Err(Unavailable::RuntimeOverride));
         assert!(host.asked().is_empty(), "the credentials were never read");
@@ -1558,9 +1835,9 @@ mod tests {
         let (client, seen) = recording_client(200);
         let host = Arc::new(host_printing(&credential_file(REMOTE_TOKEN)));
 
-        let windows = fetch_on_host(client, cx.executor(), host, None).await;
+        let windows = fetch_on_host(client, cx.executor(), host, "box", None).await;
 
-        assert_eq!(windows.map(|windows| windows.len()), Ok(1));
+        assert_eq!(windows.map(|reading| reading.windows.len()), Ok(1));
         assert_eq!(
             *seen.lock().unwrap(),
             vec![format!("Bearer {REMOTE_TOKEN}")]
@@ -1583,7 +1860,7 @@ mod tests {
 
     /// Lets `read`, whose request is already out, run up to the limit and past it.
     fn assert_given_up_on(
-        mut read: gpui::Task<Result<Vec<UsageWindow>, Unavailable>>,
+        mut read: gpui::Task<Result<Reading, Unavailable>>,
         cx: &mut gpui::TestAppContext,
     ) {
         cx.run_until_parked();
@@ -1599,7 +1876,10 @@ mod tests {
         cx.executor().advance_clock(margin);
         assert_eq!(
             read.now_or_never(),
-            Some(Err(Unavailable::Request("the usage read timed out".into()))),
+            Some(Err(Unavailable::Request(Failure::new(
+                FailureKind::Network,
+                "the usage read timed out"
+            )))),
             "the read is still waiting past its limit"
         );
     }
@@ -1638,7 +1918,10 @@ mod tests {
         );
         assert_eq!(
             silent.await,
-            Err(Unavailable::Request("the usage read timed out".into()))
+            Err(Unavailable::Request(Failure::new(
+                FailureKind::Network,
+                "the usage read timed out"
+            )))
         );
     }
 
@@ -1664,7 +1947,10 @@ mod tests {
         // read asks again.
         assert_eq!(
             without_a_file(36),
-            Some(Unavailable::Request("the keychain is locked".into()))
+            Some(Unavailable::Request(Failure::new(
+                FailureKind::KeychainUnavailable,
+                "the keychain is locked"
+            )))
         );
         let file = serde_json::from_str::<Credentials>("{}").ok();
         assert!(kept_credentials(keychain_answer(Some(36), b""), file).is_ok());
@@ -1691,7 +1977,7 @@ mod tests {
             let (client, prompts, home) = (client.clone(), prompts.clone(), home.clone());
             let executor = cx.executor();
             cx.executor().spawn(async move {
-                fetch(client, executor, Some(&home), &home, None, &prompts).await
+                fetch(client, executor, Some(&home), &home, None, &prompts, None).await
             })
         };
 
@@ -1700,9 +1986,9 @@ mod tests {
         // Not as far as the whole read's limit: the file is read off the fake
         // clock, which would reach that limit first.
         cx.executor().advance_clock(KEYCHAIN_TIMEOUT);
-        assert_eq!(first.await, Ok(Vec::new()), "the file serves");
+        assert_eq!(first.await, Ok(no_windows_under_max()), "the file serves");
 
-        assert_eq!(read(cx).await, Ok(Vec::new()));
+        assert_eq!(read(cx).await, Ok(no_windows_under_max()));
         assert_eq!(
             asked.lock().unwrap().len(),
             1,
@@ -1740,6 +2026,7 @@ mod tests {
                 home.path(),
                 None,
                 &prompts,
+                None,
             )
             .await
         });
@@ -1758,60 +2045,93 @@ mod tests {
         let host = Arc::new(host_printing(&credential_file(REMOTE_TOKEN)));
         let read = cx
             .executor()
-            .spawn(fetch_on_host(client, cx.executor(), host, None));
+            .spawn(fetch_on_host(client, cx.executor(), host, "box", None));
         requests.next().await;
 
         assert_given_up_on(read, cx);
     }
 
-    /// The limit is there for a read that hangs, not to cut short one that is
-    /// waiting as long as it was told to.
     #[gpui::test]
-    async fn the_limit_leaves_room_for_every_attempt_and_the_longest_waits(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    async fn a_whole_read_is_one_request_however_it_fails(cx: &mut gpui::TestAppContext) {
         if cfg!(target_os = "macos") {
             return;
         }
         cx.executor().allow_parking();
         let home = signed_in_home();
-        let (sent, mut requests) = futures::channel::mpsc::unbounded();
-        let calls = AtomicUsize::new(0);
-        let client: Arc<dyn HttpClient> = FakeHttpClient::create(move |_| {
-            let status = if calls.fetch_add(1, Ordering::SeqCst) + 1 < MAX_ATTEMPTS {
-                408
+        let (client, calls) = scripted(vec![408, 200], Some("600"));
+        let prompts = KeychainPrompts::default();
+        let failed = fetch(
+            client,
+            cx.executor(),
+            Some(home.path()),
+            home.path(),
+            None,
+            &prompts,
+            None,
+        )
+        .await;
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A host that prints a credential file of this machine's, so that the
+    /// remote read runs on every platform.
+    struct NamedHost {
+        credentials: std::path::PathBuf,
+    }
+
+    impl CommandHost for NamedHost {
+        fn command(
+            &self,
+            _program: &str,
+            _args: &[&str],
+            _env: &[(&str, &str)],
+            _cwd: Option<&Path>,
+        ) -> anyhow::Result<util::command::Command> {
+            let mut command = if cfg!(windows) {
+                let mut command = util::command::Command::new("cmd");
+                command.args(["/D", "/C", "type"]);
+                command
             } else {
-                200
+                util::command::Command::new("cat")
             };
-            sent.unbounded_send(()).unwrap();
-            async move {
-                Ok(Response::builder()
-                    .status(status)
-                    .header("retry-after", "600")
-                    .body(r#"{"limits": []}"#.to_string().into())
-                    .unwrap())
-            }
-        });
-        let executor = cx.executor();
-        let read = cx.executor().spawn(async move {
-            let prompts = KeychainPrompts::default();
-            fetch(
-                client,
-                executor,
-                Some(home.path()),
-                home.path(),
-                None,
-                &prompts,
-            )
-            .await
-        });
-        for _ in 1..MAX_ATTEMPTS {
-            requests.next().await;
-            cx.run_until_parked();
-            cx.executor().advance_clock(MAX_WAIT);
+            command.arg(&self.credentials);
+            Ok(command)
         }
 
-        assert_eq!(read.await, Ok(Vec::new()));
+        fn path_style(&self) -> util::paths::PathStyle {
+            util::paths::PathStyle::Posix
+        }
+
+        fn remote_name(&self) -> Option<String> {
+            Some("devbox".to_string())
+        }
+
+        fn environment_variable(&self, _name: &str) -> Option<String> {
+            None
+        }
+    }
+
+    /// Two users, or two machines, may go by one nickname.
+    #[gpui::test]
+    async fn two_hosts_of_one_name_do_not_share_a_rate_limit(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let home = signed_in_home();
+        let (client, calls) = scripted(vec![429, 200], None);
+        let holds = ClaudeHolds::default();
+        let read = |connection: &'static str| {
+            let host = Arc::new(NamedHost {
+                credentials: home.path().join(".credentials.json"),
+            });
+            let (client, executor, holds) = (client.clone(), cx.executor(), holds.clone());
+            async move { fetch_on_host(client, executor, host, connection, Some(&holds)).await }
+        };
+
+        let limited = |answer| matches!(answer, Err(Unavailable::RateLimited { .. }));
+        assert!(limited(read("ana@devbox").await));
+        assert_eq!(read("robin@devbox").await, Ok(no_windows_under_max()));
+        assert!(limited(read("ana@devbox").await), "the first is still held");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     /// The error paths a token is likeliest to leak on: the endpoint refusing
@@ -1825,7 +2145,7 @@ mod tests {
         let (client, _) = recording_client(401);
         let host = Arc::new(host_printing(&credential_file(REMOTE_TOKEN)));
 
-        let refused = fetch_on_host(client, cx.executor(), host, None).await;
+        let refused = fetch_on_host(client, cx.executor(), host, "box", None).await;
         let mut errors = vec![format!("{:?}", refused)];
         for (script, expected) in [
             (

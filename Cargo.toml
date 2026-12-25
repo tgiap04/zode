@@ -484,6 +484,7 @@ ztracing_macro = { path = "crates/ztracing_macro" }
 # External crates
 #
 
+aes-gcm = "0.10"
 aho-corasick = "1.1"
 alacritty_terminal = { git = "https://github.com/tgiap04/alacritty", rev = "45b12175208c78a574544b213dc9c6157b51dc8d" }
 any_vec = "0.14"
@@ -822,6 +823,7 @@ wasmtime = { version = "36", default-features = false, features = [
 wasmtime-wasi = "36"
 wax = "0.7"
 which = "6.0.0"
+whoami = "2.1.1"
 wasm-bindgen = "0.2.113"
 web-time = "1.1.0"
 wgpu = { git = "https://github.com/zed-industries/wgpu.git", branch = "v29" }

@@ -313,7 +313,7 @@ TBD: Centered layout related settings
 
 ### Status Bar
 
-The seven `*_usage_button` settings are also reachable by right-clicking the status bar's usage indicator; `agent_usage_display` is reachable from the Detailed/Compact switch in the usage panel (left-click the indicator to open it) — see [Agent Usage Indicator](./agent-usage.md) for the panel and menu that go with them.
+The `*_usage_button` settings are also reachable by right-clicking the status bar's usage indicator; `agent_usage_display` and `agent_usage_percent` are reachable from the **Usage options** menu in the usage popover (left-click the indicator to open it). See [Agent Usage Indicator](./agent-usage.md) for the popover and menu that go with them.
 
 Right-clicking an _empty_ part of the status bar (not on any button) opens a menu of every switchable item below, plus five more that live outside `status_bar` — the search, language-server, diagnostics, project-footprint and keep-display-awake buttons. See [All Settings § Status Bar](./reference/all-settings.md#status-bar) for the full list, how the menu groups them by side, and what hiding an item through it actually does (it drops the item's entity, not just its render).
 
@@ -346,21 +346,36 @@ Hiding **Keep Display Awake** this way turns both of its switches off, `keep_dis
     // Show/hide Codex's subscription quota in the status bar.
     // Defaults to true.
     "codex_usage_button": true,
-    // The same for GitHub Copilot, Antigravity, OpenCode Go, Gemini CLI and
-    // Cursor. Each defaults to true, and an agent that is not set up on your
-    // machine takes no space.
+    // Use your Claude Code login to check usage, credits and inactive
+    // accounts. When false, only what a running session reports is shown.
+    // Defaults to true.
+    "claude_usage_polling": true,
+    // The same as above for the other agents. Each defaults to true, and an
+    // agent that is not set up on your machine takes no space.
     "copilot_usage_button": true,
     "antigravity_usage_button": true,
     "opencode_go_usage_button": true,
     "gemini_usage_button": true,
     "cursor_usage_button": true,
+    "minimax_usage_button": true,
+    "zcode_usage_button": true,
+    "deepseek_usage_button": true,
+    "grok_usage_button": true,
+    "kimi_usage_button": true,
+    "mistral_vibe_usage_button": true,
+    "muse_usage_button": true,
     // Let Zode read Cursor Agent's token from the macOS keychain, which asks
     // you to allow it. Defaults to false.
     "cursor_usage_from_keychain": false,
-    // How much of an agent's quota the status bar and usage panel show.
-    // "detailed" shows every window the agent reports; "compact" shows only
-    // the window closest to running out. Defaults to "detailed".
-    "agent_usage_display": "detailed",
+    // How much of an agent's quota the status bar and usage popover show.
+    // "compact" shows one percentage per agent; "detailed" shows each window
+    // that still matters. Defaults to "compact".
+    "agent_usage_display": "compact",
+    // Whether to show how much is "used" or "remaining". Defaults to "used".
+    "agent_usage_percent": "used",
+    // A template that replaces each agent's numbers in the status bar.
+    // Defaults to "" (the numbers as usual).
+    "agent_usage_format": "",
     // Show/hide the activity indicator (language-server status, extension
     // operations, updates and git operations).
     // Defaults to true.

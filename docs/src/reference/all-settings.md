@@ -90,6 +90,38 @@ Non-negative `float` values
 }
 ```
 
+## Agent Usage
+
+- Description: How the usage of agents with a saved key or cookie is asked for. The keys and cookies are never in the settings file. See [Usage sources](../agent-usage.md#usage-sources).
+- Setting: `agent_usage`
+- Default:
+
+```json [settings]
+{
+  "agent_usage": {
+    "minimax": {
+      "endpoint": "overseas",
+      "group_id": "",
+      "models": "general"
+    },
+    "glm": {
+      "plan_site": "z_ai"
+    },
+    "opencode_go": {
+      "workspace_id": ""
+    }
+  }
+}
+```
+
+**Options**
+
+- `minimax.endpoint`: the MiniMax service of the account, `overseas` or `cn`.
+- `minimax.group_id`: the group to report, sent with a session cookie. Empty takes the one the cookie names.
+- `minimax.models`: the models to report, separated by commas. The first one the account has is shown.
+- `glm.plan_site`: where a saved GLM Coding Plan API key was issued, `z_ai` or `bigmodel`.
+- `opencode_go.workspace_id`: the opencode.ai console workspace read with a saved session cookie, as `wrk_…`. Empty looks it up.
+
 ## Allow Rewrap
 
 - Description: Controls where the {#action editor::Rewrap} action is allowed in the current language scope
@@ -1645,8 +1677,24 @@ Positive `integer` value between 1 and 32. Values outside of this range will be 
     "line_endings_button": false,
     "active_encoding_button": "non_utf8",
     "claude_usage_button": true,
+    "claude_usage_polling": true,
     "codex_usage_button": true,
-    "agent_usage_display": "detailed",
+    "copilot_usage_button": true,
+    "antigravity_usage_button": true,
+    "opencode_go_usage_button": true,
+    "gemini_usage_button": true,
+    "cursor_usage_button": true,
+    "minimax_usage_button": true,
+    "zcode_usage_button": true,
+    "deepseek_usage_button": true,
+    "grok_usage_button": true,
+    "kimi_usage_button": true,
+    "mistral_vibe_usage_button": true,
+    "muse_usage_button": true,
+    "cursor_usage_from_keychain": false,
+    "agent_usage_display": "compact",
+    "agent_usage_percent": "used",
+    "agent_usage_format": "",
     "activity_indicator": true,
     "active_toolchain_button": true,
     "vim_mode_button": true,
@@ -1660,6 +1708,27 @@ Right-clicking an empty part of the status bar opens a menu of these switches, g
 side of the bar the item sits on. Hiding an item through that menu writes the same setting a hand
 edit would, and does not merely stop drawing it: the item is removed from the bar and its entity
 dropped, so any polling or background work it was doing stops with it. Keep Display Awake is governed by two settings, and hiding it turns both `keep_display_awake` and `keep_display_awake_always` off, which releases any hold.
+
+The usage settings control the [Agent Usage Indicator](../agent-usage.md):
+
+- Each `*_usage_button` setting shows and reads one agent: `claude`, `codex`,
+  `copilot`, `antigravity`, `opencode_go`, `gemini`, `cursor`, `minimax`,
+  `zcode` (the GLM Coding Plan), `deepseek`, `grok`, `kimi`, `mistral_vibe` and
+  `muse`. All default to `true`, but where a settings file switches off all of
+  the first seven, one of the others is off until it is set itself. Before you
+  edit such a file by hand, press **Backup and Update** if Zode offers it, or
+  name the other seven: turning one of the first seven on, or the last of them
+  off, moves every later one you have not named with it. An agent that is not
+  set up takes no space.
+- `claude_usage_polling`: with `false`, Zode makes no request with your Claude
+  login and shows only what a running Claude Code session reports.
+- `cursor_usage_from_keychain`: lets Zode read Cursor Agent's token from the
+  macOS keychain, which asks you to allow it.
+- `agent_usage_display`: `compact` shows one percentage per agent, `detailed`
+  shows each window that still matters.
+- `agent_usage_percent`: `used` or `remaining`.
+- `agent_usage_format`: a [template](../agent-usage.md#your-own-format) that
+  replaces each agent's numbers in the status bar. Empty shows them as usual.
 
 `active_encoding_button` takes `always`, `non_utf8` or `never` rather than a boolean; the right-click
 menu treats `never` as off and turns it back on as `non_utf8`, so a value of `always` is not
