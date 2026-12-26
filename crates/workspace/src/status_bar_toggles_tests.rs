@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fs::FakeFs;
 use gpui::{
-    App, AppContext as _, Empty, IntoElement, Render, TestAppContext, UpdateGlobal as _, Window,
+    App, AppContext as _, Empty, Focusable as _, IntoElement, Render, TestAppContext,
+    UpdateGlobal as _, Window,
 };
 use project::Project;
 use settings::{Settings as _, SettingsStore, update_settings_file};
@@ -862,4 +863,84 @@ async fn the_status_bar_menu_keeps_a_check_column_and_a_220_floor(cx: &mut TestA
         .debug_bounds("MENU_LABEL-Cursor Position")
         .expect("its label is drawn");
     assert_eq!(label.origin.x - row.origin.x, px(24.));
+}
+
+/// Several items are shown or hidden in one go: the menu stays through each
+/// choice, its ticks following, until a press outside it.
+#[gpui::test]
+async fn the_status_bar_menu_stays_open_until_a_press_outside(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext, point, px, size};
+
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+    let project = Project::test(fs, [], cx).await;
+    let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+    cx.simulate_resize(size(px(900.), px(800.)));
+
+    let status_bar = workspace.read_with(cx, |workspace, _| workspace.status_bar().clone());
+    status_bar.update_in(cx, |status_bar, window, cx| {
+        let language = status_bar.add_left_item(cx.new(|_| TestStatusItem), window, cx);
+        status_bar.register_toggleable_item(StatusBarItemSpec {
+            id: "active-language",
+            label: "Active Language",
+            side: StatusBarSide::Left,
+            rank: language,
+            is_shown: active_language_button_shown,
+            set_shown: set_active_language_button_shown,
+            build: Box::new(build_test_status_item),
+        });
+        let cursor = status_bar.add_left_item(cx.new(|_| TestStatusItem), window, cx);
+        status_bar.register_toggleable_item(cursor_position_spec(cursor));
+        status_bar.deploy_toggle_menu(point(px(100.), px(700.)), window, cx);
+    });
+    cx.run_until_parked();
+
+    let press = |selector: &'static str, cx: &mut VisualTestContext| {
+        let row = cx.debug_bounds(selector).expect("the menu is open");
+        cx.simulate_click(row.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    let ticks = |cx: &mut VisualTestContext| {
+        status_bar.read_with(cx, |status_bar, cx| {
+            let menu = status_bar.toggle_menu.as_ref()?.0.read(cx);
+            Some(["Active Language", "Cursor Position"].map(|label| menu.entry_toggled(label)))
+        })
+    };
+
+    assert_eq!(ticks(cx), Some([Some(true), Some(true)]));
+    press("MENU_ROW-Active Language", cx);
+    assert_eq!(ticks(cx), Some([Some(false), Some(true)]));
+    press("MENU_ROW-Cursor Position", cx);
+    assert_eq!(ticks(cx), Some([Some(false), Some(false)]));
+    press("MENU_ROW-Active Language", cx);
+    assert_eq!(ticks(cx), Some([Some(true), Some(false)]));
+
+    cx.simulate_click(point(px(800.), px(100.)), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(ticks(cx), None, "the menu is shut");
+
+    // Escape shuts it too, chosen from or not, and the keyboard goes back to where it was.
+    workspace.update_in(cx, |workspace, window, cx| {
+        window.focus(&workspace.active_pane().focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+    let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
+    let before = focused(cx);
+    assert!(before.is_some());
+    for choose in [false, true] {
+        status_bar.update_in(cx, |status_bar, window, cx| {
+            status_bar.deploy_toggle_menu(point(px(100.), px(700.)), window, cx);
+        });
+        cx.run_until_parked();
+        if choose {
+            press("MENU_ROW-Cursor Position", cx);
+        }
+        assert!(ticks(cx).is_some(), "the menu is open");
+        assert_ne!(focused(cx), before);
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        assert_eq!(ticks(cx), None, "Escape shuts the menu, choose: {choose}");
+        assert_eq!(focused(cx), before, "choose: {choose}");
+    }
 }

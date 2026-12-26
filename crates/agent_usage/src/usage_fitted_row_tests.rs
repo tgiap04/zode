@@ -275,6 +275,75 @@ fn a_right_press_on_a_chip_opens_the_toggles(cx: &mut TestAppContext) {
     assert!(!panel.is_deployed(), "the left press's panel stays shut");
 }
 
+/// Several agents are shown or hidden in one go: the menu stays through each
+/// choice, the one that empties the bar included, until a press outside it.
+#[gpui::test]
+async fn the_toggles_stay_open_until_a_press_outside(cx: &mut TestAppContext) {
+    init_detailed(cx);
+    let fs = fs::FakeFs::new(cx.executor());
+    cx.update(|cx| <dyn fs::Fs>::set_global(fs, cx));
+    let store = two_agents(cx);
+    let (_indicator, mut cx) = in_a_bar(&store, cx);
+    cx.simulate_resize(size(px(900.), px(800.)));
+    cx.run_until_parked();
+    let chip = cx
+        .debug_bounds("agent-usage-chip-codex-acp")
+        .expect("a chip");
+    cx.simulate_mouse_down(chip.center(), MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(chip.center(), MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+
+    let [claude, codex] = [0, 1].map(|index| -> &'static str {
+        let label = crate::status_bar_items::TOGGLEABLE_ITEMS[index].label;
+        format!("MENU_ITEM-{label}").leak()
+    });
+    let press = |selector: &'static str, cx: &mut VisualTestContext| {
+        let item = cx.debug_bounds(selector).expect("the toggles are open");
+        cx.simulate_click(item.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    let on_the_bar = |cx: &mut VisualTestContext| {
+        ["agent-usage-chip-claude-acp", "agent-usage-chip-codex-acp"]
+            .map(|selector| cx.debug_bounds(selector).is_some())
+    };
+
+    press(claude, &mut cx);
+    assert_eq!(on_the_bar(&mut cx), [false, true]);
+    press(codex, &mut cx);
+    assert_eq!(on_the_bar(&mut cx), [false, false]);
+    press(claude, &mut cx);
+    assert_eq!(on_the_bar(&mut cx), [true, false]);
+
+    let open = cx.debug_bounds(claude).expect("the toggles are open");
+    let outside = gpui::point(px(890.), px(790.));
+    assert!(!open.contains(&outside));
+    cx.simulate_click(outside, Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(claude).is_none(), "the toggles are shut");
+}
+
+/// The setting is written after the press, so a tick read at the press is old.
+#[gpui::test]
+fn the_ticks_of_open_toggles_follow_the_settings(cx: &mut TestAppContext) {
+    init_detailed(cx);
+    let store = two_agents(cx);
+    let (_indicator, mut cx) = in_a_bar(&store, cx);
+    let menu = cx.update(|window, cx| AgentUsageIndicator::build_toggle_menu(window, cx));
+    cx.run_until_parked();
+    let label = crate::status_bar_items::TOGGLEABLE_ITEMS[0].label;
+    let ticked =
+        |cx: &mut VisualTestContext| menu.read_with(cx, |menu, _| menu.entry_toggled(label));
+
+    assert_eq!(ticked(&mut cx), Some(true));
+    for shown in [false, true] {
+        set_status_bar(&mut cx, |status_bar| {
+            status_bar.claude_usage_button = Some(shown);
+        });
+        cx.run_until_parked();
+        assert_eq!(ticked(&mut cx), Some(shown));
+    }
+}
+
 /// A template may be any length and hold line breaks.
 #[gpui::test]
 fn the_row_stays_one_line_and_in_its_place_whatever_a_chip_says(cx: &mut TestAppContext) {

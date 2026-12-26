@@ -139,7 +139,9 @@ use sqlez::{
 };
 use status_bar::StatusBar;
 pub use status_bar::{StatusItemView, status_bar_button};
-pub use status_bar_toggles::{StatusBarItemBuilder, StatusBarItemSpec, StatusBarSide};
+pub use status_bar_toggles::{
+    StatusBarItemBuilder, StatusBarItemSpec, StatusBarSide, build_settings_menu,
+};
 use std::{
     any::TypeId,
     borrow::Cow,

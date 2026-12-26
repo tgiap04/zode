@@ -907,20 +907,19 @@ impl Render for AgentUsageIndicator {
         let percent = settings.agent_usage_percent;
 
         self.wait_for_changes(&full, now, window, cx);
-        // An empty `div()` and not `h_flex()`: the latter is still a flex box
-        // that the status bar's own gap applies to, so an "empty" item would
-        // still push its neighbours over by one gap.
-        if full.is_empty() && !offers_setup {
-            return div().into_any_element();
-        }
-        if offers_setup {
+        // The menu is drawn even around nothing: an open one lives in the state
+        // of the element with this id, so without it the choice that hides the
+        // last chip would shut the menu.
+        if full.is_empty() {
             return div()
                 .child(
                     right_click_menu::<ContextMenu>("agent-usage-toggles")
                         .menu(|window, cx| Self::build_toggle_menu(window, cx))
                         .anchor(Anchor::BottomLeft)
                         .attach(Anchor::TopLeft)
-                        .trigger(|_open, _window, _cx| h_flex().child(render_empty_state())),
+                        .trigger(move |_open, _window, _cx| {
+                            div().when(offers_setup, |this| this.child(render_empty_state()))
+                        }),
                 )
                 .into_any_element();
         }
@@ -1097,12 +1096,15 @@ impl AgentUsageIndicator {
     /// from the settings in force at that moment. A menu cached across opens would
     /// show yesterday's answer.
     ///
+    /// It stays open until a press outside it, so that several agents can be
+    /// shown or hidden in one go.
+    ///
     /// `toggleable_entry` and no icon, deliberately: `ContextMenu` draws a toggled
     /// row as `Icon::new(icon.unwrap_or(IconName::Check))`, so an icon *replaces*
     /// the checkmark rather than joining it. Passing both shipped a menu where
     /// every row showed its own glyph twice and no row showed whether it was on.
     fn build_toggle_menu(window: &mut Window, cx: &mut App) -> Entity<ContextMenu> {
-        ContextMenu::build(window, cx, |mut menu, _window, cx| {
+        workspace::build_settings_menu(window, cx, |mut menu, _window, cx| {
             let settings = StatusBarSettings::get_global(cx);
             for item in status_bar_items::TOGGLEABLE_ITEMS {
                 let read = item.read;

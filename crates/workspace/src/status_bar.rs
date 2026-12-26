@@ -1,9 +1,9 @@
 use crate::status_bar_toggles::{self, StatusBarItemSpec};
 use crate::{ItemHandle, MultiWorkspace, Pane};
 use gpui::{
-    AnyView, App, Context, Decorations, DismissEvent, Entity, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Point, Render, Styled, Subscription, WeakEntity, Window,
-    anchored, deferred,
+    AnyView, App, Context, Decorations, DismissEvent, Entity, Focusable as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Point, Render, Styled, Subscription, WeakEntity,
+    Window, anchored, deferred,
 };
 use settings::SettingsStore;
 use std::any::TypeId;
@@ -108,7 +108,7 @@ pub struct StatusBar {
     pub(crate) specs: Vec<StatusBarItemSpec>,
     /// The show/hide menu while it is open, with the point it was opened at.
     /// Cleared by its own `DismissEvent` subscription.
-    toggle_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
+    pub(crate) toggle_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
     /// Reconciles `specs` against the settings in force on every settings
     /// change (see `status_bar_toggles::StatusBar::reconcile`). Dropped
     /// with `StatusBar`; nothing else holds this subscription.
@@ -231,19 +231,31 @@ impl StatusBar {
     /// bar sits at the bottom of the window, so a menu with sixteen rows and two
     /// headers has to open upward rather than rely on
     /// `snap_to_window_with_margin` shoving it back on screen.
-    fn deploy_toggle_menu(
+    pub(crate) fn deploy_toggle_menu(
         &mut self,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let menu = status_bar_toggles::build_item_menu(&self.specs)(window, cx);
+        // Escape reaches the menu only while it has the focus.
+        let previous_focus = window.focused(cx);
+        window.focus(&menu.focus_handle(cx), cx);
         // Dismissing the menu must clear it, or the next render keeps drawing a
         // menu the user already closed.
-        let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.toggle_menu.take();
-            cx.notify();
-        });
+        let subscription = cx.subscribe_in(
+            &menu,
+            window,
+            move |this, menu, _: &DismissEvent, window, cx| {
+                if let Some(previous_focus) = &previous_focus
+                    && menu.focus_handle(cx).contains_focused(window, cx)
+                {
+                    window.focus(previous_focus, cx);
+                }
+                this.toggle_menu.take();
+                cx.notify();
+            },
+        );
         self.toggle_menu = Some((menu, position, subscription));
         cx.notify();
     }

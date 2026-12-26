@@ -17,7 +17,7 @@
 //! supplies the specific getter and setter per item.
 
 use gpui::{App, Context, Entity, Window};
-use settings::{SettingsContent, update_settings_file};
+use settings::{SettingsContent, SettingsStore, update_settings_file};
 use ui::{ContextMenu, IconPosition, rems_from_px};
 
 use crate::status_bar::StatusBar;
@@ -111,6 +111,24 @@ impl From<&StatusBarItemSpec> for ToggleMenuRow {
     }
 }
 
+/// A menu of settings switches that stays open until Escape or a press
+/// outside it, so that several can be changed in one go.
+pub fn build_settings_menu(
+    window: &mut Window,
+    cx: &mut App,
+    builder: impl Fn(ContextMenu, &mut Window, &mut Context<ContextMenu>) -> ContextMenu + 'static,
+) -> Entity<ContextMenu> {
+    let menu = ContextMenu::build_persistent(window, cx, builder);
+    // The menu redraws its rows as soon as one is pressed, but the setting is
+    // written after that, so the ticks have to follow the settings. The
+    // observer goes once the menu is gone.
+    menu.update(cx, |_, cx| {
+        cx.observe_global_in::<SettingsStore>(window, |menu, window, cx| menu.rebuild(window, cx))
+            .detach();
+    });
+    menu
+}
+
 /// Builds the right-click menu's `.menu()` callback from the specs
 /// registered on the bar at render time.
 ///
@@ -124,10 +142,10 @@ pub(crate) fn build_item_menu(
     let rows: Vec<ToggleMenuRow> = specs.iter().map(ToggleMenuRow::from).collect();
     move |window, cx| {
         // The outer closure is `Fn`, callable more than once across
-        // separate opens, so it can't move `rows` into the inner `FnOnce`
-        // outright -- each open gets its own clone to consume instead.
+        // separate opens, so it can't move `rows` into the menu's own builder
+        // outright -- each open gets its own clone to keep instead.
         let rows = rows.clone();
-        ContextMenu::build(window, cx, move |menu, _window, cx| {
+        build_settings_menu(window, cx, move |menu, _window, cx| {
             let menu = menu
                 .min_width(rems_from_px(220.).into())
                 .row_height(28.)

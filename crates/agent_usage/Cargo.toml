@@ -77,4 +77,5 @@ settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
+ui = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
