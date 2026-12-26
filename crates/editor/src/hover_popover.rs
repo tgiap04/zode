@@ -667,6 +667,7 @@ pub fn hover_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
         font_family: Some(ui_font_family),
         font_features: Some(ui_font_features),
         font_fallbacks: ui_font_fallbacks,
+        font_weight: Some(settings.ui_font.weight),
         color: Some(cx.theme().colors().editor_foreground),
         ..Default::default()
     });
@@ -720,23 +721,29 @@ pub fn diagnostics_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     let buffer_font_family = settings.buffer_font.family.clone();
     let buffer_font_features = settings.buffer_font.features.clone();
     let buffer_font_fallbacks = settings.buffer_font.fallbacks.clone();
+    let buffer_font_weight = settings.buffer_font.weight;
 
     let mut base_text_style = window.text_style();
     base_text_style.refine(&TextStyleRefinement {
         font_family: Some(ui_font_family),
         font_features: Some(ui_font_features),
         font_fallbacks: ui_font_fallbacks,
+        font_weight: Some(settings.ui_font.weight),
         color: Some(cx.theme().colors().editor_foreground),
         ..Default::default()
     });
     MarkdownStyle {
         base_text_style,
-        code_block: StyleRefinement::default().my(rems(1.)).font_buffer(cx),
+        code_block: StyleRefinement::default()
+            .my(rems(1.))
+            .font_buffer(cx)
+            .font_weight(buffer_font_weight),
         inline_code: TextStyleRefinement {
             background_color: Some(cx.theme().colors().editor_background.opacity(0.5)),
             font_family: Some(buffer_font_family),
             font_features: Some(buffer_font_features),
             font_fallbacks: buffer_font_fallbacks,
+            font_weight: Some(buffer_font_weight),
             ..Default::default()
         },
         rule_color: cx.theme().colors().border,
@@ -1242,6 +1249,30 @@ mod tests {
             }
             rendered_text
         }
+    }
+
+    #[gpui::test]
+    fn code_in_a_popover_keeps_the_weight_of_the_buffer_font(cx: &mut gpui::TestAppContext) {
+        init_test(cx, |_| {});
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let theme = &mut settings.theme;
+                    theme.ui_font_weight = Some(settings::FontWeightContent(600.));
+                    theme.buffer_font_weight = Some(settings::FontWeightContent(300.));
+                });
+            });
+        });
+        cx.add_empty_window().update(|window, cx| {
+            for style in [
+                hover_markdown_style(window, cx),
+                diagnostics_markdown_style(window, cx),
+            ] {
+                assert_eq!(style.base_text_style.font_weight, FontWeight(600.));
+                assert_eq!(style.inline_code.font_weight, Some(FontWeight(300.)));
+                assert_eq!(style.code_block.text.font_weight, Some(FontWeight(300.)));
+            }
+        });
     }
 
     #[gpui::test]

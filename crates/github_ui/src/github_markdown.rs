@@ -13,7 +13,7 @@ use std::sync::Arc;
 use github::{GithubBackend, RepositoryId};
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, PromptLevel, Render, Styled as _, Window,
-    px, relative,
+    px,
 };
 use markdown::parser::PARSE_OPTIONS;
 use markdown::{
@@ -21,7 +21,7 @@ use markdown::{
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use ui::prelude::ActiveTheme as _;
-use ui::{brand_sunken, brand_text_prose, design_metrics::github as metrics};
+use ui::{brand_sunken, brand_text_prose, design_metrics::github as metrics, rems_from_px};
 use url::{Host, Url};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
@@ -531,15 +531,12 @@ const COMMENT_TEXT_SIZE: f32 = metrics::COMMENT_TEXT_SIZE;
 /// leading, the sunken code blocks and the raised inline code.
 fn prose_style(text_size: f32, window: &Window, cx: &App) -> MarkdownStyle {
     let colors = cx.theme().colors();
-    let mut style = MarkdownStyle::themed(MarkdownFont::Editor, window, cx);
+    let mut style = MarkdownStyle::themed(MarkdownFont::Editor, window, cx)
+        .with_text_size(rems_from_px(text_size));
     style.base_text_style.color = brand_text_prose(cx);
-    style.base_text_style.font_size = px(text_size).into();
-    style.base_text_style.line_height = relative(1.6);
     style.inline_code.background_color = Some(colors.element_background);
-    style.inline_code.font_size = Some(px(text_size * 0.92).into());
     style.code_block.background = Some(brand_sunken(cx).into());
     style.code_block.border_color = Some(colors.border);
-    style.code_block.text.font_size = Some(px(12.).into());
     style.code_block = style.code_block.rounded(px(9.));
     style
 }

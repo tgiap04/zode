@@ -5,7 +5,7 @@ use editor::{
 };
 use gpui::{
     Entity, EntityInputHandler as _, FontStyle, FontWeight, HighlightStyle, IntoElement as _,
-    Modifiers, MouseButton, TestAppContext, TextStyle, point, px,
+    Modifiers, MouseButton, TestAppContext, TextStyle, UpdateGlobal as _, point, px,
 };
 use markdown::MarkdownStyle;
 
@@ -177,6 +177,14 @@ const STYLED: &str =
 #[gpui::test]
 async fn test_a_block_opens_with_its_markers_hidden_and_its_text_styled(cx: &mut TestAppContext) {
     let mut harness = open_preview_of(STYLED, cx).await;
+    // Unlike the buffer font's, which the editor would use by itself.
+    harness.cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_weight = Some(settings::FontWeightContent(600.));
+            });
+        });
+    });
     harness.open_at("Plain");
 
     assert_eq!(
@@ -203,6 +211,8 @@ async fn test_a_block_opens_with_its_markers_hidden_and_its_text_styled(cx: &mut
     let style = text_style(&mut harness);
     assert_eq!(style.font_family, preview.base_text_style.font_family);
     assert_eq!(style.font_size, preview.base_text_style.font_size);
+    assert_eq!(style.font_weight, preview.base_text_style.font_weight);
+    assert_eq!(style.line_height, preview.base_text_style.line_height);
     assert_eq!(harness.text(), STYLED);
 }
 

@@ -52,7 +52,8 @@ use parser::{
 use pulldown_cmark::Alignment;
 use sum_tree::TreeMap;
 use theme::SyntaxTheme;
-use ui::{ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
+use ui::design_metrics::markdown as metrics;
+use ui::{ScrollAxes, Scrollbars, WithScrollbar, prelude::*, rems_from_px};
 use util::ResultExt;
 
 use crate::callout::callout_kind;
@@ -74,6 +75,51 @@ pub struct HeadingLevelStyles {
     pub h6: Option<TextStyleRefinement>,
 }
 
+impl HeadingLevelStyles {
+    fn sized(scale: f32, color: Hsla) -> Self {
+        let [h1, h2, h3, h4, h5, h6] = metrics::HEADING_SIZES.map(|size| {
+            Some(TextStyleRefinement {
+                font_size: Some(rems_from_px(size * scale).into()),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                color: Some(color),
+                ..Default::default()
+            })
+        });
+        Self {
+            h1,
+            h2,
+            h3,
+            h4,
+            h5,
+            h6,
+        }
+    }
+
+    pub fn level(&self, level: pulldown_cmark::HeadingLevel) -> Option<&TextStyleRefinement> {
+        match level {
+            pulldown_cmark::HeadingLevel::H1 => self.h1.as_ref(),
+            pulldown_cmark::HeadingLevel::H2 => self.h2.as_ref(),
+            pulldown_cmark::HeadingLevel::H3 => self.h3.as_ref(),
+            pulldown_cmark::HeadingLevel::H4 => self.h4.as_ref(),
+            pulldown_cmark::HeadingLevel::H5 => self.h5.as_ref(),
+            pulldown_cmark::HeadingLevel::H6 => self.h6.as_ref(),
+        }
+    }
+}
+
+/// Text is laid out at the size and line height of the element around it: those
+/// of `base_text_style` alone reach only its font and colour.
+fn container_text(font_size: AbsoluteLength, line_height: DefiniteLength) -> StyleRefinement {
+    StyleRefinement {
+        text: TextStyleRefinement {
+            font_size: Some(font_size),
+            line_height: Some(line_height),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 #[derive(Clone)]
 pub struct MarkdownStyle {
     pub base_text_style: TextStyle,
@@ -93,6 +139,9 @@ pub struct MarkdownStyle {
     /// Draws a hairline under every level-2 heading, as a document does.
     pub heading_two_rule: bool,
     pub height_is_multiple_of_line_height: bool,
+    /// The line height of paragraphs and list items, unless
+    /// `height_is_multiple_of_line_height` leaves them the one around them.
+    pub text_line_height: DefiniteLength,
     pub prevent_mouse_interaction: bool,
     pub table_columns_min_size: bool,
     /// How tables are filled and spaced; `None` keeps the document look.
@@ -129,6 +178,7 @@ impl Default for MarkdownStyle {
             heading_level_styles: None,
             heading_two_rule: false,
             height_is_multiple_of_line_height: false,
+            text_line_height: rems(1.3).into(),
             prevent_mouse_interaction: false,
             table_columns_min_size: false,
             table: None,
@@ -141,35 +191,41 @@ pub enum MarkdownFont {
 }
 
 impl MarkdownStyle {
+    /// Markdown among the rest of the UI, in the type of the Settings window.
     pub fn themed(font: MarkdownFont, window: &Window, cx: &App) -> Self {
+        match font {
+            MarkdownFont::Editor => Self::scaled(1., window, cx),
+        }
+    }
+
+    /// [`Self::themed`] with every size multiplied by `scale`.
+    pub(crate) fn scaled(scale: f32, window: &Window, cx: &App) -> Self {
         let theme_settings = ThemeSettings::get_global(cx);
         let colors = cx.theme().colors();
+        let sized = |size: f32| rems_from_px(size * scale);
 
         let buffer_font_weight = theme_settings.buffer_font.weight;
-        let (buffer_font_size, ui_font_size) = match font {
-            MarkdownFont::Editor => (
-                theme_settings.buffer_font_size(cx),
-                theme_settings.ui_font_size(cx),
-            ),
-        };
-
-        let text_color = colors.text;
+        let text_size = sized(metrics::BODY_SIZE);
+        let code_size = sized(metrics::CODE_SIZE);
+        let line_height = relative(metrics::BODY_LINE_HEIGHT);
 
         let mut text_style = window.text_style();
-        let line_height = buffer_font_size * 1.75;
-
         text_style.refine(&TextStyleRefinement {
             font_family: Some(theme_settings.ui_font.family.clone()),
             font_fallbacks: theme_settings.ui_font.fallbacks.clone(),
             font_features: Some(theme_settings.ui_font.features.clone()),
-            font_size: Some(ui_font_size.into()),
-            line_height: Some(line_height.into()),
-            color: Some(text_color),
+            font_weight: Some(theme_settings.ui_font.weight),
+            font_size: Some(text_size.into()),
+            line_height: Some(line_height),
+            color: Some(colors.text),
             ..Default::default()
         });
 
         MarkdownStyle {
-            base_text_style: text_style.clone(),
+            base_text_style: text_style,
+            container_style: container_text(text_size.into(), line_height),
+            text_line_height: line_height,
+            heading_level_styles: Some(HeadingLevelStyles::sized(scale, colors.text)),
             syntax: cx.theme().syntax().clone(),
             selection_background_color: colors.element_selection_background,
             rule_color: colors.border,
@@ -201,7 +257,7 @@ impl MarkdownStyle {
                     font_family: Some(theme_settings.buffer_font.family.clone()),
                     font_fallbacks: theme_settings.buffer_font.fallbacks.clone(),
                     font_features: Some(theme_settings.buffer_font.features.clone()),
-                    font_size: Some(buffer_font_size.into()),
+                    font_size: Some(code_size.into()),
                     font_weight: Some(buffer_font_weight),
                     ..Default::default()
                 },
@@ -211,7 +267,6 @@ impl MarkdownStyle {
                 font_family: Some(theme_settings.buffer_font.family.clone()),
                 font_fallbacks: theme_settings.buffer_font.fallbacks.clone(),
                 font_features: Some(theme_settings.buffer_font.features.clone()),
-                font_size: Some(buffer_font_size.into()),
                 font_weight: Some(buffer_font_weight),
                 background_color: Some(colors.editor_foreground.opacity(0.08)),
                 ..Default::default()
@@ -228,6 +283,14 @@ impl MarkdownStyle {
             },
             ..Default::default()
         }
+    }
+
+    /// Sets the body text at `size`. Headings and code keep theirs.
+    pub fn with_text_size(mut self, size: impl Into<AbsoluteLength>) -> Self {
+        let size = size.into();
+        self.base_text_style.font_size = size;
+        self.container_style.text.font_size = Some(size);
+        self
     }
 
     pub fn with_muted_text(mut self, cx: &App) -> Self {
@@ -1156,7 +1219,7 @@ impl MarkdownElement {
     ) {
         let align = text_align_override.unwrap_or(self.style.base_text_style.text_align);
         let mut paragraph = div().when(!self.style.height_is_multiple_of_line_height, |el| {
-            el.mb_2().line_height(rems(1.3))
+            el.mb_2().line_height(self.style.text_line_height)
         });
 
         paragraph = match align {
@@ -1172,9 +1235,26 @@ impl MarkdownElement {
         builder.push_div(paragraph, range, markdown_end);
     }
 
+    fn footnote_size(&self, window: &Window) -> Pixels {
+        let rem_size = window.rem_size();
+        let text_size = self.style.container_style.text.font_size;
+        text_size.map_or(rem_size, |size| size.to_pixels(rem_size)) * 0.85
+    }
+
     fn pop_markdown_paragraph(&self, builder: &mut MarkdownElementBuilder) {
         builder.pop_div();
         builder.pop_text_style();
+    }
+
+    /// What a heading's text is pushed with: its weight and colour come from
+    /// here, not from the element around it.
+    fn heading_text_style(&self, level: pulldown_cmark::HeadingLevel) -> TextStyleRefinement {
+        let mut text_style = self.style.heading.text.clone();
+        let level_styles = self.style.heading_level_styles.as_ref();
+        if let Some(level_style) = level_styles.and_then(|styles| styles.level(level)) {
+            text_style.refine(level_style);
+        }
+        text_style
     }
 
     fn push_markdown_heading(
@@ -1201,13 +1281,12 @@ impl MarkdownElement {
             TextAlign::Right => heading.text_right(),
         };
 
-        let mut heading_style = self.style.heading.clone();
-        let heading_text_style = heading_style.text_style().clone();
+        let heading_style = self.style.heading.clone();
         heading.style().refine(&heading_style);
 
         builder.push_text_style(TextStyleRefinement {
             text_align: Some(align),
-            ..heading_text_style
+            ..self.heading_text_style(level)
         });
         builder.push_div(heading, range, markdown_end);
     }
@@ -1250,7 +1329,7 @@ impl MarkdownElement {
         builder.push_div(
             div()
                 .when(!self.style.height_is_multiple_of_line_height, |el| {
-                    el.mb_1().gap_1().line_height(rems(1.3))
+                    el.mb_1().gap_1().line_height(self.style.text_line_height)
                 })
                 .h_flex()
                 .items_start()
@@ -1980,17 +2059,18 @@ impl Element for MarkdownElement {
                                 );
                                 builder.pop_div();
                             }
+                            let footnote_size = self.footnote_size(window);
                             builder.push_div(
                                 div()
                                     .pt_1()
                                     .mb_1()
-                                    .line_height(rems(1.3))
-                                    .text_size(rems(0.85))
+                                    .line_height(self.style.text_line_height)
+                                    .text_size(footnote_size)
                                     .h_flex()
                                     .items_start()
                                     .gap_2()
                                     .child(
-                                        div().text_size(rems(0.85)).child(format!("{}.", label)),
+                                        div().text_size(footnote_size).child(format!("{}.", label)),
                                     ),
                                 range,
                                 markdown_end,
@@ -2031,9 +2111,6 @@ impl Element for MarkdownElement {
                         MarkdownTag::TableHead => {
                             builder.table.start_head();
                             let mut header_text = TextStyleRefinement {
-                                font_size: Some(
-                                    px(ui::design_metrics::markdown::TABLE_HEADER_SIZE).into(),
-                                ),
                                 font_weight: Some(FontWeight::SEMIBOLD),
                                 color: Some(cx.theme().colors().text_muted),
                                 ..Default::default()
@@ -2340,19 +2417,8 @@ fn apply_heading_style(
         pulldown_cmark::HeadingLevel::H6 => heading.text_sm(),
     };
 
-    if let Some(styles) = custom_styles {
-        let style_opt = match level {
-            pulldown_cmark::HeadingLevel::H1 => &styles.h1,
-            pulldown_cmark::HeadingLevel::H2 => &styles.h2,
-            pulldown_cmark::HeadingLevel::H3 => &styles.h3,
-            pulldown_cmark::HeadingLevel::H4 => &styles.h4,
-            pulldown_cmark::HeadingLevel::H5 => &styles.h5,
-            pulldown_cmark::HeadingLevel::H6 => &styles.h6,
-        };
-
-        if let Some(style) = style_opt {
-            heading.style().text = style.clone();
-        }
+    if let Some(style) = custom_styles.and_then(|styles| styles.level(level)) {
+        heading.style().text = style.clone();
     }
 
     heading

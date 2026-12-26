@@ -59,6 +59,8 @@ Vài điều nên biết:
 
 Khi đang mở file Markdown, chạy `markdown: open preview` hoặc `markdown: open preview to the side`. Nhấn đúp vào một đoạn văn, tiêu đề, danh sách, bảng hay bất kỳ khối nào của trang đã dựng: mã Markdown của khối đó mở ra trong một ô soạn thảo ngay tại chỗ, phần còn lại của trang vẫn ở dạng đã dựng. `Escape`, nhấn ra ngoài hoặc chuyển sang tab khác sẽ đóng khối và dựng lại nó.
 
+Trang dùng font giao diện: chữ theo `ui_font_family`, `ui_font_size` và `ui_font_weight`, còn `buffer_font_size` không ảnh hưởng. Code giữ font và độ đậm của trình soạn thảo, và khối code khi mở ra sửa hiện ở cỡ chữ của trình soạn thảo. Phóng to, thu nhỏ trình soạn thảo trong phiên làm việc, như `Cmd-+` và `Cmd--` (`Ctrl-+` và `Ctrl--` trên Linux và Windows) mặc định vẫn làm, cũng phóng to, thu nhỏ trang; còn cỡ chữ được lưu vào `buffer_font_size` thì không.
+
 Phía trên trang có một thanh công cụ:
 
 - **Bold**, **Italic**, **Strikethrough**, **Inline Code**, **Link** tác động lên phần chữ đang chọn trong khối đang mở. `Cmd-B` và `Cmd-I` (`Ctrl-B` và `Ctrl-I` trên Linux và Windows) làm hai việc đầu.

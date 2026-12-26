@@ -1,8 +1,6 @@
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, Window, div, prelude::*};
 use language::Buffer;
-use markdown::{
-    DataImages, Markdown, MarkdownElement, MarkdownFont, MarkdownOptions, MarkdownStyle,
-};
+use markdown::{DataImages, Markdown, MarkdownElement, MarkdownOptions, MarkdownStyle};
 
 use crate::outputs::OutputContent;
 
@@ -60,13 +58,9 @@ impl OutputContent for MarkdownView {
 
 impl Render for MarkdownView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let style = markdown_style(window, cx);
+        let style = MarkdownStyle::document(window, cx);
         div()
             .w_full()
             .child(MarkdownElement::new(self.markdown.clone(), style))
     }
-}
-
-fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
-    MarkdownStyle::themed(MarkdownFont::Editor, window, cx)
 }

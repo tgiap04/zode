@@ -126,13 +126,13 @@ impl Render for ZodePromptRenderer {
             .gap_4()
             .elevation_3(cx)
             .overflow_hidden()
-            .font_family(settings.ui_font.family.clone())
-            .child(div().w_full().child(MarkdownElement::new(
+            .font(settings.ui_font.clone())
+            .child(div().w_full().text_ui_lg(cx).child(MarkdownElement::new(
                 self.message.clone(),
                 markdown_style(true, window, cx),
             )))
             .children(self.detail.clone().map(|detail| {
-                div().w_full().text_xs().child(MarkdownElement::new(
+                div().w_full().text_ui_sm(cx).child(MarkdownElement::new(
                     detail,
                     markdown_style(false, window, cx),
                 ))
@@ -174,7 +174,6 @@ impl Render for ZodePromptRenderer {
 fn markdown_style(main_message: bool, window: &Window, cx: &App) -> MarkdownStyle {
     let mut base_text_style = window.text_style();
     let settings = ThemeSettings::get_global(cx);
-    let font_size = settings.ui_font_size(cx).into();
 
     let color = if main_message {
         Color::Default.color(cx)
@@ -184,7 +183,9 @@ fn markdown_style(main_message: bool, window: &Window, cx: &App) -> MarkdownStyl
 
     base_text_style.refine(&TextStyleRefinement {
         font_family: Some(settings.ui_font.family.clone()),
-        font_size: Some(font_size),
+        font_fallbacks: settings.ui_font.fallbacks.clone(),
+        font_features: Some(settings.ui_font.features.clone()),
+        font_weight: Some(settings.ui_font.weight),
         color: Some(color),
         ..Default::default()
     });

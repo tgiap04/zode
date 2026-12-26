@@ -126,22 +126,21 @@ pub mod search {
 
 /// The markdown preview and the markdown element's block styles.
 pub mod markdown {
-    pub const BODY_SIZE: f32 = 14.5;
-    pub const BODY_LINE_HEIGHT: f32 = 1.65;
-    pub const H1_SIZE: f32 = 30.;
-    pub const H2_SIZE: f32 = 20.;
+    /// The size of a label in the Settings window, `TextSize::Default`.
+    pub const BODY_SIZE: f32 = 13.;
+    pub const BODY_LINE_HEIGHT: f32 = 1.6;
+    /// H1 to H6, from the title of a Settings page down to its descriptions.
+    pub const HEADING_SIZES: [f32; 6] =
+        [super::settings::PAGE_TITLE_SIZE, 16., 14.5, 13.5, 13., 12.];
     pub const H2_RULE_PADDING_BOTTOM: f32 = 6.;
     pub const CODE_SIZE: f32 = 12.;
     pub const CODE_LINE_HEIGHT: f32 = 1.6;
     pub const CODE_RADIUS: f32 = 10.;
     pub const CODE_PADDING_X: f32 = 16.;
     pub const CODE_PADDING_Y: f32 = 14.;
-    /// Inline code is set at 0.88em of the text around it.
-    pub const INLINE_CODE_SCALE: f32 = 0.88;
     pub const TABLE_RADIUS: f32 = 10.;
     pub const TABLE_CELL_PADDING_X: f32 = 14.;
     pub const TABLE_CELL_PADDING_Y: f32 = 9.;
-    pub const TABLE_HEADER_SIZE: f32 = 12.;
     pub const ARTICLE_MAX_WIDTH: f32 = 880.;
     pub const ARTICLE_PADDING: f32 = 28.;
 }

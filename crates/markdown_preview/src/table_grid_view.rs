@@ -123,7 +123,7 @@ impl MarkdownPreviewView {
             .border_t_1()
             .border_l_1()
             .border_color(border)
-            .font_family(base.font_family.clone())
+            .font(base.font())
             .text_size(base.font_size)
             .line_height(base.line_height)
             .text_color(base.color)

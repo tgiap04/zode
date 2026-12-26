@@ -10,7 +10,7 @@ use editor::{
 };
 use gpui::{
     Context, FontStyle, FontWeight, HighlightStyle, IntoElement as _, Refineable as _,
-    StrikethroughStyle, TextStyleRefinement, Window, px, rems,
+    StrikethroughStyle, TextStyleRefinement, Window, px,
 };
 use markdown::MarkdownStyle;
 use pulldown_cmark::HeadingLevel;
@@ -56,7 +56,9 @@ pub(crate) fn refresh_cell_markup(
     hide_markers(editor, &constructs, window, cx);
     style_marks(editor, &constructs, &preview, cx);
     let mut style = face_style(BlockFace::Prose, &preview);
-    style.font_weight = header.then_some(FontWeight::SEMIBOLD);
+    if header {
+        style.font_weight = Some(FontWeight::SEMIBOLD);
+    }
     editor.set_text_style_refinement(style);
     cx.notify();
 }
@@ -183,6 +185,7 @@ fn face_style(face: BlockFace, preview: &MarkdownStyle) -> TextStyleRefinement {
         font_family: Some(body.font_family.clone()),
         font_fallbacks: body.font_fallbacks.clone(),
         font_features: Some(body.font_features.clone()),
+        font_weight: Some(body.font_weight),
         font_size: Some(body.font_size),
         line_height: Some(body.line_height),
         color: Some(body.color),
@@ -195,18 +198,10 @@ fn face_style(face: BlockFace, preview: &MarkdownStyle) -> TextStyleRefinement {
 }
 
 fn heading_style(level: HeadingLevel, preview: &MarkdownStyle) -> TextStyleRefinement {
-    let styles = preview.heading_level_styles.as_ref();
-    // The sizes the renderer gives a level its style says nothing about.
-    let (style, size) = match level {
-        HeadingLevel::H1 => (styles.and_then(|styles| styles.h1.clone()), 1.875),
-        HeadingLevel::H2 => (styles.and_then(|styles| styles.h2.clone()), 1.5),
-        HeadingLevel::H3 => (styles.and_then(|styles| styles.h3.clone()), 1.25),
-        HeadingLevel::H4 => (styles.and_then(|styles| styles.h4.clone()), 1.125),
-        HeadingLevel::H5 => (styles.and_then(|styles| styles.h5.clone()), 1.),
-        HeadingLevel::H6 => (styles.and_then(|styles| styles.h6.clone()), 0.875),
-    };
-    style.unwrap_or_else(|| TextStyleRefinement {
-        font_size: Some(rems(size).into()),
-        ..Default::default()
-    })
+    preview
+        .heading_level_styles
+        .as_ref()
+        .and_then(|styles| styles.level(level))
+        .cloned()
+        .unwrap_or_default()
 }

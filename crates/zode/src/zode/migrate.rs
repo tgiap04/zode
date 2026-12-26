@@ -188,7 +188,7 @@ impl Render for MigrationBanner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let migration_type = self.migration_type;
         let settings = ThemeSettings::get_global(cx);
-        let ui_font_family = settings.ui_font.family.clone();
+        let ui_font = settings.ui_font.clone();
         let line_height = settings.ui_font_size(cx) * 1.3;
         h_flex()
             .py_1()
@@ -220,7 +220,10 @@ impl Render for MigrationBanner {
                                         MarkdownStyle {
                                             base_text_style: TextStyle {
                                                 color: cx.theme().colors().text,
-                                                font_family: ui_font_family,
+                                                font_family: ui_font.family,
+                                                font_fallbacks: ui_font.fallbacks,
+                                                font_features: ui_font.features,
+                                                font_weight: ui_font.weight,
                                                 ..Default::default()
                                             },
                                             inline_code: TextStyleRefinement {

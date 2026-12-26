@@ -73,6 +73,8 @@ Good to know:
 
 With a Markdown file open, run `markdown: open preview` or `markdown: open preview to the side`. Click a paragraph, heading, list, table or any other block of the rendered page: that block opens in an editor in its place, with the cursor where you clicked, and the rest of the page stays rendered. Dragging across rendered text selects it and opens nothing. `Escape`, a click outside it or a move to another tab closes the block and renders it again.
 
+The page is set in the interface font: its text follows `ui_font_family`, `ui_font_size` and `ui_font_weight`, and `buffer_font_size` does not change it. Code keeps the family and weight of the buffer font, and a code block opened for editing is shown at the editor's own size. Zooming the editor for the session, as `Cmd-+` and `Cmd--` (`Ctrl-+` and `Ctrl--` on Linux and Windows) do by default, zooms the page too; a zoom that is saved to `buffer_font_size` does not.
+
 Above the page is a toolbar:
 
 - **Bold**, **Italic**, **Strikethrough**, **Inline Code**, **Link** act on the selected text of the open block. `Cmd-B` and `Cmd-I` (`Ctrl-B` and `Ctrl-I` on Linux and Windows) do the first two.
