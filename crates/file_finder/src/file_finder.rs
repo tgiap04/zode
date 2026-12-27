@@ -13,6 +13,7 @@ use gpui::{
     Focusable, FontWeight, KeyContext, Modifiers, ModifiersChangedEvent, ParentElement, Render,
     Styled, Task, WeakEntity, Window, actions,
 };
+use i18n::{t, tr};
 use open_path_prompt::{
     OpenPathPrompt,
     file_finder_settings::{FileFinderSettings, FileFinderWidth},
@@ -1076,7 +1077,10 @@ impl FileFinderDelegate {
                 }
                 Match::Search(path_match) => self.labels_for_path_match(&path_match.0, path_style),
                 Match::CreateNew(project_path) => (
-                    format!("Create file: {}", project_path.path.display(path_style)),
+                    tr!(
+                        "Create file: {path}",
+                        path = project_path.path.display(path_style)
+                    ),
                     vec![],
                     String::from(""),
                     vec![],
@@ -1301,7 +1305,7 @@ impl PickerDelegate for FileFinderDelegate {
     type ListItem = Div;
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Search project files...".into()
+        t("Search project files...").into()
     }
 
     fn editor_row_height(&self) -> Pixels {
@@ -1722,7 +1726,7 @@ impl PickerDelegate for FileFinderDelegate {
                                 let focus_handle = focus_handle.clone();
                                 move |_window, cx| {
                                     Tooltip::for_action_in(
-                                        "Filter Options",
+                                        t("Filter Options"),
                                         &ToggleFilterMenu,
                                         &focus_handle,
                                         cx,
@@ -1739,9 +1743,9 @@ impl PickerDelegate for FileFinderDelegate {
                                     let focus_handle = focus_handle.clone();
                                     move |menu, _, _| {
                                         menu.context(focus_handle.clone())
-                                            .header("Filter Options")
+                                            .header(t("Filter Options"))
                                             .toggleable_entry(
-                                                "Include Ignored Files",
+                                                t("Include Ignored Files"),
                                                 include_ignored.unwrap_or(false),
                                                 ui::IconPosition::End,
                                                 Some(ToggleIncludeIgnored.boxed_clone()),
@@ -1772,7 +1776,7 @@ impl PickerDelegate for FileFinderDelegate {
                                     y: px(1.0),
                                 })
                                 .trigger(
-                                    Button::new("split-trigger", "Split…")
+                                    Button::new("split-trigger", t("Split…"))
                                         .style(ButtonStyle::Filled)
                                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                                         .key_binding(KeyBinding::for_action_in(
@@ -1790,19 +1794,19 @@ impl PickerDelegate for FileFinderDelegate {
                                             move |menu, _, _| {
                                                 menu.context(focus_handle)
                                                     .action(
-                                                        "Split Left",
+                                                        t("Split Left"),
                                                         pane::SplitLeft::default().boxed_clone(),
                                                     )
                                                     .action(
-                                                        "Split Right",
+                                                        t("Split Right"),
                                                         pane::SplitRight::default().boxed_clone(),
                                                     )
                                                     .action(
-                                                        "Split Up",
+                                                        t("Split Up"),
                                                         pane::SplitUp::default().boxed_clone(),
                                                     )
                                                     .action(
-                                                        "Split Down",
+                                                        t("Split Down"),
                                                         pane::SplitDown::default().boxed_clone(),
                                                     )
                                             }
@@ -1811,7 +1815,7 @@ impl PickerDelegate for FileFinderDelegate {
                                 }),
                         )
                         .child(
-                            Button::new("open-selection", "Open")
+                            Button::new("open-selection", t("Open"))
                                 .style(ButtonStyle::Brand)
                                 .key_binding(KeyBinding::for_action_in(
                                     &menu::Confirm,

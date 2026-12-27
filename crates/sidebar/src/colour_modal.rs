@@ -7,6 +7,7 @@
 
 use crate::{Sidebar, initials_modal::tile_initials};
 use gpui::{DismissEvent, Entity, EventEmitter, Focusable, Hsla, SharedString, WeakEntity};
+use i18n::{t, tr};
 use project::ProjectGroupKey;
 use ui::design_metrics::dialog;
 use ui::{
@@ -192,7 +193,7 @@ impl Render for ColourModal {
                                     .bg(colour)
                                     .text_color(label_colour_for(colour)),
                             )
-                            .headline(format!("Colour for {}", self.label)),
+                            .headline(tr!("Colour for {label}", label = self.label)),
                     )
                     .section(
                         Section::new().child(
@@ -222,20 +223,20 @@ impl Render for ColourModal {
                             .start_slot(
                                 // Without a way back, a colour someone regrets is
                                 // permanent by omission.
-                                Button::new("colour-use-default", "Use Default").on_click(
+                                Button::new("colour-use-default", t("Use Default")).on_click(
                                     cx.listener(|this, _, _window, cx| this.commit(None, cx)),
                                 ),
                             )
                             .end_slot(
                                 h_flex()
                                     .gap_1()
-                                    .child(Button::new("colour-cancel", "Cancel").on_click(
+                                    .child(Button::new("colour-cancel", t("Cancel")).on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.cancel(&menu::Cancel, window, cx)
                                         }),
                                     ))
                                     .child(
-                                        Button::new("colour-confirm", "Set Colour")
+                                        Button::new("colour-confirm", t("Set Colour"))
                                             .style(ButtonStyle::Brand)
                                             .key_binding(
                                                 KeyBinding::for_action(&menu::Confirm, cx)

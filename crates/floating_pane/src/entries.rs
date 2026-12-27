@@ -10,6 +10,7 @@
 use std::sync::LazyLock;
 
 use gpui::{Anchor, WeakEntity};
+use i18n::t;
 use ui::design_metrics::overlay;
 use ui::prelude::*;
 use ui::{ContextMenu, ContextMenuEntry, PopoverMenu, Tooltip};
@@ -69,16 +70,16 @@ impl Entry {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Entry::Terminal => "New Terminal",
-            Entry::NewNote => "New Markdown Note",
-            Entry::OpenNote => "Open Markdown Note",
+            Entry::Terminal => t("New Terminal"),
+            Entry::NewNote => t("New Markdown Note"),
+            Entry::OpenNote => t("Open Markdown Note"),
             Entry::Agent(_, _, label) => label,
-            Entry::Database => "Database",
-            Entry::Browser => "Browser",
+            Entry::Database => t("Database"),
+            Entry::Browser => t("Browser"),
             Entry::Engine(_, _, label) => label,
-            Entry::Git => "Git Panel",
-            Entry::ProjectFiles => "Project Panel",
-            Entry::Debugger => "Debug Panel",
+            Entry::Git => t("Git Panel"),
+            Entry::ProjectFiles => t("Project Panel"),
+            Entry::Debugger => t("Debug Panel"),
         }
     }
 
@@ -142,7 +143,7 @@ impl Entry {
                     .next()
                     .is_some_and(|(first, _, _)| first == agent) =>
             {
-                Some("Agent")
+                Some(t("Agent"))
             }
             _ => None,
         }
@@ -232,7 +233,7 @@ fn menu_for(
     PopoverMenu::new(menu_id)
         .trigger_with_tooltip(
             IconButton::new(trigger_id, IconName::Plus).icon_size(IconSize::Small),
-            Tooltip::text("New\u{2026}"),
+            Tooltip::text(t("New\u{2026}")),
         )
         .anchor(Anchor::TopRight)
         .menu(move |window, cx| {
@@ -245,10 +246,11 @@ fn menu_for(
                 // Not in `Entry`/`entry_items`: that list also feeds the empty
                 // state, and splitting a window with nothing in it would
                 // produce two empty halves.
-                menu.separator()
-                    .submenu_with_icon("Split", IconName::Split, move |menu, _, _| {
-                        crate::render::split_entries(menu, &this)
-                    })
+                menu.separator().submenu_with_icon(
+                    t("Split"),
+                    IconName::Split,
+                    move |menu, _, _| crate::render::split_entries(menu, &this),
+                )
             }))
         })
         .into_any_element()

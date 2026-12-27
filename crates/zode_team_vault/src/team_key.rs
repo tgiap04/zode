@@ -1,3 +1,4 @@
+use i18n::{mark, tr_message};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ impl TeamKey {
         let mut bytes = Zeroizing::new([0u8; TEAM_KEY_LEN]);
         SystemRandom::new()
             .fill(bytes.as_mut())
-            .map_err(|_| TeamCryptoError::Malformed("no randomness available".into()))?;
+            .map_err(|_| TeamCryptoError::Malformed(mark("no randomness available").into()))?;
         Ok(Self { bytes })
     }
 
@@ -127,7 +128,7 @@ pub struct EnvelopeIds<'a> {
 pub fn prologue(ids: &EnvelopeIds<'_>) -> Result<Vec<u8>, TeamCryptoError> {
     if ids.key_version == 0 {
         return Err(TeamCryptoError::Malformed(
-            "team key versions start at 1".into(),
+            mark("team key versions start at 1").into(),
         ));
     }
     let mut bytes = PROLOGUE_LABEL.as_bytes().to_vec();
@@ -136,8 +137,9 @@ pub fn prologue(ids: &EnvelopeIds<'_>) -> Result<Vec<u8>, TeamCryptoError> {
         ("recipient user id", ids.recipient_user_id),
     ] {
         if value.is_empty() || value.bytes().any(|byte| byte == FIELD_SEPARATOR) {
-            return Err(TeamCryptoError::Malformed(format!(
-                "{field} must be non-empty and free of separators"
+            return Err(TeamCryptoError::Malformed(tr_message!(
+                "{field} must be non-empty and free of separators",
+                field
             )));
         }
         bytes.push(FIELD_SEPARATOR);
@@ -209,9 +211,10 @@ fn wrap_inner(
         .map_err(noise_error)?;
     message.truncate(length);
     if message.len() != WRAPPED_KEY_LEN {
-        return Err(TeamCryptoError::Malformed(format!(
-            "an envelope is {WRAPPED_KEY_LEN} bytes, this one came out {}",
-            message.len()
+        return Err(TeamCryptoError::Malformed(tr_message!(
+            "an envelope is {WRAPPED_KEY_LEN} bytes, this one came out {count}",
+            WRAPPED_KEY_LEN,
+            count = message.len()
         )));
     }
     Ok(message)
@@ -230,9 +233,10 @@ pub fn unwrap(
     expected_wrapper: &Fingerprint,
 ) -> Result<TeamKey, TeamCryptoError> {
     if wrapped.len() != WRAPPED_KEY_LEN {
-        return Err(TeamCryptoError::Malformed(format!(
-            "an envelope is {WRAPPED_KEY_LEN} bytes, this one is {}",
-            wrapped.len()
+        return Err(TeamCryptoError::Malformed(tr_message!(
+            "an envelope is {WRAPPED_KEY_LEN} bytes, this one is {count}",
+            WRAPPED_KEY_LEN,
+            count = wrapped.len()
         )));
     }
     if let Some((ephemeral, _)) = wrapped.split_first_chunk::<KEY_LEN>()
@@ -256,14 +260,14 @@ pub fn unwrap(
         .map_err(|_| TeamCryptoError::WrongKey)?;
     if !state.is_handshake_finished() {
         return Err(TeamCryptoError::Malformed(
-            "the envelope is incomplete".into(),
+            mark("the envelope is incomplete").into(),
         ));
     }
 
     let wrapper_key: [u8; KEY_LEN] = state
         .get_remote_static()
         .and_then(|key| key.try_into().ok())
-        .ok_or_else(|| TeamCryptoError::Malformed("the envelope names no sealer".into()))?;
+        .ok_or_else(|| TeamCryptoError::Malformed(mark("the envelope names no sealer").into()))?;
     if is_low_order_public_key(&wrapper_key) {
         return Err(TeamCryptoError::LowOrderKey);
     }
@@ -281,8 +285,10 @@ pub fn unwrap(
         .get(..length)
         .filter(|slice| slice.len() == TEAM_KEY_LEN)
         .ok_or_else(|| {
-            TeamCryptoError::Malformed(format!(
-                "the sealed team key is {length} bytes, not {TEAM_KEY_LEN}"
+            TeamCryptoError::Malformed(tr_message!(
+                "the sealed team key is {length} bytes, not {TEAM_KEY_LEN}",
+                length,
+                TEAM_KEY_LEN
             ))
         })?;
     let mut bytes = Zeroizing::new([0u8; TEAM_KEY_LEN]);
@@ -295,7 +301,7 @@ fn noise_params() -> Result<snow::params::NoiseParams, TeamCryptoError> {
 }
 
 fn noise_error(error: snow::Error) -> TeamCryptoError {
-    TeamCryptoError::Malformed(format!("noise: {error}"))
+    TeamCryptoError::Malformed(tr_message!("noise: {error}", error))
 }
 
 #[cfg(test)]

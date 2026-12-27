@@ -25,6 +25,7 @@ use headless_chromium::{
     Area, Browser, FileChooser, Launch, Page, PageSignal, data_directories_of_snaps,
     data_directory_for, find_browser,
 };
+use i18n::{error_text, mark, tr, tr_message, translate};
 use settings::Settings as _;
 use util::ResultExt as _;
 
@@ -158,7 +159,7 @@ impl ChromiumPageViewFactory {
         }
         let scale_factor = cx
             .update_window(window, |_, window, _| window.scale_factor())
-            .context("the browser's window closed")?;
+            .context(mark("the browser's window closed"))?;
         let messages = PageMessages::new(&options);
         let (page, signals) = browser
             .browser
@@ -233,7 +234,7 @@ impl ProfileBrowser {
                     Ok(()) => {
                         self.extensions.borrow_mut().remove(id);
                     }
-                    Err(error) => errors.push(error.context("The browser kept an extension")),
+                    Err(error) => errors.push(error.context(mark("The browser kept an extension"))),
                 }
             }
         }
@@ -248,8 +249,10 @@ impl ProfileBrowser {
                 Ok(id) => {
                     self.extensions.borrow_mut().insert(id);
                 }
-                Err(error) => errors
-                    .push(error.context(format!("The browser did not take {}", extension.name))),
+                Err(error) => errors.push(error.context(tr_message!(
+                    "The browser did not take {name}",
+                    name = extension.name
+                ))),
             }
         }
         all_or_errors(errors)
@@ -318,8 +321,10 @@ impl Shown {
     }
 }
 
-const CLOSING: &str = "This page closed itself while it was saving a file. The tab closes when \
-    the file is saved. Closing the tab before that stops the download.";
+const CLOSING: &str = mark(
+    "This page closed itself while it was saving a file. The tab closes when \
+    the file is saved. Closing the tab before that stops the download.",
+);
 
 #[derive(Clone, Copy, PartialEq)]
 struct Layout {
@@ -478,7 +483,7 @@ impl Listener {
             }
             PageSignal::Closing => {
                 self.shown.closing.set(true);
-                painted(PaintedEvent::Failed(CLOSING.into()))
+                painted(PaintedEvent::Failed(translate(CLOSING).into()))
             }
             PageSignal::Closed => painted(PaintedEvent::Closed),
             PageSignal::Gone => painted(PaintedEvent::Gone),
@@ -549,8 +554,9 @@ impl PageView for ChromiumPageView {
     fn load_url(&self, url: &str) {
         if self.shown.closing.get() {
             // It can go nowhere any more, and says why rather than nothing.
-            self.events
-                .send(PageEvent::Painted(PaintedEvent::Failed(CLOSING.into())));
+            self.events.send(PageEvent::Painted(PaintedEvent::Failed(
+                translate(CLOSING).into(),
+            )));
             return;
         }
         self.page.navigate(url);
@@ -619,7 +625,7 @@ impl PageView for ChromiumPageView {
             .background_spawn(async move {
                 events.send(PageEvent::DownloadStarted(destination.clone()));
                 let kept: Result<PathBuf> = async {
-                    let pdf = printed.await.context("the page closed")??;
+                    let pdf = printed.await.context(mark("the page closed"))??;
                     let whole = tempfile::NamedTempFile::new_in(partial_downloads)?;
                     std::fs::write(whole.path(), pdf)?;
                     Ok(keep_download(whole.path(), &destination)?)
@@ -647,8 +653,9 @@ impl PageView for ChromiumPageView {
                 drop(browser);
                 if let Ok(Err(error)) = cleared {
                     log::error!("clearing the browser's data: {error:#}");
-                    events.send(PageEvent::Painted(PaintedEvent::Failed(format!(
-                        "Not all browsing data was cleared. {error:#}"
+                    events.send(PageEvent::Painted(PaintedEvent::Failed(tr!(
+                        "Not all browsing data was cleared. {error}",
+                        error = error_text(&error)
                     ))));
                 }
             })
@@ -701,7 +708,7 @@ impl PageView for ChromiumPageView {
     fn cookies<'a>(&'a self, url: &'a str) -> LocalBoxFuture<'a, Result<Vec<PageCookie>>> {
         let cookies = self.page.cookies(Some(url));
         Box::pin(async move {
-            let cookies = cookies.await.context("the page closed")??;
+            let cookies = cookies.await.context(mark("the page closed"))??;
             Ok(cookies.into_iter().map(from_chromium_cookie).collect())
         })
     }
@@ -709,12 +716,12 @@ impl PageView for ChromiumPageView {
     fn set_cookies(&self, cookies: Vec<PageCookie>) -> LocalBoxFuture<'_, Result<usize>> {
         let cookies = cookies.into_iter().map(to_chromium_cookie).collect();
         let set = self.page.set_cookies(cookies);
-        Box::pin(async move { set.await.context("the page closed")? })
+        Box::pin(async move { set.await.context(mark("the page closed"))? })
     }
 
     fn delete_cookie(&self, cookie: PageCookie) -> LocalBoxFuture<'_, Result<()>> {
         let deleted = self.page.delete_cookie(&to_chromium_cookie(cookie));
-        Box::pin(async move { deleted.await.context("the page closed")? })
+        Box::pin(async move { deleted.await.context(mark("the page closed"))? })
     }
 
     fn sync_extensions(

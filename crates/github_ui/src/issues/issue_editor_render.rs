@@ -1,6 +1,7 @@
 use editor::Editor;
 use github::{RepositoryId, RepositoryVisibility};
 use gpui::{AnyElement, Entity, Focusable as _, IntoElement, Render, Window, px};
+use i18n::{t, tr};
 use ui::{Callout, Modal, ModalFooter, ModalHeader, Section, prelude::*};
 
 use crate::detail_ui::dialog_width;
@@ -100,7 +101,7 @@ pub(crate) fn render_target(line: String, error: Option<String>) -> impl IntoEle
         )
         .when_some(error, |column, error| {
             column.child(
-                Label::new(format!("Could not read the repository: {error}"))
+                Label::new(tr!("Could not read the repository: {error}", error))
                     .size(LabelSize::Small)
                     .color(Color::Warning),
             )
@@ -116,10 +117,10 @@ pub(crate) fn render_target_badge(
     cx: &App,
 ) -> AnyElement {
     let (icon, text) = match visibility {
-        Some(RepositoryVisibility::Private) => (IconName::LockOutlined, "Private"),
-        Some(RepositoryVisibility::Internal) => (IconName::LockOutlined, "Internal"),
-        Some(RepositoryVisibility::Public) => (IconName::Public, "Public"),
-        None => (IconName::LoadCircle, "Checking…"),
+        Some(RepositoryVisibility::Private) => (IconName::LockOutlined, t("Private")),
+        Some(RepositoryVisibility::Internal) => (IconName::LockOutlined, t("Internal")),
+        Some(RepositoryVisibility::Public) => (IconName::Public, t("Public")),
+        None => (IconName::LoadCircle, t("Checking…")),
     };
     v_flex()
         .gap_0p5()
@@ -148,7 +149,7 @@ pub(crate) fn render_target_badge(
         )
         .when_some(error, |column, error| {
             column.child(
-                Label::new(format!("Could not read the repository: {error}"))
+                Label::new(tr!("Could not read the repository: {error}", error))
                     .size(LabelSize::Small)
                     .color(Color::Warning),
             )
@@ -190,7 +191,7 @@ impl Render for CreateIssueDialog {
                     .header(
                         ModalHeader::new()
                             .icon(Icon::new(IconName::Github).color(Color::Muted))
-                            .headline("New issue")
+                            .headline(t("New issue"))
                             .child(div().pt_1().child(target)),
                     )
                     .section(
@@ -198,19 +199,19 @@ impl Render for CreateIssueDialog {
                             v_flex()
                                 .gap_3()
                                 .child(focused_field(
-                                    "Title",
+                                    t("Title"),
                                     &self.title,
                                     self.title_error,
                                     window,
                                     cx,
                                 ))
-                                .child(composer_field("Description", self.description.clone()))
+                                .child(composer_field(t("Description"), self.description.clone()))
                                 .child(properties)
                                 .when_some(self.error.clone(), |column, error| {
                                     column.child(
                                         Callout::new()
                                             .severity(Severity::Error)
-                                            .title("The issue was not created")
+                                            .title(t("The issue was not created"))
                                             .description(error),
                                     )
                                 }),
@@ -219,7 +220,7 @@ impl Render for CreateIssueDialog {
                     .footer(
                         ModalFooter::new()
                             .start_slot(
-                                Label::new("⌘↩ or Ctrl-↩ creates")
+                                Label::new(t("⌘↩ or Ctrl-↩ creates"))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
@@ -227,7 +228,7 @@ impl Render for CreateIssueDialog {
                                 h_flex()
                                     .gap_1()
                                     .child(
-                                        Button::new("github-create-issue-cancel", "Cancel")
+                                        Button::new("github-create-issue-cancel", t("Cancel"))
                                             .style(ButtonStyle::Subtle)
                                             .on_click(
                                                 cx.listener(|this, _, _window, cx| this.cancel(cx)),
@@ -237,9 +238,9 @@ impl Render for CreateIssueDialog {
                                         Button::new(
                                             "github-create-issue-submit",
                                             if self.submitting {
-                                                "Creating…"
+                                                t("Creating…")
                                             } else {
-                                                "Create issue"
+                                                t("Create issue")
                                             },
                                         )
                                         .style(ButtonStyle::Filled)

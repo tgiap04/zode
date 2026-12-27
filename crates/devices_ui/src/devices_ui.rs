@@ -1,8 +1,11 @@
 //! The Devices panel: iOS simulators, Android emulators and physical devices
 //! of this machine, listed once when the panel is first shown and again on
 //! Reload. The only thing that runs on a timer is the one device a Boot or
-//! Shutdown was just clicked on, and only until it settles.
+//! Shutdown was just clicked on, and only until it settles. Also the tools an
+//! agent drives the virtual ones with.
 
+mod agent_access;
+mod agent_tools;
 mod device_actions;
 mod device_follow;
 mod device_list_render;
@@ -25,6 +28,8 @@ mod stray_emulators;
 mod wireless_modal;
 mod wireless_modal_render;
 
+#[cfg(test)]
+mod agent_tools_tests;
 #[cfg(test)]
 mod device_actions_tests;
 #[cfg(test)]
@@ -70,9 +75,11 @@ pub fn init(cx: &mut App) {
     device_window_coordinator::DeviceWindowCoordinator::install(
         devices::system_device_windows(),
         host.clone(),
-        host,
+        host.clone(),
         cx,
     );
+    agent_access::AgentDeviceAccess::install(host.clone(), host, cx);
+    agent_tools::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<DevicesPanel>(window, cx);

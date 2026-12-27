@@ -8,6 +8,7 @@ use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Task,
     WeakEntity, Window,
 };
+use i18n::{t, tr};
 use picker::{Picker, PickerDelegate};
 use ui::{ListItem, ListItemSpacing, prelude::*};
 
@@ -207,21 +208,22 @@ impl BranchPickerDelegate {
     }
 
     fn remote_name(&self) -> &str {
-        self.remote.as_deref().unwrap_or("the remote")
+        self.remote.as_deref().unwrap_or(t("the remote"))
     }
 
     fn status_text(&self) -> Option<String> {
         match &self.status {
-            Status::Fetching => Some("Fetching\u{2026}".to_string()),
+            Status::Fetching => Some(t("Fetching\u{2026}").to_string()),
             Status::NoRemote => {
-                Some("This repository has no remote, so only worktrees are listed.".to_string())
+                Some(t("This repository has no remote, so only worktrees are listed.").to_string())
             }
             Status::Ready => None,
-            Status::FetchFailed(message) => Some(format!(
-                "Could not fetch {}, showing what was fetched before: {message}",
-                self.remote_name()
+            Status::FetchFailed(message) => Some(tr!(
+                "Could not fetch {remote_name}, showing what was fetched before: {message}",
+                remote_name = self.remote_name(),
+                message
             )),
-            Status::ListFailed(message) => Some(format!("Could not list branches: {message}")),
+            Status::ListFailed(message) => Some(tr!("Could not list branches: {message}", message)),
         }
     }
 }
@@ -230,13 +232,13 @@ impl PickerDelegate for BranchPickerDelegate {
     type ListItem = ListItem;
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Switch to a remote branch or a worktree\u{2026}".into()
+        t("Switch to a remote branch or a worktree\u{2026}").into()
     }
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
         Some(match self.status {
-            Status::Fetching => "Fetching\u{2026}".into(),
-            _ => "No branch or worktree matches".into(),
+            Status::Fetching => t("Fetching\u{2026}").into(),
+            _ => t("No branch or worktree matches").into(),
         })
     }
 
@@ -324,7 +326,7 @@ impl PickerDelegate for BranchPickerDelegate {
                     div()
                         .debug_selector(|| "container-branch-picker-root".into())
                         .child(
-                            Label::new(format!("Moves {}", self.root.display()))
+                            Label::new(tr!("Moves {root}", root = self.root.display()))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),

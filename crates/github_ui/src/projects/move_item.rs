@@ -14,11 +14,14 @@ use crate::projects::project_layout::{
     ColumnKey, board_columns, column_field, item_title, value_of,
 };
 use crate::projects::projects_section::ProjectsSection;
+use i18n::{mark, t, tr};
 
 /// What writing to a project needs; `read:project` only reads.
 pub const PROJECT_WRITE_SCOPE: &str = "project";
 
-pub const WRITE_SCOPE_GUIDANCE: &str = "Changing a project needs the `project` scope; this token can only read projects. With the GitHub CLI, run `gh auth refresh -s project`, then check again; or sign in with GitHub, which asks for it.";
+pub const WRITE_SCOPE_GUIDANCE: &str = mark(
+    "Changing a project needs the `project` scope; this token can only read projects. With the GitHub CLI, run `gh auth refresh -s project`, then check again; or sign in with GitHub, which asks for it.",
+);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FieldWriteKey {
@@ -296,8 +299,11 @@ impl ProjectsSection {
         self.note_write_error(&error);
         let title = self.title_of(item_id);
         let column = self.column_name(&column_key_of(back_to));
-        self.move_message = Some(SharedString::from(format!(
-            "Could not move “{title}”: {error}. It is back in {column}."
+        self.move_message = Some(SharedString::from(tr!(
+            "Could not move “{title}”: {error}. It is back in {column}.",
+            title,
+            error,
+            column
         )));
     }
 
@@ -305,7 +311,7 @@ impl ProjectsSection {
         self.items
             .iter()
             .find(|item| item.id == item_id)
-            .map_or("the card", item_title)
+            .map_or(t("the card"), item_title)
             .to_string()
     }
 
@@ -323,6 +329,6 @@ impl ProjectsSection {
             .into_iter()
             .flatten()
             .find(|column| &column.key == key)
-            .map_or_else(|| "its column".to_string(), |column| column.name)
+            .map_or_else(|| t("its column").to_string(), |column| column.name)
     }
 }

@@ -13,6 +13,7 @@ use std::collections::HashSet;
 
 use container::{ImageLayer, mask_secrets_in_text};
 use gpui::{AnyElement, ClipboardItem, Task, Window};
+use i18n::{t, tr};
 use ui::prelude::*;
 
 use crate::container_panel::ContainerPanel;
@@ -60,7 +61,7 @@ impl ContainerPanel {
                 if let Some(detail) = this.detail.as_mut() {
                     detail.history.load = None;
                     detail.history.revealed.clear();
-                    detail.history.layers = Some(layers.map_err(|error| error.to_string()));
+                    detail.history.layers = Some(layers.map_err(|error| error.shown()));
                 }
                 cx.notify();
             });
@@ -87,7 +88,7 @@ impl ContainerPanel {
         };
         let state = &detail.history;
         let body = match &state.layers {
-            None => crate::render::note(None, "Asking the engine\u{2026}"),
+            None => crate::render::note(None, t("Asking the engine\u{2026}")),
             Some(Err(message)) => v_flex()
                 .debug_selector(|| "container-history-error".into())
                 .size_full()
@@ -100,7 +101,7 @@ impl ContainerPanel {
                         .size(IconSize::XLarge)
                         .color(Color::Muted),
                 )
-                .child(Label::new("Could not read the history"))
+                .child(Label::new(t("Could not read the history")))
                 .child(
                     Label::new(message.clone())
                         .size(LabelSize::Small)
@@ -108,7 +109,7 @@ impl ContainerPanel {
                 )
                 .into_any_element(),
             Some(Ok(layers)) if layers.is_empty() => {
-                crate::render::note(None, "This image has no layers to show.")
+                crate::render::note(None, t("This image has no layers to show."))
             }
             Some(Ok(layers)) => v_flex()
                 .id("container-history-layers")
@@ -137,8 +138,8 @@ impl ContainerPanel {
                     .border_color(cx.theme().colors().border)
                     .child(
                         Label::new(match count {
-                            Some(count) => format!("{count} layers"),
-                            None => "Layers".to_string(),
+                            Some(count) => tr!("{count} layers", count),
+                            None => t("Layers").to_string(),
                         })
                         .size(LabelSize::Small)
                         .color(Color::Muted),
@@ -147,7 +148,7 @@ impl ContainerPanel {
                         IconButton::new("container-history-refresh", IconName::RotateCw)
                             .icon_size(IconSize::Small)
                             .loading(state.load.is_some())
-                            .tooltip(|_window, cx| ui::Tooltip::simple("Refresh", cx))
+                            .tooltip(|_window, cx| ui::Tooltip::simple(t("Refresh"), cx))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.load_history(window, cx)),
                             ),
@@ -212,7 +213,10 @@ impl ContainerPanel {
                             )
                             .icon_size(IconSize::XSmall)
                             .tooltip(move |_window, cx| {
-                                ui::Tooltip::simple(if revealed { "Hide" } else { "Reveal" }, cx)
+                                ui::Tooltip::simple(
+                                    if revealed { t("Hide") } else { t("Reveal") },
+                                    cx,
+                                )
                             })
                             .on_click(cx.listener(
                                 move |this, _, _window, cx| this.toggle_layer_reveal(index, cx),
@@ -226,7 +230,7 @@ impl ContainerPanel {
                     .child(
                         IconButton::new(("container-history-copy", index), IconName::Copy)
                             .icon_size(IconSize::XSmall)
-                            .tooltip(|_window, cx| ui::Tooltip::simple("Copy command", cx))
+                            .tooltip(|_window, cx| ui::Tooltip::simple(t("Copy command"), cx))
                             .on_click(move |_, _window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
                             }),

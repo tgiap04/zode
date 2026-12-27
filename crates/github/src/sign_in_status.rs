@@ -3,6 +3,7 @@
 //! read both without reaching the tab or GitHub.
 
 use gpui::{App, Global, SharedString};
+use i18n::{t, tr};
 
 use crate::token::TokenSource;
 
@@ -69,7 +70,9 @@ pub fn token_source_label(source: TokenSource) -> String {
     match source {
         TokenSource::Keychain => "Zode".to_string(),
         TokenSource::GhCli => "GitHub CLI".to_string(),
-        TokenSource::GhEnvironment(variable) => format!("{} variable", variable.name()),
+        TokenSource::GhEnvironment(variable) => {
+            tr!("{variable} variable", variable = variable.name())
+        }
     }
 }
 
@@ -93,20 +96,25 @@ impl SignInStatus {
     pub fn describe(&self) -> String {
         match self {
             Self::NotChecked => {
-                "Not checked yet. Zode looks for a token when you open the GitHub tab.".to_string()
+                t("Not checked yet. Zode looks for a token when you open the GitHub tab.")
+                    .to_string()
             }
-            Self::Checking => "Checking GitHub…".to_string(),
-            Self::SigningIn => "Signing in: finish in the GitHub tab.".to_string(),
-            Self::SignedOut => "Not signed in.".to_string(),
+            Self::Checking => t("Checking GitHub…").to_string(),
+            Self::SigningIn => t("Signing in: finish in the GitHub tab.").to_string(),
+            Self::SignedOut => t("Not signed in.").to_string(),
             Self::SignedIn { login, source } => {
-                format!("Signed in as @{login} via {}.", token_source_label(*source))
+                tr!(
+                    "Signed in as @{login} via {source}.",
+                    login,
+                    source = token_source_label(*source)
+                )
             }
             Self::Revoked => {
-                "GitHub no longer accepts the token. Open the GitHub tab to sign in again."
+                t("GitHub no longer accepts the token. Open the GitHub tab to sign in again.")
                     .to_string()
             }
             Self::Failed => {
-                "The last check could not reach GitHub. The GitHub tab says why.".to_string()
+                t("The last check could not reach GitHub. The GitHub tab says why.").to_string()
             }
         }
     }

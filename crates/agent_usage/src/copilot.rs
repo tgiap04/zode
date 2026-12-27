@@ -10,6 +10,7 @@
 //!
 //! Ported from Orca's `rate-limits/providers/copilot` (MIT).
 
+use i18n::mark;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -367,7 +368,7 @@ fn answer(response: &UserResponse) -> Outcome {
         Outcome::Clear(
             Failure::new(
                 FailureKind::UsageUnavailable,
-                "this plan reports no quota windows",
+                mark("this plan reports no quota windows"),
             )
             .unavailable(),
         )
@@ -409,9 +410,11 @@ fn plan(response: &UserResponse) -> Option<SharedString> {
 }
 
 /// Said when there is no answer to show for the account the CLI uses.
-const UNREAD: &str = "Copilot CLI login found, but AI credits could not be read yet. Run a \
-                      Copilot CLI command or sign in to the same account with `gh auth login`.";
-const ANOTHER_ACCOUNT: &str = "GitHub CLI is signed in to another account than Copilot CLI.";
+const UNREAD: &str = mark(
+    "Copilot CLI login found, but AI credits could not be read yet. Run a \
+                      Copilot CLI command or sign in to the same account with `gh auth login`.",
+);
+const ANOTHER_ACCOUNT: &str = mark("GitHub CLI is signed in to another account than Copilot CLI.");
 
 /// What to show for the account the Copilot CLI uses, given what `gh` said and
 /// the CLI's own cached answer.

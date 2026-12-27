@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use i18n::mark;
 use serde::{Deserialize, Serialize};
 
 use crate::{UsageWindow, WindowKind};
@@ -212,7 +213,7 @@ pub(crate) fn window_key(window: &UsageWindow) -> String {
 }
 
 /// The window's name in a legend: its tag, or its own name where it has one,
-/// and the model it is for.
+/// and the model it is for. It is stored and sent to a paired phone, so it is English.
 pub(crate) fn window_tag(window: &UsageWindow) -> String {
     let tag = match window.kind {
         WindowKind::Named { name, .. } => name.to_string(),
@@ -221,7 +222,7 @@ pub(crate) fn window_tag(window: &UsageWindow) -> String {
     match &window.label {
         Some(label) if tag.is_empty() => label.to_string(),
         Some(label) => format!("{tag} {label}"),
-        None if tag.is_empty() => "Window".to_string(),
+        None if tag.is_empty() => mark("Window").to_string(),
         None => tag,
     }
 }

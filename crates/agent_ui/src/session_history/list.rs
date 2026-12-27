@@ -1,20 +1,21 @@
 use crate::session_history::{
     panel::{AgentHistoryPanel, PANEL_GROUP},
     row,
+    view::{self, Group, Listing},
 };
 use agent_sessions::{AgentKind, SessionSummary};
 use collections::{HashMap, HashSet};
 use gpui::{Context, Focusable as _, Window};
-use std::path::PathBuf;
+use i18n::t;
 use ui::design_metrics::panel;
 use ui::{FieldColors, ScrollAxes, Scrollbars, Tooltip, WithScrollbar as _, prelude::*};
 
-/// One line of the list: an agent, or one of its sessions.
+/// One line of the list: a heading, or one of the sessions under it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Row {
-    /// An agent, and every session it has anywhere in this project.
-    AgentGroup {
-        agent: AgentKind,
+    /// An agent, a project or a day, and how many sessions are under it.
+    Group {
+        group: Group,
         count: usize,
         collapsed: bool,
     },
@@ -34,19 +35,17 @@ pub(crate) type TranscriptHits = HashMap<(AgentKind, std::sync::Arc<str>), Share
 ///
 /// Three rules, in order:
 ///
-/// 1. **Only this project's sessions.** A session belongs if it ran inside one of
-///    `roots` — the worktrees of the workspace this panel belongs to. Switching
-///    project therefore switches the list, because a different workspace has
-///    different roots.
-/// 2. **Group by agent**, so the outermost thing the eye lands on is which tool
-///    the conversation was with. Sessions from different directories of the
-///    project share their agent's group; the expanded card still names the
-///    directory.
-/// 3. **Newest first at both levels** — an agent is as recent as its most
+/// 1. **Only what `listing` keeps.** Unless every project is shown, a session
+///    belongs if it ran inside one of its roots — the worktrees of the workspace
+///    this panel belongs to. Switching project therefore switches the list,
+///    because a different workspace has different roots.
+/// 2. **Grouped**, by agent within one project, and by project or by day across
+///    all of them.
+/// 3. **Newest first at both levels** — a group is as recent as its most
 ///    recent session. Under a query, the sessions whose row matches come before
 ///    those found only inside their conversation (`transcript_hits`).
 ///
-/// An agent with nothing to show gets no header: an empty section is a row that
+/// A group with nothing to show gets no header: an empty section is a row that
 /// costs space and answers nothing.
 ///
 /// Kept a free function over plain data so the rules can be tested without a
@@ -54,20 +53,20 @@ pub(crate) type TranscriptHits = HashMap<(AgentKind, std::sync::Arc<str>), Share
 pub(crate) fn rows(
     sessions: &[SessionSummary],
     names: Option<&crate::SessionNames>,
-    roots: &[PathBuf],
+    listing: &Listing,
     query: &str,
-    collapsed_agents: &HashSet<AgentKind>,
+    collapsed: &HashSet<Group>,
     transcript_hits: &TranscriptHits,
 ) -> Vec<Row> {
     let query = query.trim().to_lowercase();
 
-    // An insertion-ordered list rather than a map: `sessions` arrives newest
-    // first, so first-seen order *is* newest-first order, and a map would throw
-    // that away and need it sorted back. Each agent keeps its row matches and
-    // its matches found inside apart, so the first can lead.
-    let mut agents: Vec<(AgentKind, Vec<Row>, Vec<Row>)> = Vec::new();
+    // The groups stay in the order they are first seen: `sessions` arrives
+    // newest first, so that order *is* newest-first order. Each keeps its row
+    // matches and its matches found inside apart, so the first can lead.
+    let mut groups: Vec<(Group, Vec<Row>, Vec<Row>)> = Vec::new();
+    let mut positions: HashMap<Group, usize> = HashMap::default();
     for session in sessions {
-        if !session.is_within(roots) {
+        if !listing.keeps(session) {
             continue;
         }
         let name = names.and_then(|names| names.name(&session.id));
@@ -84,17 +83,14 @@ pub(crate) fn rows(
             session: session.clone(),
             snippet,
         };
-        let index = match agents
-            .iter()
-            .position(|(agent, _, _)| *agent == session.agent)
-        {
-            Some(index) => index,
-            None => {
-                agents.push((session.agent, Vec::new(), Vec::new()));
-                agents.len() - 1
-            }
+        let group = listing.group_of(session);
+        let index = *positions.entry(group.clone()).or_insert_with(|| {
+            groups.push((group, Vec::new(), Vec::new()));
+            groups.len() - 1
+        });
+        let Some((_, row_matches, inside_matches)) = groups.get_mut(index) else {
+            continue;
         };
-        let (_, row_matches, inside_matches) = &mut agents[index];
         if by_row {
             row_matches.push(row);
         } else {
@@ -103,10 +99,10 @@ pub(crate) fn rows(
     }
 
     let mut out = Vec::new();
-    for (agent, row_matches, inside_matches) in agents {
-        let collapsed = collapsed_agents.contains(&agent);
-        out.push(Row::AgentGroup {
-            agent,
+    for (group, row_matches, inside_matches) in groups {
+        let collapsed = collapsed.contains(&group);
+        out.push(Row::Group {
+            group,
             count: row_matches.len() + inside_matches.len(),
             collapsed,
         });
@@ -148,28 +144,32 @@ pub(crate) fn unavailable_line(agent: &str, reason: &str) -> String {
 
 /// What an empty list says.
 ///
-/// Four different nothings, and telling them apart is the whole value of the
+/// Different nothings, and telling them apart is the whole value of the
 /// element: no project open, nothing matched, a host that could not be asked,
 /// or genuinely no history.
 pub(crate) fn empty_message(
-    no_roots: bool,
+    listing: &Listing,
     query: &str,
     loading: bool,
     searching: bool,
     error: Option<&SharedString>,
 ) -> SharedString {
-    if no_roots {
-        "Open a project to see its agent sessions".into()
+    if !listing.scope.every_project && listing.roots.is_empty() {
+        t("Open a project to see its agent sessions").into()
     } else if !query.trim().is_empty() && searching {
-        "Searching conversations…".into()
+        t("Searching conversations…").into()
     } else if !query.trim().is_empty() {
-        "No sessions match".into()
+        t("No sessions match").into()
     } else if loading {
-        "Reading sessions…".into()
+        t("Reading sessions…").into()
     } else if let Some(error) = error {
         error.clone()
+    } else if !listing.filters.is_empty() {
+        t("No sessions match these filters").into()
+    } else if listing.scope.every_project {
+        t("No agent sessions on this computer yet").into()
     } else {
-        "No agent sessions for this project yet".into()
+        t("No agent sessions for this project yet").into()
     }
 }
 
@@ -179,14 +179,14 @@ impl Render for AgentHistoryPanel {
             let colors = cx.theme().colors();
             (colors.panel_background, colors.border)
         };
-        let roots = self.project_roots(cx);
+        let listing = self.listing(cx);
         // Memory only. `deletion` reaches the filesystem for two of the four
         // providers -- Codex and Copilot canonicalize in `contains` -- and this
         // runs every frame, so deriving the button's state
         // from a real delete plan would put a canonicalize syscall per session
         // into the render path.
         let has_project_sessions =
-            crate::session_history::actions::sessions_in_project(self.sessions(cx), &roots)
+            crate::session_history::actions::sessions_in_project(self.sessions(cx), &listing.roots)
                 .next()
                 .is_some();
         let query = self.query(cx);
@@ -194,9 +194,9 @@ impl Render for AgentHistoryPanel {
         let rows = rows(
             self.sessions(cx),
             names.as_ref().map(|names| names.read(cx)),
-            &roots,
+            &listing,
             &query,
-            &self.collapsed_agents,
+            &self.collapsed,
             &self.transcript_hits,
         );
         let unavailable = self.unavailable(cx);
@@ -210,8 +210,9 @@ impl Render for AgentHistoryPanel {
             .size_full()
             .bg(background)
             .child(self.render_search(has_project_sessions, window, cx))
+            .child(self.render_view_bar(&listing, cx))
             .child(if rows.is_empty() {
-                self.render_empty(&roots, &query, cx).into_any_element()
+                self.render_empty(&listing, &query, cx).into_any_element()
             } else {
                 self.render_rows(rows, window, cx).into_any_element()
             })
@@ -281,7 +282,7 @@ impl AgentHistoryPanel {
                     .style(ButtonStyle::OutlinedCustom(border))
                     .fixed_size(button_size, button_radius)
                     .loading(self.loading)
-                    .tooltip(|_window, cx| Tooltip::simple("Refresh", cx))
+                    .tooltip(|_window, cx| Tooltip::simple(t("Refresh"), cx))
                     .on_click(cx.listener(|this, _, _window, cx| this.refresh(cx))),
             )
             .child(
@@ -301,7 +302,7 @@ impl AgentHistoryPanel {
                             .disabled(self.loading || self.deleting || !has_project_sessions)
                             .loading(self.deleting)
                             .tooltip(|_window, cx| {
-                                Tooltip::simple("Delete all sessions for this project", cx)
+                                Tooltip::simple(t("Delete all sessions for this project"), cx)
                             })
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.delete_all(window, cx)),
@@ -312,12 +313,12 @@ impl AgentHistoryPanel {
 
     fn render_empty(
         &self,
-        roots: &[PathBuf],
+        listing: &Listing,
         query: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let message = empty_message(
-            roots.is_empty(),
+            listing,
             query,
             self.loading,
             self.searching_transcripts,
@@ -371,20 +372,18 @@ impl AgentHistoryPanel {
                 gpui::list(
                     self.list_state.clone(),
                     cx.processor(move |this, ix: usize, _window, cx| match &rows[ix] {
-                        Row::AgentGroup {
-                            agent,
+                        Row::Group {
+                            group,
                             count,
                             collapsed,
-                        } => row::render_agent_group(ix, *agent, *count, *collapsed, cx)
-                            .into_any_element(),
+                        } => {
+                            row::render_group(ix, group, *count, *collapsed, cx).into_any_element()
+                        }
                         Row::Session { session, snippet } => {
                             // Only rows the list actually renders pay for their
                             // numbers.
                             this.ensure_counts(session, cx);
-                            let open = open.contains(&(
-                                project::AgentId::new(session.agent.builtin_agent_id()),
-                                gpui::SharedString::from(session.id.to_string()),
-                            ));
+                            let open = open.contains(&view::open_key(session));
                             row::render_session(ix, session, snippet.clone(), open, this, cx)
                                 .into_any_element()
                         }
@@ -399,7 +398,10 @@ impl AgentHistoryPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_history::view::{Age, Filters, Grouping, Scope};
     use agent_sessions::{AgentKind, SessionSummary};
+    use chrono::{Local, NaiveDate, TimeZone as _};
+    use std::path::PathBuf;
     use std::{
         sync::Arc,
         time::{Duration, UNIX_EPOCH},
@@ -441,22 +443,69 @@ mod tests {
         ]
     }
 
+    fn date(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, day).expect("a day of December")
+    }
+
+    fn project(roots: &[PathBuf]) -> Listing {
+        Listing {
+            roots: roots.to_vec(),
+            scope: Scope::default(),
+            filters: Filters::default(),
+            open: Default::default(),
+            today: date(27),
+        }
+    }
+
+    fn everywhere(grouping: Grouping) -> Listing {
+        Listing {
+            scope: Scope {
+                every_project: true,
+                grouping,
+            },
+            ..project(&[PathBuf::from("/w/zode")])
+        }
+    }
+
     fn listed(sessions: &[SessionSummary], roots: &[PathBuf], query: &str) -> Vec<Row> {
+        listed_as(sessions, &project(roots), query)
+    }
+
+    fn listed_as(sessions: &[SessionSummary], listing: &Listing, query: &str) -> Vec<Row> {
         rows(
             sessions,
             None,
-            roots,
+            listing,
             query,
             &HashSet::default(),
             &TranscriptHits::default(),
         )
     }
 
+    /// Noon local time, so the day does not move with the time zone.
+    fn on_day(mut session: SessionSummary, day: u32) -> SessionSummary {
+        session.updated_at = Local
+            .with_ymd_and_hms(2026, 12, day, 12, 0, 0)
+            .single()
+            .expect("noon exists")
+            .into();
+        session
+    }
+
+    fn groups(rows: &[Row]) -> Vec<(Group, usize)> {
+        rows.iter()
+            .filter_map(|row| match row {
+                Row::Group { group, count, .. } => Some((group.clone(), *count)),
+                Row::Session { .. } => None,
+            })
+            .collect()
+    }
+
     fn session_ids(rows: &[Row]) -> Vec<&str> {
         rows.iter()
             .filter_map(|row| match row {
                 Row::Session { session, .. } => Some(&*session.id),
-                Row::AgentGroup { .. } => None,
+                Row::Group { .. } => None,
             })
             .collect()
     }
@@ -474,14 +523,7 @@ mod tests {
 
         // The other project, opened instead, shows the other session — this is
         // what makes switching project switch the list.
-        let other = rows(
-            &all(),
-            None,
-            &[PathBuf::from("/w/other")],
-            "",
-            &HashSet::default(),
-            &TranscriptHits::default(),
-        );
+        let other = listed_as(&all(), &project(&[PathBuf::from("/w/other")]), "");
         assert_eq!(session_ids(&other), vec!["c"]);
     }
 
@@ -499,8 +541,8 @@ mod tests {
         assert_eq!(listed.len(), 4, "one agent header and three sessions");
         assert!(matches!(
             &listed[0],
-            Row::AgentGroup {
-                agent: AgentKind::Claude,
+            Row::Group {
+                group: Group::Agent(AgentKind::Claude),
                 count: 3,
                 collapsed: false,
             }
@@ -526,19 +568,12 @@ mod tests {
         ];
         let listed = listed(&sessions, &roots, "");
 
-        let agents: Vec<(AgentKind, usize)> = listed
-            .iter()
-            .filter_map(|row| match row {
-                Row::AgentGroup { agent, count, .. } => Some((*agent, *count)),
-                Row::Session { .. } => None,
-            })
-            .collect();
         assert_eq!(
-            agents,
+            groups(&listed),
             vec![
-                (AgentKind::Claude, 2),
-                (AgentKind::Codex, 1),
-                (AgentKind::Copilot, 1),
+                (Group::Agent(AgentKind::Claude), 2),
+                (Group::Agent(AgentKind::Codex), 1),
+                (Group::Agent(AgentKind::Copilot), 1),
             ],
             "newest-first between agents, and each total counts its whole subtree"
         );
@@ -563,21 +598,21 @@ mod tests {
             ),
             agent_session("c", "/w/zode", "Codex", 200, AgentKind::Codex),
         ];
-        let mut agents = HashSet::default();
-        agents.insert(AgentKind::Claude);
+        let mut collapsed = HashSet::default();
+        collapsed.insert(Group::Agent(AgentKind::Claude));
 
         let listed = rows(
             &sessions,
             None,
-            &roots,
+            &project(&roots),
             "",
-            &agents,
+            &collapsed,
             &TranscriptHits::default(),
         );
         assert!(matches!(
             &listed[0],
-            Row::AgentGroup {
-                agent: AgentKind::Claude,
+            Row::Group {
+                group: Group::Agent(AgentKind::Claude),
                 collapsed: true,
                 count: 2,
             }
@@ -599,14 +634,7 @@ mod tests {
             agent_session("b", "/w/zode", "invisible", 300, AgentKind::Codex),
         ];
         let listed = listed(&sessions, &roots, "findable");
-        let agents: Vec<AgentKind> = listed
-            .iter()
-            .filter_map(|row| match row {
-                Row::AgentGroup { agent, .. } => Some(*agent),
-                Row::Session { .. } => None,
-            })
-            .collect();
-        assert_eq!(agents, vec![AgentKind::Claude]);
+        assert_eq!(groups(&listed), vec![(Group::Agent(AgentKind::Claude), 1)]);
     }
 
     /// The footer names a missing store the way the design writes it.
@@ -622,17 +650,10 @@ mod tests {
     fn the_query_matches_every_field_the_row_shows() {
         let roots = vec![PathBuf::from("/w/zode")];
         let hits = |query: &str| {
-            rows(
-                &all(),
-                None,
-                &roots,
-                query,
-                &HashSet::default(),
-                &TranscriptHits::default(),
-            )
-            .iter()
-            .filter(|row| matches!(row, Row::Session { .. }))
-            .count()
+            listed(&all(), &roots, query)
+                .iter()
+                .filter(|row| matches!(row, Row::Session { .. }))
+                .count()
         };
         assert_eq!(hits("newest"), 1, "title");
         assert_eq!(hits("PREVIEW OF Deeper"), 1, "preview, case-insensitively");
@@ -654,7 +675,7 @@ mod tests {
             rows(
                 &sessions,
                 Some(&names),
-                &roots,
+                &project(&roots),
                 query,
                 &HashSet::default(),
                 &TranscriptHits::default(),
@@ -674,16 +695,25 @@ mod tests {
     fn an_empty_list_names_a_host_that_could_not_be_asked() {
         let out_of_date: SharedString =
             project::agent_session_host::REMOTE_SESSIONS_OUT_OF_DATE.into();
+        let here = project(&[PathBuf::from("/w/zode")]);
         assert_eq!(
-            super::empty_message(false, "", false, false, Some(&out_of_date)),
+            super::empty_message(&here, "", false, false, Some(&out_of_date)),
             out_of_date
         );
         assert_eq!(
-            super::empty_message(false, "", false, false, None).as_ref(),
+            super::empty_message(&here, "", false, false, None).as_ref(),
             "No agent sessions for this project yet"
         );
         assert_eq!(
-            super::empty_message(false, "", true, false, Some(&out_of_date)).as_ref(),
+            super::empty_message(&project(&[]), "", false, false, None).as_ref(),
+            "Open a project to see its agent sessions"
+        );
+        assert_eq!(
+            super::empty_message(&everywhere(Grouping::Day), "", false, false, None).as_ref(),
+            "No agent sessions on this computer yet"
+        );
+        assert_eq!(
+            super::empty_message(&here, "", true, false, Some(&out_of_date)).as_ref(),
             "Reading sessions…",
             "a sweep in flight is still said as one"
         );
@@ -697,19 +727,20 @@ mod tests {
         let mut hits = TranscriptHits::default();
         hits.insert((AgentKind::Claude, Arc::from("a")), "…the relay…".into());
         hits.insert((AgentKind::Claude, Arc::from("c")), "…elsewhere…".into());
-        let listed = rows(&all(), None, &roots, "older", &HashSet::default(), &hits);
+        let listing = project(&roots);
+        let listed = rows(&all(), None, &listing, "older", &HashSet::default(), &hits);
         assert_eq!(session_ids(&listed), vec!["d", "a"]);
-        assert!(matches!(&listed[0], Row::AgentGroup { count: 2, .. }));
+        assert!(matches!(&listed[0], Row::Group { count: 2, .. }));
         let snippets: Vec<Option<&str>> = listed
             .iter()
             .filter_map(|row| match row {
                 Row::Session { snippet, .. } => Some(snippet.as_ref().map(|s| s.as_ref())),
-                Row::AgentGroup { .. } => None,
+                Row::Group { .. } => None,
             })
             .collect();
         assert_eq!(snippets, vec![None, Some("…the relay…")]);
 
-        let unfiltered = rows(&all(), None, &roots, "", &HashSet::default(), &hits);
+        let unfiltered = rows(&all(), None, &listing, "", &HashSet::default(), &hits);
         assert_eq!(
             session_ids(&unfiltered),
             vec!["a", "b", "d"],
@@ -719,13 +750,103 @@ mod tests {
 
     #[test]
     fn an_empty_list_says_a_search_is_still_reading() {
+        let here = project(&[PathBuf::from("/w/zode")]);
         assert_eq!(
-            super::empty_message(false, "relay", false, true, None).as_ref(),
+            super::empty_message(&here, "relay", false, true, None).as_ref(),
             "Searching conversations…"
         );
         assert_eq!(
-            super::empty_message(false, "relay", false, false, None).as_ref(),
+            super::empty_message(&here, "relay", false, false, None).as_ref(),
             "No sessions match"
+        );
+    }
+
+    #[test]
+    fn every_project_lists_every_folder_grouped_by_project() {
+        let listed = listed_as(&all(), &everywhere(Grouping::Project), "");
+        assert_eq!(
+            groups(&listed),
+            vec![
+                (Group::Project("/w/zode".into()), 2),
+                (Group::Project("/w/zode/crates/ui".into()), 1),
+                (Group::Project("/w/other".into()), 1),
+            ],
+            "newest project first, each counting its own"
+        );
+        assert_eq!(session_ids(&listed), vec!["a", "d", "b", "c"]);
+    }
+
+    #[test]
+    fn every_project_can_be_grouped_by_day() {
+        let sessions = vec![
+            on_day(session("today", "/w/zode", "one", 0), 27),
+            on_day(session("elsewhere", "/w/other", "two", 0), 27),
+            on_day(session("yesterday", "/w/zode", "three", 0), 26),
+        ];
+        let listed = listed_as(&sessions, &everywhere(Grouping::Day), "");
+        assert_eq!(
+            groups(&listed),
+            vec![(Group::Day(date(27)), 2), (Group::Day(date(26)), 1)]
+        );
+        assert_eq!(view::day_label(date(27), date(27)), "Today");
+        assert_eq!(view::day_label(date(26), date(27)), "Yesterday");
+        assert_eq!(view::day_label(date(21), date(27)), "Monday, December 21");
+    }
+
+    #[test]
+    fn the_filters_keep_by_agent_by_age_and_by_tab() {
+        let sessions = vec![
+            on_day(
+                agent_session("codex", "/w/zode", "a", 0, AgentKind::Codex),
+                27,
+            ),
+            on_day(session("week", "/w/zode", "b", 0), 21),
+            on_day(session("month", "/w/zode", "c", 0), 20),
+            session("old", "/w/zode", "d", 0),
+        ];
+        let kept = |filters: Filters, open: &[&str]| {
+            let mut listing = project(&[PathBuf::from("/w/zode")]);
+            listing.filters = filters;
+            listing.open = open
+                .iter()
+                .map(|id| view::open_key(&session(id, "/w/zode", "", 0)))
+                .collect();
+            let mut ids: Vec<String> = session_ids(&listed_as(&sessions, &listing, ""))
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            ids.sort();
+            ids
+        };
+        let by_age = |age| Filters {
+            age: Some(age),
+            ..Filters::default()
+        };
+        assert_eq!(kept(Filters::default(), &[]).len(), 4);
+        assert_eq!(kept(by_age(Age::Today), &[]), vec!["codex"]);
+        assert_eq!(kept(by_age(Age::Week), &[]), vec!["codex", "week"]);
+        assert_eq!(
+            kept(by_age(Age::Month), &[]),
+            vec!["codex", "month", "week"]
+        );
+        assert_eq!(
+            kept(
+                Filters {
+                    agent: Some(AgentKind::Codex),
+                    ..Filters::default()
+                },
+                &[]
+            ),
+            vec!["codex"]
+        );
+        let in_a_tab = |wanted| Filters {
+            in_a_tab: Some(wanted),
+            ..Filters::default()
+        };
+        assert_eq!(kept(in_a_tab(true), &["week"]), vec!["week"]);
+        assert_eq!(
+            kept(in_a_tab(false), &["week"]),
+            vec!["codex", "month", "old"]
         );
     }
 }

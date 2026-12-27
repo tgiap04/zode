@@ -3,6 +3,7 @@
 //! the user's switch. Held for the whole app, since every request goes out
 //! under the same few tokens whoever asks.
 
+use i18n::mark;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
@@ -19,7 +20,7 @@ use crate::{
 };
 
 /// Said in place of numbers while the user has the requests switched off.
-pub(crate) const POLLING_OFF: &str = "Usage appears when a Claude session runs.";
+pub(crate) const POLLING_OFF: &str = mark("Usage appears when a Claude session runs.");
 
 /// The waits after one, two, three and more rate limits in a row.
 const RATE_LIMIT_FLOORS: [Duration; 4] = [

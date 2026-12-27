@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, AnyEntity, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     Render, ScrollStrategy, Task, UniformListScrollHandle, WeakEntity, Window, uniform_list,
 };
+use i18n::{t, tr, tr_plural};
 use project::{
     Project, ProjectPath,
     git_store::{GitStore, Repository},
@@ -419,14 +420,18 @@ impl Render for FileHistoryView {
                         h_flex()
                             .gap_1p5()
                             .child(
-                                Label::new(format!("{} commits", entry_count))
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .when(self.has_more, |this| this.mr_1()),
+                                Label::new(tr_plural!(
+                                    entry_count,
+                                    "{count} commit",
+                                    "{count} commits"
+                                ))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .when(self.has_more, |this| this.mr_1()),
                             )
                             .when(self.has_more, |this| {
                                 this.child(Divider::vertical()).child(
-                                    Button::new("load-more", "Load More")
+                                    Button::new("load-more", t("Load More"))
                                         .disabled(self.loading_more)
                                         .label_size(LabelSize::Small)
                                         .start_icon(
@@ -489,12 +494,18 @@ impl Item for FileHistoryView {
             .path
             .file_name()
             .map(|name| name.to_string())
-            .unwrap_or_else(|| "File".to_string());
-        format!("History: {}", file_name).into()
+            .unwrap_or_else(|| t("File").to_string());
+        tr!("History: {file_name}", file_name).into()
     }
 
     fn tab_tooltip_text(&self, _cx: &App) -> Option<SharedString> {
-        Some(format!("Git history for {}", self.history.path.as_unix_str()).into())
+        Some(
+            tr!(
+                "Git history for {path}",
+                path = self.history.path.as_unix_str()
+            )
+            .into(),
+        )
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {

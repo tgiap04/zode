@@ -38,6 +38,9 @@ pub(crate) struct RequestEntry {
     pub(crate) response_headers: Vec<(SharedString, SharedString)>,
     /// `None` while the request is still running.
     pub(crate) status: Option<u16>,
+    /// True for a resource the browser loaded itself: it does not say how that
+    /// went, so `status` is only what a finished load is taken for.
+    pub(crate) status_assumed: bool,
     pub(crate) status_text: SharedString,
     pub(crate) error: Option<SharedString>,
     pub(crate) size: Option<u64>,
@@ -292,6 +295,7 @@ impl DevtoolsStore {
                     request_headers: shared_headers(headers),
                     response_headers: Vec::new(),
                     status: None,
+                    status_assumed: false,
                     status_text: SharedString::default(),
                     error: None,
                     size: None,
@@ -347,6 +351,7 @@ impl DevtoolsStore {
                     // The browser does not tell a page the status of what it
                     // loaded for it; what finished loaded.
                     status: Some(200),
+                    status_assumed: true,
                     status_text: SharedString::default(),
                     error: None,
                     size,

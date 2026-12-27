@@ -3,6 +3,7 @@
 
 use anyhow::{Result, bail};
 use collections::{HashMap, hash_map::Entry};
+use i18n::mark;
 use roxmltree::{Node, NodeId};
 use simplecss::DeclarationTokenizer;
 
@@ -169,7 +170,7 @@ fn edges(elements: &[Node]) -> Result<Vec<Vec<Edge>>> {
             match named.entry(attribute.value()) {
                 Entry::Vacant(entry) => entry.insert(index),
                 // Which of the two is meant differs from one reference to another.
-                Entry::Occupied(_) => bail!("two of its elements have one id"),
+                Entry::Occupied(_) => bail!(mark("two of its elements have one id")),
             };
         }
     }

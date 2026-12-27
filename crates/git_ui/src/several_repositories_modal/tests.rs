@@ -345,6 +345,7 @@ async fn a_branch_git_would_take_elsewhere_is_not_pushed(cx: &mut TestAppContext
             state.push_settings = git::repository::PushSettings {
                 remote: remote.map(str::to_string),
                 urls: url.map(str::to_string).into_iter().collect(),
+                push_ref: None,
             };
         })
         .expect("the fake repository exists");

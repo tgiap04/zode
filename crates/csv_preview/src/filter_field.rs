@@ -5,6 +5,7 @@ use editor::{
     actions::{Cancel, DuplicateLineDown, DuplicateLineUp, DuplicateSelection},
 };
 use gpui::{AnyElement, AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
+use i18n::mark;
 use language::Buffer;
 use ui::{div, prelude::*};
 
@@ -40,7 +41,7 @@ impl CsvPreviewView {
     ) -> (Entity<Editor>, Subscription) {
         let editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Filter rows", window, cx);
+            editor.set_translated_placeholder_text(mark("Filter rows"), window, cx);
             editor.set_use_modal_editing(false);
             editor
         });

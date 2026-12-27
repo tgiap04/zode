@@ -1,6 +1,7 @@
 //! Android Gradle and Xcode projects: found by their files, planned as one
 //! chained command that builds, installs and opens the app.
 
+use i18n::mark;
 use std::path::{Path, PathBuf};
 
 use crate::android_sdk::locate_android_sdk;
@@ -52,10 +53,12 @@ fn plan_gradle(
             platform: ready.platform,
         });
     }
-    validate_identifier("Gradle module", app_module)?;
+    validate_identifier(mark("Gradle module"), app_module)?;
     let sdk = locate_android_sdk(host).ok_or_else(|| RunRefusal::Unsupported {
-        reason: "adb was not found. Install the Android SDK platform tools, or set ANDROID_HOME."
-            .to_string(),
+        reason: mark(
+            "adb was not found. Install the Android SDK platform tools, or set ANDROID_HOME.",
+        )
+        .into(),
     })?;
     let os = host.os();
     let (wrapper, separator) = match os {

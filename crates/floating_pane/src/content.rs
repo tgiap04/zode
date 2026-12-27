@@ -10,6 +10,7 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use gpui::Action as _;
 use gpui::{App, Context, Entity, WeakEntity, Window};
+use i18n::mark;
 use ui::prelude::*;
 use workspace::{DraggedTab, Pane, Workspace};
 
@@ -321,7 +322,8 @@ impl FloatingPane {
             let panel = git_ui::git_panel::GitPanel::load(workspace, cx.clone()).await;
             let outcome = this.update_in(cx, |_this, window, cx| match panel {
                 Ok(panel) => {
-                    let view = cx.new(|_cx| crate::panel_item::PanelItem::new(panel, "Git Panel"));
+                    let view =
+                        cx.new(|_cx| crate::panel_item::PanelItem::new(panel, mark("Git Panel")));
                     pane.update(cx, |pane, cx| {
                         pane.add_item(Box::new(view), true, true, None, window, cx);
                     });
@@ -346,8 +348,8 @@ impl FloatingPane {
             let panel = project_panel::ProjectPanel::load(workspace, cx.clone()).await;
             let outcome = this.update_in(cx, |_this, window, cx| match panel {
                 Ok(panel) => {
-                    let view =
-                        cx.new(|_cx| crate::panel_item::PanelItem::new(panel, "Project Panel"));
+                    let view = cx
+                        .new(|_cx| crate::panel_item::PanelItem::new(panel, mark("Project Panel")));
                     pane.update(cx, |pane, cx| {
                         pane.add_item(Box::new(view), true, true, None, window, cx);
                     });
@@ -373,7 +375,7 @@ impl FloatingPane {
             let outcome = this.update_in(cx, |_this, window, cx| match panel {
                 Ok(panel) => {
                     let view =
-                        cx.new(|_cx| crate::panel_item::PanelItem::new(panel, "Debug Panel"));
+                        cx.new(|_cx| crate::panel_item::PanelItem::new(panel, mark("Debug Panel")));
                     pane.update(cx, |pane, cx| {
                         pane.add_item(Box::new(view), true, true, None, window, cx);
                     });

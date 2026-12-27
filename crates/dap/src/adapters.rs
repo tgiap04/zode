@@ -8,6 +8,7 @@ use fs::Fs;
 use futures::io::BufReader;
 use gpui::{AsyncApp, SharedString};
 pub use http_client::{HttpClient, github::latest_github_release};
+use i18n::{mark, t, tr, tr_message};
 use language::{LanguageName, LanguageToolchainStore};
 use node_runtime::NodeRuntime;
 use schemars::JsonSchema;
@@ -288,7 +289,7 @@ pub async fn download_adapter_from_github(
     if !adapter_path.exists() {
         fs.create_dir(adapter_path.as_path())
             .await
-            .context("Failed creating adapter path")?;
+            .context(mark("Failed creating adapter path"))?;
     }
 
     log::debug!(
@@ -296,20 +297,22 @@ pub async fn download_adapter_from_github(
         adapter_name,
         &github_version.url,
     );
-    delegate.output_to_console(format!("Downloading from {}...", github_version.url));
+    delegate.output_to_console(tr!("Downloading from {url}...", url = github_version.url));
 
     let mut response = delegate
         .http_client()
         .get(&github_version.url, Default::default(), true)
         .await
-        .context("Error downloading release")?;
+        .context(mark("Error downloading release"))?;
     anyhow::ensure!(
         response.status().is_success(),
-        "download failed with status {}",
-        response.status()
+        tr_message!(
+            "download failed with status {status}",
+            status = response.status()
+        )
     );
 
-    delegate.output_to_console("Download complete".to_owned());
+    delegate.output_to_console(t("Download complete").to_owned());
     match file_type {
         DownloadedFileType::GzipTar => {
             let decompressed_bytes = GzipDecoder::new(BufReader::new(response.body_mut()));
@@ -376,9 +379,9 @@ pub trait DebugAdapter: 'static + Send + Sync {
         match config.get("request") {
             Some(val) if val == "launch" => Ok(StartDebuggingRequestArgumentsRequest::Launch),
             Some(val) if val == "attach" => Ok(StartDebuggingRequestArgumentsRequest::Attach),
-            _ => Err(anyhow!(
+            _ => Err(anyhow!(mark(
                 "missing or invalid `request` field in config. Expected 'launch' or 'attach'"
-            )),
+            ))),
         }
     }
 

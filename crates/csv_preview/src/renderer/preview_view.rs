@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use editor::actions::{Copy, Redo, Undo};
+use i18n::{t, tr};
 use ui::{div, prelude::*};
 
 use crate::{
@@ -58,7 +59,7 @@ impl Render for CsvPreviewView {
                             FontType::Monospace => div.font_buffer(cx),
                         })
                         .text_color(cx.theme().colors().text_muted)
-                        .child("No CSV content to display")
+                        .child(t("No CSV content to display"))
                         .into_any_element()
                 } else {
                     v_flex()
@@ -93,13 +94,9 @@ impl CsvPreviewView {
         );
         (!can_add_column(total)).then(|| {
             let notice = if shown < total {
-                format!(
-                    "Showing the first {shown} of {total} columns. Open the file as text to see the rest or to add a column."
-                )
+                tr!("Showing the first {shown} of {total} columns. Open the file as text to see the rest or to add a column.", shown, total)
             } else {
-                format!(
-                    "The table shows no more than {shown} columns. Open the file as text to add another."
-                )
+                tr!("The table shows no more than {shown} columns. Open the file as text to add another.", shown)
             };
             div()
                 .debug_selector(|| "csv-hidden-columns".into())

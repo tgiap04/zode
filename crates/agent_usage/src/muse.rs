@@ -5,6 +5,7 @@
 //! keeps its sign-in is not known to Zode. Numbers are held under a failure as if
 //! nobody else had signed in meanwhile.
 
+use i18n::{mark, tr_message};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -75,20 +76,20 @@ pub(crate) fn fetch(reach: Reach, handed: Handed) -> BoxFuture<'static, Outcome>
 }
 
 fn failure(kind: FailureKind, why: &str) -> Failure {
-    Failure::new(kind, format!("Muse usage is unavailable. {why}"))
+    Failure::new(kind, tr_message!("Muse usage is unavailable. {why}", why))
 }
 
 fn not_started() -> Failure {
     failure(
         FailureKind::CliUnavailable,
-        "The Muse CLI could not be started.",
+        mark("The Muse CLI could not be started."),
     )
 }
 
 fn unrecognized() -> Failure {
     failure(
         FailureKind::Parse,
-        "The Muse CLI returned an unrecognized usage response.",
+        mark("The Muse CLI returned an unrecognized usage response."),
     )
 }
 
@@ -161,7 +162,7 @@ async fn read(reach: &Reach, handed: &Handed) -> Result<Outcome, Failure> {
     if version.is_some() && version_of(&version_file) != version {
         return Err(failure(
             FailureKind::UsageUnavailable,
-            "Muse updated during the refresh.",
+            mark("Muse updated during the refresh."),
         ));
     }
     let ran = match ran {
@@ -170,7 +171,7 @@ async fn read(reach: &Reach, handed: &Handed) -> Result<Outcome, Failure> {
         Err(NotRun::TimedOut | NotRun::Failed) => {
             return Err(failure(
                 FailureKind::UsageUnavailable,
-                "The Muse CLI did not answer in time.",
+                mark("The Muse CLI did not answer in time."),
             ));
         }
     };
@@ -185,7 +186,7 @@ async fn read(reach: &Reach, handed: &Handed) -> Result<Outcome, Failure> {
         } else {
             Err(failure(
                 FailureKind::Server,
-                "The Muse allowance request failed.",
+                mark("The Muse allowance request failed."),
             ))
         };
     }
@@ -213,7 +214,7 @@ async fn lists_usage(muse: &Muse<'_>, launcher: &Path, memory: &Memory) -> Resul
     let unanswered = || {
         failure(
             FailureKind::UsageUnavailable,
-            "The Muse CLI did not answer `muse --help`.",
+            mark("The Muse CLI did not answer `muse --help`."),
         )
     };
     let help = muse

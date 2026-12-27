@@ -1,4 +1,5 @@
 use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, actions, img};
+use i18n::t;
 use settings::Settings;
 
 use schemars::JsonSchema;
@@ -68,18 +69,35 @@ pub struct ApplicationMenu {
 
 impl ApplicationMenu {
     pub fn new(always_inline: bool, _: &mut Window, cx: &mut Context<Self>) -> Self {
-        let menus = cx.get_menus().unwrap_or_default();
-        Self {
-            entries: menus
-                .into_iter()
-                .map(|menu| MenuEntry {
-                    menu,
-                    handle: PopoverMenuHandle::default(),
+        // Deferred, because the app translates its menus in an observer of its own.
+        cx.observe_global::<workspace::ui_language::ActiveUiLanguage>(|_, cx| {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| {
+                    this.entries = Self::entries(cx);
+                    cx.notify();
                 })
-                .collect(),
+                .ok();
+            });
+        })
+        .detach();
+
+        Self {
+            entries: Self::entries(cx),
             pending_menu_open: None,
             always_inline,
         }
+    }
+
+    fn entries(cx: &App) -> SmallVec<[MenuEntry; 8]> {
+        cx.get_menus()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|menu| MenuEntry {
+                menu,
+                handle: PopoverMenuHandle::default(),
+            })
+            .collect()
     }
 
     fn sanitize_menu_items(items: Vec<OwnedMenuItem>) -> Vec<OwnedMenuItem> {
@@ -188,7 +206,7 @@ impl ApplicationMenu {
                         )
                         .style(ButtonStyle::Subtle)
                         .icon_size(IconSize::Small),
-                        Tooltip::text("Open Application Menu"),
+                        Tooltip::text(t("Open Application Menu")),
                     )
                     .with_handle(handle),
             )
@@ -256,7 +274,9 @@ impl ApplicationMenu {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
-        self.pending_menu_open = Some(action.0.clone());
+        // A keymap names the menu in English, whatever language the menus are in.
+        let name = i18n::translated(&action.0).map_or_else(|| action.0.clone(), String::from);
+        self.pending_menu_open = Some(name);
     }
 
     #[cfg(not(target_os = "macos"))]

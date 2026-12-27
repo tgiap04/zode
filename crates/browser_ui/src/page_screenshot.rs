@@ -2,6 +2,7 @@
 //! agent can read.
 
 use anyhow::{Context as _, Result};
+use i18n::mark;
 use image::{DynamicImage, GenericImageView as _, ImageFormat, imageops::FilterType};
 use std::io::Cursor;
 
@@ -30,7 +31,7 @@ fn read(png: &[u8]) -> Result<DynamicImage> {
     let picture = image::load_from_memory_with_format(png, ImageFormat::Png)
         .context("reading the page's picture")?;
     let (width, height) = picture.dimensions();
-    anyhow::ensure!(width > 0 && height > 0, "The page's picture is empty");
+    anyhow::ensure!(width > 0 && height > 0, mark("The page's picture is empty"));
     Ok(picture)
 }
 
@@ -158,7 +159,7 @@ mod windows_webview {
         let data = answer
             .get("data")
             .and_then(Value::as_str)
-            .context("The page answered without a picture")?;
+            .context(mark("The page answered without a picture"))?;
         base64::engine::general_purpose::STANDARD
             .decode(data)
             .context("reading the page's picture")
@@ -337,11 +338,11 @@ mod macos_webview {
             sender
                 .send(match (picture, error) {
                     (Some(picture), _) => png_of(picture),
-                    (None, Some(error)) => Err(anyhow::anyhow!(
-                        "The page could not be pictured: {}",
-                        error.localizedDescription()
-                    )),
-                    (None, None) => Err(anyhow::anyhow!("The page could not be pictured")),
+                    (None, Some(error)) => Err(anyhow::anyhow!(i18n::tr_message!(
+                        "The page could not be pictured: {error}",
+                        error = error.localizedDescription()
+                    ))),
+                    (None, None) => Err(anyhow::anyhow!(mark("The page could not be pictured"))),
                 })
                 .ok();
         });

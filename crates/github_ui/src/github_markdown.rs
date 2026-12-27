@@ -15,6 +15,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, PromptLevel, Render, Styled as _, Window,
     px,
 };
+use i18n::{t, tr};
 use markdown::parser::PARSE_OPTIONS;
 use markdown::{
     DataImages, Markdown, MarkdownElement, MarkdownFont, MarkdownOptions, MarkdownStyle,
@@ -442,7 +443,7 @@ impl LinkOpener {
                 workspace.show_toast(
                     Toast::new(
                         NotificationId::unique::<RefusedLink>(),
-                        "Zode only opens http and https links, so this one was not opened.",
+                        t("Zode only opens http and https links, so this one was not opened."),
                     )
                     .autohide(),
                     cx,
@@ -476,19 +477,22 @@ impl LinkOpener {
         };
         let (message, detail) = match &doubt {
             Doubt::TextShowsAnotherHost { shown, host } => (
-                format!("This link leads to {host}"),
+                tr!("This link leads to {host}", host),
                 host_mismatch_prompt(shown, &url),
             ),
             Doubt::NotEncrypted => (
-                "This link is not encrypted".to_string(),
-                format!("It opens {url} over plain http. Open it anyway?"),
+                t("This link is not encrypted").to_string(),
+                tr!("It opens {url} over plain http. Open it anyway?", url),
             ),
         };
         let answer = window.prompt(
             PromptLevel::Warning,
             &message,
             Some(&detail),
-            &["Open", "Cancel"],
+            &[
+                gpui::PromptButton::new(t("Open")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         cx.spawn(async move |cx| {
@@ -503,9 +507,10 @@ impl LinkOpener {
 
 /// The question asked before opening a link whose text names another host.
 pub(crate) fn host_mismatch_prompt(shown: &str, url: &Url) -> String {
-    format!(
-        "Its text reads “{}”, but it opens {url}. Open it anyway?",
-        reveal_hidden_characters(shown)
+    tr!(
+        "Its text reads “{shown}”, but it opens {url}. Open it anyway?",
+        shown = reveal_hidden_characters(shown),
+        url
     )
 }
 

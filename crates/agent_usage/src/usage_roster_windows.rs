@@ -4,6 +4,7 @@
 //! `usage-percentage-label.ts` (MIT).
 
 use chrono::{DateTime, Utc};
+use i18n::{t, tr};
 use project::{
     ANTIGRAVITY_AGENT_ID as ANTIGRAVITY, CLAUDE_CODE_AGENT_ID as CLAUDE,
     COPILOT_AGENT_ID as COPILOT, CURSOR_AGENT_ID as CURSOR, GEMINI_AGENT_ID as GEMINI,
@@ -15,6 +16,7 @@ use crate::{
     usage_blocked::{blocked_reason, blockers},
     usage_chip_values::{group_name, role, shown_percent, window_name},
     usage_countdown::{countdown, window_length_label, window_minutes},
+    usage_detail::percent_with_side,
     usage_order::{headline, is_scoped},
     usage_roster::{RowBody, RowOptions},
 };
@@ -120,19 +122,15 @@ fn title(
     windows: &[UsageWindow],
     setting: AgentUsagePercent,
 ) -> Option<String> {
-    let side = match setting {
-        AgentUsagePercent::Used => "used",
-        AgentUsagePercent::Remaining => "left",
-    };
-    let usage = format!("{}% {side}", shown_percent(window.percent, setting));
+    let usage = percent_with_side(shown_percent(window.percent, setting), setting);
     if agent == CLAUDE && is_scoped(agent, window, windows) {
         let model = label_of(agent, window, windows);
-        return Some(format!("{model} weekly limit: {usage}"));
+        return Some(tr!("{model} weekly limit: {usage}", model, usage));
     }
     let group = window.label.as_ref().filter(|_| agent == ANTIGRAVITY)?;
     let group = group_name(group, windows);
     let name = match window_minutes(window.kind) {
-        Some(10_080) => format!("{group} · Weekly"),
+        Some(10_080) => tr!("{group} · Weekly", group),
         Some(minutes) => format!("{group} · {}", window_length_label(minutes)),
         None => group,
     };
@@ -169,9 +167,9 @@ fn next_reset(
     // One that has passed in kept numbers does not hide the next ahead.
     let next = resets().filter(|at| *at > now).min().or(resets().min())?;
     Some(if next > now {
-        format!("Resets in {}", countdown(next - now))
+        tr!("Resets in {time}", time = countdown(next - now))
     } else {
-        "Resets now".to_string()
+        t("Resets now").to_string()
     })
 }
 

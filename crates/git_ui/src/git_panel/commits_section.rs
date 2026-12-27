@@ -1,6 +1,7 @@
 use super::*;
 use crate::commit_tooltip::CommitAvatar;
 use gpui::DragMoveEvent;
+use i18n::{t, tr};
 use project::git_store::CommitDataState;
 use ui::{Chip, brand_text_secondary, design_metrics::commit_row as metrics};
 
@@ -8,16 +9,16 @@ use ui::{Chip, brand_text_secondary, design_metrics::commit_row as metrics};
 /// upstream so all four cases can be asserted without fabricating a repository.
 pub(super) fn tracking_status_label(upstream: Option<&Upstream>) -> SharedString {
     let Some(upstream) = upstream else {
-        return "No upstream".into();
+        return t("No upstream").into();
     };
     let remote = upstream.remote_name().unwrap_or("origin");
 
     match &upstream.tracking {
-        UpstreamTracking::Gone => "Upstream gone".into(),
+        UpstreamTracking::Gone => t("Upstream gone").into(),
         UpstreamTracking::Tracked(status) => match (status.ahead, status.behind) {
-            (0, 0) => format!("Up to date with {remote}").into(),
-            (ahead, 0) => format!("↑{ahead} ahead of {remote}").into(),
-            (0, behind) => format!("↓{behind} behind {remote}").into(),
+            (0, 0) => tr!("Up to date with {remote}", remote).into(),
+            (ahead, 0) => tr!("↑{ahead} ahead of {remote}", ahead, remote).into(),
+            (0, behind) => tr!("↓{behind} behind {remote}", behind, remote).into(),
             (ahead, behind) => format!("↑{ahead} ↓{behind} — {remote}").into(),
         },
     }
@@ -49,12 +50,12 @@ pub(super) fn commit_age_label(elapsed_seconds: i64) -> String {
     const YEAR: i64 = 365 * DAY;
     match elapsed_seconds {
         ..MINUTE => "now".to_string(),
-        ..HOUR => format!("{}m ago", elapsed_seconds / MINUTE),
-        ..DAY => format!("{}h ago", elapsed_seconds / HOUR),
-        ..WEEK => format!("{}d ago", elapsed_seconds / DAY),
-        ..MONTH => format!("{}w ago", elapsed_seconds / WEEK),
-        ..YEAR => format!("{}mo ago", elapsed_seconds / MONTH),
-        _ => format!("{}y ago", elapsed_seconds / YEAR),
+        ..HOUR => tr!("{count}m ago", count = elapsed_seconds / MINUTE),
+        ..DAY => tr!("{count}h ago", count = elapsed_seconds / HOUR),
+        ..WEEK => tr!("{count}d ago", count = elapsed_seconds / DAY),
+        ..MONTH => tr!("{count}w ago", count = elapsed_seconds / WEEK),
+        ..YEAR => tr!("{count}mo ago", count = elapsed_seconds / MONTH),
+        _ => tr!("{count}y ago", count = elapsed_seconds / YEAR),
     }
 }
 
@@ -84,7 +85,7 @@ impl GitPanel {
             .and_then(|repo| repo.read(cx).branch.clone());
         match &branch {
             Some(branch) => tracking_status_label(branch.upstream.as_ref()),
-            None => "No branch".into(),
+            None => t("No branch").into(),
         }
     }
 
@@ -129,7 +130,7 @@ impl GitPanel {
         });
         let tracking_color = tracking_status_color(upstream.as_ref());
 
-        PanelSection::new("git-panel-commits-section", "Commits", expanded)
+        PanelSection::new("git-panel-commits-section", t("Commits"), expanded)
             .detail(branch_name.map(|branch| format!("({branch})")))
             .trailing(
                 h_flex()
@@ -177,7 +178,7 @@ impl GitPanel {
                 .px_2()
                 .py_1()
                 .child(
-                    Label::new(format!("Could not load commits: {error}"))
+                    Label::new(tr!("Could not load commits: {error}", error))
                         .size(LabelSize::Small)
                         .color(Color::Error),
                 )
@@ -190,7 +191,7 @@ impl GitPanel {
                 .px_2()
                 .py_1()
                 .child(
-                    Label::new("Loading commits…")
+                    Label::new(t("Loading commits…"))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -266,14 +267,17 @@ impl GitPanel {
                 Some(data.commit_timestamp),
             ),
             CommitDataState::Loading => (
-                SharedString::from("Loading…"),
+                SharedString::from(t("Loading…")),
                 Color::Custom(brand_text_secondary(cx)),
                 None,
                 None,
             ),
-            CommitDataState::Failed(_) => {
-                (SharedString::from("Unavailable"), Color::Muted, None, None)
-            }
+            CommitDataState::Failed(_) => (
+                SharedString::from(t("Unavailable")),
+                Color::Muted,
+                None,
+                None,
+            ),
         };
 
         let relative_time = timestamp.map(|timestamp| {

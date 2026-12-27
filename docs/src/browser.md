@@ -64,7 +64,7 @@ To open links in your default browser instead, set:
 
 ### Links from remote projects
 
-In a project opened over SSH, a link to `localhost` points at the remote machine. When you open one, Zode forwards that port over the project's SSH connection and opens the forwarded address, for example `http://localhost:3000` becomes `http://127.0.0.1:3000` on your computer. The forward lasts until the project disconnects. If the server does not allow port forwarding, Zode shows the error with an **Open original URL** button and opens nothing by itself. Docker and other non-SSH connections open the link as written.
+In a project opened over SSH, a link to `localhost` points at the remote machine. When you open one, Zode forwards that port over the project's SSH connection and opens the forwarded address, for example `http://localhost:3000` becomes `http://127.0.0.1:3000` on your computer. The forward is in the list behind the **Ports** button, where you can stop it, and lasts until the project disconnects. If the port cannot be forwarded, Zode shows the error with an **Open original URL** button and opens nothing by itself. Docker and other non-SSH connections open the link as written.
 
 To open `localhost` links as written, without forwarding, turn it off:
 
@@ -80,23 +80,32 @@ To open `localhost` links as written, without forwarding, turn it off:
 
 Point at what should change in a page instead of describing where it is. Turn on **Design Mode** in the toolbar (`browser: toggle design mode`), click an element, and write what should change. Pick as many as you need, then press **Send to Agent**: the notes are put at the input of an agent tab for you to read over and send. If that agent is still starting, or is asking you something, the notes stay where they are and Zode says why; send them again once the agent is at its prompt.
 
+To mark up what you mean, press the pencil on a note and draw on its picture: freehand lines, rectangles and arrows, all in red. **Undo** (`cmd-z`, `ctrl-z`) takes the last one back, **Done** keeps the drawing and **Cancel** drops what you just did. The agent gets the picture with your drawing on it. Drawing needs an editor window, so a browser in a window of its own does not offer it.
+
 Each note carries the element's HTML, its main styles, where it is on the page and a picture of it. What is typed in a password field is left out, and so are the parts of the page's address that can hold secrets. The page's text is marked as the page's, not yours, because it may try to steer the agent. **Copy Notes** copies the same text for use elsewhere, and is the way to send notes from a browser in a window of its own. The pictures of notes you sent or copied stay in Zode's temporary folder for about a week, for the agent to look at; the others are deleted with their note.
 
 ## Browser tools for agents
 
 An agent tab started in a local or WSL project gets Zode's browser tools over MCP, so the agent opens and works pages in a browser tab here instead of starting a separate browser. Its first page opens in a pane beside the agent; later pages reuse that tab unless it asks for a new one.
 
-| Tool                 | What it does                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------- |
-| `browser_open`       | Opens an http or https address (or a bare host such as `localhost:3000`) and waits for it to load |
-| `browser_snapshot`   | Lists the page's headings, text, links, buttons and fields, each control with a ref such as `e12` |
-| `browser_screenshot` | Takes a picture of what the page shows, of the whole page, or of one element                      |
-| `browser_click`      | Clicks an element by its ref                                                                      |
-| `browser_type`       | Types into a field by its ref, or picks an option of a select; can press Enter after              |
-| `browser_press_key`  | Sends a key such as `Escape` to whatever has focus                                                |
-| `browser_eval`       | Runs JavaScript in the page and answers with the result; `await` works                            |
-| `browser_wait_for`   | Waits up to 30 seconds for text to appear                                                         |
-| `browser_close`      | Closes the agent's current tab, unless it holds design notes you have not sent                    |
+| Tool                       | What it does                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------- |
+| `browser_open`             | Opens an http or https address (or a bare host such as `localhost:3000`) and waits for it to load |
+| `browser_snapshot`         | Lists the page's headings, text, links, buttons and fields, each control with a ref such as `e12` |
+| `browser_screenshot`       | Takes a picture of what the page shows, of the whole page, or of one element                      |
+| `browser_click`            | Clicks an element by its ref                                                                      |
+| `browser_type`             | Types into a field by its ref, or picks an option of a select; can press Enter after              |
+| `browser_press_key`        | Sends a key such as `Escape` to whatever has focus                                                |
+| `browser_eval`             | Runs JavaScript in the page and answers with the result; `await` works                            |
+| `browser_wait_for`         | Waits up to 30 seconds for text to appear                                                         |
+| `browser_console_messages` | Lists what the page wrote to its console since it last loaded                                     |
+| `browser_network_requests` | Lists the page's requests: method, status, type, time and address, without headers or bodies      |
+| `browser_tabs`             | Lists the tabs the agent opened, and which one is current                                         |
+| `browser_switch_tab`       | Makes another of those tabs the current one                                                       |
+| `browser_set_viewport`     | Shows the page at a [device size](#device-sizes)                                                  |
+| `browser_close`            | Closes the agent's current tab, unless it holds design notes you have not sent                    |
+
+The two lists keep their newest entries, at most 200 of them, and say when they were cut. With the `browser.devtools_capture` setting off, Zode records neither, and the two tools say so.
 
 The tools reach only the tabs the agent opened with `browser_open`; your own tabs are never touched. They use the profile that new tabs in the project use, with its cookies, so a site you signed in to in Zode is signed in for the agent too: an agent running without permission prompts can act on that site as you. Page text the agent reads is the page's, not yours, and may try to steer it.
 
@@ -117,6 +126,10 @@ To turn the tools off for agents started afterwards:
 ## The toolbar
 
 Back, forward, reload (stop while loading), the address bar, the preview size, developer tools and **Open in Default Browser**. Text in the address bar that is not an address is searched for, with the address in `browser.search_url` (`%s` stands for the text); an empty or relative value falls back to DuckDuckGo. `localhost` and IP addresses open over `http`, other addresses over `https`.
+
+As you type, the address bar suggests up to eight pages your tab's [profile](#profiles) has been to, by their title and address, those visited most and most lately first. Press `up` or `down` to pick one and `enter` to go there, or click it. `escape` closes the list. With nothing picked, `enter` goes by what you typed.
+
+A page counts as visited once the tab has stayed on it for a second. A page that then changes its address without loading anew adds one more entry, at its latest address. Each profile keeps its last 2,000 pages in a file on your computer, at most 200 of them from one site. Pages in a tab an agent opened are not kept. **Clear browsing data** deletes the history.
 
 | Action                | macOS                                 | Linux, Windows               |
 | --------------------- | ------------------------------------- | ---------------------------- |
@@ -142,7 +155,7 @@ The size menu in the toolbar shows the page at a phone, tablet or laptop size, c
 
 ## Profiles
 
-A profile keeps its own cookies, site data, passwords and extensions, so one tab can be signed in to your work account and another to your own. The profile button in the toolbar moves the tab to another profile, which loads its page again, and picks the one that new tabs in this project use.
+A profile keeps its own cookies, site data, history, passwords and extensions, so one tab can be signed in to your work account and another to your own. The profile button in the toolbar moves the tab to another profile, which loads its page again, and picks the one that new tabs in this project use.
 
 **Manage Profiles…** in the same menu (`browser: manage browser`) opens a window to add, rename and remove profiles and to choose the one new tabs use elsewhere. Removing a profile deletes everything it kept. The **Default** profile cannot be removed.
 
@@ -202,7 +215,7 @@ Good to know:
 
 ## Cookies, downloads and permissions
 
-Cookies and site data are shared by every browser tab of a [profile](#profiles), in every project, and kept when you quit. **Clear browsing data** deletes those of the tab's profile.
+Cookies and site data are shared by every browser tab of a [profile](#profiles), in every project, and kept when you quit. **Clear browsing data** deletes those of the tab's profile, and its history.
 
 Downloads go to your Downloads folder (made if it is missing), never over an existing file. Names a file system would refuse, such as `CON`, trailing dots or `?`, are changed. A bar under the page shows progress and **Show in Folder**.
 

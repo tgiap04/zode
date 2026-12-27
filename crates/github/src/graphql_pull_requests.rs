@@ -4,13 +4,14 @@ use serde_json::Value;
 
 use crate::error::{GithubResult, unexpected};
 use crate::graphql::{bool_at, nodes, number_at, optional_string_at, string_at};
+use crate::graphql_lifecycle::{parse_auto_merge, parse_merge_queue_entry};
 use crate::graphql_projects::parse_labels;
 use crate::graphql_reviews::parse_reactions;
 use crate::model::{PullRequest, PullRequestState};
 use crate::pull_requests::{
     ChangedFile, CheckState, ChecksState, FileChange, HeadBranch, LinkedIssue, MergeSettings,
     MergeStateStatus, Mergeable, PullRequestCheck, PullRequestCommit, PullRequestDetails,
-    PullRequestReview, ReviewDecision, ReviewState,
+    PullRequestReview, ReviewDecision, ReviewState, ViewedState,
 };
 
 fn enum_at<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
@@ -22,21 +23,11 @@ fn present<'a>(value: &'a Value, field: &str) -> Option<&'a Value> {
 }
 
 pub(crate) fn parse_pull_request(node: &Value) -> GithubResult<PullRequest> {
-    let state = match enum_at(node, "state") {
-        Some("OPEN") => PullRequestState::Open,
-        Some("CLOSED") => PullRequestState::Closed,
-        Some("MERGED") => PullRequestState::Merged,
-        other => return Err(unexpected(format!("unknown pull request state {other:?}"))),
-    };
+    let state = pull_request_state(node)?;
     let checks = present(node, "statusCheckRollup")
         .and_then(|rollup| enum_at(rollup, "state"))
         .and_then(checks_state);
-    let review_decision = match enum_at(node, "reviewDecision") {
-        Some("APPROVED") => Some(ReviewDecision::Approved),
-        Some("CHANGES_REQUESTED") => Some(ReviewDecision::ChangesRequested),
-        Some("REVIEW_REQUIRED") => Some(ReviewDecision::ReviewRequired),
-        _ => None,
-    };
+    let review_decision = review_decision(node);
     let requested_reviewers = present(node, "reviewRequests")
         .map(|requests| {
             nodes(requests)
@@ -64,9 +55,27 @@ pub(crate) fn parse_pull_request(node: &Value) -> GithubResult<PullRequest> {
     })
 }
 
+pub(crate) fn pull_request_state(node: &Value) -> GithubResult<PullRequestState> {
+    match enum_at(node, "state") {
+        Some("OPEN") => Ok(PullRequestState::Open),
+        Some("CLOSED") => Ok(PullRequestState::Closed),
+        Some("MERGED") => Ok(PullRequestState::Merged),
+        other => Err(unexpected(format!("unknown pull request state {other:?}"))),
+    }
+}
+
+pub(crate) fn review_decision(node: &Value) -> Option<ReviewDecision> {
+    match enum_at(node, "reviewDecision") {
+        Some("APPROVED") => Some(ReviewDecision::Approved),
+        Some("CHANGES_REQUESTED") => Some(ReviewDecision::ChangesRequested),
+        Some("REVIEW_REQUIRED") => Some(ReviewDecision::ReviewRequired),
+        _ => None,
+    }
+}
+
 /// `EXPECTED` is a required status nothing has reported yet: still running
 /// as far as the user can tell.
-fn checks_state(state: &str) -> Option<ChecksState> {
+pub(crate) fn checks_state(state: &str) -> Option<ChecksState> {
     match state {
         "SUCCESS" => Some(ChecksState::Passing),
         "FAILURE" | "ERROR" => Some(ChecksState::Failing),
@@ -107,6 +116,11 @@ pub(crate) fn parse_pull_request_details(repository: &Value) -> GithubResult<Pul
         is_in_merge_queue: bool_at(node, "isInMergeQueue"),
         is_merge_queue_enabled: bool_at(node, "isMergeQueueEnabled"),
         viewer_can_delete_head_ref: bool_at(node, "viewerCanDeleteHeadRef"),
+        viewer_can_update: bool_at(node, "viewerCanUpdate"),
+        viewer_can_enable_auto_merge: bool_at(node, "viewerCanEnableAutoMerge"),
+        viewer_can_disable_auto_merge: bool_at(node, "viewerCanDisableAutoMerge"),
+        auto_merge: present(node, "autoMergeRequest").and_then(parse_auto_merge),
+        merge_queue_entry: present(node, "mergeQueueEntry").and_then(parse_merge_queue_entry),
         head_repository: present(node, "headRepository")
             .and_then(|head| optional_string_at(head, "nameWithOwner")),
         head_branch: present(node, "headRef")
@@ -264,5 +278,10 @@ fn parse_changed_file(node: &Value) -> GithubResult<ChangedFile> {
         additions: number_at(node, "additions")?,
         deletions: number_at(node, "deletions")?,
         change,
+        viewed: match enum_at(node, "viewerViewedState") {
+            Some("VIEWED") => ViewedState::Viewed,
+            Some("DISMISSED") => ViewedState::ChangedSinceViewed,
+            _ => ViewedState::Unviewed,
+        },
     })
 }

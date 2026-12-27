@@ -1,3 +1,4 @@
+use i18n::{mark, t, tr, translate};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -71,14 +72,12 @@ impl EnvStatus {
     /// what the user is told about it.
     pub fn sentence(&self) -> SharedString {
         match self {
-            EnvStatus::Idle => "ready".into(),
-            EnvStatus::Working => "Syncing environment file…".into(),
+            EnvStatus::Idle => t("ready").into(),
+            EnvStatus::Working => t("Syncing environment file…").into(),
             EnvStatus::Done(message) => message.clone(),
-            EnvStatus::NeedsRecoveryKey => "enter your recovery key first".into(),
-            EnvStatus::KeyMismatch => "encrypted with a different key".into(),
-            EnvStatus::Rollback { seen, got } => format!(
-                "the server offered version {got} of a file already at {seen} here — nothing was written"
-            )
+            EnvStatus::NeedsRecoveryKey => t("enter your recovery key first").into(),
+            EnvStatus::KeyMismatch => t("encrypted with a different key").into(),
+            EnvStatus::Rollback { seen, got } => tr!("the server offered version {got} of a file already at {seen} here — nothing was written", got, seen)
             .into(),
             EnvStatus::PlanLimited(limit) => limit.sentence().into(),
             EnvStatus::Failed(message) => message.clone(),
@@ -132,7 +131,7 @@ pub struct EnvSession {
 }
 
 /// What every operation refused during a remote write says.
-const APPLYING: &str = "a write to the host is still running";
+const APPLYING: &str = mark("a write to the host is still running");
 
 /// Where the session keeps what it records on this machine.
 #[derive(Clone)]
@@ -244,7 +243,7 @@ impl EnvSession {
         if self.applying.is_none() {
             return false;
         }
-        self.set_status(EnvStatus::Failed(APPLYING.into()), cx);
+        self.set_status(EnvStatus::Failed(translate(APPLYING).into()), cx);
         true
     }
 
@@ -297,7 +296,7 @@ impl EnvSession {
     ) {
         self.bindings.bind_checkout(checkout, project);
         if let Err(error) = self.bindings.save(&self.files.bindings) {
-            self.set_status(EnvStatus::Failed(format!("{error}").into()), cx);
+            self.set_status(EnvStatus::Failed(format!("{error:#}").into()), cx);
             return;
         }
         cx.notify();
@@ -394,18 +393,19 @@ impl EnvSession {
         let user_id = signed_in_user_id(&account, cx);
 
         cx.spawn(async move |this, cx| {
-            let user_id = user_id.ok_or_else(|| anyhow::anyhow!("no account is signed in"))?;
+            let user_id =
+                user_id.ok_or_else(|| anyhow::anyhow!(mark("no account is signed in")))?;
             let dek = zode_sync::keystore::read(&credentials, &user_id, cx)
                 .await
-                .ok_or_else(|| anyhow::anyhow!("this machine has no recovery key yet"))?;
+                .ok_or_else(|| anyhow::anyhow!(mark("this machine has no recovery key yet")))?;
             let context = build_context(&account, cx)
                 .await
-                .ok_or_else(|| anyhow::anyhow!("the sync service could not be reached"))?;
+                .ok_or_else(|| anyhow::anyhow!(mark("the sync service could not be reached")))?;
             // Wrapping under `user_id`'s recovery key and storing under another
             // account's credential would leave a key neither account can open.
             anyhow::ensure!(
                 context.credential.user_id.as_str() == user_id,
-                "the account changed while the key was being created"
+                mark("the account changed while the key was being created")
             );
 
             let env_dek = EnvDek::generate()?;
@@ -436,7 +436,7 @@ impl EnvSession {
             keystore::write(&credentials, &context.credential.user_id, &env_dek, cx).await?;
             this.update(cx, |this, cx| {
                 this.hold_key(env_dek, user_id.clone());
-                this.set_status(EnvStatus::Done("environment sync is ready".into()), cx);
+                this.set_status(EnvStatus::Done(t("environment sync is ready").into()), cx);
             })?;
             Ok(())
         })
@@ -545,11 +545,11 @@ impl EnvSession {
             }
             Ok(None) => {
                 self.prepared = None;
-                self.set_status(EnvStatus::Done("already up to date".into()), cx);
+                self.set_status(EnvStatus::Done(t("already up to date").into()), cx);
             }
             Err(error) => {
                 self.prepared = None;
-                self.set_status(EnvStatus::Failed(format!("{error}").into()), cx);
+                self.set_status(EnvStatus::Failed(format!("{error:#}").into()), cx);
             }
         }
     }
@@ -574,7 +574,7 @@ impl EnvSession {
         if held.entry != shown_entry || held.wire != *shown {
             self.set_status(
                 EnvStatus::Failed(
-                    "what the window showed is no longer what would be sent; nothing was sent"
+                    t("what the window showed is no longer what would be sent; nothing was sent")
                         .into(),
                 ),
                 cx,
@@ -603,13 +603,13 @@ impl EnvSession {
 
             _ = this.update(cx, |this, cx| match outcome {
                 Ok(PushOutcome::Stored { .. }) => {
-                    this.set_status(EnvStatus::Done("sent".into()), cx);
+                    this.set_status(EnvStatus::Done(t("sent").into()), cx);
                 }
                 Ok(PushOutcome::UpToDate) => {
-                    this.set_status(EnvStatus::Done("already up to date".into()), cx);
+                    this.set_status(EnvStatus::Done(t("already up to date").into()), cx);
                 }
                 Ok(PushOutcome::NothingToPush) => {
-                    this.set_status(EnvStatus::Done("there was nothing to send".into()), cx);
+                    this.set_status(EnvStatus::Done(t("there was nothing to send").into()), cx);
                 }
                 Ok(PushOutcome::Conflict(divergence)) => {
                     this.hold(entry, target, divergence, false, cx);
@@ -650,13 +650,13 @@ impl EnvSession {
 
             _ = this.update(cx, |this, cx| match outcome {
                 Ok(PushOutcome::Stored { .. }) => {
-                    this.set_status(EnvStatus::Done("sent".into()), cx);
+                    this.set_status(EnvStatus::Done(t("sent").into()), cx);
                 }
                 Ok(PushOutcome::UpToDate) => {
-                    this.set_status(EnvStatus::Done("already up to date".into()), cx);
+                    this.set_status(EnvStatus::Done(t("already up to date").into()), cx);
                 }
                 Ok(PushOutcome::NothingToPush) => {
-                    this.set_status(EnvStatus::Done("there is no file to send".into()), cx);
+                    this.set_status(EnvStatus::Done(t("there is no file to send").into()), cx);
                 }
                 Ok(PushOutcome::Conflict(divergence)) => {
                     this.hold(entry, Target::local(local_path), divergence, false, cx);
@@ -716,14 +716,14 @@ impl EnvSession {
                 Ok(PullOutcome::UpToDate) => {
                     this.set_status(
                         EnvStatus::Done(
-                            format!("{name} here already matches the stored copy").into(),
+                            tr!("{name} here already matches the stored copy", name).into(),
                         ),
                         cx,
                     );
                 }
                 Ok(PullOutcome::LocalOnly) => {
                     this.set_status(
-                        EnvStatus::Done(format!("your account holds nothing for {name}").into()),
+                        EnvStatus::Done(tr!("your account holds nothing for {name}", name).into()),
                         cx,
                     );
                 }
@@ -768,7 +768,7 @@ impl EnvSession {
         };
         let Some(file) = self.pending_file.clone() else {
             self.set_status(
-                EnvStatus::Failed("nothing says where this difference would be written".into()),
+                EnvStatus::Failed(t("nothing says where this difference would be written").into()),
                 cx,
             );
             return false;
@@ -831,11 +831,11 @@ impl EnvSession {
                     self.pending = None;
                     self.pending_file = None;
                 }
-                self.set_status(EnvStatus::Done("written".into()), cx);
+                self.set_status(EnvStatus::Done(t("written").into()), cx);
                 true
             }
             Err(error) => {
-                self.set_status(EnvStatus::Failed(format!("{error}").into()), cx);
+                self.set_status(EnvStatus::Failed(format!("{error:#}").into()), cx);
                 false
             }
         }
@@ -1070,14 +1070,14 @@ impl EnvSession {
         let entry = match EntryId::generate() {
             Ok(entry) => entry,
             Err(error) => {
-                self.set_status(EnvStatus::Failed(format!("{error}").into()), cx);
+                self.set_status(EnvStatus::Failed(format!("{error:#}").into()), cx);
                 return None;
             }
         };
 
         let Some(holder) = self.manifest.projects.get_mut(&project) else {
             self.set_status(
-                EnvStatus::Failed("that project is no longer in your vault".into()),
+                EnvStatus::Failed(t("that project is no longer in your vault").into()),
                 cx,
             );
             return None;
@@ -1105,7 +1105,7 @@ impl EnvSession {
         let wanted = wanted.trim();
         if !crate::secret_file::names_a_file_inside(wanted) {
             self.set_status(
-                EnvStatus::Failed("that name does not describe a file inside a project".into()),
+                EnvStatus::Failed(t("that name does not describe a file inside a project").into()),
                 cx,
             );
             return false;
@@ -1113,7 +1113,7 @@ impl EnvSession {
 
         let Some(project) = self.manifest.project_of(&entry).map(|(id, _)| *id) else {
             self.set_status(
-                EnvStatus::Failed("that file is no longer in your vault".into()),
+                EnvStatus::Failed(t("that file is no longer in your vault").into()),
                 cx,
             );
             return false;
@@ -1127,7 +1127,7 @@ impl EnvSession {
             .and_then(|holder| holder.entries.get_mut(&entry))
         else {
             self.set_status(
-                EnvStatus::Failed("that file is no longer in your vault".into()),
+                EnvStatus::Failed(t("that file is no longer in your vault").into()),
                 cx,
             );
             return false;
@@ -1229,7 +1229,7 @@ impl EnvSession {
                 self.account
                     .update(cx, |account, cx| account.refresh_plan(cx));
             }
-            error => self.set_status(EnvStatus::Failed(format!("{error}").into()), cx),
+            error => self.set_status(EnvStatus::Failed(format!("{error:#}").into()), cx),
         }
     }
 
@@ -1397,9 +1397,10 @@ async fn list_entries(context: &SyncContext) -> Result<Vec<crate::RemoteEntry>, 
         Some(body) => Ok(crate::vault::parse_listing(&body)?),
         // A 404 on the collection means the route is not there at all, which
         // is not the same as an empty vault and must not be reported as one.
-        None => Err(
-            EnvCryptoError::Malformed("the sync service has no environment store".into()).into(),
-        ),
+        None => Err(EnvCryptoError::Malformed(
+            mark("the sync service has no environment store").into(),
+        )
+        .into()),
     }
 }
 
@@ -1412,11 +1413,11 @@ fn signed_in_user_id(account: &Entity<Account>, cx: &App) -> Option<String> {
 }
 
 fn unavailable() -> EnvStatus {
-    EnvStatus::Failed("sign in again — this session could not be used".into())
+    EnvStatus::Failed(t("sign in again — this session could not be used").into())
 }
 
 fn account_changed() -> EnvStatus {
-    EnvStatus::Failed("the account changed while the vault was opening — open it again".into())
+    EnvStatus::Failed(t("the account changed while the vault was opening — open it again").into())
 }
 
 /// Reads and unwraps the stored environment key. `Ok(None)` means none exists.

@@ -5,6 +5,7 @@
 use std::cmp::Reverse;
 
 use chrono::{DateTime, Utc};
+use i18n::tr;
 use project::{ANTIGRAVITY_AGENT_ID as ANTIGRAVITY, CLAUDE_CODE_AGENT_ID as CLAUDE};
 
 use crate::{
@@ -104,10 +105,11 @@ pub(crate) fn blocked_reason(
     }
     let name = blocker_name(agent, blocker, windows);
     Some(match blocker.resets_at {
-        Some(at) => format!(
-            "Blocked until the {name} limit resets in {}",
-            countdown(at - now)
+        Some(at) => tr!(
+            "Blocked until the {name} limit resets in {time}",
+            name,
+            time = countdown(at - now)
         ),
-        None => format!("Blocked until the {name} limit resets"),
+        None => tr!("Blocked until the {name} limit resets", name),
     })
 }

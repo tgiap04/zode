@@ -18,6 +18,7 @@ use gpui::{
     App, Context, Entity, Focusable as _, Modifiers, PromptLevel, SharedString, Subscription,
     Window,
 };
+use i18n::{t, tr, tr_plural};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use ui::prelude::*;
@@ -157,26 +158,26 @@ impl Page {
         address: CellAddress,
     ) -> Option<String> {
         if environment.level == SafetyLevel::ReadOnly {
-            return Some("This connection is Read Only, so values cannot be edited".into());
+            return Some(t("This connection is Read Only, so values cannot be edited").into());
         }
         if self.browse.is_none() {
-            return Some("Only a table opened with Open Data can be edited".into());
+            return Some(t("Only a table opened with Open Data can be edited").into());
         }
         if !environment.row_updates {
-            return Some("This driver cannot update rows".into());
+            return Some(t("This driver cannot update rows").into());
         }
         if self.edits.saving.is_some() {
-            return Some("A save is in progress".into());
+            return Some(t("A save is in progress").into());
         }
         if self.edits.reload_needed {
-            return Some("Reload the page to see what was saved before editing it again".into());
+            return Some(t("Reload the page to see what was saved before editing it again").into());
         }
         if let Err(reason) = self.row_identity(address.row) {
             return Some(reason.message());
         }
         let (Some(definition), Some(cell)) = (self.column_def(address.column), self.cell(address))
         else {
-            return Some("The column types of this table are not known".into());
+            return Some(t("The column types of this table are not known").into());
         };
         editability(&environment.dialect, definition, cell)
             .err()
@@ -207,7 +208,7 @@ impl Page {
         } else {
             match self.column_def(address.column) {
                 Some(definition) => validate(dialect, definition, cell, value.as_deref()).err(),
-                None => Some("column type unknown".into()),
+                None => Some(t("column type unknown").into()),
             }
         };
         self.edits.failure = None;
@@ -241,7 +242,7 @@ impl Page {
             address,
             StagedCell {
                 value,
-                error: Some("Not connected — reconnect to check this value".into()),
+                error: Some(t("Not connected — reconnect to check this value").into()),
                 refused: false,
             },
         );
@@ -284,7 +285,7 @@ impl Page {
                 (Some(definition), Some(cell)) => {
                     validate(dialect, definition, cell, value.as_deref()).err()
                 }
-                _ => Some("column type unknown".into()),
+                _ => Some(t("column type unknown").into()),
             };
             if let Some(staged) = self.edits.staged.get_mut(&address) {
                 staged.error = error;
@@ -302,18 +303,20 @@ impl Page {
             .iter()
             .find(|(_, staged)| staged.error.is_some())
         {
-            return Some(format!(
-                "row {}, {}: {}",
-                self.offset + address.row as u64 + 1,
-                self.column_name(address.column),
-                staged.error.as_deref().unwrap_or_default()
+            return Some(tr!(
+                "row {row}, {column}: {error}",
+                row = self.offset + address.row as u64 + 1,
+                column = self.column_name(address.column),
+                error = staged.error.as_deref().unwrap_or_default()
             ));
         }
-        self.edits
-            .row_errors
-            .iter()
-            .next()
-            .map(|(row, message)| format!("row {}: {message}", self.offset + *row as u64 + 1))
+        self.edits.row_errors.iter().next().map(|(row, message)| {
+            tr!(
+                "row {row}: {message}",
+                row = self.offset + *row as u64 + 1,
+                message
+            )
+        })
     }
 
     /// What the editor starts with: the staged value if there is one, otherwise
@@ -353,24 +356,29 @@ impl DatabasePanel {
     /// written to the other.
     pub(crate) fn page_session(&self) -> Result<(usize, Arc<Session>), String> {
         let QueryState::Done(page) = &self.query else {
-            return Err("There is no page to edit".into());
+            return Err(t("There is no page to edit").into());
         };
         let key = page
             .connection
             .as_ref()
-            .ok_or_else(|| "This page did not come from a connection".to_string())?;
+            .ok_or_else(|| t("This page did not come from a connection").to_string())?;
         let name = &key.0;
         let index = self.index_of_key(key).ok_or_else(|| {
-            format!("{name} is no longer in the connection list, so nothing can be saved to it")
+            tr!(
+                "{name} is no longer in the connection list, so nothing can be saved to it",
+                name
+            )
         })?;
         let NodeState::Connected(session) = &self.connections[index].state else {
-            return Err(format!(
-                "Not connected — reconnect {name} and reload the page"
+            return Err(tr!(
+                "Not connected — reconnect {name} and reload the page",
+                name
             ));
         };
         if page.origin.session != Some(session.id) {
-            return Err(format!(
-                "{name}: the connection changed since this page was read — reload the page"
+            return Err(tr!(
+                "{name}: the connection changed since this page was read — reload the page",
+                name
             ));
         }
         Ok((index, session.clone()))
@@ -381,7 +389,7 @@ impl DatabasePanel {
         Ok(EditEnvironment {
             dialect: self
                 .dialect(index)
-                .ok_or_else(|| "Not connected — reconnect and reload the page".to_string())?,
+                .ok_or_else(|| t("Not connected — reconnect and reload the page").to_string())?,
             level: self.safety_of(index, cx),
             row_updates: session.capabilities.row_updates,
         })
@@ -491,7 +499,7 @@ impl DatabasePanel {
         if page.edits.saving.is_none() {
             return false;
         }
-        page.edits.notice = Some("A save is in progress — wait for it to finish".into());
+        page.edits.notice = Some(t("A save is in progress — wait for it to finish").into());
         cx.notify();
         true
     }
@@ -530,11 +538,16 @@ impl DatabasePanel {
         }
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Discard {}?", changes_label(count)),
-            Some("They have not been saved, and reading another page would lose them."),
+            &tr!("Discard {changes}?", changes = changes_label(count)),
+            Some(t(
+                "They have not been saved, and reading another page would lose them.",
+            )),
             // Cancel first, so that the key that confirms a dialog -- Return --
             // is not the one that throws work away.
-            &["Cancel", "Discard"],
+            &[
+                gpui::PromptButton::cancel(t("Cancel")),
+                gpui::PromptButton::new(t("Discard")),
+            ],
             cx,
         );
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -825,10 +838,7 @@ fn next_editable(
 }
 
 pub(crate) fn changes_label(count: usize) -> String {
-    match count {
-        1 => "1 unsaved change".into(),
-        count => format!("{count} unsaved changes"),
-    }
+    tr_plural!(count, "1 unsaved change", "{count} unsaved changes")
 }
 
 #[cfg(test)]

@@ -193,6 +193,11 @@ impl HostSystem for LocalHost {
     }
 
     fn read_to_string_at_most(&self, path: &Path, max_bytes: u64) -> io::Result<String> {
+        let bytes = self.read_at_most(path, max_bytes)?;
+        String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
+    fn read_at_most(&self, path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
         let file = std::fs::File::open(path)?;
         let mut bytes = Vec::new();
         // One byte past the limit tells a file at the limit from a longer one,
@@ -202,7 +207,12 @@ impl HostSystem for LocalHost {
         if bytes.len() as u64 > max_bytes {
             return Err(too_large(max_bytes));
         }
-        String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        Ok(bytes)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        // `std` answers in the `\\?\` form on Windows, which `adb` cannot open.
+        dunce::canonicalize(path)
     }
 
     fn read_file_tail(&self, path: &Path, max_bytes: u64) -> io::Result<String> {

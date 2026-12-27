@@ -5,6 +5,7 @@ use super::{
 };
 use anyhow::{Context as _, Result};
 use client::{AnyProtoClient, proto};
+use i18n::{Message, mark, tr_message};
 
 use futures::{
     FutureExt as _,
@@ -73,7 +74,7 @@ impl HostKernel {
             response
                 .with_timeout(KERNEL_STOP_TIMEOUT, &executor)
                 .await
-                .context("the host did not answer")??;
+                .context(mark("the host did not answer"))??;
             Ok(())
         })
     }
@@ -83,7 +84,7 @@ impl HostKernel {
         self.executor.spawn(async move {
             stopped
                 .await
-                .context("stopping the kernel on its host")
+                .context(mark("stopping the kernel on its host"))
                 .log_err();
         })
     }
@@ -160,7 +161,7 @@ impl Tunnel {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .context("failed to spawn ssh tunnel")?;
+            .context(mark("failed to spawn ssh tunnel"))?;
 
         let output = KernelOutputTail::default();
         let stdout = process.stdout.take();
@@ -238,12 +239,8 @@ impl Tunnel {
             sockets = connect => Ok(sockets),
             status = tunnel_closed => {
                 let error = match status {
-                    Ok(status) => anyhow::anyhow!(
-                        "the SSH tunnel to the kernel closed before the kernel was ready ({status})"
-                    ),
-                    Err(error) => anyhow::anyhow!(
-                        "the SSH tunnel to the kernel closed before the kernel was ready: {error}"
-                    ),
+                    Ok(status) => anyhow::anyhow!(tr_message!("the SSH tunnel to the kernel closed before the kernel was ready ({status})", status)),
+                    Err(error) => anyhow::anyhow!(tr_message!("the SSH tunnel to the kernel closed before the kernel was ready: {error}", error)),
                 };
                 Err(self
                     .output
@@ -251,9 +248,10 @@ impl Tunnel {
                     .await)
             }
             () = timeout => {
-                let mut message = "the kernel did not answer in time. Is `ipykernel` installed in the remote environment? Try running `pip install ipykernel` on the remote host.".to_string();
+                let mut message = Message::from(mark("the kernel did not answer in time. Is `ipykernel` installed in the remote environment? Try running `pip install ipykernel` on the remote host."));
                 if let Some(error) = last_error.take() {
-                    message.push_str(&format!(" ({error:#})"));
+                    let error = Message::of(&error);
+                    message = Message::new(format!("{message} ({error})"), format!("{message:#} ({error:#})"));
                 }
                 Err(self.output.explain(anyhow::anyhow!(message)))
             }
@@ -291,7 +289,7 @@ impl SshRunningKernel {
             .unwrap_or(proto::REMOTE_SERVER_PROJECT_ID);
 
         window.spawn(cx, async move |cx| {
-            let remote_client = remote_client.context("no remote client")?;
+            let remote_client = remote_client.context(mark("no remote client"))?;
             let proto_client = remote_client.read_with(cx, |remote_client, _| {
                 // The ports are known only once the kernel runs. A connection that
                 // cannot forward any has to say so before that.
@@ -342,19 +340,20 @@ impl SshRunningKernel {
 
             let remote_shell_port = connection_info["shell_port"]
                 .as_u64()
-                .context("missing shell_port")? as u16;
+                .context(mark("missing shell_port"))? as u16;
             let remote_iopub_port = connection_info["iopub_port"]
                 .as_u64()
-                .context("missing iopub_port")? as u16;
+                .context(mark("missing iopub_port"))? as u16;
             let remote_stdin_port = connection_info["stdin_port"]
                 .as_u64()
-                .context("missing stdin_port")? as u16;
+                .context(mark("missing stdin_port"))? as u16;
             let remote_control_port = connection_info["control_port"]
                 .as_u64()
-                .context("missing control_port")? as u16;
+                .context(mark("missing control_port"))?
+                as u16;
             let remote_hb_port = connection_info["hb_port"]
                 .as_u64()
-                .context("missing hb_port")? as u16;
+                .context(mark("missing hb_port"))? as u16;
 
             let forwards = vec![
                 (local_ports[0], "127.0.0.1".to_string(), remote_shell_port),
@@ -411,7 +410,7 @@ impl SshRunningKernel {
             // Without its tunnel the kernel is out of reach, and its connections do not
             // say so.
             ForwardsCarrier::ForwardingProcess => {
-                watch_process_exit("the SSH tunnel to the kernel", exit, session, cx)
+                watch_process_exit(mark("the SSH tunnel to the kernel"), exit, session, cx)
             }
             // Waited for all the same: a process that has ended stays with the system
             // until somebody asks how it ended.
@@ -435,7 +434,7 @@ impl SshRunningKernel {
             ssh_tunnel_process: tunnel
                 .process
                 .into_running()
-                .context("the SSH tunnel is gone")?,
+                .context(mark("the SSH tunnel is gone"))?,
             _tunnel_status_task: Some(tunnel_status_task),
             _kernel_tasks: kernel_tasks,
             host_kernel,

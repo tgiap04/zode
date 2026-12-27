@@ -3,6 +3,7 @@
 //! runs project code; every plan runs the project's own code, so the caller
 //! applies the worktree trust gate before it spawns one.
 
+use i18n::{Message, tr, tr_message};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -136,9 +137,10 @@ impl RunConfirmation {
         match self {
             Self::ExpoPrebuildCreatesNativeFolders { platform } => {
                 let folder = platform.folder_name();
-                format!(
+                tr!(
                     "This project has no {folder} folder. Expo runs \"prebuild\" first, which \
-                     creates the {folder} folder and edits app.json and package.json."
+                     creates the {folder} folder and edits app.json and package.json.",
+                    folder
                 )
             }
         }
@@ -148,7 +150,7 @@ impl RunConfirmation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunPlan {
     /// "Run <app> on <device>"; the spawner makes it unique per run.
-    pub label: String,
+    pub label: Message,
     pub steps: Vec<RunStep>,
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
@@ -210,15 +212,15 @@ pub enum RunRefusal {
     UnsafeArgument {
         what: &'static str,
         value: String,
-        reason: String,
+        reason: Message,
     },
     Unsupported {
-        reason: String,
+        reason: Message,
     },
     /// A read-only probe of the project's build tool failed.
     ProjectToolFailed {
         tool: &'static str,
-        message: String,
+        message: Message,
     },
 }
 
@@ -232,48 +234,58 @@ impl From<InvalidInput> for RunRefusal {
     }
 }
 
-impl fmt::Display for RunRefusal {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl RunRefusal {
+    pub fn message(&self) -> Message {
         match self {
-            Self::DeviceNotFound { device_name } => write!(
-                formatter,
-                "{device_name} is no longer connected. Reload the device list and try again."
+            Self::DeviceNotFound { device_name } => tr_message!(
+                "{device_name} is no longer connected. Reload the device list and try again.",
+                device_name
             ),
-            Self::DeviceNotReady { device_name } => write!(
-                formatter,
-                "{device_name} is not running. Start it and wait until it has booted."
+            Self::DeviceNotReady { device_name } => tr_message!(
+                "{device_name} is not running. Start it and wait until it has booted.",
+                device_name
             ),
             Self::PlatformMissing {
                 framework,
                 platform,
-            } => write!(
-                formatter,
-                "This {} project has no {} folder, so it cannot run on this device.",
-                framework.display_name(),
-                platform.folder_name()
+            } => tr_message!(
+                "This {framework} project has no {folder} folder, so it cannot run on this device.",
+                framework = framework.display_name(),
+                folder = platform.folder_name()
             ),
             Self::DependenciesNotInstalled {
                 framework,
                 directory,
-            } => write!(
-                formatter,
-                "The {} packages are not installed. Run your package manager's install in {}.",
-                framework.display_name(),
-                directory.display()
+            } => tr_message!(
+                "The {framework} packages are not installed. Run your package manager's install in {folder}.",
+                framework = framework.display_name(),
+                folder = directory.display()
             ),
             Self::UnsafeArgument {
                 what,
                 value,
                 reason,
-            } => write!(
-                formatter,
-                "The {what} \"{value}\" cannot be passed to a shell safely: {reason}."
+            } => tr_message!(
+                "The {what} \"{value}\" cannot be passed to a shell safely: {reason}.",
+                what = Message::from(*what),
+                value,
+                reason
             ),
-            Self::Unsupported { reason } => formatter.write_str(reason),
+            Self::Unsupported { reason } => reason.clone(),
             Self::ProjectToolFailed { tool, message } => {
-                write!(formatter, "{tool} could not read the project: {message}")
+                tr_message!(
+                    "{tool} could not read the project: {message}",
+                    tool,
+                    message
+                )
             }
         }
+    }
+}
+
+impl fmt::Display for RunRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 
@@ -314,9 +326,9 @@ pub fn plan_run(
     }
     let step = run_step(project, platform, &ready.run_id, host_os).ok_or_else(|| {
         RunRefusal::Unsupported {
-            reason: format!(
-                "{} projects are planned with their build tool.",
-                project.framework.display_name()
+            reason: tr_message!(
+                "{framework} projects are planned with their build tool.",
+                framework = project.framework.display_name()
             ),
         }
     })?;
@@ -334,8 +346,12 @@ pub fn plan_run(
     })
 }
 
-pub(crate) fn run_label(project: &AppProject, device: &Device) -> String {
-    format!("Run {} on {}", project.display_name, device.name)
+pub(crate) fn run_label(project: &AppProject, device: &Device) -> Message {
+    tr_message!(
+        "Run {app} on {device}",
+        app = project.display_name,
+        device = device.name
+    )
 }
 
 pub(crate) struct ReadyDevice {
@@ -382,7 +398,7 @@ pub fn plan_metro(project: &AppProject, host_os: HostOs) -> Option<RunPlan> {
         return None;
     }
     Some(RunPlan {
-        label: format!("Metro for {}", project.display_name),
+        label: tr_message!("Metro for {app}", app = project.display_name),
         steps: vec![metro_step(host_os)],
         env: Vec::new(),
         cwd: project.directory.clone(),

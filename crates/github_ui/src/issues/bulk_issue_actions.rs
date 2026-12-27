@@ -8,6 +8,7 @@ use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Subscription, Task,
     WeakEntity, Window,
 };
+use i18n::tr;
 use workspace::{DismissDecision, ModalView};
 
 use crate::github_view::GithubContext;
@@ -186,36 +187,31 @@ impl BulkIssueDialog {
                 .filter(|item| wanted(&item.status))
                 .count()
         };
-        let parts = [
-            (count(|status| *status == BulkItemStatus::Done), "done"),
+        let done = count(|status| *status == BulkItemStatus::Done);
+        let not_applied = count(|status| *status == BulkItemStatus::NotApplied);
+        let failed = count(|status| matches!(status, BulkItemStatus::Failed(_)));
+        let cancelled = count(|status| {
+            matches!(
+                status,
+                BulkItemStatus::Cancelled | BulkItemStatus::Interrupted
+            )
+        });
+        let signed_out = count(|status| *status == BulkItemStatus::SignedOut);
+        [
+            (done, tr!("{count} done", count = done)),
+            (not_applied, tr!("{count} not applied", count = not_applied)),
+            (failed, tr!("{count} failed", count = failed)),
+            (cancelled, tr!("{count} cancelled", count = cancelled)),
             (
-                count(|status| *status == BulkItemStatus::NotApplied),
-                "not applied",
+                signed_out,
+                tr!("{count} not sent: signed out", count = signed_out),
             ),
-            (
-                count(|status| matches!(status, BulkItemStatus::Failed(_))),
-                "failed",
-            ),
-            (
-                count(|status| {
-                    matches!(
-                        status,
-                        BulkItemStatus::Cancelled | BulkItemStatus::Interrupted
-                    )
-                }),
-                "cancelled",
-            ),
-            (
-                count(|status| *status == BulkItemStatus::SignedOut),
-                "not sent: signed out",
-            ),
-        ];
-        parts
-            .iter()
-            .filter(|(count, _)| *count > 0)
-            .map(|(count, what)| format!("{count} {what}"))
-            .collect::<Vec<_>>()
-            .join(", ")
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(_, part)| part)
+        .collect::<Vec<_>>()
+        .join(", ")
     }
 
     /// Starts the writes. Nothing is sent before this, and not before the
@@ -268,7 +264,7 @@ impl BulkIssueDialog {
                             }
                             Err(error) => {
                                 cx.update(|cx| report_if_revoked(&error, &session, cx));
-                                (BulkItemStatus::Failed(error.to_string()), None)
+                                (BulkItemStatus::Failed(format!("{error:#}")), None)
                             }
                         }
                     }
@@ -288,7 +284,7 @@ impl BulkIssueDialog {
                             }
                             Err(error) => {
                                 cx.update(|cx| report_if_revoked(&error, &session, cx));
-                                (BulkItemStatus::Failed(error.to_string()), None)
+                                (BulkItemStatus::Failed(format!("{error:#}")), None)
                             }
                         }
                     }

@@ -6,6 +6,7 @@ use futures::channel::oneshot;
 
 use crate::error::{GithubError, GithubResult};
 use crate::model::RepositoryId;
+use crate::pull_requests::PullRequestFile;
 use crate::reviews::{ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
 
 /// An open thread on line 10 of `path` that the viewer may answer and
@@ -54,8 +55,12 @@ pub(crate) struct FakeReviews {
     reactions: HashMap<String, Reactions>,
     pub(crate) reactions_failure: Option<GithubError>,
     pub(crate) held_thread_lists: VecDeque<oneshot::Receiver<()>>,
+    pub(crate) files: Vec<(RepositoryId, u64, PullRequestFile)>,
+    pub(crate) held_file_lists: VecDeque<oneshot::Receiver<()>>,
+    /// Failures the next submitted reviews answer with, one each.
+    pub(crate) review_failures: VecDeque<GithubError>,
     /// Holds for the next writes: a new pull request, a reply, a thread
-    /// resolved or not, a reaction.
+    /// resolved or not, a reaction, a review, a file marked as viewed.
     pub(crate) held_writes: VecDeque<oneshot::Receiver<()>>,
 }
 

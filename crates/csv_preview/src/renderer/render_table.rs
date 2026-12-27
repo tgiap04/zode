@@ -1,4 +1,5 @@
 use gpui::{AnyElement, Entity};
+use i18n::tr;
 use std::ops::Range;
 use ui::{ColumnWidthConfig, ResizableColumnsState, Table, UncheckedTableRow, div, prelude::*};
 
@@ -41,7 +42,7 @@ impl CsvPreviewView {
                 .headers
                 .get(AnyColumn(i))
                 .and_then(|h| h.display_value().cloned())
-                .unwrap_or_else(|| format!("Col {}", i + 1).into());
+                .unwrap_or_else(|| tr!("Col {number}", number = i + 1).into());
 
             headers.push(self.create_header_element_with_sort_button(
                 header_text,

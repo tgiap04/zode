@@ -2,6 +2,7 @@
 //! of `translate::TranslateSelection`, so every change here is a change to the
 //! user keymap, made the way the keymap editor makes it.
 
+use i18n::{error_text, t, tr, translate};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -202,7 +203,7 @@ impl ShortcutsModal {
             return;
         }
         let edit = PairEdit::Reassign { pair, keystrokes };
-        self.write(edit, "Shortcut saved to your keymap.", cx);
+        self.write(edit, t("Shortcut saved to your keymap."), cx);
     }
 
     pub(crate) fn delete_row(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -215,7 +216,7 @@ impl ShortcutsModal {
         let edit = PairEdit::Remove {
             pair: row.pair.clone(),
         };
-        self.write(edit, "Language pair removed from your keymap.", cx);
+        self.write(edit, t("Language pair removed from your keymap."), cx);
     }
 
     pub(crate) fn add_pair(&mut self, cx: &mut Context<Self>) {
@@ -224,12 +225,12 @@ impl ShortcutsModal {
         }
         let keystrokes = recorded_keystrokes(&self.new_pair_input, cx);
         if keystrokes.is_empty() {
-            self.error = Some("Record a shortcut for the new pair first.".into());
+            self.error = Some(t("Record a shortcut for the new pair first.").into());
             cx.notify();
             return;
         }
         if self.new_from == self.new_to {
-            self.error = Some("Pick two different languages.".into());
+            self.error = Some(t("Pick two different languages.").into());
             cx.notify();
             return;
         }
@@ -246,7 +247,7 @@ impl ShortcutsModal {
         };
         self.new_pair_input
             .update(cx, |input, cx| input.set_keystrokes(Vec::new(), cx));
-        self.write(edit, "Language pair added to your keymap.", cx);
+        self.write(edit, t("Language pair added to your keymap."), cx);
     }
 
     /// Shows a warning and returns true when the keystrokes already do
@@ -278,7 +279,7 @@ impl ShortcutsModal {
         self.warning = Some(ConflictWarning {
             target,
             keystrokes: keystrokes.to_vec(),
-            message: format!("This shortcut is already used by {names}.").into(),
+            message: tr!("This shortcut is already used by {names}.", names).into(),
         });
         self.notice = None;
         cx.notify();
@@ -301,7 +302,7 @@ impl ShortcutsModal {
                         this.write_state = WriteState::AwaitingReload;
                     }
                     Err(error) => {
-                        this.error = Some(format!("{error:#}").into());
+                        this.error = Some(error_text(&error).into());
                         this.write_state = WriteState::Idle;
                     }
                 }
@@ -352,7 +353,7 @@ fn recorded_keystrokes(input: &Entity<KeystrokeInput>, cx: &App) -> Vec<Keybindi
 
 fn language_label(code: &str) -> SharedString {
     match language_name(code) {
-        Some(name) => format!("{name} ({code})").into(),
+        Some(name) => format!("{} ({code})", translate(name)).into(),
         None => code.to_string().into(),
     }
 }
@@ -391,7 +392,7 @@ impl ShortcutsModal {
                     .gap_1()
                     .child(div().w(rems(12.)).child(row.keystroke_input.clone()))
                     .child(
-                        Button::new(("translate-pair-save", index), "Save")
+                        Button::new(("translate-pair-save", index), t("Save"))
                             .disabled(!changed || busy)
                             .on_click(cx.listener(move |this, _, _, cx| this.save_row(index, cx))),
                     )
@@ -399,7 +400,7 @@ impl ShortcutsModal {
                         IconButton::new(("translate-pair-delete", index), IconName::Trash)
                             .icon_size(IconSize::Small)
                             .disabled(busy)
-                            .tooltip(Tooltip::text("Remove this language pair"))
+                            .tooltip(Tooltip::text(t("Remove this language pair")))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.delete_row(index, cx)),
                             ),
@@ -454,7 +455,7 @@ impl ShortcutsModal {
         v_flex()
             .gap_1()
             .child(
-                Label::new("Add Language Pair")
+                Label::new(t("Add Language Pair"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -478,7 +479,7 @@ impl ShortcutsModal {
                     ))
                     .child(div().w(rems(12.)).child(self.new_pair_input.clone()))
                     .child(
-                        Button::new("translate-pair-add", "Add")
+                        Button::new("translate-pair-add", t("Add"))
                             .style(ButtonStyle::Filled)
                             .disabled(!has_keystrokes || self.is_busy())
                             .on_click(cx.listener(|this, _, _, cx| this.add_pair(cx))),
@@ -510,17 +511,17 @@ impl Render for ShortcutsModal {
                 Modal::new("translate-shortcuts", None)
                     .header(
                         ModalHeader::new()
-                            .child(Headline::new("Translate Shortcuts").size(HeadlineSize::Small))
+                            .child(Headline::new(t("Translate Shortcuts")).size(HeadlineSize::Small))
                             .description(
-                                "Select text and press a shortcut to translate it. \
-                                 Click a shortcut to record a new one; changes go to your keymap.",
+                                t("Select text and press a shortcut to translate it. \
+                                 Click a shortcut to record a new one; changes go to your keymap."),
                             ),
                     )
                     .section(
                         Section::new()
                             .when(empty, |section| {
                                 section.child(
-                                    Label::new("No language pairs yet.")
+                                    Label::new(t("No language pairs yet."))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 )
@@ -532,10 +533,7 @@ impl Render for ShortcutsModal {
                             .child(new_pair)
                             .when_some(self.warning.as_ref(), |section, warning| {
                                 section.child(
-                                    Label::new(format!(
-                                        "{} Save again to use it anyway.",
-                                        warning.message
-                                    ))
+                                    Label::new(tr!("{warning} Save again to use it anyway.", warning = warning.message))
                                     .size(LabelSize::Small)
                                     .color(Color::Warning),
                                 )

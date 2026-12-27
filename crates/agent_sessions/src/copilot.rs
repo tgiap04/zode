@@ -1,7 +1,8 @@
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
-    SessionSummary, Speaker, TranscriptHit, TranscriptSearch,
+    SessionSummary, Speaker, TranscriptHit, TranscriptSearch, Utterance, Voice,
     provider::{Untitled, is_safe_component},
+    transcript_excerpt::{Limits, read_tail},
 };
 use anyhow::{Context as _, Result};
 use std::{
@@ -329,6 +330,25 @@ impl SessionProvider for CopilotProvider {
                 .and_then(|(_, data)| message_content(&data))
                 .into_iter()
                 .collect()
+        })
+    }
+
+    fn recent(&self, session: &SessionSummary) -> Result<Vec<Utterance>> {
+        let Some(path) = session.log_path.as_deref() else {
+            return Ok(Vec::new());
+        };
+        read_tail(path, Limits::PREVIEW, |line, excerpt| {
+            let Some((kind, data)) = parse_event(line) else {
+                return;
+            };
+            let voice = match kind {
+                "user.message" => Voice::User,
+                "assistant.message" => Voice::Agent,
+                _ => return,
+            };
+            if let Some(content) = message_content(&data) {
+                excerpt.say(voice, &content);
+            }
         })
     }
 

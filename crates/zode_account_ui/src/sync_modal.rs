@@ -1,5 +1,6 @@
 use extension_host::ExtensionStore;
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window};
+use i18n::{t, tr};
 use ui::design_metrics::dialog;
 use ui::{Modal, ModalFooter, ModalHeader, Section, Tooltip, dialog_card, prelude::*};
 use workspace::ModalView;
@@ -77,8 +78,9 @@ impl SyncModal {
                 .border_t_1()
                 .border_color(colors.border)
                 .child(
-                    Label::new(format!(
-                        "{count} extension(s) in your account are not installed here"
+                    Label::new(tr!(
+                        "{count} extension(s) in your account are not installed here",
+                        count
                     ))
                     .size(LabelSize::Small),
                 )
@@ -89,8 +91,10 @@ impl SyncModal {
                         .buffer_font(cx),
                 )
                 .child(
-                    Button::new("sync-install-missing", "Install All")
-                        .tooltip(Tooltip::text("Installs from the registry, one at a time"))
+                    Button::new("sync-install-missing", t("Install All"))
+                        .tooltip(Tooltip::text(t(
+                            "Installs from the registry, one at a time",
+                        )))
                         .on_click(cx.listener(move |_this, _, _window, cx| {
                             let store = ExtensionStore::global(cx);
                             store.update(cx, |store, cx| {
@@ -149,10 +153,10 @@ impl SyncModal {
                     .border_color(colors.border_selected)
                     .bg(colors.element_background)
                     .child(
-                        pull_push("Pull", IconName::ArrowDown, "sync-pull")
-                            .tooltip(Tooltip::text(
+                        pull_push(t("Pull"), IconName::ArrowDown, "sync-pull")
+                            .tooltip(Tooltip::text(t(
                                 "Fetch the stored copy and show what would change",
-                            ))
+                            )))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 // Extensions are derived from what is
                                 // installed rather than read from a file, so
@@ -170,8 +174,8 @@ impl SyncModal {
                     )
                     .child(div().w(px(1.)).h_full().bg(colors.border_selected))
                     .child(
-                        pull_push("Push", IconName::ArrowUp, "sync-push")
-                            .tooltip(Tooltip::text("Send this machine's copy"))
+                        pull_push(t("Push"), IconName::ArrowUp, "sync-push")
+                            .tooltip(Tooltip::text(t("Send this machine's copy")))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 if kind == Kind::Extensions {
                                     let installed = installed_extensions(cx);
@@ -193,30 +197,30 @@ impl SyncModal {
 /// happens in the editor.
 pub(crate) fn plan_buttons() -> [Button; 2] {
     [
-        Button::new("plan-upgrade", "Upgrade\u{2026}")
+        Button::new("plan-upgrade", t("Upgrade\u{2026}"))
             .style(ButtonStyle::Filled)
-            .tooltip(Tooltip::text("Opens the plans page in your browser"))
+            .tooltip(Tooltip::text(t("Opens the plans page in your browser")))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::UpgradePlan), cx)),
-        Button::new("plan-manage", "Manage Plan\u{2026}")
-            .tooltip(Tooltip::text("Opens your billing page in your browser"))
+        Button::new("plan-manage", t("Manage Plan\u{2026}"))
+            .tooltip(Tooltip::text(t("Opens your billing page in your browser")))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ManagePlan), cx)),
     ]
 }
 
 fn title_for(kind: Kind) -> &'static str {
     match kind {
-        Kind::Settings => "Settings",
-        Kind::Keymap => "Key bindings",
-        Kind::Extensions => "Extensions",
+        Kind::Settings => t("Settings"),
+        Kind::Keymap => t("Key bindings"),
+        Kind::Extensions => t("Extensions"),
     }
 }
 
 fn subtitle_for(kind: Kind) -> &'static str {
     match kind {
-        Kind::Settings => "settings.json, encrypted before it leaves this machine",
+        Kind::Settings => t("settings.json, encrypted before it leaves this machine"),
         Kind::Keymap => "keymap.json",
         // Says what pulling will and will not do, on the row itself.
-        Kind::Extensions => "the list only — pulling never installs anything",
+        Kind::Extensions => t("the list only — pulling never installs anything"),
     }
 }
 
@@ -229,14 +233,14 @@ impl Render for SyncModal {
 
         let (message, tone) = match &status {
             SyncStatus::Idle => (String::new(), Color::Muted),
-            SyncStatus::Working => ("Working…".into(), Color::Muted),
+            SyncStatus::Working => (t("Working…").into(), Color::Muted),
             SyncStatus::Done(text) => (text.to_string(), Color::Success),
             SyncStatus::NeedsKey => (
-                "This machine has no recovery key yet.".into(),
+                t("This machine has no recovery key yet.").into(),
                 Color::Warning,
             ),
             SyncStatus::KeyMismatch => (
-                "The stored data was encrypted with a different recovery key.".into(),
+                t("The stored data was encrypted with a different recovery key.").into(),
                 Color::Warning,
             ),
             SyncStatus::PlanLimited(limit) => (limit.sentence(), Color::Warning),
@@ -265,10 +269,10 @@ impl Render for SyncModal {
                 Modal::new("account-sync", None)
                     .header(
                         ModalHeader::new()
-                            .child(Headline::new("Sync settings").size(HeadlineSize::Small))
-                            .description(
+                            .child(Headline::new(t("Sync settings")).size(HeadlineSize::Small))
+                            .description(t(
                                 "Encrypted on this machine. The server never sees the contents.",
-                            ),
+                            )),
                     )
                     // Each row carries the rule above it, so the first has none.
                     //
@@ -283,7 +287,7 @@ impl Render for SyncModal {
                                     .gap_1()
                                     .when(plan_limited, |this| this.children(plan_buttons()))
                                     .child(
-                                        Button::new("sync-close", "Close")
+                                        Button::new("sync-close", t("Close"))
                                             .style(ButtonStyle::Filled)
                                             .on_click(cx.listener(|_, _, _window, cx| {
                                                 cx.emit(DismissEvent)

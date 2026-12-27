@@ -5,6 +5,7 @@
 use editor::Editor;
 use github::{ProjectField, ProjectFieldKind, ProjectItemContent, ProjectV2Item};
 use gpui::{DismissEvent, Entity, Focusable as _, Pixels, Point, WeakEntity, Window, relative};
+use i18n::{t, tr};
 use ui::{ContextMenu, DropdownMenu, IconPosition, prelude::*};
 
 use crate::projects::field_editor::{FieldEdit, FieldEditing, FieldMenu, field_editing};
@@ -72,7 +73,7 @@ impl FieldEditorParts {
             )
             .when(self.saving, |column| {
                 column.child(
-                    Label::new("Saving…")
+                    Label::new(t("Saving…"))
                         .size(LabelSize::XSmall)
                         .color(Color::Muted),
                 )
@@ -130,7 +131,10 @@ fn choice_menu(
     let entries = choices(field, &current);
     let item_id = item.id.clone();
     let field_id = field.id.clone();
-    let clear = format!("Clear {}", reveal_hidden_characters(&field.name));
+    let clear = tr!(
+        "Clear {field}",
+        field = reveal_hidden_characters(&field.name)
+    );
     ContextMenu::build(window, cx, move |mut menu, _, _| {
         let has_value = current != ColumnKey::NoValue;
         for (key, name) in entries {
@@ -244,7 +248,7 @@ impl ProjectsSection {
                             Button::new(
                                 SharedString::from(format!("github-project-edit-{field_id}")),
                                 if value.is_empty() {
-                                    "Empty".to_string()
+                                    t("Empty").to_string()
                                 } else {
                                     value
                                 },
@@ -259,7 +263,7 @@ impl ProjectsSection {
                     FieldEditing::Choice => DropdownMenu::new(
                         SharedString::from(format!("github-project-choice-{}", field.id)),
                         if value.is_empty() {
-                            "None".to_string()
+                            t("None").to_string()
                         } else {
                             value
                         },
@@ -317,13 +321,13 @@ impl ProjectsSection {
                 .when(opens, |panel| {
                     panel.child(
                         Label::new(
-                            "Assignees, labels and milestone belong to the issue: edit them there.",
+                            t("Assignees, labels and milestone belong to the issue: edit them there."),
                         )
                         .size(LabelSize::XSmall)
                         .color(Color::Muted),
                     )
                     .child(
-                        Button::new("github-project-item-open", "Edit on the issue")
+                        Button::new("github-project-item-open", t("Edit on the issue"))
                             .label_size(LabelSize::Small)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_item(index, window, cx)
@@ -331,7 +335,7 @@ impl ProjectsSection {
                     )
                 })
                 .child(
-                    Button::new("github-project-item-remove", "Remove from project…")
+                    Button::new("github-project-item-remove", t("Remove from project…"))
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.request_remove_item(&remove_id, cx)

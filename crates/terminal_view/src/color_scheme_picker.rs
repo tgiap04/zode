@@ -9,6 +9,7 @@ use gpui::{
     App, AsyncApp, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     ParentElement, PathPromptOptions, Render, Styled, Task, WeakEntity, Window, actions,
 };
+use i18n::{Message, mark, t, tr, tr_message};
 use picker::{Picker, PickerDelegate};
 use settings::{
     RootUserSettings as _, Settings as _, SettingsStore, TerminalSettingsContent,
@@ -62,7 +63,7 @@ pub(crate) fn import_color_scheme(
         let Discovery { entries, problems } = discovery.await;
         workspace.update_in(cx, |workspace, window, cx| {
             if !problems.is_empty() {
-                show_problem(workspace, problems.join("\n"), cx);
+                show_problem(workspace, Message::separated(problems, "\n"), cx);
             }
             // Import can run again while the themes are still being looked
             // for, and toggling the picker that is up would close it.
@@ -73,7 +74,7 @@ pub(crate) fn import_color_scheme(
                 .into_iter()
                 .map(|entry| (entry.label, Choice::Import(entry.source)))
                 .collect();
-            choices.push(("Choose a file…".to_string(), Choice::ChooseFile));
+            choices.push((t("Choose a file…").to_string(), Choice::ChooseFile));
             open_picker(workspace, choices, 0, locations, window, cx);
         })
     })
@@ -96,7 +97,7 @@ fn select_color_scheme(
         .and_then(|selected| names.iter().position(|name| *name == selected))
         .map_or(0, |index| index + 1);
     let choices = std::iter::once((
-        "Theme colours (no scheme)".to_string(),
+        t("Theme colours (no scheme)").to_string(),
         Choice::Select(None),
     ))
     .chain(
@@ -130,13 +131,18 @@ impl Imported {
     /// nothing on screen.
     fn notice(&self) -> String {
         let name = &self.name;
-        let appearance = if self.dark { "dark" } else { "light" };
-        let replaced = if self.replaced {
-            " (replaced the scheme of that name)"
-        } else {
-            ""
-        };
-        format!("Imported \"{name}\" for the {appearance} appearance{replaced}")
+        match (self.dark, self.replaced) {
+            (true, false) => tr!("Imported \"{name}\" for the dark appearance", name),
+            (true, true) => tr!(
+                "Imported \"{name}\" for the dark appearance (replaced the scheme of that name)",
+                name
+            ),
+            (false, false) => tr!("Imported \"{name}\" for the light appearance", name),
+            (false, true) => tr!(
+                "Imported \"{name}\" for the light appearance (replaced the scheme of that name)",
+                name
+            ),
+        }
     }
 }
 
@@ -163,7 +169,7 @@ pub(crate) fn import_scheme(
         if !problems.is_empty() {
             workspace
                 .update(cx, |workspace, cx| {
-                    show_problem(workspace, problems.join("\n"), cx);
+                    show_problem(workspace, Message::separated(problems, "\n"), cx);
                 })
                 .log_err();
         }
@@ -183,7 +189,12 @@ pub(crate) fn import_scheme(
                 Some(notice)
             }
             Err(error) => {
-                report(&workspace, "Could not import the colour scheme", error, cx);
+                report(
+                    &workspace,
+                    mark("Could not import the colour scheme"),
+                    error,
+                    cx,
+                );
                 None
             }
         }
@@ -287,23 +298,40 @@ fn save_selection(workspace: &mut Workspace, name: Option<String>, cx: &mut Cont
             written.await.context("the settings were not written")?
         };
         if let Err(error) = written.await {
-            report(&workspace, "Could not select the colour scheme", error, cx);
+            report(
+                &workspace,
+                mark("Could not select the colour scheme"),
+                error,
+                cx,
+            );
         }
     })
     .detach();
 }
 
-fn report(workspace: &WeakEntity<Workspace>, what: &str, error: anyhow::Error, cx: &mut AsyncApp) {
-    let message = format!("{what}: {error:#}");
+fn report(
+    workspace: &WeakEntity<Workspace>,
+    what: &'static str,
+    error: anyhow::Error,
+    cx: &mut AsyncApp,
+) {
+    let message = tr_message!(
+        "{what}: {error}",
+        what = Message::from(what),
+        error = Message::of(&error)
+    );
     workspace
         .update(cx, |workspace, cx| show_problem(workspace, message, cx))
         .log_err();
 }
 
-fn show_problem(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+fn show_problem(workspace: &mut Workspace, message: Message, cx: &mut Context<Workspace>) {
     log::warn!("{message}");
     workspace.show_toast(
-        Toast::new(NotificationId::unique::<ColorSchemeProblem>(), message),
+        Toast::new(
+            NotificationId::unique::<ColorSchemeProblem>(),
+            message.shown().to_string(),
+        ),
         cx,
     );
 }
@@ -315,13 +343,13 @@ fn choose_file(workspace: WeakEntity<Workspace>, locations: SchemeLocations, cx:
         multiple: false,
         // Ghostty keeps its files under `~/.config`.
         show_hidden: true,
-        prompt: Some("Import".into()),
+        prompt: Some(t("Import").into()),
     });
     cx.spawn(async move |cx| {
         let path = match chosen.await {
             Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
             Ok(Err(error)) => {
-                report(&workspace, "Could not choose a file", error, cx);
+                report(&workspace, mark("Could not choose a file"), error, cx);
                 None
             }
             // The prompt was dropped without an answer: nothing was chosen.
@@ -431,7 +459,7 @@ impl PickerDelegate for ColorSchemeDelegate {
     type ListItem = ListItem;
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Select a terminal colour scheme…".into()
+        t("Select a terminal colour scheme…").into()
     }
 
     fn match_count(&self) -> usize {

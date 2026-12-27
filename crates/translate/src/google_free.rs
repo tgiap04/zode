@@ -2,13 +2,14 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use http_client::{AsyncBody, HttpClient, Method, Request, StatusCode};
+use i18n::mark;
 use url::form_urlencoded;
 
 use crate::google::google_code;
 use crate::provider::{send, service_message, unexpected_response};
 use crate::{TranslateError, TranslateRequest, TranslationProvider};
 
-const NAME: &str = "Google Translate (free, no key)";
+const NAME: &str = mark("Google Translate (free, no key)");
 const ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
 
 /// The unofficial endpoint behind Google's web widgets. It needs no key, so
@@ -38,7 +39,7 @@ impl GoogleFreeProvider {
                 "application/x-www-form-urlencoded;charset=utf-8",
             )
             .body(AsyncBody::from(body))
-            .map_err(|error| TranslateError::InvalidConfiguration(error.to_string()))
+            .map_err(|error| TranslateError::InvalidConfiguration(error.to_string().into()))
     }
 }
 
@@ -72,7 +73,7 @@ fn free_endpoint_error(status: StatusCode, body: &str) -> TranslateError {
         return TranslateError::FreeEndpointThrottled { status };
     }
     let message = if body.trim_start().starts_with('<') {
-        "no details given".to_string()
+        mark("no details given").into()
     } else {
         service_message(body)
     };
@@ -88,9 +89,9 @@ fn free_endpoint_error(status: StatusCode, body: &str) -> TranslateError {
 /// is `null` carries something else (such as a transliteration) and is
 /// skipped; any other shape means the endpoint changed.
 fn parse_translation(body: &str) -> Result<String, TranslateError> {
-    let unreadable = || unexpected_response(NAME, "the answer is not in the expected shape");
-    let parsed: serde_json::Value = serde_json::from_str(body)
-        .map_err(|error| unexpected_response(NAME, &error.to_string()))?;
+    let unreadable = || unexpected_response(NAME, mark("the answer is not in the expected shape"));
+    let parsed: serde_json::Value =
+        serde_json::from_str(body).map_err(|error| unexpected_response(NAME, error.to_string()))?;
     let rows = parsed
         .get(0)
         .and_then(|rows| rows.as_array())
@@ -108,7 +109,10 @@ fn parse_translation(body: &str) -> Result<String, TranslateError> {
         }
     }
     if !found {
-        return Err(unexpected_response(NAME, "the answer holds no translation"));
+        return Err(unexpected_response(
+            NAME,
+            mark("the answer holds no translation"),
+        ));
     }
     Ok(translation)
 }

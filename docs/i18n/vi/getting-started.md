@@ -70,7 +70,7 @@ Zode tích hợp sẵn trợ lý AI. Agent mở thành một tab bên cạnh cá
 
 Có hai điểm không đồng đều giữa năm agent, vì bản thân các CLI không đồng đều:
 
-- **Lịch sử phiên** gồm Claude Code, Codex, Copilot và opencode, mỗi cái ghi hội thoại ở đâu đó trên máy này. Antigravity thì không — `agy` giữ hội thoại ở phía server và không để lại gì trên đĩa, nên nó không có dòng nào trong bảng lịch sử.
+- **Lịch sử phiên** gồm Claude Code, Codex, Copilot, opencode, Gemini CLI, Cursor CLI, Droid và Kimi, mỗi cái ghi hội thoại ở đâu đó trên máy này. Antigravity thì không — `agy` giữ hội thoại ở phía server và không để lại gì trên đĩa, nên nó không có dòng nào trong bảng lịch sử.
 - **Hạn mức đăng ký (subscription quota)** trên thanh trạng thái chỉ gồm Claude Code và Codex. Antigravity và Copilot không công bố cách đọc hạn mức nào mà không bắt trình soạn thảo này phải giữ một credential riêng; opencode dùng key của bạn nên vốn không có hạn mức đăng ký để công bố. Xem [Agent Usage Indicator](./agent-usage.md) cho cả hai.
 
 Với hỗ trợ ngay trong dòng, dùng `Ctrl+Enter` (macOS, Linux và Windows đều dùng cùng phím này).

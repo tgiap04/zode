@@ -6,6 +6,7 @@
 //! positional value follows a `--`, so a name the engine would read as an option
 //! is refused first and could not be one afterwards either.
 
+use i18n::{mark, tr_message};
 use std::collections::HashSet;
 
 use serde_json::Value;
@@ -42,14 +43,14 @@ fn owned(args: &[&str]) -> Vec<String> {
 
 /// `compose -p <project> [--project-directory <dir>] [-f <file>]...`.
 fn compose_prefix(target: &ComposeTarget) -> Result<Vec<String>, ContainerError> {
-    check_name("compose project", &target.project)?;
+    check_name(mark("compose project"), &target.project)?;
     let mut args = owned(&["compose", "-p", &target.project]);
     if let Some(directory) = &target.working_dir {
-        check_path("compose project directory", directory)?;
+        check_path(mark("compose project directory"), directory)?;
         args.extend(["--project-directory".to_string(), directory.clone()]);
     }
     for file in &target.config_files {
-        check_path("compose file", file)?;
+        check_path(mark("compose file"), file)?;
         args.extend(["-f".to_string(), file.clone()]);
     }
     Ok(args)
@@ -75,14 +76,14 @@ pub(crate) fn compose_argv(
     let mut args = compose_prefix(target)?;
     args.extend(owned(verb));
     for service in services {
-        check_name("compose service", service)?;
+        check_name(mark("compose service"), service)?;
         args.push(service.clone());
     }
     Ok(args)
 }
 
 pub(crate) fn run_argv(spec: &RunSpec) -> Result<Vec<String>, ContainerError> {
-    check_reference("image", &spec.image)?;
+    check_reference(mark("image"), &spec.image)?;
     let mut args = owned(&["run"]);
     if spec.detach {
         args.push("--detach".into());
@@ -91,11 +92,11 @@ pub(crate) fn run_argv(spec: &RunSpec) -> Result<Vec<String>, ContainerError> {
         args.push("--rm".into());
     }
     if let Some(name) = &spec.name {
-        check_name("container name", name)?;
+        check_name(mark("container name"), name)?;
         args.extend(["--name".to_string(), name.clone()]);
     }
     if let Some(network) = &spec.network {
-        check_name("network", network)?;
+        check_name(mark("network"), network)?;
         args.extend(["--network".to_string(), network.clone()]);
     }
     for mapping in &spec.ports {
@@ -112,7 +113,7 @@ pub(crate) fn run_argv(spec: &RunSpec) -> Result<Vec<String>, ContainerError> {
     }
     for (key, value) in &spec.env {
         check_env_key(key)?;
-        check_text("environment variable value", value)?;
+        check_text(mark("environment variable value"), value)?;
         args.extend(["--env".to_string(), format!("{key}={value}")]);
     }
     for mount in &spec.volumes {
@@ -125,7 +126,7 @@ pub(crate) fn run_argv(spec: &RunSpec) -> Result<Vec<String>, ContainerError> {
     }
     args.push(spec.image.clone());
     for word in &spec.command {
-        check_text("command", word)?;
+        check_text(mark("command"), word)?;
         args.push(word.clone());
     }
     Ok(args)
@@ -138,7 +139,7 @@ fn parse_history(stdout: &str) -> Result<Vec<ImageLayer>, ContainerError> {
     let trimmed = stdout.trim();
     let rows: Vec<Value> = if trimmed.starts_with('[') {
         serde_json::from_str(trimmed).map_err(|error| ContainerError::Parse {
-            detail: format!("could not read the image history: {error}"),
+            detail: tr_message!("could not read the image history: {error}", error),
         })?
     } else {
         parse_json_lines(trimmed)
@@ -225,7 +226,7 @@ impl DockerBackend {
         target: &ComposeTarget,
         with_volumes: bool,
     ) -> Result<Option<DestructivePlan>, ContainerError> {
-        check_name("compose project", &target.project)?;
+        check_name(mark("compose project"), &target.project)?;
         target.require_config_files()?;
         let filter = format!("label={COMPOSE_PROJECT_LABEL}={}", target.project);
         let containers = parse_json_lines_strict::<DockerContainer>(
@@ -345,7 +346,7 @@ impl DockerBackend {
         let stdout = self.stdout(&args).await?;
         let inspected: Vec<Value> =
             serde_json::from_str(stdout.trim()).map_err(|error| ContainerError::Parse {
-                detail: format!("could not read the containers' mounts: {error}"),
+                detail: tr_message!("could not read the containers' mounts: {error}", error),
             })?;
         Ok(inspected
             .iter()
@@ -373,7 +374,7 @@ impl DockerBackend {
     }
 
     pub(crate) fn pull_terminal_command(&self, reference: &str) -> Option<(String, Vec<String>)> {
-        check_reference("image reference", reference).ok()?;
+        check_reference(mark("image reference"), reference).ok()?;
         Some((
             self.program().to_string(),
             owned(&["pull", "--", reference]),
@@ -381,20 +382,20 @@ impl DockerBackend {
     }
 
     pub(crate) async fn pull_image(&self, reference: &str) -> Result<(), ContainerError> {
-        check_reference("image reference", reference)?;
+        check_reference(mark("image reference"), reference)?;
         self.stdout(&["pull", "--", reference]).await?;
         Ok(())
     }
 
     pub(crate) async fn tag_image(&self, source: &str, target: &str) -> Result<(), ContainerError> {
-        check_reference("source image", source)?;
-        check_reference("target image", target)?;
+        check_reference(mark("source image"), source)?;
+        check_reference(mark("target image"), target)?;
         self.stdout(&["tag", "--", source, target]).await?;
         Ok(())
     }
 
     pub(crate) async fn image_history(&self, id: &str) -> Result<Vec<ImageLayer>, ContainerError> {
-        check_reference("image", id)?;
+        check_reference(mark("image"), id)?;
         let format = if self.kind() == BackendKind::Podman {
             "json"
         } else {
@@ -428,15 +429,15 @@ impl DockerBackend {
         driver: Option<&str>,
         labels: &[(String, String)],
     ) -> Result<(), ContainerError> {
-        check_name("volume name", name)?;
+        check_name(mark("volume name"), name)?;
         let mut args = owned(&["volume", "create"]);
         if let Some(driver) = driver {
-            check_name("volume driver", driver)?;
+            check_name(mark("volume driver"), driver)?;
             args.extend(["--driver".to_string(), driver.to_string()]);
         }
         for (key, value) in labels {
             check_label_key(key)?;
-            check_text("label value", value)?;
+            check_text(mark("label value"), value)?;
             args.extend(["--label".to_string(), format!("{key}={value}")]);
         }
         args.extend(["--".to_string(), name.to_string()]);
@@ -450,10 +451,10 @@ impl DockerBackend {
         driver: Option<&str>,
         subnet: Option<&str>,
     ) -> Result<(), ContainerError> {
-        check_name("network name", name)?;
+        check_name(mark("network name"), name)?;
         let mut args = owned(&["network", "create"]);
         if let Some(driver) = driver {
-            check_name("network driver", driver)?;
+            check_name(mark("network driver"), driver)?;
             args.extend(["--driver".to_string(), driver.to_string()]);
         }
         if let Some(subnet) = subnet {
@@ -471,11 +472,11 @@ impl DockerBackend {
         container: &str,
         alias: Option<&str>,
     ) -> Result<(), ContainerError> {
-        check_name("network", network)?;
-        check_name("container", container)?;
+        check_name(mark("network"), network)?;
+        check_name(mark("container"), container)?;
         let mut args = owned(&["network", "connect"]);
         if let Some(alias) = alias {
-            check_name("network alias", alias)?;
+            check_name(mark("network alias"), alias)?;
             args.extend(["--alias".to_string(), alias.to_string()]);
         }
         args.extend(["--".to_string(), network.to_string(), container.to_string()]);
@@ -488,8 +489,8 @@ impl DockerBackend {
         network: &str,
         container: &str,
     ) -> Result<(), ContainerError> {
-        check_name("network", network)?;
-        check_name("container", container)?;
+        check_name(mark("network"), network)?;
+        check_name(mark("container"), container)?;
         self.stdout(&["network", "disconnect", "--", network, container])
             .await?;
         Ok(())

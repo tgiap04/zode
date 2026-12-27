@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use devices::{AppProject, Device, DeviceKey, DeviceState, Framework, TargetPlatform};
 use gpui::{App, Context, Task, Window};
+use i18n::{mark, tr, translate};
 use util::ResultExt as _;
 
 use crate::device_actions::offers;
@@ -53,7 +54,7 @@ pub(crate) struct RunChoice {
     pub scheme: Option<String>,
 }
 
-pub(crate) const NOT_LOCAL: &str = "Run app works with projects on this computer only.";
+pub(crate) const NOT_LOCAL: &str = mark("Run app works with projects on this computer only.");
 
 fn fits(app: &AppProject, device: &Device) -> bool {
     let has_folder = match TargetPlatform::of(device.kind) {
@@ -125,10 +126,11 @@ impl DevicesPanel {
             .filter(|(key, run)| run.exclusive && elsewhere(key))
             .map(|(_, run)| run.device_name.as_str());
         running.chain(starting).next().map(|device_name| {
-            format!(
+            tr!(
                 "This project is running on {device_name}. Stop it there first: Expo and \
                  React Native run on one device per project. Zode checks this in this window \
-                 only."
+                 only.",
+                device_name
             )
         })
     }
@@ -155,7 +157,7 @@ impl DevicesPanel {
         self.app_choice = None;
         cx.notify();
         if !self.is_supported(cx) {
-            self.show_run_error(device, NOT_LOCAL);
+            self.show_run_error(device, translate(NOT_LOCAL));
             return;
         }
         let Some(found) = self.find_device(device).cloned() else {
@@ -221,7 +223,7 @@ impl DevicesPanel {
         cx: &mut Context<Self>,
     ) {
         if !self.is_supported(cx) {
-            self.show_run_error(device, NOT_LOCAL);
+            self.show_run_error(device, translate(NOT_LOCAL));
             cx.notify();
             return;
         }
@@ -256,9 +258,9 @@ impl DevicesPanel {
         if found.state == DeviceState::Starting && !self.is_booting_here(&found) {
             self.show_run_error(
                 device,
-                format!(
-                    "{} is still starting outside Zode. Run the app once it is running.",
-                    found.name
+                tr!(
+                    "{name} is still starting outside Zode. Run the app once it is running.",
+                    name = found.name
                 ),
             );
             cx.notify();

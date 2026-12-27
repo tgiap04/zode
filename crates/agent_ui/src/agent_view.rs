@@ -1,6 +1,7 @@
 use crate::agent_attention::AgentAttention;
 use crate::agent_tabs;
-use crate::{RenameAgent, RestartAgentWithoutPrompts};
+use crate::subagent_transcript::SubagentTranscripts;
+use crate::{RenameAgent, RestartAgentWithoutPrompts, ShowSubagentTranscripts};
 use crate::{agent_color, agent_icon, agent_working_color};
 use agent_sessions::{AgentCommand, AgentKind, Fork, PermissionModeScan};
 use editor::Editor;
@@ -8,6 +9,7 @@ use gpui::{
     AnyElement, App, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable,
     SharedString, Subscription, Task, WeakEntity, Window,
 };
+use i18n::{Message, mark, t, tr, tr_message, translate};
 use project::agent_bypass::BypassCheck;
 use project::agent_server_store::AgentServerStore;
 use project::agent_session_host::AgentSessionHost;
@@ -15,6 +17,7 @@ use project::{AgentBinary, AgentBinaryMissing, AgentId, Project, builtin_agent};
 
 use crate::hibernation::{Facts, IdleWatch};
 use crate::hosted::{HostedTab, LeftRunning};
+use crate::orchestration::ModelChoice;
 use crate::permission_bypass::{BypassHost, PermissionBypassStore};
 use crate::subagents::{
     ScanRequest, SubagentPass, SubagentTracker, SuccessorSearch, agent_reports_turns,
@@ -285,7 +288,7 @@ pub struct AgentView {
     /// may take up the same session, and waits for it.
     ending: Option<Shared<Task<()>>>,
     /// Why the task the tab was opened for never reached its agent.
-    undelivered: Option<SharedString>,
+    undelivered: Option<Message>,
     /// The CLI asks the user something before it takes that task.
     held_at_start: bool,
     /// The session this tab ran last, as [`crate::hosted::session_key`] names it.
@@ -322,7 +325,7 @@ enum State {
     /// like a continuation or a branch and has none of the context is the failure
     /// this whole feature exists to prevent.
     SessionGone,
-    Failed(SharedString),
+    Failed(Message),
     /// The agent's CLI ended and the tab handed back a shell in its folder.
     ///
     /// Still this agent's tab: the name, the icon and the session origin are all
@@ -754,6 +757,7 @@ impl AgentView {
             used_before_approval: false,
         };
         agent_tabs::register(cx);
+        crate::activity_feed::watch(cx);
         crate::hosted::end_when_closed(cx);
         view.watch_attention(window, cx);
         view.start(false, window, cx);
@@ -926,6 +930,7 @@ impl AgentView {
         cx: &mut Context<Self>,
     ) -> Self {
         agent_tabs::register(cx);
+        crate::activity_feed::watch(cx);
         let custom_name = stored_session_name(&origin, cx);
         Self {
             origin,
@@ -1132,7 +1137,7 @@ impl AgentView {
         if matches!(self.state, State::Starting) {
             self._startup = None;
             self.end_hosted(cx).detach();
-            self.state = State::Failed("It was stopped before it started".into());
+            self.state = State::Failed(mark("It was stopped before it started").into());
             cx.emit(AgentViewEvent::UpdateTab);
             cx.notify();
         }
@@ -1357,6 +1362,21 @@ impl AgentView {
             self.idle.found_running = false;
             crate::orchestration::on_turn_over(cx.entity_id(), interrupted, cx);
         }
+        if self.hooks_report_turns() {
+            for event in &events {
+                match event {
+                    TurnEvent::Started => {
+                        self.idle.hooked_turn_running = true;
+                        // It can be over before the next tick looks.
+                        self.idle.saw_turn(true, cx.background_executor().now());
+                    }
+                    TurnEvent::Ended | TurnEvent::Interrupted => {
+                        self.idle.hooked_turn_running = false;
+                    }
+                    TurnEvent::ApprovalNeeded | TurnEvent::ApprovalCleared => {}
+                }
+            }
+        }
         if events.contains(&TurnEvent::Started) {
             // And with it every turn before, whose end may have been too close
             // to the news it was given to count.
@@ -1391,6 +1411,7 @@ impl AgentView {
     /// The tick found the agent's CLI no longer running.
     fn on_cli_exited(&mut self, cx: &mut Context<Self>) {
         self.cli_gone = true;
+        crate::activity_feed::record(self, crate::activity_feed::Happening::Ended, cx);
         crate::orchestration::on_agent_gone(cx.entity_id(), cx);
         // A mode switched to after the last turn ended -- then `/exit` -- is
         // in the transcript and nowhere else.
@@ -2260,7 +2281,7 @@ impl AgentView {
         let window = view
             .read(cx)
             .window
-            .ok_or_else(|| anyhow::anyhow!("It is asleep and its tab is in no window"))?;
+            .ok_or_else(|| anyhow::anyhow!(mark("It is asleep and its tab is in no window")))?;
         window.update(cx, |_, window, cx| {
             view.update(cx, |view, cx| view.wake(window, cx))
         })
@@ -2274,17 +2295,61 @@ impl AgentView {
     /// True once it has.
     fn hibernate_if_idle(&mut self, cx: &mut Context<Self>) -> bool {
         let now = cx.background_executor().now();
-        self.idle.saw_turn(!self.turns.is_closed(), now);
-        let Some(after) = crate::agents_settings::AgentsSettings::current(cx).hibernate_after
-        else {
+        let turn_running = if self.follows_transcript() {
+            !self.turns.is_closed()
+        } else {
+            self.idle.hooked_turn_running
+        };
+        self.idle.saw_turn(turn_running, now);
+        let Some(after) = self.sleeps_after(cx) else {
             return false;
         };
-        let facts = Facts {
-            resumable: self.idle.had_turn && self.follows_transcript() && self.reports_turns(),
-            turn_over: self.turns.is_closed() && !self.turns.is_held(),
+        // A hooked agent's subagents are known only by asking its store, which
+        // is done once everything else says it may sleep.
+        let facts = self.sleep_facts(self.subagents.any_running(), cx);
+        if !self.idle.is_due(facts, after, now) {
+            return false;
+        }
+        if self.follows_transcript() {
+            self.hibernate(cx);
+            return true;
+        }
+        self.check_then_hibernate(cx);
+        false
+    }
+
+    fn sleeps_after(&self, cx: &App) -> Option<std::time::Duration> {
+        let settings = crate::agents_settings::AgentsSettings::current(cx);
+        match AgentKind::from_builtin_agent_id(self.agent.as_ref())? {
+            AgentKind::Claude => settings.hibernate_after,
+            AgentKind::Codex => settings.hibernate_codex_after,
+            AgentKind::OpenCode => settings.hibernate_opencode_after,
+            _ => None,
+        }
+    }
+
+    fn sleep_facts(&mut self, subagent_running: bool, cx: &mut Context<Self>) -> Facts {
+        // An agent without a transcript to follow is resumable once its hooks
+        // have shown a turn of this launch, which its store is then asked for.
+        let (resumable, turn_over) = if self.follows_transcript() {
+            (
+                self.reports_turns(),
+                self.turns.is_closed() && !self.turns.is_held(),
+            )
+        } else {
+            (
+                self.hooks_report_turns()
+                    && self.session_id().is_some()
+                    && self.idle.turn_on_clock.is_some(),
+                !self.idle.hooked_turn_running,
+            )
+        };
+        Facts {
+            resumable: self.idle.had_turn && resumable,
+            turn_over,
             answering: self.responding,
             awaiting_approval: self.turns.awaiting_approval(),
-            subagent_running: self.subagents.any_running(),
+            subagent_running,
             engaged: self.waits_for_reset() || crate::orchestration::is_engaged(cx.entity_id(), cx),
             // What was typed before this tab found it running is not known.
             draft: self._first_prompt.is_some()
@@ -2292,12 +2357,73 @@ impl AgentView {
                 || self.has_unsent_input(cx)
                 || self.typed_since_turn_began(cx),
             visible: self.in_view || self.on_screen(cx),
-        };
-        if !self.idle.is_due(facts, after, now) {
-            return false;
         }
-        self.hibernate(cx);
-        true
+    }
+
+    /// For an agent with hooks: asks its store whether the turn is written
+    /// there and no subagent is at work, and the machine whether a command was
+    /// left running, and puts it to sleep only if both say there is nothing.
+    fn check_then_hibernate(&mut self, cx: &mut Context<Self>) {
+        if self.idle.check.is_some() {
+            return;
+        }
+        let Some(AgentSessionHost::Local(providers)) = &self.session_host else {
+            return;
+        };
+        let kind = AgentKind::from_builtin_agent_id(self.agent.as_ref());
+        let provider = providers
+            .iter()
+            .find(|provider| Some(provider.agent()) == kind)
+            .cloned();
+        let (Some(provider), Some(id), Some(first_turn), Some(latest_turn)) = (
+            provider,
+            self.session_id().map(str::to_string),
+            self.idle.first_turn_on_clock,
+            self.idle.turn_on_clock,
+        ) else {
+            return;
+        };
+        let pid = self.terminal().and_then(|view| {
+            let terminal = view.read(cx).terminal().read(cx);
+            terminal
+                .pid_getter()
+                .map(|getter| getter.fallback_pid())
+                .or_else(|| terminal.pid())
+        });
+        // A turn is seen a tick after it begins, and what it starts first may
+        // be in that gap.
+        let since = first_turn
+            .checked_sub(std::time::Duration::from_secs(2))
+            .unwrap_or(first_turn);
+        #[cfg(test)]
+        let processes_for_tests = self.idle.processes_for_tests;
+        let quiet = cx.background_spawn(async move {
+            if !provider.work_is_settled(&id, first_turn, latest_turn)? {
+                return anyhow::Ok(false);
+            }
+            #[cfg(test)]
+            if let Some(left_running) = processes_for_tests {
+                return Ok(!left_running);
+            }
+            Ok(pid.is_some_and(|pid| !crate::sleep_check::runs_something_newer(pid, since)))
+        });
+        self.idle.check = Some(cx.spawn(async move |this, cx| {
+            let quiet = quiet.await.log_err().unwrap_or(false);
+            this.update(cx, |this, cx| {
+                this.idle.check = None;
+                // Looked at again: the user may have come back meanwhile.
+                if quiet
+                    && this.idle.turn_on_clock == Some(latest_turn)
+                    && this.sleeps_after(cx).is_some()
+                    && this.sleep_facts(false, cx).may_sleep()
+                {
+                    this.hibernate(cx);
+                } else {
+                    this.idle.start_over();
+                }
+            })
+            .log_err();
+        }));
     }
 
     fn hibernate(&mut self, cx: &mut Context<Self>) {
@@ -2387,7 +2513,7 @@ impl AgentView {
         let terminal = self
             .terminal()
             .filter(|_| self.is_working(cx))
-            .ok_or_else(|| anyhow::anyhow!("The agent is no longer running"))?
+            .ok_or_else(|| anyhow::anyhow!(mark("The agent is no longer running")))?
             .read(cx)
             .terminal()
             .clone();
@@ -2419,6 +2545,11 @@ impl AgentView {
             && !self.shows_menu(cx)
     }
 
+    /// Whether the CLI could not be started, or ended in an error.
+    pub(crate) fn has_failed(&self) -> bool {
+        self.failed_exit.is_some() || matches!(self.state, State::Failed(_))
+    }
+
     pub(crate) fn launch_and_turns(&self) -> LaunchAndTurns {
         LaunchAndTurns {
             launch: self.launch_generation,
@@ -2431,7 +2562,7 @@ impl AgentView {
     /// one that is starting does not say yet.
     pub(crate) fn runs_under(&self, home: &std::path::Path, cx: &App) -> bool {
         match self.state {
-            State::Starting => crate::account_launch::provider(&self.agent).is_some(),
+            State::Starting => crate::account_launch::has_accounts(&self.agent),
             _ => self.is_working(cx) && self.account_home.as_deref() == Some(home),
         }
     }
@@ -2443,7 +2574,7 @@ impl AgentView {
     }
 
     /// Why the agent will never get to what it was started for.
-    pub(crate) fn failed_to_start(&self) -> Option<SharedString> {
+    pub(crate) fn failed_to_start(&self) -> Option<Message> {
         match &self.state {
             State::Failed(reason) => Some(reason.clone()),
             State::MissingBinary(_) => Some("its command is not installed".into()),
@@ -2501,9 +2632,10 @@ impl AgentView {
         self.workspace
             .update(cx, |workspace, cx| {
                 workspace.show_error(
-                    &anyhow::anyhow!(
-                        "{name} is not told of your answer by itself: ask it to read its messages"
-                    ),
+                    &anyhow::anyhow!(tr_message!(
+                        "{name} is not told of your answer by itself: ask it to read its messages",
+                        name
+                    )),
                     cx,
                 )
             })
@@ -2524,9 +2656,10 @@ impl AgentView {
             self.workspace
                 .update(cx, |workspace, cx| {
                     workspace.show_error(
-                        &anyhow::anyhow!(
-                            "{name} waits for you in its tab before it can begin its task"
-                        ),
+                        &anyhow::anyhow!(tr_message!(
+                            "{name} waits for you in its tab before it can begin its task",
+                            name
+                        )),
                         cx,
                     )
                 })
@@ -2704,7 +2837,7 @@ impl AgentView {
                 ),
             )
             .child(
-                Button::new("copy-agent-output", "Copy Output")
+                Button::new("copy-agent-output", t("Copy Output"))
                     .style(ButtonStyle::Subtle)
                     .label_size(LabelSize::Small)
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -2716,7 +2849,7 @@ impl AgentView {
                     })),
             )
             .child(
-                Button::new("restart-failed-agent", "Restart")
+                Button::new("restart-failed-agent", t("Restart"))
                     .style(ButtonStyle::Filled)
                     .label_size(LabelSize::Small)
                     .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
@@ -2865,7 +2998,20 @@ impl AgentView {
             );
             mcp_servers.agents = crate::orchestration::start_tools(&agent, window, cx);
         }
+        // The devices are this computer's, which an agent in WSL is not on.
+        if matches!(
+            browser_tools_host,
+            Some(crate::agent_browser_launch::BrowserToolsHost::Local)
+        ) {
+            mcp_servers.devices = crate::agent_browser_launch::start_device_tools(
+                &agent,
+                workspace.clone(),
+                window,
+                cx,
+            );
+        }
         let first_prompt = self.origin.first_prompt.clone();
+        let model = self.origin.model.clone();
         let chosen_home = self.origin.account_home.take();
         // Only a session that is carried on under another account names one.
         let carries_on = chosen_home.is_some();
@@ -3035,7 +3181,7 @@ impl AgentView {
                 }
                 Err(error) => {
                     this.update(cx, |this, cx| {
-                        this.state = State::Failed(SharedString::from(error.to_string()));
+                        this.state = State::Failed(Message::top_of(&error));
                         cx.notify();
                     })
                     .ok();
@@ -3061,8 +3207,23 @@ impl AgentView {
                 SessionStart::Fresh => None,
                 SessionStart::Command(command) => Some(command),
                 SessionStart::Gone => {
+                    // Its account may be what is gone, and its sessions with it.
+                    let removed = match chosen_home.filter(|_| is_local) {
+                        Some(home) => {
+                            let agent = agent.clone();
+                            cx.background_spawn(async move {
+                                crate::account_launch::prepare_home(&agent, home)
+                            })
+                            .await
+                            .err()
+                        }
+                        None => None,
+                    };
                     this.update(cx, |this, cx| {
-                        this.state = State::SessionGone;
+                        this.state = match removed {
+                            Some(error) => State::Failed(unusable_account(&error)),
+                            None => State::SessionGone,
+                        };
                         cx.emit(AgentViewEvent::UpdateTab);
                         cx.notify();
                     })
@@ -3175,15 +3336,38 @@ impl AgentView {
                 this.update(cx, |this, _| this.runs_private_server = true)
                     .log_err();
             }
+            match model.launch_args(agent.as_ref(), opencode_standalone) {
+                Ok(args) => extra_args.extend(args),
+                Err(refusal) => {
+                    this.update(cx, |this, cx| {
+                        this.state = State::Failed(Message::top_of(&refusal));
+                        cx.emit(AgentViewEvent::UpdateTab);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            }
             let mut browser_env = browser_env;
             let account = if is_local {
                 cx.background_spawn({
                     let agent = agent.clone();
-                    async move {
-                        match chosen_home {
-                            Some(home) => crate::account_launch::prepare_home(&agent, home),
-                            None => crate::account_launch::prepare(&agent),
+                    // Only what the CLI is told to carry on: a tab whose session
+                    // was never written starts a new one.
+                    let resumes = match &intent {
+                        SessionIntent::Tracked(id) | SessionIntent::Fork(id)
+                            if session.is_some() =>
+                        {
+                            Some(id.clone())
                         }
+                        _ => None,
+                    };
+                    async move {
+                        crate::account_launch::prepare_launch(
+                            &agent,
+                            chosen_home,
+                            resumes.as_ref().map(|id| id.as_ref()),
+                        )
                     }
                 })
                 .await
@@ -3200,9 +3384,7 @@ impl AgentView {
                 Err(error) => {
                     log::error!("preparing the account for {agent} failed: {error:#}");
                     this.update(cx, |this, cx| {
-                        this.state = State::Failed(
-                            format!("The chosen account could not be used: {error:#}").into(),
-                        );
+                        this.state = State::Failed(unusable_account(&error));
                         cx.emit(AgentViewEvent::UpdateTab);
                         cx.notify();
                     })
@@ -3246,10 +3428,12 @@ impl AgentView {
             if let Some((launch, _)) = &mcp_servers {
                 if !launch.left_out.is_empty() {
                     let names = launch.left_out.join(", ");
-                    let error = anyhow::anyhow!(
+                    let error = anyhow::anyhow!(tr_message!(
                         "{agent} was started without these MCP servers, which it cannot be given \
-                         safely on a command line: {names}. See Managing Agents in the docs."
-                    );
+                         safely here: {names}. See Managing Agents in the docs.",
+                        agent,
+                        names
+                    ));
                     workspace
                         .update(cx, |workspace, cx| workspace.show_error(&error, cx))
                         .ok();
@@ -3404,7 +3588,7 @@ impl AgentView {
                     Err(error) => {
                         // It may have started, and only the answer been lost.
                         this.end_hosted(cx).detach();
-                        this.state = State::Failed(SharedString::from(error.to_string()));
+                        this.state = State::Failed(Message::top_of(&error));
                     }
                 }
                 cx.notify();
@@ -3426,9 +3610,10 @@ impl AgentView {
         if let Some(hosted) = self.hosted.take() {
             self.origin.hosted = Some(hosted);
         }
-        self.state = State::Failed(
-            format!("Its agent could not be reached in the background: {error:#}").into(),
-        );
+        self.state = State::Failed(tr_message!(
+            "Its agent could not be reached in the background: {error}",
+            error = Message::of(&error)
+        ));
         cx.emit(AgentViewEvent::UpdateTab);
         cx.notify();
     }
@@ -3474,13 +3659,13 @@ impl AgentView {
                     return;
                 };
                 log::warn!("starting an agent on its prompt failed: {error:#}");
-                this.undelivered = Some(format!("{error:#}").into());
+                this.undelivered = Some(Message::of(&error));
                 cx.notify();
                 let name = this.display_name.clone();
                 this.workspace
                     .update(cx, |workspace, cx| {
                         workspace.show_error(
-                            &error.context(format!("{name} was not given its task")),
+                            &error.context(tr_message!("{name} was not given its task", name)),
                             cx,
                         )
                     })
@@ -3525,8 +3710,15 @@ fn user_ended_it(code: Option<i32>) -> bool {
 
 fn failed_exit_notice(display_name: &str, code: i32) -> String {
     match code {
-        127 => format!("{display_name} exited with code 127: the command was not found."),
-        _ => format!("{display_name} exited with code {code}. Its output is below."),
+        127 => tr!(
+            "{agent} exited with code 127: the command was not found.",
+            agent = display_name
+        ),
+        _ => tr!(
+            "{agent} exited with code {code}. Its output is below.",
+            agent = display_name,
+            code
+        ),
     }
 }
 
@@ -3630,6 +3822,9 @@ pub struct SessionOrigin {
     /// set to skip them. So for the life of a tab nobody started by hand,
     /// restarts of it and of the app included, until the user has it skip them.
     keeps_prompts: bool,
+    /// The model and effort every launch of the tab passes to the CLI, for a
+    /// tab an agent started on them. Not kept across restarts of the app.
+    model: ModelChoice,
     /// The agent this tab was showing when the app was last quit, if that one
     /// was to go on. Looked for once.
     hosted: Option<HostedTab>,
@@ -3661,6 +3856,7 @@ impl SessionOrigin {
             first_prompt: None,
             account_home: None,
             keeps_prompts: false,
+            model: ModelChoice::default(),
             hosted: None,
         }
     }
@@ -3676,6 +3872,12 @@ impl SessionOrigin {
     pub(crate) fn starting_on(mut self, prompt: String) -> Self {
         self.first_prompt = Some(prompt.into());
         self.keeps_prompts = true;
+        self
+    }
+
+    /// Has the CLI launched with the flags for `model`.
+    pub(crate) fn running_on(mut self, model: ModelChoice) -> Self {
+        self.model = model;
         self
     }
 
@@ -3824,6 +4026,13 @@ async fn resolve_session(
     let commands = agent_sessions::provider_for(kind);
     let start = start_after_lookup(commands.as_ref(), intent, default_cwd, &id, lookup);
     (start, transcript)
+}
+
+fn unusable_account(error: &anyhow::Error) -> Message {
+    tr_message!(
+        "The chosen account could not be used: {error}",
+        error = Message::of(error)
+    )
 }
 
 /// Whether a session was written by another than the CLI that ended at `ended`,
@@ -4032,6 +4241,54 @@ impl AgentView {
     /// Only a tracked session: a restart resumes the session by its id, and a
     /// tab without one -- untracked, or a fork that has not been given its own
     /// -- would come back as a different conversation.
+    /// Whether this tab's session is one whose subagents can be read back: a
+    /// session on this machine, of an agent that keeps what its subagents did.
+    fn offers_subagent_transcripts(&self) -> bool {
+        matches!(self.session_host, Some(AgentSessionHost::Local(_)))
+            && self.session_id().is_some()
+            && matches!(
+                AgentKind::from_builtin_agent_id(self.agent.as_ref()),
+                Some(AgentKind::Claude | AgentKind::Codex | AgentKind::OpenCode)
+            )
+    }
+
+    fn show_subagent_transcripts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.offers_subagent_transcripts() {
+            return;
+        }
+        let Some(AgentSessionHost::Local(providers)) = &self.session_host else {
+            return;
+        };
+        let kind = AgentKind::from_builtin_agent_id(self.agent.as_ref());
+        let Some(provider) = providers
+            .iter()
+            .find(|provider| Some(provider.agent()) == kind)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(session_id) = self.session_id().map(Arc::<str>::from) else {
+            return;
+        };
+        let known = self
+            .origin
+            .anchor
+            .clone()
+            .filter(|session| session.id == session_id);
+        let workspace = self.workspace.clone();
+        // The workspace reads its items when it opens a modal, this one among
+        // them, so it cannot be asked while this tab is being updated.
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.toggle_modal(window, cx, |_, cx| {
+                        SubagentTranscripts::new(provider, session_id, known, cx)
+                    });
+                })
+                .log_err();
+        });
+    }
+
     pub fn offers_restart_without_prompts(&self) -> bool {
         !self.bypassed && self.session_id().is_some() && agent_can_skip_prompts(self.agent.as_ref())
     }
@@ -4208,7 +4465,7 @@ fn fell_back(previous_mode: Option<&str>, bypassed: bool) -> bool {
     previous_mode == Some("bypassPermissions") && !bypassed
 }
 
-const RESTART_WITHOUT_PROMPTS_LABEL: &str = "Restart Without Permission Prompts";
+const RESTART_WITHOUT_PROMPTS_LABEL: &str = mark("Restart Without Permission Prompts");
 
 /// Whether this editor knows the flag that runs `agent` without permission
 /// prompts. Anything offering to skip them checks this first, since for an
@@ -4237,7 +4494,7 @@ async fn resolve_bypass(
     restoring: bool,
     store: &Entity<AgentServerStore>,
     cx: &mut AsyncWindowContext,
-) -> Result<Vec<String>, SharedString> {
+) -> Result<Vec<String>, Message> {
     // Only `AsConfigured` has to go and ask the checkout; a launch the reader
     // picked by name has already said what it wants. Which is also why the
     // missing-cwd guard lives in that arm alone -- a one-off must not quietly
@@ -4297,7 +4554,7 @@ fn restored_bypass_outcome(
     name: &str,
     flag: &str,
     check: BypassCheck,
-) -> Result<Vec<String>, SharedString> {
+) -> Result<Vec<String>, Message> {
     match check {
         BypassCheck::Unprobed { reason } => {
             log::warn!("restoring {name}'s bypass without confirming `{flag}`: {reason}");
@@ -4314,22 +4571,23 @@ fn restored_bypass_outcome(
 /// and is the dangerous one: the reader turned the prompts off on purpose, and
 /// an agent that goes on asking anyway is a failure they find out about by
 /// watching it stall.
-fn no_mapping_refusal(name: &str, prompts: PermissionPrompts) -> SharedString {
+fn no_mapping_refusal(name: &str, prompts: PermissionPrompts) -> Message {
     match prompts {
         // Named the checkout, because that is what the reader has to change.
-        PermissionPrompts::AsConfigured => format!(
+        PermissionPrompts::AsConfigured => tr_message!(
             "{name} has no flag for running without permission prompts, and this \
              checkout is set to run agents without them. Turn that off for this \
-             checkout to start {name} here."
+             checkout to start {name} here.",
+            name
         ),
         // Nothing to turn off -- the request was this launch and no more, so
         // the only move left is to start it the ordinary way.
-        PermissionPrompts::SkipOnce => format!(
+        PermissionPrompts::SkipOnce => tr_message!(
             "{name} has no flag for running without permission prompts, so it \
-             cannot be started without them. Start it normally instead."
+             cannot be started without them. Start it normally instead.",
+            name
         ),
     }
-    .into()
 }
 
 /// What a verified, absent or unprobeable flag means for the launch.
@@ -4339,20 +4597,23 @@ fn no_mapping_refusal(name: &str, prompts: PermissionPrompts) -> SharedString {
 /// parser is a free function. Every arm that is not `Present` refuses, and each
 /// says which of the two it was, because "the flag is gone" and "nobody could
 /// tell" call for different next moves from the reader.
-fn bypass_outcome(name: &str, flag: &str, check: BypassCheck) -> Result<Vec<String>, SharedString> {
+fn bypass_outcome(name: &str, flag: &str, check: BypassCheck) -> Result<Vec<String>, Message> {
     match check {
         BypassCheck::Present => Ok(vec![flag.to_string()]),
-        BypassCheck::Absent { flag, binary } => Err(format!(
+        BypassCheck::Absent { flag, binary } => Err(tr_message!(
             "{name} was asked to run without permission prompts, but `{flag}` is \
-             not in `{} --help`. The installed CLI no longer takes that flag.",
-            binary.display()
-        )
-        .into()),
-        BypassCheck::Unprobed { reason } => Err(format!(
+             not in `{binary} --help`. The installed CLI no longer takes that flag.",
+            name,
+            flag,
+            binary = binary.display()
+        )),
+        BypassCheck::Unprobed { reason } => Err(tr_message!(
             "{name} was asked to run without permission prompts, but whether \
-             `{flag}` is still supported could not be checked: {reason}."
-        )
-        .into()),
+             `{flag}` is still supported could not be checked: {reason}.",
+            name,
+            flag,
+            reason
+        )),
     }
 }
 
@@ -4502,6 +4763,14 @@ impl workspace::item::Item for AgentView {
             })
             .on_action({
                 let handle = handle.clone();
+                move |_: &ShowSubagentTranscripts, window, cx| {
+                    handle
+                        .update(cx, |this, cx| this.show_subagent_transcripts(window, cx))
+                        .ok();
+                }
+            })
+            .on_action({
+                let handle = handle.clone();
                 move |_: &RestartAgentWithoutPrompts, window, cx| {
                     handle
                         .update(cx, |this, cx| this.restart_without_prompts(window, cx))
@@ -4536,7 +4805,9 @@ impl workspace::item::Item for AgentView {
                 div()
                     .id("agent-ran-without-prompts")
                     .child(ui::permission_bypass_icon())
-                    .tooltip(Tooltip::text("This agent runs without permission prompts"))
+                    .tooltip(Tooltip::text(t(
+                        "This agent runs without permission prompts",
+                    )))
             }))
             .child(
                 // `min_w_0` and `truncate`: a long session title shrinks to the width
@@ -4586,10 +4857,16 @@ impl workspace::item::Item for AgentView {
         _cx: &mut Context<Self>,
     ) -> Vec<(SharedString, Box<dyn gpui::Action>)> {
         let mut actions: Vec<(SharedString, Box<dyn gpui::Action>)> =
-            vec![("Rename".into(), Box::new(RenameAgent))];
+            vec![(t("Rename").into(), Box::new(RenameAgent))];
+        if self.offers_subagent_transcripts() {
+            actions.push((
+                t("Read Subagents").into(),
+                Box::new(ShowSubagentTranscripts),
+            ));
+        }
         if self.offers_restart_without_prompts() {
             actions.push((
-                RESTART_WITHOUT_PROMPTS_LABEL.into(),
+                translate(RESTART_WITHOUT_PROMPTS_LABEL).into(),
                 Box::new(RestartAgentWithoutPrompts),
             ));
         }
@@ -4820,7 +5097,7 @@ impl Render for AgentView {
                     // Keyed by the tab: two agent tabs can be starting side by
                     // side, and one id for both is one animation state for both.
                     .with_keyed_rotate_animation(("agent-starting-spinner", cx.entity_id()), 2),
-                format!("Starting {}…", self.display_name),
+                tr!("Starting {agent}…", agent = self.display_name),
                 Color::Muted,
             )
             .into_any_element(),
@@ -4828,15 +5105,17 @@ impl Render for AgentView {
                 Icon::new(IconName::Clock)
                     .size(IconSize::Medium)
                     .color(Color::Muted),
-                format!("{} is asleep", self.display_name),
+                tr!("{agent} is asleep", agent = self.display_name),
                 Color::Muted,
             )
             .child(
-                Label::new("It was idle, so its process was ended. The conversation is kept.")
-                    .color(Color::Muted),
+                Label::new(t(
+                    "It was idle, so its process was ended. The conversation is kept.",
+                ))
+                .color(Color::Muted),
             )
             .child(
-                Button::new("wake-agent", "Wake")
+                Button::new("wake-agent", t("Wake"))
                     .style(ButtonStyle::Filled)
                     .on_click(cx.listener(|this, _, window, cx| this.wake(window, cx))),
             )
@@ -4860,9 +5139,9 @@ impl Render for AgentView {
                 Icon::new(IconName::HistoryRerun)
                     .size(IconSize::Medium)
                     .color(Color::Muted),
-                format!(
-                    "This {} session is not available on this machine.",
-                    self.display_name
+                tr!(
+                    "This {agent} session is not available on this machine.",
+                    agent = self.display_name
                 ),
                 Color::Muted,
             )
@@ -4870,7 +5149,7 @@ impl Render for AgentView {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("start-a-new-session", "Start a New Session")
+                        Button::new("start-a-new-session", t("Start a New Session"))
                             .style(ButtonStyle::Filled)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 // Drops the id rather than keeping it: the
@@ -4885,7 +5164,7 @@ impl Render for AgentView {
                             })),
                     )
                     .child(
-                        Button::new("close-this-tab", "Close Tab")
+                        Button::new("close-this-tab", t("Close Tab"))
                             .style(ButtonStyle::Subtle)
                             // Dispatched rather than reaching for the pane:
                             // which pane holds this tab is the workspace's
@@ -4907,12 +5186,12 @@ impl Render for AgentView {
                 Icon::new(IconName::Warning)
                     .size(IconSize::Medium)
                     .color(Color::Muted),
-                format!("Could not start {}", self.display_name),
+                tr!("Could not start {agent}", agent = self.display_name),
                 Color::Muted,
             )
-            .child(Label::new(error.clone()).color(Color::Muted))
+            .child(Label::new(error.shown().to_string()).color(Color::Muted))
             .child(
-                Button::new("try-again", "Try Again")
+                Button::new("try-again", t("Try Again"))
                     .style(ButtonStyle::Filled)
                     .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
             )
@@ -4937,6 +5216,11 @@ impl Render for AgentView {
             .on_action(cx.listener(|this: &mut Self, _: &RenameAgent, window, cx| {
                 this.start_renaming(window, cx);
             }))
+            .on_action(
+                cx.listener(|this: &mut Self, _: &ShowSubagentTranscripts, window, cx| {
+                    this.show_subagent_transcripts(window, cx);
+                }),
+            )
             .on_action(cx.listener(
                 |this: &mut Self, _: &RestartAgentWithoutPrompts, window, cx| {
                     this.restart_without_prompts(window, cx);
@@ -5005,6 +5289,9 @@ fn prompt_as_pasted(prompt: &str, bracketed: bool) -> String {
 
 #[cfg(test)]
 mod status_line_tests;
+
+#[cfg(test)]
+mod sleep_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5215,7 +5502,7 @@ mod tests {
         view.update_in(cx, |view, window, cx| {
             view.tab_extra_context_menu_actions(window, cx)
                 .iter()
-                .any(|(label, _)| label.as_ref() == RESTART_WITHOUT_PROMPTS_LABEL)
+                .any(|(label, _)| label.as_ref() == translate(RESTART_WITHOUT_PROMPTS_LABEL))
         })
     }
 
@@ -6106,6 +6393,17 @@ mod tests {
         );
     }
 
+    /// The CLI, the orchestrating agent and stored automation runs read the same
+    /// reason as the pane.
+    #[test]
+    fn a_failed_start_is_told_in_english_outside_the_window() {
+        let english = no_mapping_refusal("Some Agent", PermissionPrompts::AsConfigured);
+        let _language = i18n::set_language_for_test("vi");
+        let refusal = no_mapping_refusal("Some Agent", PermissionPrompts::AsConfigured);
+        assert_eq!(refusal.to_string(), english.to_string());
+        assert_ne!(refusal.shown(), english.shown());
+    }
+
     /// The one an implementer is most likely to get wrong, because launching
     /// plain looks like the forgiving choice and is the dangerous one.
     #[test]
@@ -6504,7 +6802,7 @@ mod tests {
     /// is never rendered is not in the dispatch tree, so focus placed on it does
     /// not survive the next frame -- which is the whole subject of one of these
     /// tests.
-    async fn an_agent_showing_a_terminal(
+    pub(super) async fn an_agent_showing_a_terminal(
         cx: &mut TestAppContext,
     ) -> (Entity<AgentView>, &mut gpui::VisualTestContext) {
         init_test(cx);
@@ -10579,7 +10877,7 @@ mod tests {
                     reads_from.push(from);
                 }
                 if self.failing {
-                    anyhow::bail!("the remote server did not answer within 30s");
+                    anyhow::bail!(mark("the remote server did not answer within 30s"));
                 }
                 Ok(agent_sessions::TranscriptProgress {
                     scanned_to: from + 100,

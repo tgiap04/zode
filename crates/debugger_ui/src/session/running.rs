@@ -35,6 +35,7 @@ use gpui::{
     Action as _, AnyView, AppContext, Axis, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     NoAction, Pixels, Point, Subscription, Task, WeakEntity,
 };
+use i18n::{mark, t, tr_message};
 use language::Buffer;
 use loaded_source_list::LoadedSourceList;
 use module_list::ModuleList;
@@ -343,7 +344,7 @@ impl Item for SubView {
         window.defer(cx, move |window, cx| {
             let new_pane = weak_running.update(cx, |running, cx| {
                 let Some(project) = running.project.upgrade() else {
-                    return Err(anyhow!("Debugger project has been dropped"));
+                    return Err(anyhow!(mark("Debugger project has been dropped")));
                 };
 
                 let new_pane = new_debugger_pane(running.workspace.clone(), project, window, cx);
@@ -611,7 +612,7 @@ pub(crate) fn new_debugger_pane(
                                     let focus_handle = focus_handle.clone();
                                     move |_window, cx| {
                                         let zoomed_text =
-                                            if zoomed { "Minimize" } else { "Expand" };
+                                            if zoomed { t("Minimize") } else { t("Expand") };
                                         Tooltip::for_action_in(
                                             zoomed_text,
                                             &ToggleExpandItem,
@@ -1053,7 +1054,7 @@ impl RunningState {
                 }).ok();
 
                 let Some(process_id) = rx.await.ok().flatten() else {
-                    bail!("No process selected with config that contains {}", PROCESS_ID_PLACEHOLDER.as_str())
+                    bail!(tr_message!("No process selected with config that contains {process_id_placeholder}", process_id_placeholder = PROCESS_ID_PLACEHOLDER.as_str()))
                 };
 
                 Self::substitute_process_id_in_config(&mut config, process_id);
@@ -1061,7 +1062,7 @@ impl RunningState {
 
             let request_type = match dap_registry
                 .adapter(&adapter)
-                .with_context(|| format!("{}: is not a valid adapter name", &adapter)) {
+                .with_context(|| tr_message!("{adapter}: is not a valid adapter name", adapter = &adapter)) {
                     Ok(adapter) => adapter.request_kind(&config).await,
                     Err(e) => Err(e)
                 };
@@ -1094,7 +1095,7 @@ impl RunningState {
                     }
                 };
                 let Some(mut task) = task_template.resolve_task("debug-build-task", &task_context) else {
-                    anyhow::bail!("Could not resolve task variables within a debug scenario");
+                    anyhow::bail!(mark("Could not resolve task variables within a debug scenario"));
                 };
 
                 let locator_name = if let Some(locator_name) = locator_name {
@@ -1178,10 +1179,10 @@ impl RunningState {
                 let exit_status = terminal
                     .read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx))
                     .await
-                    .context("Failed to wait for completed task")?;
+                    .context(mark("Failed to wait for completed task"))?;
 
                 if !exit_status.success() {
-                    anyhow::bail!("Build failed");
+                    anyhow::bail!(mark("Build failed"));
                 }
                 Some((task.resolved.clone(), locator_name, extra_config))
             } else {
@@ -1211,7 +1212,7 @@ impl RunningState {
 
                 let scenario = dap_registry
                     .adapter(&adapter)
-                    .with_context(|| anyhow!("{}: is not a valid adapter name", &adapter))?.config_from_zed_format(zed_config)
+                    .with_context(|| anyhow!(tr_message!("{adapter}: is not a valid adapter name", adapter = &adapter)))?.config_from_zed_format(zed_config)
                     .await?;
                 config = scenario.config;
                 util::merge_non_null_json_value_into(extra_config, &mut config);
@@ -1221,7 +1222,7 @@ impl RunningState {
                 let Err(e) = request_type else {
                     unreachable!();
                 };
-                anyhow::bail!("Zode cannot determine how to run this debug scenario. `build` field was not provided and Debug Adapter won't accept provided configuration because: {e}");
+                anyhow::bail!(tr_message!("Zode cannot determine how to run this debug scenario. `build` field was not provided and Debug Adapter won't accept provided configuration because: {e}", e));
             };
 
             Ok(DebugTaskDefinition {
@@ -1297,7 +1298,7 @@ impl RunningState {
             .clone()
             .filter(|title| !title.is_empty())
             .or_else(|| command.clone())
-            .unwrap_or_else(|| "Debug terminal".to_string());
+            .unwrap_or_else(|| t("Debug terminal").to_string());
         let kind = task::SpawnInTerminal {
             id: task::TaskId("debug".to_string()),
             full_label: title.clone(),
@@ -1344,7 +1345,7 @@ impl RunningState {
                 terminal
                     .pid()
                     .map(|pid| pid.as_u32())
-                    .context("Terminal was spawned but PID was not available")
+                    .context(mark("Terminal was spawned but PID was not available"))
             })
         });
 

@@ -18,6 +18,12 @@ pub fn headless() -> gpui::Application {
     gpui::Application::with_platform(current_platform(true))
 }
 
+/// Returns a platform for running an app on a machine nobody sits at: windows
+/// open in memory only, and no display is needed.
+pub fn windowless_platform() -> Rc<dyn Platform> {
+    Rc::new(gpui::WindowlessPlatform::new(current_platform(true)))
+}
+
 /// Unlike `application`, this function returns a single-threaded web application.
 #[cfg(target_family = "wasm")]
 pub fn single_threaded_web() -> gpui::Application {

@@ -20,6 +20,7 @@
 //! [`ensure_not_a_rollback_in`].
 
 use anyhow::{Context as _, Result};
+use i18n::tr_message;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -349,18 +350,22 @@ pub fn remove_in(root: &Path, id: &str) -> Result<bool> {
         (components.next(), components.next()),
         (Some(Component::Normal(name)), None) if name == std::ffi::OsStr::new(id)
     ) && !id.contains('\\');
-    anyhow::ensure!(plain_name, "{id:?} is not a driver id");
+    anyhow::ensure!(
+        plain_name,
+        tr_message!("{id} is not a driver id", id = format_args!("{:?}", id))
+    );
     let dir = root.join(id);
     // `symlink_metadata` rather than `exists`: a dangling link here is still
     // something to remove, and an unreadable entry is an error, not "absent".
     match std::fs::symlink_metadata(&dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {
-            return Err(error).with_context(|| format!("reading {}", dir.display()));
+            return Err(error).with_context(|| tr_message!("reading {dir}", dir = dir.display()));
         }
         Ok(_) => {}
     }
-    std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+    std::fs::remove_dir_all(&dir)
+        .with_context(|| tr_message!("removing {dir}", dir = dir.display()))?;
     Ok(true)
 }
 
@@ -383,17 +388,25 @@ pub fn ensure_not_a_rollback_in(root: &Path, version: &str, minimum: &str) -> Re
     let minimum = parse_version(minimum)?;
     anyhow::ensure!(
         offered >= minimum,
-        "the published driver set is version {offered}, older than {minimum}, the oldest this \
-         build of Zode accepts; wait for a newer set to be published."
+        tr_message!(
+            "the published driver set is version {offered}, older than {minimum}, the oldest this \
+         build of Zode accepts; wait for a newer set to be published.",
+            offered,
+            minimum
+        )
     );
     let Some(newest) = newest_installed_in(root)? else {
         return Ok(());
     };
     anyhow::ensure!(
         offered >= newest,
-        "the published driver set is version {offered}, but a newer one, {newest}, was installed \
+        tr_message!(
+            "the published driver set is version {offered}, but a newer one, {newest}, was installed \
          on this machine before. Zode does not go back to an older set; wait for a newer set to \
-         be published."
+         be published.",
+            offered,
+            newest
+        )
     );
     Ok(())
 }
@@ -411,16 +424,18 @@ pub fn record_install_in(root: &Path, version: &str) -> Result<()> {
     if newest_installed_in(root)?.is_some_and(|newest| newest >= installed) {
         return Ok(());
     }
-    std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
+    std::fs::create_dir_all(root)
+        .with_context(|| tr_message!("creating {root}", root = root.display()))?;
     let path = root.join(NEWEST_INSTALLED_FILE);
     let scratch = hidden_sibling(&path, &std::process::id().to_string());
     let mut file = std::fs::File::create(&scratch)
-        .with_context(|| format!("creating {}", scratch.display()))?;
+        .with_context(|| tr_message!("creating {scratch}", scratch = scratch.display()))?;
     file.write_all(version.as_bytes())
         .and_then(|()| file.sync_all())
-        .with_context(|| format!("writing {}", scratch.display()))?;
+        .with_context(|| tr_message!("writing {scratch}", scratch = scratch.display()))?;
     drop(file);
-    std::fs::rename(&scratch, &path).with_context(|| format!("replacing {}", path.display()))
+    std::fs::rename(&scratch, &path)
+        .with_context(|| tr_message!("replacing {path}", path = path.display()))
 }
 
 /// What the record says, or `None` when it says nothing usable.
@@ -434,7 +449,10 @@ fn newest_installed_in(root: &Path) -> Result<Option<semver::Version>> {
     let recorded = match std::fs::read_to_string(&path) {
         Ok(recorded) => recorded,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| tr_message!("reading {path}", path = path.display()));
+        }
     };
     match parse_version(recorded.trim()) {
         Ok(version) => Ok(Some(version)),
@@ -454,8 +472,12 @@ fn newest_installed_in(root: &Path) -> Result<Option<semver::Version>> {
 /// say -- is refused rather than guessed at: an order that is guessed is not a
 /// guard.
 fn parse_version(version: &str) -> Result<semver::Version> {
-    semver::Version::parse(version)
-        .with_context(|| format!("{version:?} is not a version that can be ordered"))
+    semver::Version::parse(version).with_context(|| {
+        tr_message!(
+            "{version} is not a version that can be ordered",
+            version = format_args!("{:?}", version)
+        )
+    })
 }
 
 /// Makes a freshly unpacked driver executable.
@@ -469,11 +491,11 @@ pub fn make_executable(path: &Path) -> Result<()> {
         // with warnings denied.
         use std::os::unix::fs::PermissionsExt as _;
         let mut permissions = std::fs::metadata(path)
-            .with_context(|| format!("reading permissions of {}", path.display()))?
+            .with_context(|| tr_message!("reading permissions of {path}", path = path.display()))?
             .permissions();
         permissions.set_mode(permissions.mode() | 0o755);
         std::fs::set_permissions(path, permissions)
-            .with_context(|| format!("making {} executable", path.display()))?;
+            .with_context(|| tr_message!("making {path} executable", path = path.display()))?;
     }
     #[cfg(not(unix))]
     let _ = path;

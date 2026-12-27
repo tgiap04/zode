@@ -14,6 +14,7 @@ use gpui::{Context, Task};
 use crate::github_view::DetailKey;
 use crate::issues::issue_list::IssueList;
 use crate::issues::paged_reads::read_pages;
+use i18n::{t, tr};
 
 /// Pages read for one parent's sub-issues: GitHub allows 100 of them, so a
 /// longer chain of pages means the cursor is not leading anywhere.
@@ -59,7 +60,13 @@ pub(crate) struct EpicTree {
 
 /// `2/5 done`, or `None` for an issue without sub-issues.
 pub fn progress_label(summary: SubIssuesSummary) -> Option<String> {
-    (summary.total > 0).then(|| format!("{}/{} done", summary.completed, summary.total))
+    (summary.total > 0).then(|| {
+        tr!(
+            "{completed}/{total} done",
+            completed = summary.completed,
+            total = summary.total
+        )
+    })
 }
 
 /// The repository an issue belongs to, read from its page address. A
@@ -291,8 +298,8 @@ impl IssueList {
         }
         let opened = self.epic_tree.opened.get(&key);
         let text = match opened {
-            Some(ChildrenLoad::Loading) => Some("Loading sub-issues…".to_string()),
-            Some(ChildrenLoad::Failed(error)) => Some(error.to_string()),
+            Some(ChildrenLoad::Loading) => Some(t("Loading sub-issues…").to_string()),
+            Some(ChildrenLoad::Failed(error)) => Some(format!("{error:#}")),
             Some(ChildrenLoad::Loaded(_)) | None => None,
         };
         if let Some(text) = text {
@@ -322,8 +329,8 @@ impl IssueList {
             nests_listed: false,
         }));
         let text = match opened {
-            Some(ChildrenLoad::Loading) => Some("Loading sub-issues…".to_string()),
-            Some(ChildrenLoad::Failed(error)) => Some(error.to_string()),
+            Some(ChildrenLoad::Loading) => Some(t("Loading sub-issues…").to_string()),
+            Some(ChildrenLoad::Failed(error)) => Some(format!("{error:#}")),
             Some(ChildrenLoad::Loaded(_)) | None => None,
         };
         if let Some(text) = text {

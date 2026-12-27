@@ -1,14 +1,16 @@
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
-    SessionSummary, Speaker, SubagentSummary, TranscriptHit, TranscriptSearch,
+    SessionSummary, Speaker, SubagentSummary, TranscriptHit, TranscriptSearch, Utterance, Voice,
     summary::{is_missing_column, millis_to_time, subagent_active_since_millis},
+    transcript_excerpt::{Excerpt, Limits},
 };
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU8, Ordering},
     },
 };
@@ -52,6 +54,20 @@ const V2_SUBAGENTS_QUERY: &str = "select id, agent, title, time_created from ses
      and (time_idle is null or time_busy > time_idle) and time_updated >= ?2 \
      order by time_created desc, id";
 
+/// Every child of a session, working or done, newest first.
+const ALL_SUBAGENTS_QUERY: &str = "select id, null, title, null from session \
+     where parent_id = ?1 order by rowid desc limit 200";
+const ALL_V2_SUBAGENTS_QUERY: &str = "select id, agent, title, time_created from session_v2 \
+     where parent_id = ?1 order by time_created desc, id limit 200";
+
+const SETTLED_QUERY: &str = "select coalesce( \
+     time_updated >= ?2 and time_idle >= time_busy, 0) from session_v2 where id = ?1";
+const CHILD_BUSY_QUERY: &str = "with recursive below(id) as ( \
+     select id from session_v2 where parent_id = ?1 \
+     union select s.id from session_v2 s join below on s.parent_id = below.id) \
+     select exists(select 1 from session_v2 s join below on s.id = below.id \
+     where s.time_busy is not null and (s.time_idle is null or s.time_busy > s.time_idle))";
+
 const MESSAGE_COUNT_QUERY: &str = "select count(*) from message where session_id = ?1";
 
 /// The text of every text part of a session, oldest first, for a search. The
@@ -60,6 +76,13 @@ const MESSAGE_COUNT_QUERY: &str = "select count(*) from message where session_id
 const TEXT_QUERY: &str = "select case when json_valid(p.data) then p.data ->> '$.text' end \
      from part p where p.session_id = ?1 and p.data like '{\"type\":\"text\"%' \
      order by p.time_created, p.id";
+/// [`SessionQueries::spoken`] for a v1 store.
+const SPOKEN_QUERY: &str = "select
+       case when json_valid(m.data) then m.data ->> '$.role' end, p.data
+     from message m join part p on p.message_id = m.id
+     where m.session_id = ?1 and length(p.data) <= 2097152
+     order by m.time_created desc, m.id desc, p.id desc limit ?2";
+
 const SUBAGENT_COUNT_QUERY: &str = "select count(*) from session where parent_id = ?1";
 
 struct SessionQueries {
@@ -69,6 +92,8 @@ struct SessionQueries {
     message_count: &'static str,
     subagent_count: &'static str,
     text: &'static str,
+    /// Who spoke and one part of what was said or done, newest first.
+    spoken: &'static str,
 }
 
 impl SessionQueries {
@@ -79,6 +104,7 @@ impl SessionQueries {
         message_count: MESSAGE_COUNT_QUERY,
         subagent_count: SUBAGENT_COUNT_QUERY,
         text: TEXT_QUERY,
+        spoken: SPOKEN_QUERY,
     };
 
     const MIGRATING_LEGACY: Self = Self {
@@ -139,6 +165,22 @@ impl SessionQueries {
                    and case when content.type = 'object'
                      then content.value ->> '$.type' end = 'text'
                ) where text is not null order by seq, ordinal",
+        // A user message holds its text itself; an assistant's is in its
+        // parts or inline in `content`.
+        spoken: "select role, data from (
+                   select 'user' as role, m.seq, 0 as ordinal, m.data
+                   from session_message m where m.session_id = ?1 and m.type = 'user'
+                   union all
+                   select 'assistant', m.seq, p.ordinal, p.data
+                   from session_message m join session_part p on p.message_id = m.id
+                   where m.session_id = ?1 and m.type = 'assistant'
+                   union all
+                   select 'assistant', m.seq, content.key, content.value
+                   from session_message m, json_each(
+                     case when json_valid(m.data) then m.data else '{}' end, '$.content'
+                   ) content
+                   where m.session_id = ?1 and m.type = 'assistant' and content.type = 'object'
+                 ) where length(data) <= 2097152 order by seq desc, ordinal desc limit ?2",
     };
 }
 
@@ -159,6 +201,38 @@ fn legacy_import_pending(connection: &Connection) -> rusqlite::Result<bool> {
         [],
         |row| row.get(0),
     )
+}
+
+/// One part of a message into an excerpt.
+fn excerpt_part(role: Option<&str>, data: Option<&str>, excerpt: &mut Excerpt) {
+    let voice = match role {
+        Some("user") => Voice::User,
+        Some("assistant") => Voice::Agent,
+        _ => return,
+    };
+    let Some(data) = data.and_then(|data| serde_json::from_str::<serde_json::Value>(data).ok())
+    else {
+        return;
+    };
+    let field = |name: &str| data.get(name).and_then(|value| value.as_str());
+    match field("type") {
+        Some("tool") => {
+            if let Some(name) = field("tool").or_else(|| field("name")) {
+                let input = data
+                    .get("state")
+                    .and_then(|state| state.get("input"))
+                    .or_else(|| data.get("input"));
+                excerpt.did(name, input);
+            }
+        }
+        // A v2 user message has no type of its own.
+        Some("text") | None => {
+            if let Some(text) = field("text") {
+                excerpt.say(voice, text);
+            }
+        }
+        Some(_) => {}
+    }
 }
 
 fn has_v2_store(connection: &Connection) -> rusqlite::Result<bool> {
@@ -182,17 +256,38 @@ pub struct OpenCodeProvider {
     /// The store's shape as of the last read, so `resume_command` -- built for
     /// every history row on render -- never opens the store itself.
     store_shape: AtomicU8,
+    /// Whether this is the store of an account Zode keeps, and not the one of
+    /// the CLI's own sign-in.
+    is_of_account: bool,
 }
 
 const SHAPE_UNKNOWN: u8 = 0;
 const SHAPE_LEGACY: u8 = 1;
 const SHAPE_V2: u8 = 2;
 
+/// Why the last listing of a store failed, by its folder, for those that look
+/// readable from outside. Not in the provider: whoever lists the sessions and
+/// whoever shows them have one each.
+static UNLISTED: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::default);
+
+fn unlisted() -> MutexGuard<'static, HashMap<PathBuf, String>> {
+    UNLISTED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl OpenCodeProvider {
     pub fn new(opencode_dir: PathBuf) -> Self {
         Self {
             opencode_dir,
             store_shape: AtomicU8::new(SHAPE_UNKNOWN),
+            is_of_account: false,
+        }
+    }
+
+    /// The store of an account, in the home Zode keeps for it.
+    pub(crate) fn of_account(opencode_dir: PathBuf) -> Self {
+        Self {
+            is_of_account: true,
+            ..Self::new(opencode_dir)
         }
     }
 
@@ -262,6 +357,35 @@ impl OpenCodeProvider {
         self.opencode_dir.join(DB_NAME)
     }
 
+    /// The end of the session `id`, which may be a child of another.
+    fn excerpt(&self, id: &str, limits: Limits) -> Result<Vec<Utterance>> {
+        if !self.database_path().is_file() {
+            return Ok(Vec::new());
+        }
+        // Parts that say nothing take up rows too.
+        let rows = limits.utterances.saturating_mul(8);
+        let mut parts = self.with_connection(|connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let queries = self.queries_for_session(&transaction, id)?;
+            let mut statement = transaction.prepare(queries.spoken)?;
+            let parts = statement
+                .query_map(rusqlite::params![id, rows as i64], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(parts)
+        })?;
+        parts.reverse();
+        let mut excerpt = Excerpt::new(limits);
+        for (role, data) in parts {
+            excerpt_part(role.as_deref(), data.as_deref(), &mut excerpt);
+        }
+        Ok(excerpt.into_utterances())
+    }
+
     /// A store that is not there means the CLI was never run here: that is no
     /// reason for a warning on every sweep. A store that is there and still
     /// cannot be read is.
@@ -303,6 +427,48 @@ impl OpenCodeProvider {
             .with_context(|| format!("{} is not readable", path.display()))?;
         read(&connection)
     }
+
+    fn children_of(
+        &self,
+        session: &SessionSummary,
+        query: &str,
+        active_since: Option<i64>,
+    ) -> Result<Vec<SubagentSummary>> {
+        let session_id: &str = &session.id;
+        self.with_connection(|connection| {
+            // An early v2 store has no busy stamps yet: no answer, not an error.
+            let mut statement = match connection.prepare(query) {
+                Ok(statement) => statement,
+                Err(error) if is_missing_column(&error) => return Ok(Vec::new()),
+                Err(error) => return Err(error.into()),
+            };
+            let mut parameters: Vec<&dyn rusqlite::ToSql> = vec![&session_id];
+            if let Some(active_since) = &active_since {
+                parameters.push(active_since);
+            }
+            let rows = statement.query_map(parameters.as_slice(), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            })?;
+            let mut subagents = Vec::new();
+            for row in rows {
+                let (id, agent, title, created) = row?;
+                subagents.push(SubagentSummary {
+                    tool_use_id: Arc::from(id.as_str()),
+                    id: Arc::from(id),
+                    kind: Arc::from(agent.unwrap_or_else(|| "subagent".to_string())),
+                    description: Arc::from(title.unwrap_or_default()),
+                    background: true,
+                    spawned_at: created.map_or(std::time::UNIX_EPOCH, millis_to_time),
+                });
+            }
+            Ok(subagents)
+        })
+    }
 }
 
 impl SessionProvider for OpenCodeProvider {
@@ -335,7 +501,13 @@ impl SessionProvider for OpenCodeProvider {
             .queries_for(&connection)
             .and_then(|queries| connection.prepare(queries.list))
         {
-            Ok(_) => Availability::Ready,
+            Ok(_) => match unlisted().get(&self.opencode_dir) {
+                Some(reason) => Availability::Unavailable(format!(
+                    "{} could not be read: {reason}",
+                    path.display()
+                )),
+                None => Availability::Ready,
+            },
             Err(error) => Availability::Unavailable(format!(
                 "{} is not an opencode session store: {error}",
                 path.display()
@@ -360,9 +532,15 @@ impl SessionProvider for OpenCodeProvider {
         // An unreadable or absent store is a state, not a failure: whoever has
         // never run opencode should still see their other agents' sessions.
         match rows {
-            Ok(rows) => Ok(rows),
+            Ok(rows) => {
+                unlisted().remove(&self.opencode_dir);
+                Ok(rows)
+            }
             Err(error) => {
                 self.report_unreadable(&error);
+                if self.database_path().is_file() {
+                    unlisted().insert(self.opencode_dir.clone(), format!("{error:#}"));
+                }
                 Ok(Vec::new())
             }
         }
@@ -401,6 +579,18 @@ impl SessionProvider for OpenCodeProvider {
         None
     }
 
+    fn recent(&self, session: &SessionSummary) -> Result<Vec<Utterance>> {
+        self.excerpt(&session.id, Limits::PREVIEW)
+    }
+
+    fn subagent_transcript(
+        &self,
+        _session: &SessionSummary,
+        subagent: &str,
+    ) -> Result<Option<Vec<Utterance>>> {
+        self.excerpt(subagent, Limits::SUBAGENT).map(Some)
+    }
+
     /// The child sessions still at work, newest first.
     ///
     /// Only a v2 store can say: it stamps a session busy and idle as it works,
@@ -411,37 +601,55 @@ impl SessionProvider for OpenCodeProvider {
         if !self.database_path().exists() || !self.is_v2_store() {
             return Ok(Vec::new());
         }
+        self.children_of(
+            session,
+            V2_SUBAGENTS_QUERY,
+            Some(subagent_active_since_millis()),
+        )
+    }
+
+    /// Only a v2 store can say, by the busy and idle stamps it keeps.
+    fn work_is_settled(
+        &self,
+        id: &str,
+        _first_turn: std::time::SystemTime,
+        latest_turn: std::time::SystemTime,
+    ) -> Result<bool> {
+        if !self.database_path().exists() || !self.is_v2_store() {
+            return Ok(false);
+        }
+        let since = latest_turn
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(i64::MAX, |since| {
+                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+            });
         self.with_connection(|connection| {
-            // An early v2 store has no busy stamps yet: no answer, not an error.
-            let mut statement = match connection.prepare(V2_SUBAGENTS_QUERY) {
-                Ok(statement) => statement,
-                Err(error) if is_missing_column(&error) => return Ok(Vec::new()),
-                Err(error) => return Err(error.into()),
-            };
-            let since = subagent_active_since_millis();
-            let rows =
-                statement.query_map(rusqlite::params![session.id.as_ref(), since], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<i64>>(3)?,
-                    ))
-                })?;
-            let mut subagents = Vec::new();
-            for row in rows {
-                let (id, agent, title, created) = row?;
-                subagents.push(SubagentSummary {
-                    tool_use_id: Arc::from(id.as_str()),
-                    id: Arc::from(id),
-                    kind: Arc::from(agent.unwrap_or_else(|| "subagent".to_string())),
-                    description: Arc::from(title.unwrap_or_default()),
-                    background: true,
-                    spawned_at: created.map_or(std::time::UNIX_EPOCH, millis_to_time),
+            let written_and_idle =
+                connection.query_row(SETTLED_QUERY, rusqlite::params![id, since], |row| {
+                    row.get::<_, bool>(0)
                 });
+            match written_and_idle {
+                Ok(true) => {}
+                Ok(false) | Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(false),
+                Err(error) if is_missing_column(&error) => return Ok(false),
+                Err(error) => return Err(error.into()),
             }
-            Ok(subagents)
+            let child_busy: bool =
+                connection.query_row(CHILD_BUSY_QUERY, [id], |row| row.get(0))?;
+            Ok(!child_busy)
         })
+    }
+
+    fn all_subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
+        if !self.database_path().exists() {
+            return Ok(Vec::new());
+        }
+        let query = if self.is_v2_store() {
+            ALL_V2_SUBAGENTS_QUERY
+        } else {
+            ALL_SUBAGENTS_QUERY
+        };
+        self.children_of(session, query, None)
     }
 
     fn counts(&self, session: &SessionSummary) -> Result<SessionCounts> {
@@ -534,13 +742,21 @@ impl SessionProvider for OpenCodeProvider {
         // ever start with `-`. There is nothing left for a `--` to defend
         // against here, and on this CLI it does not defend -- it breaks the
         // command outright.
+        let mut args = vec![
+            "session".to_string(),
+            "delete".to_string(),
+            session.id.to_string(),
+        ];
+        // A v2 CLI hands this to a background server, on one port for all: the
+        // user's own may answer, which does not have an account's sessions. The
+        // flag goes last; before `session` the CLI does not take it. A v1 CLI,
+        // which has no such server, refuses it.
+        if self.is_of_account && self.is_v2_store() {
+            args.push("--standalone".to_string());
+        }
         Deletion::Command(AgentCommand {
             program: "opencode".to_string(),
-            args: vec![
-                "session".to_string(),
-                "delete".to_string(),
-                session.id.to_string(),
-            ],
+            args,
             cwd: session.cwd.clone(),
         })
     }

@@ -15,6 +15,7 @@ pub struct BranchPanelSettings {
     pub dock: DockPosition,
     pub default_width: Pixels,
     pub starts_open: bool,
+    pub show_pull_requests: bool,
 }
 
 impl Settings for BranchPanelSettings {
@@ -25,6 +26,7 @@ impl Settings for BranchPanelSettings {
             dock: branch_panel.dock.unwrap().into(),
             default_width: px(branch_panel.default_width.unwrap()),
             starts_open: branch_panel.starts_open.unwrap(),
+            show_pull_requests: branch_panel.show_pull_requests.unwrap(),
         }
     }
 }

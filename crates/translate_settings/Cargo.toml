@@ -15,6 +15,7 @@ path = "src/translate_settings.rs"
 anyhow.workspace = true
 fs.workspace = true
 gpui.workspace = true
+i18n.workspace = true
 keymap_editor.workspace = true
 log.workspace = true
 menu.workspace = true

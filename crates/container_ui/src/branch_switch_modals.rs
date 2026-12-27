@@ -7,6 +7,7 @@ use gpui::{
     App, ClickEvent, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, SharedString,
     WeakEntity, Window,
 };
+use i18n::{t, tr, tr_plural};
 use ui::{Checkbox, KeyBinding, Modal, ModalFooter, ModalHeader, Section, TintColor, prelude::*};
 
 use crate::branch_switch::{ProjectContainer, SwitchRequest};
@@ -71,15 +72,12 @@ impl ConfirmBranchSwitch {
     /// The line about uncommitted work, when there is any.
     pub(crate) fn carried_note(&self) -> Option<String> {
         (self.changes > 0).then(|| {
-            let noun = if self.changes == 1 {
-                "change"
-            } else {
-                "changes"
-            };
-            format!(
-                "{} uncommitted {noun} will be carried over. If they clash with the target, \
+            tr_plural!(
+                self.changes,
+                "1 uncommitted change will be carried over. If they clash with the target, \
                  git refuses and nothing is restarted.",
-                self.changes
+                "{count} uncommitted changes will be carried over. If they clash with the target, \
+                 git refuses and nothing is restarted."
             )
         })
     }
@@ -87,19 +85,20 @@ impl ConfirmBranchSwitch {
     /// Leaving a detached HEAD that nothing names strands its commits.
     pub(crate) fn orphan_note(&self) -> Option<String> {
         self.orphan.as_ref().map(|sha| {
-            format!(
+            tr!(
                 "Commits at {sha} are on no branch; switching away leaves them reachable \
-                 only through the reflog."
+                 only through the reflog.",
+                sha
             )
         })
     }
 
     /// The line about what a worktree does and does not bring along.
     pub(crate) fn worktree_note(&self) -> Option<&'static str> {
-        matches!(self.target, Target::Worktree { .. }).then_some(
+        matches!(self.target, Target::Worktree { .. }).then_some(t(
             "Only this worktree's committed HEAD is taken. Its uncommitted changes are not \
              carried over.",
-        )
+        ))
     }
 
     pub(crate) fn restart_ids(&self) -> Vec<String> {
@@ -146,8 +145,8 @@ impl Render for ConfirmBranchSwitch {
         let focus_handle = self.focus_handle.clone();
         let restart_count = self.restart_ids().len();
         let go_label = match restart_count {
-            0 => "Switch".to_string(),
-            count => format!("Switch and restart {count}"),
+            0 => t("Switch").to_string(),
+            count => tr!("Switch and restart {count}", count),
         };
         let this = cx.entity().downgrade();
 
@@ -165,7 +164,7 @@ impl Render for ConfirmBranchSwitch {
                 Modal::new("confirm-branch-switch", None)
                     .header(
                         ModalHeader::new().child(
-                            Headline::new(format!("Switch to {}", self.target.title()))
+                            Headline::new(tr!("Switch to {title}", title = self.target.title()))
                                 .size(HeadlineSize::Small),
                         ),
                     )
@@ -175,9 +174,9 @@ impl Render for ConfirmBranchSwitch {
                                 .w_full()
                                 .gap_2()
                                 .child(
-                                    Label::new(format!(
-                                        "Detaches {} at this commit.",
-                                        self.root.display()
+                                    Label::new(tr!(
+                                        "Detaches {root} at this commit.",
+                                        root = self.root.display()
                                     ))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
@@ -215,7 +214,7 @@ impl Render for ConfirmBranchSwitch {
                                             ),
                                     )
                                 })
-                                .child(Label::new("Restart afterwards").size(LabelSize::Small))
+                                .child(Label::new(t("Restart afterwards")).size(LabelSize::Small))
                                 .child(
                                     v_flex()
                                         .id("confirm-branch-switch-containers")
@@ -244,9 +243,9 @@ impl Render for ConfirmBranchSwitch {
                                 )
                                 .when(restart_count == 0, |element| {
                                     element.child(
-                                        Label::new(
+                                        Label::new(t(
                                             "No container is ticked: only the checkout changes.",
-                                        )
+                                        ))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                     )
@@ -258,11 +257,10 @@ impl Render for ConfirmBranchSwitch {
                             h_flex()
                                 .gap_1()
                                 .child(
-                                    Button::new("confirm-branch-switch-cancel", "Cancel").on_click(
-                                        cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                            this.cancel(cx)
-                                        }),
-                                    ),
+                                    Button::new("confirm-branch-switch-cancel", t("Cancel"))
+                                        .on_click(cx.listener(
+                                            |this, _: &ClickEvent, _window, cx| this.cancel(cx),
+                                        )),
                                 )
                                 .child(
                                     Button::new("confirm-branch-switch-go", go_label)
@@ -360,7 +358,7 @@ impl Render for BranchSwitchError {
                         ),
                     )
                     .footer(ModalFooter::new().end_slot(
-                        Button::new("branch-switch-error-ok", "OK").on_click(
+                        Button::new("branch-switch-error-ok", t("OK")).on_click(
                             cx.listener(|this, _: &ClickEvent, _window, cx| this.dismiss(cx)),
                         ),
                     )),

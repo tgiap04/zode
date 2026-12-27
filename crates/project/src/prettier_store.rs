@@ -14,6 +14,7 @@ use futures::{
     stream::FuturesUnordered,
 };
 use gpui::{AppContext as _, AsyncApp, Context, Entity, EventEmitter, Task, WeakEntity};
+use i18n::{mark, tr_message};
 use language::{
     Buffer, LanguageRegistry, LocalFile, OffsetUtf16,
     language_settings::{Formatter, LanguageSettings},
@@ -351,7 +352,9 @@ impl PrettierStore {
             })?;
             match installation_task {
                 ControlFlow::Continue(None) => {
-                    anyhow::bail!("Default prettier is not installed and cannot be started")
+                    anyhow::bail!(mark(
+                        "Default prettier is not installed and cannot be started"
+                    ))
                 }
                 ControlFlow::Continue(Some(installation_task)) => {
                     log::info!("Waiting for default prettier to install");
@@ -680,7 +683,7 @@ impl PrettierStore {
                                 anyhow::Ok(())
                             })
                                 .await
-                                .context("prettier & plugins install")
+                                .context(mark("prettier & plugins install"))
                                 .map_err(Arc::new)?;
                             log::info!("Initialized default prettier with plugins: {installed_plugins:?}");
                             prettier_store.update(cx, |prettier_store, _| {
@@ -775,8 +778,8 @@ pub(super) async fn format_with_prettier(
     let (prettier_path, prettier_task) = prettier_instance?;
 
     let prettier_description = match prettier_path.as_ref() {
-        Some(path) => format!("prettier at {path:?}"),
-        None => "default prettier instance".to_string(),
+        Some(path) => tr_message!("prettier at {path}", path = format_args!("{path:?}")),
+        None => mark("default prettier instance").into(),
     };
 
     let request_timeout: Duration = cx.update(|app| {
@@ -801,7 +804,12 @@ pub(super) async fn format_with_prettier(
                     cx,
                 )
                 .await
-                .with_context(|| format!("{} failed to format buffer", prettier_description));
+                .with_context(|| {
+                    tr_message!(
+                        "{prettier_description} failed to format buffer",
+                        prettier_description
+                    )
+                });
 
             Some(format_result)
         }
@@ -823,9 +831,11 @@ pub(super) async fn format_with_prettier(
                 })
                 .log_err();
 
-            Some(Err(anyhow!(
-                "{prettier_description} failed to spawn: {error:#}"
-            )))
+            Some(Err(anyhow!(tr_message!(
+                "{prettier_description} failed to spawn: {error}",
+                prettier_description,
+                error = format_args!("{:#}", error)
+            ))))
         }
     }
 }
@@ -973,12 +983,17 @@ async fn install_prettier_packages(
     })? {
         Some(prettier_dir_metadata) => anyhow::ensure!(
             prettier_dir_metadata.is_dir,
-            "default prettier dir {default_prettier_dir:?} is not a directory"
+            tr_message!(
+                "default prettier dir {default_prettier_dir} is not a directory",
+                default_prettier_dir = format_args!("{:?}", default_prettier_dir)
+            )
         ),
-        None => fs
-            .create_dir(default_prettier_dir)
-            .await
-            .with_context(|| format!("creating default prettier dir {default_prettier_dir:?}"))?,
+        None => fs.create_dir(default_prettier_dir).await.with_context(|| {
+            tr_message!(
+                "creating default prettier dir {default_prettier_dir}",
+                default_prettier_dir = format_args!("{:?}", default_prettier_dir)
+            )
+        })?,
     }
 
     log::info!("Installing default prettier and plugins: {packages_to_versions:?}");

@@ -1,6 +1,7 @@
 //! The sign-in the Grok CLI keeps in `auth.json`: which of its entries is used
 //! and whether it is still good. Read only; the CLI renews it.
 
+use i18n::mark;
 use std::{io::ErrorKind, path::Path};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -68,13 +69,13 @@ pub(crate) fn read(home: &Path, now: DateTime<Utc>) -> Result<Option<SignIn>, Fa
         }
         Err(_) => {
             return Err(
-                Failure::new(FailureKind::Unknown, "Unable to read Grok auth file")
+                Failure::new(FailureKind::Unknown, mark("Unable to read Grok auth file"))
                     .of_unread_sign_in(),
             );
         }
     };
     parse(&content, now).map_err(|()| {
-        Failure::new(FailureKind::Parse, "Grok auth file is invalid").of_unread_sign_in()
+        Failure::new(FailureKind::Parse, mark("Grok auth file is invalid")).of_unread_sign_in()
     })
 }
 

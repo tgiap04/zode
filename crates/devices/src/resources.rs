@@ -1,3 +1,4 @@
+use i18n::{Message, mark};
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -24,26 +25,32 @@ pub fn memory_status(available_bytes: Option<u64>, running_count: usize) -> Memo
 
 /// Turns the emulator's own log lines into advice, for the failures a user can
 /// fix themselves.
-pub fn explain_emulator_failure(log_tail: &str) -> Option<String> {
+pub fn explain_emulator_failure(log_tail: &str) -> Option<Message> {
     let explanation = if log_tail.contains("Running multiple emulators with the same AVD")
         || log_tail.contains("Another emulator instance is running")
     {
-        "This AVD is already running. Close its window before starting it again."
+        mark("This AVD is already running. Close its window before starting it again.")
     } else if log_tail.contains("KVM is required") || log_tail.contains("/dev/kvm") {
-        "The emulator needs KVM. Enable virtualization in the BIOS, install KVM, and add \
-         your user to the kvm group."
+        mark(
+            "The emulator needs KVM. Enable virtualization in the BIOS, install KVM, and add \
+         your user to the kvm group.",
+        )
     } else if log_tail.contains("HAX is not working") || log_tail.contains("HAXM") {
-        "Intel HAXM is not working. Install the Android Emulator hypervisor driver, or \
-         turn on Windows Hypervisor Platform."
+        mark(
+            "Intel HAXM is not working. Install the Android Emulator hypervisor driver, or \
+         turn on Windows Hypervisor Platform.",
+        )
     } else if log_tail.contains("VT-x") || log_tail.contains("AMD-V") {
-        "Hardware virtualization (VT-x or AMD-V) is disabled. Enable it in the BIOS."
+        mark("Hardware virtualization (VT-x or AMD-V) is disabled. Enable it in the BIOS.")
     } else if log_tail.contains("emulation currently requires hardware acceleration") {
-        "This system image needs hardware acceleration, which is not available on this \
-         machine."
+        mark(
+            "This system image needs hardware acceleration, which is not available on this \
+         machine.",
+        )
     } else {
         return None;
     };
-    Some(explanation.to_string())
+    Some(explanation.into())
 }
 
 /// Milliseconds are zero-padded so that names sort in start order.

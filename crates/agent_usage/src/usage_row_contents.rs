@@ -4,6 +4,7 @@ use std::cell::OnceCell;
 
 use chrono::{DateTime, Utc};
 use gpui::{Anchor, AnyElement, WeakEntity, point};
+use i18n::t;
 use project::AgentId;
 use settings::AgentUsagePercent;
 use ui::{
@@ -214,7 +215,7 @@ pub(crate) fn refresh_button(
                 .style(ButtonStyle::Subtle)
                 .size(ButtonSize::None)
                 .disabled(by_hand)
-                .tooltip(Tooltip::text("Refresh usage data"))
+                .tooltip(Tooltip::text(t("Refresh usage data")))
                 .on_click(move |_, _, cx| {
                     indicator
                         .update(cx, |indicator, cx| indicator.refresh_now(cx))

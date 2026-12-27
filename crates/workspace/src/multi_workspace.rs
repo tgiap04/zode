@@ -7,6 +7,7 @@ use gpui::{
     FocusHandle, Focusable, Hsla, ManagedView, MouseButton, Pixels, Render, SharedString,
     Subscription, Task, Tiling, WeakEntity, Window, WindowId, actions, deferred, px,
 };
+use i18n::{mark, t, tr};
 pub use project::ProjectGroupKey;
 use project::{DisableAiSettings, Project, ProjectActivity, WorktreePaths};
 use remote::RemoteConnectionOptions;
@@ -1142,12 +1143,13 @@ impl MultiWorkspace {
     ) {
         let key = key.clone();
         self.confirm_then(
-            "Remove this project?",
-            format!(
+            t("Remove this project?"),
+            tr!(
                 "{label} will be taken off this window. Nothing on disk is touched, \
-                 and the project stays in your recent list."
+                 and the project stays in your recent list.",
+                label
             ),
-            "Remove",
+            t("Remove"),
             window,
             cx,
             move |this, window, cx| {
@@ -1167,9 +1169,12 @@ impl MultiWorkspace {
     ) {
         let key = key.clone();
         self.confirm_then(
-            "Move this project to a new window?",
-            format!("{label} will leave this window and open in one of its own."),
-            "Move",
+            t("Move this project to a new window?"),
+            tr!(
+                "{label} will leave this window and open in one of its own.",
+                label
+            ),
+            t("Move"),
             window,
             cx,
             move |this, window, cx| {
@@ -1183,7 +1188,7 @@ impl MultiWorkspace {
         &mut self,
         title: &str,
         detail: String,
-        action_label: &str,
+        action_label: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -1192,7 +1197,10 @@ impl MultiWorkspace {
             gpui::PromptLevel::Warning,
             title,
             Some(&detail),
-            &[action_label, "Cancel"],
+            &[
+                gpui::PromptButton::new(action_label),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -1995,7 +2003,7 @@ impl MultiWorkspace {
         cx.spawn(async move |_this, cx| {
             let session = connect_task
                 .await?
-                .ok_or_else(|| anyhow::anyhow!("Remote connection was cancelled"))?;
+                .ok_or_else(|| anyhow::anyhow!(mark("Remote connection was cancelled")))?;
 
             let new_project = cx.update(|cx| {
                 Project::remote(
@@ -2495,7 +2503,7 @@ impl MultiWorkspace {
             workspace.show_toast(
                 Toast::new(
                     NotificationId::unique::<MemoryPressureFuseToast>(),
-                    "Hibernated 1 project to free up memory",
+                    t("Hibernated 1 project to free up memory"),
                 ),
                 cx,
             );

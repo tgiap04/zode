@@ -2,6 +2,7 @@ use crate::Sidebar;
 use crate::rail::rail_button;
 use browser_ui::BrowserView;
 use gpui::{AnyElement, App, Context, Window};
+use i18n::t;
 use ui::{Tooltip, prelude::*};
 
 impl Sidebar {
@@ -32,9 +33,9 @@ impl Sidebar {
             .tooltip(move |_window, cx| {
                 Tooltip::for_action(
                     if is_open {
-                        "Hide Browser"
+                        t("Hide Browser")
                     } else {
-                        "Show Browser"
+                        t("Show Browser")
                     },
                     &zode_actions::browser::ToggleBrowser,
                     cx,

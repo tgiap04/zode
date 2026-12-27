@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, Context, DismissEvent, Entity, Focusable as _, Pixels, Point, Subscription, Window,
     anchored, deferred,
 };
+use i18n::t;
 use ui::{ContextMenu, div, prelude::*};
 use util::ResultExt as _;
 
@@ -23,16 +24,16 @@ pub(crate) struct TableContextMenu {
 impl TableOperation {
     fn label(self) -> &'static str {
         match self {
-            TableOperation::InsertRowAbove => "Insert Row Above",
-            TableOperation::InsertRowBelow => "Insert Row Below",
-            TableOperation::DeleteRow => "Delete Row",
-            TableOperation::InsertColumnLeft => "Insert Column Left",
-            TableOperation::InsertColumnRight => "Insert Column Right",
-            TableOperation::DeleteColumn => "Delete Column",
-            TableOperation::MoveRowUp => "Move Row Up",
-            TableOperation::MoveRowDown => "Move Row Down",
-            TableOperation::MoveColumnLeft => "Move Column Left",
-            TableOperation::MoveColumnRight => "Move Column Right",
+            TableOperation::InsertRowAbove => t("Insert Row Above"),
+            TableOperation::InsertRowBelow => t("Insert Row Below"),
+            TableOperation::DeleteRow => t("Delete Row"),
+            TableOperation::InsertColumnLeft => t("Insert Column Left"),
+            TableOperation::InsertColumnRight => t("Insert Column Right"),
+            TableOperation::DeleteColumn => t("Delete Column"),
+            TableOperation::MoveRowUp => t("Move Row Up"),
+            TableOperation::MoveRowDown => t("Move Row Down"),
+            TableOperation::MoveColumnLeft => t("Move Column Left"),
+            TableOperation::MoveColumnRight => t("Move Column Right"),
         }
     }
 }

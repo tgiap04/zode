@@ -1,7 +1,7 @@
 //! When an idle agent may be put to sleep: its CLI ended, to be started again
 //! on the same session when its tab is next looked at.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What an agent's tab knows about itself, taken at one moment.
 #[derive(Clone, Copy, Debug)]
@@ -22,7 +22,7 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    fn may_sleep(&self) -> bool {
+    pub(crate) fn may_sleep(&self) -> bool {
         self.resumable
             && self.turn_over
             && !self.answering
@@ -39,6 +39,20 @@ impl Facts {
 pub(crate) struct IdleWatch {
     since: Option<Instant>,
     turn_running: bool,
+    /// The first and the latest turn of this launch by the wall clock, which
+    /// is what a store and the process table are written in.
+    pub(crate) first_turn_on_clock: Option<SystemTime>,
+    pub(crate) turn_on_clock: Option<SystemTime>,
+    /// Whether the hooks say a turn is going on, for an agent whose turns come
+    /// from them: nothing else about such a tab knows.
+    pub(crate) hooked_turn_running: bool,
+    /// The look at the store and the processes an agent with hooks takes
+    /// before it sleeps.
+    pub(crate) check: Option<gpui::Task<()>>,
+    /// What a test says the processes under the CLI show, in place of the
+    /// machine's own.
+    #[cfg(test)]
+    pub(crate) processes_for_tests: Option<bool>,
     /// When the turn last seen running was first seen to.
     pub(crate) turn_began: Option<Instant>,
     /// Whether something was typed and unsent when the permission dialog now or
@@ -58,8 +72,15 @@ impl IdleWatch {
         if running && !self.turn_running {
             self.turn_began = Some(now);
             self.had_turn = true;
+            let on_clock = SystemTime::now();
+            self.turn_on_clock = Some(on_clock);
+            self.first_turn_on_clock.get_or_insert(on_clock);
         }
         self.turn_running = running;
+    }
+
+    pub(crate) fn start_over(&mut self) {
+        self.since = None;
     }
 
     /// Whether it is time. Any reason to stay awake starts the wait over.

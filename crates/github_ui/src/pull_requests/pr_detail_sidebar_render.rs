@@ -1,8 +1,9 @@
 //! The column at the right of a pull request's tab: merge, checks,
 //! reviewers, labels and the issues it closes.
 
-use github::{LinkedIssue, PullRequestDetails, RepositoryId};
+use github::{LinkedIssue, MergeQueueEntry, PullRequestDetails, RepositoryId};
 use gpui::{FontWeight, Window, px};
+use i18n::{t, tr};
 use ui::{ButtonLike, Tooltip, design_metrics::github as metrics, prelude::*};
 
 use crate::detail_ui::render_sidebar_card;
@@ -27,22 +28,38 @@ fn repository_of(name_with_owner: &str) -> Option<RepositoryId> {
     RepositoryId::new(owner, name)
 }
 
-/// What the merge card says, and whether its button can be used.
-fn merge_message(availability: &Option<MergeAvailability>) -> (String, bool) {
+/// What the merge card says, and what its button does; `None` when there is
+/// nothing to do with it yet.
+fn merge_message(
+    availability: &Option<MergeAvailability>,
+    entry: Option<&MergeQueueEntry>,
+) -> (String, bool) {
     match availability {
         Some(MergeAvailability::Available(_)) => {
-            ("This pull request can be merged.".to_string(), true)
+            (t("This pull request can be merged.").to_string(), true)
         }
+        Some(MergeAvailability::WhenChecksPass { reason, .. }) => (reason.to_string(), true),
         Some(MergeAvailability::MergeQueue) => (
-            "This repository merges through a merge queue.".to_string(),
-            false,
+            t("This repository merges through a merge queue.").to_string(),
+            true,
+        ),
+        Some(MergeAvailability::Queued) => (
+            match entry {
+                Some(entry) => tr!(
+                    "Position {position} in the merge queue: {state}.",
+                    position = entry.position,
+                    state = entry.state.label()
+                ),
+                None => t("It is in the merge queue.").to_string(),
+            },
+            true,
         ),
         Some(MergeAvailability::Checking) => (
-            "GitHub is checking whether it can merge; reload in a moment.".to_string(),
+            t("GitHub is checking whether it can merge; reload in a moment.").to_string(),
             false,
         ),
         Some(MergeAvailability::Unavailable(reason)) => (reason.to_string(), false),
-        None => ("Loading…".to_string(), false),
+        None => (t("Loading…").to_string(), false),
     }
 }
 
@@ -53,32 +70,43 @@ impl PullRequestDetailView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let availability = self.merge_availability();
-        let (message, can_merge) = merge_message(&availability);
-        let queued = matches!(availability, Some(MergeAvailability::MergeQueue));
+        let (message, can_act) = merge_message(&availability, details.merge_queue_entry.as_ref());
         let colors = cx.theme().colors();
         let tone = pull_request_tone(&details.pull_request);
-        let disabled = !can_merge || self.login.is_none() || self.session_ended(cx);
-        let button = if queued {
-            Button::new("github-pr-merge-on-github", "Merge on GitHub")
-                .style(ButtonStyle::Outlined)
-                .full_width()
-                .on_click(cx.listener(|this, _, _window, cx| this.open_on_github(cx)))
+        let blocked = self.is_changing() || self.session_ended(cx);
+        let button = if matches!(availability, Some(MergeAvailability::Queued)) {
+            div()
+                .debug_selector(|| "github-pr-queue-remove".into())
+                .child(
+                    Button::new("github-pr-queue-remove", t("Remove from Queue"))
+                        .style(ButtonStyle::Outlined)
+                        .full_width()
+                        .disabled(blocked)
+                        .on_click(
+                            cx.listener(|this, _, _window, cx| this.remove_from_merge_queue(cx)),
+                        ),
+                )
                 .into_any_element()
         } else {
-            Button::new("github-pr-merge", "Merge pull request")
-                .style(if can_merge {
+            let label = match availability {
+                Some(MergeAvailability::WhenChecksPass { .. }) => t("Merge when checks pass"),
+                Some(MergeAvailability::MergeQueue) => t("Add to Merge Queue"),
+                _ => t("Merge pull request"),
+            };
+            Button::new("github-pr-merge", label)
+                .style(if can_act {
                     ButtonStyle::Brand
                 } else {
                     ButtonStyle::Outlined
                 })
                 .full_width()
                 .height(px(32.).into())
-                .disabled(disabled)
+                .disabled(!can_act || blocked || self.login.is_none())
                 .on_click(cx.listener(|this, _, window, cx| this.request_merge(window, cx)))
                 .into_any_element()
         };
         render_sidebar_card(
-            "Merge",
+            t("Merge"),
             v_flex()
                 .gap_2()
                 .child(
@@ -113,6 +141,71 @@ impl PullRequestDetailView {
         )
     }
 
+    /// The open pull requests this one is stacked on and those stacked on
+    /// it; nothing when there are none.
+    fn render_stack_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(error) = &self.stack_error {
+            return Some(render_sidebar_card(
+                t("Stack"),
+                muted(tr!("Could not read the stack: {error}", error)),
+                cx,
+            ));
+        }
+        let stack = self.stack()?.clone();
+        let may_have_more = stack.more_below || stack.more_above;
+        if stack.below.is_empty() && stack.above.is_empty() && !may_have_more {
+            return None;
+        }
+        let groups = [
+            (t("Based on"), stack.below),
+            (t("Built on this"), stack.above),
+        ];
+        let mut column = v_flex()
+            .debug_selector(|| "github-pr-stack".into())
+            .gap_1p5();
+        for (title, entries) in groups {
+            if entries.is_empty() {
+                continue;
+            }
+            column = column
+                .child(muted(title))
+                .children(entries.into_iter().map(|entry| {
+                    let number = entry.number;
+                    ButtonLike::new(("github-pr-stacked", number as usize))
+                        .full_width()
+                        .tooltip(Tooltip::text(format!(
+                            "{} → {}",
+                            reveal_hidden_characters(&entry.head_ref_name),
+                            reveal_hidden_characters(&entry.base_ref_name)
+                        )))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_stacked(number, window, cx)
+                        }))
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .child(
+                                    Label::new(format!("#{number}"))
+                                        .size(LabelSize::Small)
+                                        .buffer_font(cx)
+                                        .color(Color::Accent),
+                                )
+                                .child(
+                                    Label::new(reveal_hidden_characters(&entry.title).into_owned())
+                                        .size(LabelSize::Small)
+                                        .single_line()
+                                        .truncate(),
+                                )
+                                .when(entry.is_draft, |row| row.child(muted(t("Draft")))),
+                        )
+                }));
+        }
+        let column = column.when(may_have_more, |column| {
+            column.child(muted(t("There may be more on GitHub.")))
+        });
+        Some(render_sidebar_card(t("Stack"), column, cx))
+    }
+
     fn render_checks_card(
         &self,
         details: &PullRequestDetails,
@@ -122,7 +215,7 @@ impl PullRequestDetailView {
             .checks_total
             .saturating_sub(details.checks.len() as u64);
         render_sidebar_card(
-            "Checks",
+            t("Checks"),
             v_flex()
                 .gap_1p5()
                 .children(details.checks.iter().enumerate().map(|(index, check)| {
@@ -133,7 +226,10 @@ impl PullRequestDetailView {
                         .gap_2()
                         .when_some(url, |row, url| {
                             row.cursor_pointer()
-                                .tooltip(Tooltip::text(format!("Opens {}", check_link_host(&url))))
+                                .tooltip(Tooltip::text(tr!(
+                                    "Opens {url}",
+                                    url = check_link_host(&url)
+                                )))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_check_details(&url, window, cx)
                                 }))
@@ -151,10 +247,10 @@ impl PullRequestDetailView {
                         .children(check_duration_label(check).map(|duration| muted(duration)))
                 }))
                 .when(more > 0, |column| {
-                    column.child(muted(format!("and {more} more on GitHub")))
+                    column.child(muted(tr!("and {more} more on GitHub", more)))
                 })
                 .when(details.checks.is_empty(), |column| {
-                    column.child(muted("No checks."))
+                    column.child(muted(t("No checks.")))
                 }),
             cx,
         )
@@ -172,7 +268,7 @@ impl PullRequestDetailView {
                     .any(|review| review.author.as_deref() == Some(login.as_str()))
             });
         render_sidebar_card(
-            "Reviewers",
+            t("Reviewers"),
             v_flex()
                 .gap_1p5()
                 .children(details.reviews.iter().map(|review| {
@@ -199,7 +295,7 @@ impl PullRequestDetailView {
                 .when(
                     details.reviews.is_empty()
                         && details.pull_request.requested_reviewers.is_empty(),
-                    |column| column.child(muted("No reviewers.")),
+                    |column| column.child(muted(t("No reviewers."))),
                 ),
             cx,
         )
@@ -207,7 +303,7 @@ impl PullRequestDetailView {
 
     fn render_labels_card(&self, details: &PullRequestDetails, cx: &App) -> AnyElement {
         render_sidebar_card(
-            "Labels",
+            t("Labels"),
             h_flex()
                 .gap_1p5()
                 .flex_wrap()
@@ -217,7 +313,9 @@ impl PullRequestDetailView {
                         .iter()
                         .map(|label| render_plain_label_chip(label, cx)),
                 )
-                .when(details.labels.is_empty(), |row| row.child(muted("None."))),
+                .when(details.labels.is_empty(), |row| {
+                    row.child(muted(t("None.")))
+                }),
             cx,
         )
     }
@@ -228,7 +326,7 @@ impl PullRequestDetailView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         render_sidebar_card(
-            "Linked",
+            t("Linked"),
             v_flex()
                 .gap_1p5()
                 .children(
@@ -265,7 +363,7 @@ impl PullRequestDetailView {
                         }),
                 )
                 .when(details.linked_issues.is_empty(), |column| {
-                    column.child(muted("No linked issues."))
+                    column.child(muted(t("No linked issues.")))
                 }),
             cx,
         )
@@ -319,6 +417,7 @@ impl PullRequestDetailView {
             .when(self.sidebar_stacked(), |column| column.w_full())
             .gap(px(12.))
             .child(self.render_merge_card(details, cx))
+            .children(self.render_stack_card(cx))
             .child(self.render_checks_card(details, cx))
             .child(self.render_reviewers_card(details, cx))
             .child(self.render_labels_card(details, cx))
@@ -340,14 +439,27 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mergeable_pull_request_enables_the_button() {
-        assert!(!merge_message(&None).1);
-        assert!(!merge_message(&Some(MergeAvailability::Checking)).1);
-        assert!(!merge_message(&Some(MergeAvailability::MergeQueue)).1);
-        let (reason, enabled) = merge_message(&Some(MergeAvailability::Unavailable(
-            "A draft cannot be merged.",
-        )));
+    fn the_button_is_off_only_while_there_is_nothing_to_do() {
+        assert!(!merge_message(&None, None).1);
+        assert!(!merge_message(&Some(MergeAvailability::Checking), None).1);
+        let (reason, enabled) = merge_message(
+            &Some(MergeAvailability::Unavailable("A draft cannot be merged.")),
+            None,
+        );
         assert_eq!(reason, "A draft cannot be merged.");
         assert!(!enabled);
+    }
+
+    #[test]
+    fn a_queued_pull_request_is_told_its_place() {
+        let entry = MergeQueueEntry {
+            position: 2,
+            state: github::MergeQueueState::AwaitingChecks,
+        };
+        let (message, _) = merge_message(&Some(MergeAvailability::Queued), Some(&entry));
+        assert_eq!(
+            message,
+            "Position 2 in the merge queue: waiting for checks."
+        );
     }
 }

@@ -13,6 +13,7 @@ use gpui::{
     App, ClickEvent, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Task, WeakEntity,
     Window,
 };
+use i18n::{mark, t, tr};
 use ui::{KeyBinding, Modal, ModalFooter, ModalHeader, Section, prelude::*};
 
 use crate::container_panel::ContainerPanel;
@@ -27,8 +28,8 @@ pub(crate) enum Membership {
 impl Membership {
     fn verb(self) -> &'static str {
         match self {
-            Membership::Connect => "Connect",
-            Membership::Disconnect => "Disconnect",
+            Membership::Connect => t("Connect"),
+            Membership::Disconnect => t("Disconnect"),
         }
     }
 }
@@ -81,7 +82,7 @@ impl NetworkMembership {
     ) -> Self {
         let alias = (mode == Membership::Connect).then(|| {
             Field::new(
-                "Alias (optional)",
+                t("Alias (optional)"),
                 "db",
                 "",
                 Rule::optional(check_name),
@@ -116,7 +117,7 @@ impl NetworkMembership {
             let outcome = containers_for(&*backend, &network, mode).await;
             let applied = this.update(cx, |this, cx| {
                 this.load = None;
-                this.choices = Some(outcome.map_err(|error| error.to_string()));
+                this.choices = Some(outcome.map_err(|error| error.shown()));
                 cx.notify();
             });
             if let Err(error) = applied {
@@ -156,7 +157,7 @@ impl NetworkMembership {
         }
         self.attempted = true;
         let Some(container) = self.chosen_container().cloned() else {
-            self.error = Some("Choose a container.".to_string());
+            self.error = Some(t("Choose a container.").to_string());
             cx.notify();
             return;
         };
@@ -190,7 +191,7 @@ impl NetworkMembership {
                 this.pending = None;
                 match &outcome {
                     Ok(()) => cx.emit(DismissEvent),
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(error.shown()),
                 }
                 cx.notify();
             });
@@ -253,7 +254,7 @@ async fn containers_for(
     let attached = backend.usages(ResourceKind::Network, network).await?;
     match mode {
         Membership::Disconnect => attached.ok_or_else(|| ContainerError::NotOffered {
-            operation: "listing the containers on a network".to_string(),
+            operation: mark("listing the containers on a network").into(),
         }),
         Membership::Connect => {
             let attached = attached.unwrap_or_default();
@@ -273,7 +274,7 @@ impl Render for NetworkMembership {
         let mode = self.mode;
         let focus_handle = self.focus_handle.clone();
         let list = match &self.choices {
-            None => crate::render::note(None, "Asking the engine\u{2026}"),
+            None => crate::render::note(None, t("Asking the engine\u{2026}")),
             Some(Err(message)) => div()
                 .debug_selector(|| "container-membership-failure".into())
                 .child(error_line(message.clone()))
@@ -281,8 +282,8 @@ impl Render for NetworkMembership {
             Some(Ok(choices)) if choices.is_empty() => crate::render::note(
                 None,
                 match mode {
-                    Membership::Connect => "Every container is already on this network.",
-                    Membership::Disconnect => "No container is on this network.",
+                    Membership::Connect => t("Every container is already on this network."),
+                    Membership::Disconnect => t("No container is on this network."),
                 },
             ),
             Some(Ok(choices)) => v_flex()
@@ -325,15 +326,16 @@ impl Render for NetworkMembership {
                 Modal::new("container-membership", None)
                     .header(
                         ModalHeader::new().child(
-                            Headline::new(format!(
-                                "{} a container {} {}",
-                                mode.verb(),
-                                match mode {
-                                    Membership::Connect => "to",
-                                    Membership::Disconnect => "from",
-                                },
-                                self.network.name
-                            ))
+                            Headline::new(match mode {
+                                Membership::Connect => tr!(
+                                    "Connect a container to {network}",
+                                    network = self.network.name
+                                ),
+                                Membership::Disconnect => tr!(
+                                    "Disconnect a container from {network}",
+                                    network = self.network.name
+                                ),
+                            })
                             .size(HeadlineSize::Small),
                         ),
                     )
@@ -363,11 +365,10 @@ impl Render for NetworkMembership {
                             h_flex()
                                 .gap_1()
                                 .child(
-                                    Button::new("container-membership-cancel", "Cancel").on_click(
-                                        cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                            this.cancel(cx)
-                                        }),
-                                    ),
+                                    Button::new("container-membership-cancel", t("Cancel"))
+                                        .on_click(cx.listener(
+                                            |this, _: &ClickEvent, _window, cx| this.cancel(cx),
+                                        )),
                                 )
                                 .child(
                                     div()

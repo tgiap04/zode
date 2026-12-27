@@ -5,6 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use gpui::SharedString;
+use i18n::{mark, t, tr, translate};
 use project::{
     AgentId, CLAUDE_CODE_AGENT_ID as CLAUDE, CODEX_AGENT_ID as CODEX, CURSOR_AGENT_ID as CURSOR,
     OPENCODE_AGENT_ID as OPENCODE,
@@ -24,7 +25,7 @@ use crate::{
 };
 
 /// What Orca calls numbers that a failed refresh left standing.
-pub(crate) const STALE: &str = "Refresh failed — showing cached data";
+pub(crate) const STALE: &str = mark("Refresh failed — showing cached data");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Card {
@@ -160,7 +161,7 @@ fn body(
         if asks_to_sign_in(source) {
             return CardBody::Failed {
                 label: copy.label,
-                message: "Sign in to see usage.".into(),
+                message: t("Sign in to see usage.").into(),
             };
         }
         if !has_data {
@@ -197,7 +198,7 @@ fn asks_to_sign_in(source: &SourceState) -> bool {
 fn note(agent: &str, failure: &Failure) -> Note {
     let copy = status_copy(agent, failure);
     Note {
-        label: (copy.label != copy.detail).then(|| STALE.into()),
+        label: (copy.label != copy.detail).then(|| translate(STALE).into()),
         message: copy.detail,
     }
 }
@@ -205,18 +206,26 @@ fn note(agent: &str, failure: &Failure) -> Note {
 /// Empty where the clock was set back since, so that the age is not known.
 fn updated(source: &SourceState, refreshing: bool, now: DateTime<Utc>) -> String {
     if refreshing {
-        return "Refreshing…".to_string();
+        return t("Refreshing…").to_string();
     }
     let Some(at) = source.fetched_at.max(source.reported_at) else {
-        return "Not yet updated".to_string();
+        return t("Not yet updated").to_string();
     };
     let Some(age) = age_of(at, now) else {
         return String::new();
     };
     match age.num_minutes() {
-        ..=0 => "Updated just now".to_string(),
-        minutes @ 1..=59 => format!("Updated {minutes}m ago"),
-        minutes => format!("Updated {}h ago", minutes / 60),
+        ..=0 => t("Updated just now").to_string(),
+        minutes @ 1..=59 => tr!("Updated {minutes}m ago", minutes),
+        minutes => tr!("Updated {minutes}h ago", minutes = minutes / 60),
+    }
+}
+
+/// `64% used` or `36% left`, by which of the two the figures state.
+pub(crate) fn percent_with_side(percent: u8, setting: AgentUsagePercent) -> String {
+    match setting {
+        AgentUsagePercent::Used => tr!("{percent}% used", percent),
+        AgentUsagePercent::Remaining => tr!("{percent}% left", percent),
     }
 }
 
@@ -242,9 +251,9 @@ fn windows(
 /// `resets in 3d 2h`, `resets now`.
 pub(crate) fn reset_caption(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     if at > now {
-        format!("resets in {}", countdown(at - now))
+        tr!("resets in {time}", time = countdown(at - now))
     } else {
-        "resets now".to_string()
+        t("resets now").to_string()
     }
 }
 
@@ -256,13 +265,13 @@ fn label(agent: &str, window: &UsageWindow, windows: &[UsageWindow]) -> String {
     }
     match (window.kind, role(agent, window, windows)) {
         // Cursor's one unnamed window is its plan's total.
-        (WindowKind::Span(_), _) if agent == CURSOR => "Plan".to_string(),
-        (WindowKind::Weekly, _) => "Weekly".to_string(),
-        (_, Role::Month) => "Monthly".to_string(),
+        (WindowKind::Span(_), _) if agent == CURSOR => t("Plan").to_string(),
+        (WindowKind::Weekly, _) => t("Weekly").to_string(),
+        (_, Role::Month) => t("Monthly").to_string(),
         (kind, _) => window_minutes(kind)
             .map(window_length_label)
             .or_else(|| window.label.as_ref().map(ToString::to_string))
-            .unwrap_or_else(|| "Session".to_string()),
+            .unwrap_or_else(|| t("Session").to_string()),
     }
 }
 
@@ -270,16 +279,16 @@ fn label(agent: &str, window: &UsageWindow, windows: &[UsageWindow]) -> String {
 fn extra(agent: &str, balance: Option<&Balance>, setting: AgentUsagePercent) -> Option<Extra> {
     let balance = balance?;
     let title = match agent {
-        CLAUDE => "Usage credits",
-        OPENCODE => "Zen balance",
-        CODEX => "Credits",
-        _ => "Balance",
+        CLAUDE => t("Usage credits"),
+        OPENCODE => t("Zen balance"),
+        CODEX => t("Credits"),
+        _ => t("Balance"),
     };
-    let available = |money: &Money| format!("{} available", format_money(money));
+    let available = |money: &Money| tr!("{money} available", money = format_money(money));
     let line = match balance {
         Balance::Money(money) => available(money),
-        Balance::Credits(credits) if credits.unlimited => "Unlimited".to_string(),
-        Balance::Credits(_) => format!("{} available", format_balance(balance)?),
+        Balance::Credits(credits) if credits.unlimited => t("Unlimited").to_string(),
+        Balance::Credits(_) => tr!("{money} available", money = format_balance(balance)?),
         Balance::Spend {
             spent: Some(spent),
             limit,
@@ -287,26 +296,22 @@ fn extra(agent: &str, balance: Option<&Balance>, setting: AgentUsagePercent) -> 
             balance,
         } => {
             let shown = shown_percent(*percent, setting);
-            let side = match setting {
-                AgentUsagePercent::Used => "used",
-                AgentUsagePercent::Remaining => "left",
-            };
             return Some(Extra::Capped {
                 title,
                 used: (*percent).min(100),
                 percent: shown,
                 amounts: format!("{} / {}", format_money(spent), format_money(limit)),
-                share: format!("{shown}% {side}"),
+                share: percent_with_side(shown, setting),
                 balance: balance
                     .as_ref()
-                    .map(|money| format!("Balance {}", format_money(money))),
+                    .map(|money| tr!("Balance {money}", money = format_money(money))),
             });
         }
         Balance::Spend {
             balance: Some(money),
             ..
         } => available(money),
-        Balance::Spend { limit, .. } => format!("Limit {}", format_money(limit)),
+        Balance::Spend { limit, .. } => tr!("Limit {money}", money = format_money(limit)),
         Balance::Unlimited => return None,
         Balance::Prepaid(prepaid) => return Some(prepaid_extra(prepaid)),
         // Orca's words.
@@ -314,11 +319,11 @@ fn extra(agent: &str, balance: Option<&Balance>, setting: AgentUsagePercent) -> 
             return Some(Extra::Unread {
                 title,
                 status: match unread {
-                    UnreadBalance::RefreshFailed => "Refresh failed",
-                    UnreadBalance::NotInReply | UnreadBalance::NoneNamed => "Unavailable",
+                    UnreadBalance::RefreshFailed => t("Refresh failed"),
+                    UnreadBalance::NotInReply | UnreadBalance::NoneNamed => t("Unavailable"),
                 },
                 why: (*unread == UnreadBalance::NotInReply)
-                    .then_some("Balance is not included in this usage response."),
+                    .then_some(t("Balance is not included in this usage response.")),
             });
         }
     };
@@ -326,11 +331,11 @@ fn extra(agent: &str, balance: Option<&Balance>, setting: AgentUsagePercent) -> 
 }
 
 fn prepaid_extra(prepaid: &Prepaid) -> Extra {
-    let short = (!prepaid.available).then_some(INSUFFICIENT_BALANCE);
+    let short = (!prepaid.available).then(|| translate(INSUFFICIENT_BALANCE));
     if prepaid.entries.is_empty() {
         return Extra::Line {
             title: "Balance",
-            line: short.unwrap_or(NO_BALANCE).to_string(),
+            line: short.unwrap_or_else(|| translate(NO_BALANCE)).to_string(),
         };
     }
     let several = prepaid.entries.len() > 1;
@@ -341,11 +346,11 @@ fn prepaid_extra(prepaid: &Prepaid) -> Extra {
             title: if several {
                 format!("Balance ({})", entry.total.currency)
             } else {
-                "Balance".to_string()
+                t("Balance").to_string()
             },
             total: format_money(&entry.total),
-            topped_up: format!("Topped up {}", format_money(&entry.topped_up)),
-            granted: format!("Granted {}", format_money(&entry.granted)),
+            topped_up: tr!("Topped up {money}", money = format_money(&entry.topped_up)),
+            granted: tr!("Granted {money}", money = format_money(&entry.granted)),
         })
         .collect();
     Extra::Prepaid {

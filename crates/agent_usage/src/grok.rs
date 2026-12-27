@@ -1,6 +1,7 @@
 //! Grok's quota, from the Grok CLI's sign-in and xAI's billing views, or from
 //! the CLI itself for a sign-in made through Cursor.
 
+use i18n::{mark, tr_message};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -25,8 +26,10 @@ use crate::{
 const PROXY: &str = "https://cli-chat-proxy.grok.com/v1";
 const DEADLINE: Duration = Duration::from_secs(10);
 const BODY_LIMIT: usize = 64 * 1024;
-const LAPSED: &str = "Grok sign-in expired — run grok on the computer running Zode; sign in if \
-                      prompted. No chat message is needed.";
+const LAPSED: &str = mark(
+    "Grok sign-in expired — run grok on the computer running Zode; sign in if \
+                      prompted. No chat message is needed.",
+);
 
 pub(crate) fn fetch(reach: Reach, handed: Handed) -> BoxFuture<'static, Outcome> {
     async move { read(&reach, &handed).await }.boxed()
@@ -150,7 +153,7 @@ fn across(credits: &Config, fallback: &Config, tier: Option<String>) -> Config {
 }
 
 async fn view(reach: &Reach, url: &str, session: &Session) -> Result<Value, Failure> {
-    let unsent = || Failure::new(FailureKind::Network, "Grok usage request failed");
+    let unsent = || Failure::new(FailureKind::Network, mark("Grok usage request failed"));
     let bearer = Zeroizing::new(format!("Bearer {}", session.token.as_str()));
     let mut headers = vec![
         (
@@ -182,7 +185,9 @@ async fn view(reach: &Reach, url: &str, session: &Session) -> Result<Value, Fail
     )
     .await
     .map_err(|no_reply| match no_reply {
-        NoReply::TimedOut => Failure::new(FailureKind::Network, "Grok usage request timed out"),
+        NoReply::TimedOut => {
+            Failure::new(FailureKind::Network, mark("Grok usage request timed out"))
+        }
         NoReply::Unreachable => unsent(),
         NoReply::TooLarge => unparsed(),
     })?;
@@ -190,12 +195,12 @@ async fn view(reach: &Reach, url: &str, session: &Session) -> Result<Value, Fail
     match status {
         401 | 403 => Err(Failure::new(
             FailureKind::Unknown,
-            format!("Grok usage request unauthorized (HTTP {status})"),
+            tr_message!("Grok usage request unauthorized (HTTP {status})", status),
         )),
         200..=299 => serde_json::from_slice(&reply.body).map_err(|_| unparsed()),
         _ => Err(Failure::new(
             FailureKind::Unknown,
-            format!("Grok usage request failed (HTTP {status})"),
+            tr_message!("Grok usage request failed (HTTP {status})", status),
         )),
     }
 }
@@ -203,7 +208,7 @@ async fn view(reach: &Reach, url: &str, session: &Session) -> Result<Value, Fail
 fn unparsed() -> Failure {
     Failure::new(
         FailureKind::Parse,
-        "Grok usage response could not be parsed",
+        mark("Grok usage response could not be parsed"),
     )
 }
 

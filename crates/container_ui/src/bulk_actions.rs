@@ -14,6 +14,7 @@ use container::{
 };
 use futures::StreamExt as _;
 use gpui::{AnyElement, Context, ScrollStrategy, Task, Window};
+use i18n::{t, tr, translate};
 use ui::prelude::*;
 
 use crate::container_panel::{Busy, ContainerPanel, ListState};
@@ -327,7 +328,7 @@ impl ContainerPanel {
                 .border_b_1()
                 .border_color(cx.theme().colors().border)
                 .child(
-                    Label::new(format!("{count} selected"))
+                    Label::new(tr!("{count} selected", count))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -351,7 +352,7 @@ impl ContainerPanel {
                                             "container-bulk-{}",
                                             action.label()
                                         )),
-                                        action.label(),
+                                        translate(action.label()),
                                     )
                                     .label_size(LabelSize::Small)
                                     .disabled(busy)
@@ -374,7 +375,7 @@ impl ContainerPanel {
                         div()
                             .debug_selector(|| "container-bulk:Remove".into())
                             .child(
-                                Button::new("container-bulk-remove", "Remove\u{2026}")
+                                Button::new("container-bulk-remove", t("Remove\u{2026}"))
                                     .label_size(LabelSize::Small)
                                     .disabled(busy)
                                     .start_icon(
@@ -395,7 +396,7 @@ impl ContainerPanel {
                     div()
                         .debug_selector(|| "container-bulk:Clear".into())
                         .child(
-                            Button::new("container-bulk-clear", "Clear")
+                            Button::new("container-bulk-clear", t("Clear"))
                                 .label_size(LabelSize::Small)
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     this.selection.clear();

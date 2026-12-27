@@ -1,6 +1,7 @@
 //! Agents that start other agents: the MCP tools each agent tab is given for
 //! it, and the ledger they share.
 
+mod model;
 mod plans;
 mod tools;
 
@@ -21,6 +22,7 @@ use context_server::{
     },
 };
 use gpui::{App, AppContext as _, Context, Entity, EntityId, Global, Task, Window};
+use i18n::{t, tr};
 use project::AgentId;
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -28,14 +30,21 @@ use workspace::AgentBrowserToolsServer;
 
 use crate::{agent_view::AgentView, agents_settings::AgentsSettings};
 
+pub(crate) use model::ModelChoice;
+pub(crate) use plans::{Checkout, add_project_worktree};
+
 pub(crate) const SERVER_NAME: &str = "zode_agents";
 
 #[derive(Default)]
 pub(crate) struct Orchestration {
     ledger: Ledger,
-    /// How to start the tasks that wait.
+    /// How each task is started: for those that wait, and to try one again.
     plans: HashMap<u64, plans::Plan>,
+    /// Tasks whose agent is being started right now.
+    starting: HashSet<u64>,
     checkouts: HashMap<u64, plans::Checkout>,
+    /// Those made for an agent that is nobody's task, such as an automation's.
+    tab_checkouts: HashMap<TabId, plans::Checkout>,
     /// Worktree paths handed out, whether or not they are on disk yet.
     claimed: HashSet<PathBuf>,
     /// Coordinators whose closing is watched for.
@@ -68,16 +77,15 @@ fn change<R>(cx: &mut App, act: impl FnOnce(&mut Ledger) -> R) -> R {
     let starting = orchestration.ledger.advance();
     let starting: Vec<_> = starting
         .into_iter()
-        .map(|task| (task, orchestration.plans.remove(&task)))
+        .map(|task| (task, orchestration.plans.get(&task).cloned()))
         .collect();
-    let waiting: HashSet<u64> = orchestration
+    let known: HashSet<u64> = orchestration
         .ledger
         .tasks()
         .iter()
-        .filter(|task| task.outcome == Outcome::Waiting)
         .map(|task| task.id)
         .collect();
-    orchestration.plans.retain(|task, _| waiting.contains(task));
+    orchestration.plans.retain(|task, _| known.contains(task));
     for (task, plan) in starting {
         cx.spawn(async move |cx| match plan {
             Some(plan) => {
@@ -109,6 +117,23 @@ pub(crate) fn tasks(cx: &App) -> Vec<WorkerTask> {
     cx.try_global::<Orchestration>()
         .map(|orchestration| orchestration.ledger.tasks().to_vec())
         .unwrap_or_default()
+}
+
+/// The model and effort `task` was to be started with, in words.
+pub(crate) fn model_of(task: u64, cx: &App) -> Option<String> {
+    cx.try_global::<Orchestration>()?
+        .plans
+        .get(&task)?
+        .model
+        .describe()
+}
+
+/// The task that tries `task` again, once there is one.
+pub(crate) fn retried_as(task: u64, cx: &App) -> Option<u64> {
+    cx.try_global::<Orchestration>()?
+        .plans
+        .get(&task)?
+        .retried_as
 }
 
 /// What agents are waiting for the user to decide.
@@ -197,13 +222,35 @@ fn stop_worker(view: &Entity<AgentView>, cx: &mut App) {
     }
 }
 
+/// Has the agent in `tab`, and those it starts, know that `checkout` is its
+/// own: the project does not.
+pub(crate) fn keep_checkout(view: &Entity<AgentView>, checkout: Checkout, cx: &mut App) {
+    let tab = tab_id(view.entity_id());
+    orchestration(cx).tab_checkouts.insert(tab, checkout);
+    cx.observe_release(view, move |_, cx| {
+        orchestration(cx).tab_checkouts.remove(&tab);
+    })
+    .detach();
+}
+
+/// The branch of the checkout the agent in `tab` knows as its own.
+#[cfg(test)]
+pub(crate) fn checkout_branch_of(tab: EntityId, cx: &App) -> Option<String> {
+    plans::checkout_of(tab_id(tab), cx).map(|checkout| checkout.worktree.branch)
+}
+
 /// Has what `tab` planned and asked dropped once it closes.
 fn watch_coordinator(view: &Entity<AgentView>, cx: &mut App) {
     let tab = view.entity_id();
     if orchestration(cx).watched.insert(tab_id(tab)) {
         cx.observe_release(view, move |_, cx| {
             on_agent_gone(tab, cx);
-            orchestration(cx).watched.remove(&tab_id(tab));
+            let orchestration = orchestration(cx);
+            orchestration.watched.remove(&tab_id(tab));
+            // Nobody else may try its tasks again.
+            orchestration
+                .plans
+                .retain(|_, plan| plan.coordinator != tab_id(tab));
         })
         .detach();
     }
@@ -247,9 +294,10 @@ fn dismiss_question(decision: u64, cx: &mut App) {
 
 /// Tells the user that an agent waits for them to decide something.
 fn announce_decision(decision: u64, asker: &str, question: &str, cx: &mut App) {
-    let message = format!(
-        "{asker} asks: {}",
-        util::truncate_and_trailoff(question, 200)
+    let message = tr!(
+        "{agent} asks: {question}",
+        agent = asker,
+        question = util::truncate_and_trailoff(question, 200)
     );
     workspace::notifications::show_app_notification(
         decision_notification(decision),
@@ -260,7 +308,7 @@ fn announce_decision(decision: u64, asker: &str, question: &str, cx: &mut App) {
                     message.clone(),
                     cx,
                 )
-                .primary_message("Answer")
+                .primary_message(t("Answer"))
                 .primary_on_click(|window, cx| {
                     window.dispatch_action(Box::new(zode_actions::agent::ReviewAgentTasks), cx);
                     cx.emit(gpui::DismissEvent);
@@ -325,7 +373,7 @@ pub(crate) fn question_bar(tab: EntityId, cx: &App) -> Option<impl IntoElement +
                     }),
             )
             .child(
-                Button::new("answer-in-words", "Answer\u{2026}")
+                Button::new("answer-in-words", t("Answer\u{2026}"))
                     .label_size(LabelSize::Small)
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(zode_actions::agent::ReviewAgentTasks), cx);
@@ -356,6 +404,7 @@ pub(crate) fn start_tools(
         server.handle_request::<Ping>(|_, _| Task::ready(Ok(())));
         server.add_tool(tools::ListAgents(caller.clone()));
         server.add_tool(tools::StartAgent(caller.clone()));
+        server.add_tool(tools::RetryAgent(caller.clone()));
         server.add_tool(tools::AskUser(caller.clone()));
         server.add_tool(tools::SendMessage(caller.clone()));
         server.add_tool(tools::ReadMessages(caller.clone()));

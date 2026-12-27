@@ -16,6 +16,7 @@ use workspace::Workspace;
 
 use crate::branch_panel::checkout_state::CheckoutViewState;
 use crate::branch_panel::panel::{BranchPanel, SessionReload};
+use crate::branch_panel::pull_requests::PullRequestCards;
 use crate::branch_panel::state::{SerializedBranchPanel, StoredKey};
 use crate::branch_panel::tree::{AgentActivity, AgentEntry, RowKey, TreeRow, build_rows};
 
@@ -93,6 +94,7 @@ impl BranchPanel {
                 _activity_tick: None,
                 listening_ports: Default::default(),
                 _ports_scan: None,
+                _pull_request_poll: None,
                 _subscriptions: Vec::new(),
             };
 
@@ -107,6 +109,8 @@ impl BranchPanel {
             // safe where a `read` inside this closure would panic.
             subscriptions.push(Self::observe_agent_tabs(cx, &workspace_entity));
             subscriptions.push(Self::observe_all_agent_tabs(cx));
+            let cards = PullRequestCards::global(cx);
+            subscriptions.push(cx.observe(&cards, |panel, _, cx| panel.pull_requests_changed(cx)));
             panel._subscriptions = subscriptions;
             panel
         })

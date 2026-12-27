@@ -1,62 +1,118 @@
 use std::time::{Duration, SystemTime};
 
+use i18n::{Message, mark, tr_message};
+
 /// Every message here is meant to be shown to the user as is. None of them
 /// carries the token: the variants hold only what GitHub or the system said.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GithubError {
-    #[error(
-        "Not signed in to GitHub. Sign in with the GitHub CLI (`gh auth login`) or connect an account."
-    )]
     NotSignedIn,
-    #[error("GitHub no longer accepts this token. Connect the account again.")]
     TokenRevoked,
-    #[error(
-        "The GitHub token lacks the `{scope}` scope. Grant it with `gh auth refresh -s {scope}` or connect the account again."
-    )]
-    MissingScope { scope: String },
-    #[error(
-        "This organization uses SAML single sign-on. Authorize the token for it on GitHub, then reload."
-    )]
-    SsoRequired { authorize_url: String },
-    #[error(
-        "{} restricts which apps can read its data. Ask an owner to approve the app, then reload.",
-        org.as_deref().map_or_else(|| "The organization".to_string(), |org| format!("The organization {org}"))
-    )]
-    OrgRestricted { org: Option<String> },
-    #[error(
-        "GitHub's rate limit was reached. {}",
-        retry_after.map_or_else(
-            || "Try again once it resets.".to_string(),
-            |wait| format!("GitHub asked to wait {} s.", wait.as_secs())
-        )
-    )]
+    MissingScope {
+        scope: String,
+    },
+    SsoRequired {
+        authorize_url: String,
+    },
+    OrgRestricted {
+        org: Option<String>,
+    },
     RateLimited {
         reset_at: Option<SystemTime>,
         /// The wait GitHub named in `retry-after`, as sent. The write queue
         /// holds writes back for at most [`crate::MAX_WRITE_PAUSE`].
         retry_after: Option<Duration>,
     },
-    #[error("GitHub could not find this, or the token cannot see it.")]
     NotFound,
-    #[error("GitHub refused the request: {message}")]
-    Forbidden { message: String },
-    #[error("GitHub rejected the change: {message}")]
-    Rejected { message: String },
-    #[error("Could not reach GitHub: {message}")]
-    Network { message: String },
+    Forbidden {
+        message: String,
+    },
+    Rejected {
+        message: String,
+    },
+    Network {
+        message: String,
+    },
     /// A write whose answer never arrived whole: it may have reached GitHub
     /// and been applied. Unlike [`GithubError::Network`], sending it again
     /// can duplicate it.
-    #[error(
-        "GitHub may already have applied this change ({message}). Reload and check before trying again."
-    )]
-    OutcomeUnknown { message: String },
-    #[error("GitHub sent an answer Zode could not read: {message}")]
-    UnexpectedResponse { message: String },
-    #[error("The GitHub CLI failed: {message}")]
-    GhCli { message: String },
-    #[error("Could not read the GitHub token from the system keychain: {message}")]
-    Keychain { message: String },
+    OutcomeUnknown {
+        message: String,
+    },
+    UnexpectedResponse {
+        message: String,
+    },
+    GhCli {
+        message: String,
+    },
+    Keychain {
+        message: String,
+    },
+}
+
+fn restricted(organization: Option<&str>) -> Message {
+    match organization {
+        Some(organization) => tr_message!(
+            "The organization {organization} restricts which apps can read its data. Ask an owner to approve the app, then reload.",
+            organization
+        ),
+        None => mark(
+            "The organization restricts which apps can read its data. Ask an owner to approve the app, then reload.",
+        )
+        .into(),
+    }
+}
+
+fn rate_limited(retry_after: Option<Duration>) -> Message {
+    match retry_after {
+        Some(wait) => tr_message!(
+            "GitHub's rate limit was reached. GitHub asked to wait {seconds} s.",
+            seconds = wait.as_secs()
+        ),
+        None => mark("GitHub's rate limit was reached. Try again once it resets.").into(),
+    }
+}
+
+/// `{}` is English, for logs and a paired phone. `{:#}` is in the language of the
+/// interface, as in [`Message`].
+impl std::fmt::Display for GithubError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
+    }
+}
+
+impl std::error::Error for GithubError {}
+
+impl GithubError {
+    /// In both languages, for a value that outlives this error.
+    pub fn message(&self) -> Message {
+        match self {
+            Self::NotSignedIn => mark("Not signed in to GitHub. Sign in with the GitHub CLI (`gh auth login`) or connect an account.").into(),
+            Self::TokenRevoked => mark("GitHub no longer accepts this token. Connect the account again.").into(),
+            Self::MissingScope { scope } => tr_message!("The GitHub token lacks the `{scope}` scope. Grant it with `gh auth refresh -s {scope}` or connect the account again.", scope),
+            Self::SsoRequired { .. } => mark("This organization uses SAML single sign-on. Authorize the token for it on GitHub, then reload.").into(),
+            Self::OrgRestricted { org } => restricted(org.as_deref()),
+            Self::RateLimited { retry_after, .. } => rate_limited(*retry_after),
+            Self::NotFound => mark("GitHub could not find this, or the token cannot see it.").into(),
+            Self::Forbidden { message } => tr_message!("GitHub refused the request: {message}", message),
+            Self::Rejected { message } => tr_message!("GitHub rejected the change: {message}", message),
+            Self::Network { message } => tr_message!("Could not reach GitHub: {message}", message),
+            Self::OutcomeUnknown { message } => tr_message!("GitHub may already have applied this change ({message}). Reload and check before trying again.", message),
+            Self::UnexpectedResponse { message } => tr_message!("GitHub sent an answer Zode could not read: {message}", message),
+            Self::GhCli { message } => tr_message!("The GitHub CLI failed: {message}", message),
+            Self::Keychain { message } => tr_message!("Could not read the GitHub token from the system keychain: {message}", message),
+        }
+    }
+
+    /// For a write that failed: `false` only when it is certain nothing was
+    /// changed. A server error or an answer that does not read can come
+    /// after the change was made.
+    pub fn may_have_been_applied(&self) -> bool {
+        matches!(
+            self,
+            Self::OutcomeUnknown { .. } | Self::UnexpectedResponse { .. }
+        )
+    }
 }
 
 pub type GithubResult<T> = Result<T, GithubError>;
@@ -95,4 +151,31 @@ pub(crate) fn org_restriction(message: &str) -> Option<GithubError> {
         .filter(|org| crate::model::is_valid_path_part(org))
         .map(str::to_string);
     Some(GithubError::OrgRestricted { org })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_is_english_outside_the_window() {
+        let _language = i18n::set_language_for_test("vi");
+        let errors = [
+            GithubError::NotSignedIn,
+            GithubError::OrgRestricted { org: None },
+            GithubError::RateLimited {
+                reset_at: None,
+                retry_after: Some(Duration::from_secs(5)),
+            },
+            GithubError::Rejected {
+                message: "no".to_string(),
+            },
+        ];
+        for error in errors {
+            let english = error.to_string();
+            let shown = format!("{error:#}");
+            assert!(english.is_ascii(), "{english}");
+            assert!(!shown.is_ascii(), "{shown}");
+        }
+    }
 }

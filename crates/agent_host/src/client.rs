@@ -33,6 +33,8 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 /// Chunks of output that may wait to be drawn before the agent is held back.
 const OUTPUT_QUEUE: usize = 64;
 
+const INPUT_PART_BYTES: usize = 1024 * 1024;
+
 /// What comes from an agent.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FromHost {
@@ -42,6 +44,8 @@ pub enum FromHost {
     Output(Vec<u8>),
     /// The agent's process ended, with its code when it has one.
     Exited(Option<i32>),
+    /// Another process group of a terminal came to the foreground.
+    Foreground(u32),
 }
 
 #[derive(Debug)]
@@ -60,21 +64,71 @@ pub struct Attached {
     pub commands: Sender<ToHost>,
 }
 
+/// What was on a terminal before a tab attached to it. It is to be drawn in
+/// order before anything else, and without answering the questions in it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Replayed {
+    /// What follows was wrapped for a screen of this size.
+    Size(Size),
+    Output(Vec<u8>),
+}
+
+pub struct AttachedTerminal {
+    pub attached: Attached,
+    pub replay: Vec<Replayed>,
+}
+
+pub enum FoundTerminal {
+    /// It is shown here from now on.
+    Attached(AttachedTerminal),
+    /// Another tab, of this Zode or of another, shows it.
+    InUse,
+    /// It has ended, or never was.
+    Ended,
+}
+
 /// Starts an agent under the host in `directory`, which `program` is run to
 /// start when there is none.
 pub fn start(directory: &Path, program: &Path, id: String, launch: Launch) -> Result<Attached> {
     let request = Request::Start { id, launch };
-    let mut stream = connect_or_start(directory, program)?;
-    let first = attach_with(stream, &request);
-    match first {
-        Ok(Some(attached)) => return Ok(attached),
-        Ok(None) => bail!("the agent host did not know what to start"),
-        Err(error) if error.is::<Refused>() => return Err(error),
-        // The host was on its way out. Its successor is asked once.
-        Err(error) => log::info!("asking the agent host again: {error:#}"),
+    match start_with(directory, program, &request)? {
+        Answer::Attached { attached, .. } => Ok(attached),
+        Answer::Unknown | Answer::InUse => bail!("the agent host did not know what to start"),
     }
-    stream = connect_or_start(directory, program)?;
-    attach_with(stream, &request)?.context("the agent host did not know what to start")
+}
+
+/// Starts a terminal under the host in `directory`. Fails when that is of an
+/// earlier Zode, which runs agents alone, so that the caller can run the
+/// terminal itself.
+pub fn start_terminal(
+    directory: &Path,
+    program: &Path,
+    id: String,
+    launch: Launch,
+) -> Result<AttachedTerminal> {
+    let request = Request::StartTerminal { id, launch };
+    let answer = start_with(directory, program, &request).or_else(|error| {
+        if !error.is::<Refused>() && matches!(list_terminals(directory), Ok(None)) {
+            bail!("agents still run in a process that an earlier Zode started");
+        }
+        Err(error)
+    })?;
+    match answer {
+        Answer::Attached { attached, replay } => Ok(AttachedTerminal { attached, replay }),
+        Answer::Unknown | Answer::InUse => bail!("the agent host did not know what to start"),
+    }
+}
+
+fn start_with(directory: &Path, program: &Path, request: &Request) -> Result<Answer> {
+    let stream = connect_or_start(directory, program)?;
+    match attach_with(stream, request) {
+        // The host was on its way out. Its successor is asked once.
+        Err(error) if !error.is::<Refused>() => {
+            log::info!("asking the agent host again: {error:#}");
+            attach_with(connect_or_start(directory, program)?, request)
+        }
+        answer => answer,
+    }
 }
 
 /// Connects to an agent the host is running; `None` when it runs no such one,
@@ -83,7 +137,44 @@ pub fn attach(directory: &Path, id: String, size: Size) -> Result<Option<Attache
     let Some(stream) = connect(directory)? else {
         return Ok(None);
     };
-    attach_with(stream, &Request::Attach { id, size })
+    match attach_with(stream, &Request::Attach { id, size })? {
+        Answer::Attached { attached, .. } => Ok(Some(attached)),
+        Answer::Unknown => Ok(None),
+        Answer::InUse => bail!("the agent is shown elsewhere"),
+    }
+}
+
+/// Connects to a terminal the host is running, unless some tab shows it.
+pub fn attach_terminal(directory: &Path, id: String) -> Result<FoundTerminal> {
+    let Some(stream) = connect(directory)? else {
+        return Ok(FoundTerminal::Ended);
+    };
+    Ok(
+        match attach_with(stream, &Request::AttachTerminal { id })? {
+            Answer::Attached { attached, replay } => {
+                FoundTerminal::Attached(AttachedTerminal { attached, replay })
+            }
+            Answer::Unknown => FoundTerminal::Ended,
+            Answer::InUse => FoundTerminal::InUse,
+        },
+    )
+}
+
+/// Every terminal the host is running; `None` when the host is of an earlier
+/// Zode, which runs agents alone.
+pub fn list_terminals(directory: &Path) -> Result<Option<Vec<Hosted>>> {
+    match ask(directory, Request::ListTerminals, ANSWER_LIMIT) {
+        Ok(None) => Ok(Some(Vec::new())),
+        Ok(Some(Reply::List(terminals))) => Ok(Some(terminals)),
+        Ok(Some(other)) => bail!("the agent host answered {other:?}"),
+        Err(error) if error.is::<Refused>() => Err(error),
+        // It closes the connection on what it does not know. One that answers
+        // what it has always known is well.
+        Err(error) => match list(directory) {
+            Ok(_) => Ok(None),
+            Err(_) => Err(error),
+        },
+    }
 }
 
 /// Every agent the host is running.
@@ -99,6 +190,16 @@ pub fn list(directory: &Path) -> Result<Vec<Hosted>> {
 /// error.
 pub fn kill(directory: &Path, id: String) -> Result<()> {
     match ask(directory, Request::Kill { id }, ANSWER_LIMIT)? {
+        None | Some(Reply::Done | Reply::Unknown) => Ok(()),
+        Some(other) => bail!("the agent host answered {other:?}"),
+    }
+}
+
+/// Has `bytes` replayed to whoever attaches to the terminal later, as if its
+/// program had written them, without the program getting them. One that has
+/// ended is not an error; a host of an earlier Zode cannot, and is one.
+pub fn record(directory: &Path, id: String, bytes: Vec<u8>) -> Result<()> {
+    match ask(directory, Request::Record { id, bytes }, ANSWER_LIMIT)? {
         None | Some(Reply::Done | Reply::Unknown) => Ok(()),
         Some(other) => bail!("the agent host answered {other:?}"),
     }
@@ -169,17 +270,50 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-fn attach_with(stream: UnixStream, request: &Request) -> Result<Option<Attached>> {
+enum Answer {
+    Attached {
+        attached: Attached,
+        /// Empty for an agent, whose replay comes with its output.
+        replay: Vec<Replayed>,
+    },
+    Unknown,
+    InUse,
+}
+
+/// A terminal's replay ends with an empty piece.
+fn read_replay(reader: &mut impl std::io::Read) -> Result<Vec<Replayed>> {
+    let mut replay = Vec::new();
+    loop {
+        match read_frame(reader)?.context("the connection was closed")? {
+            (Kind::Resize, size) => replay.push(Replayed::Size(serde_json::from_slice(&size)?)),
+            (Kind::Replay, bytes) if bytes.is_empty() => return Ok(replay),
+            (Kind::Replay, bytes) => replay.push(Replayed::Output(bytes)),
+            (other, _) => bail!("unexpected {other:?} in a replay"),
+        }
+    }
+}
+
+fn attach_with(stream: UnixStream, request: &Request) -> Result<Answer> {
     let request = request.clone();
-    let (reply, mut reader, mut writer) = within(ANSWER_LIMIT, move || {
+    let (reply, replay, mut reader, mut writer) = within(ANSWER_LIMIT, move || {
+        let is_terminal = matches!(
+            request,
+            Request::StartTerminal { .. } | Request::AttachTerminal { .. }
+        );
         let (mut reader, mut writer) = split(stream)?;
         write_json(&mut writer, Kind::Request, &request)?;
         let reply = expect_json(&mut reader, Kind::Reply)?;
-        Ok((reply, reader, writer))
+        let replay = if is_terminal && matches!(reply, Reply::Attached(_)) {
+            read_replay(&mut reader)?
+        } else {
+            Vec::new()
+        };
+        Ok((reply, replay, reader, writer))
     })?;
     let agent = match reply {
         Reply::Attached(agent) => agent,
-        Reply::Unknown => return Ok(None),
+        Reply::Unknown => return Ok(Answer::Unknown),
+        Reply::InUse => return Ok(Answer::InUse),
         Reply::Failed(reason) => return Err(Refused(reason).into()),
         other => bail!("the agent host answered {other:?}"),
     };
@@ -196,11 +330,14 @@ fn attach_with(stream: UnixStream, request: &Request) -> Result<Option<Attached>
                 log::debug!("the agent host went away: {error:#}");
             }
         })?;
-    Ok(Some(Attached {
-        agent,
-        output,
-        commands,
-    }))
+    Ok(Answer::Attached {
+        attached: Attached {
+            agent,
+            output,
+            commands,
+        },
+        replay,
+    })
 }
 
 fn read_output(reader: &mut impl std::io::Read, output: &Sender<FromHost>) {
@@ -211,6 +348,13 @@ fn read_output(reader: &mut impl std::io::Read, output: &Sender<FromHost>) {
             Ok(Some((Kind::Exited, code))) => {
                 FromHost::Exited(serde_json::from_slice(&code).unwrap_or_default())
             }
+            Ok(Some((Kind::Foreground, pid))) => match serde_json::from_slice(&pid) {
+                Ok(pid) => FromHost::Foreground(pid),
+                Err(error) => {
+                    log::warn!("a foreground process that is none: {error}");
+                    continue;
+                }
+            },
             Ok(Some((Kind::Detach, _)) | None) => return,
             Ok(Some((kind, _))) => {
                 log::warn!("unexpected {kind:?} from the agent host");
@@ -230,7 +374,12 @@ fn read_output(reader: &mut impl std::io::Read, output: &Sender<FromHost>) {
 fn write_commands(writer: &mut impl std::io::Write, commands: &Receiver<ToHost>) -> Result<()> {
     while let Ok(command) = commands.recv_blocking() {
         match command {
-            ToHost::Input(bytes) => write_frame(writer, Kind::Input, &bytes)?,
+            // A paste may be larger than any one frame.
+            ToHost::Input(bytes) => {
+                for part in bytes.chunks(INPUT_PART_BYTES) {
+                    write_frame(writer, Kind::Input, part)?;
+                }
+            }
             ToHost::Resize(size) => write_json(writer, Kind::Resize, &size)?,
             ToHost::Kill => write_frame(writer, Kind::Kill, &[])?,
         }

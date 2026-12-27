@@ -1,3 +1,4 @@
+use i18n::tr;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,13 +119,17 @@ fn announce_switch(switched: &crate::account_switch::Switched, cx: &mut App) {
         Provider::Claude => "Claude Code",
         Provider::Codex => "Codex",
     };
-    let account = match &switched.to {
-        Some(label) => format!("the account \"{label}\""),
-        None => "its own sign-in".to_string(),
+    let message = match &switched.to {
+        Some(label) => tr!(
+            "{agent} reached its limit. New sessions, and running ones that reach it, now use the account \"{label}\".",
+            agent,
+            label
+        ),
+        None => tr!(
+            "{agent} reached its limit. New sessions, and running ones that reach it, now use its own sign-in.",
+            agent
+        ),
     };
-    let message = format!(
-        "{agent} reached its limit. New sessions, and running ones that reach it, now use {account}."
-    );
     workspace::notifications::show_app_notification(
         workspace::notifications::NotificationId::unique::<AccountSwitched>(),
         cx,

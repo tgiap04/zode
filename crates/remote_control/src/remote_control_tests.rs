@@ -40,6 +40,7 @@ use crate::{
 };
 
 mod qr_pairing_tests;
+mod terminal_console_tests;
 
 const USER_ID: &str = "user-1";
 const HOST_DEVICE: &str = "host-device";
@@ -1665,7 +1666,9 @@ fn problems(events: &std::cell::RefCell<Vec<crate::RemoteHostEvent>>) -> Vec<(St
         .borrow()
         .iter()
         .filter_map(|event| match event {
-            crate::RemoteHostEvent::Problem { message, retry } => Some((message.clone(), *retry)),
+            crate::RemoteHostEvent::Problem { message, retry } => {
+                Some((message.to_string(), *retry))
+            }
             _ => None,
         })
         .collect()
@@ -4972,3 +4975,4 @@ mod open_request_slots;
 mod open_requests;
 mod push_requests;
 mod session_requests;
+mod workspace_requests;

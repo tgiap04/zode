@@ -12,6 +12,8 @@ mod lsp_uri_rewrite;
 mod mirror_sync;
 mod path_mapping;
 mod port_forward;
+mod port_forward_hosts;
+mod port_forward_list;
 
 pub use execution_indicator::ExecutionIndicator;
 pub use execution_session::{
@@ -28,7 +30,9 @@ pub use hosted_language_servers::launch_language_server;
 pub use mirror_sync::{MirrorSync, SyncStatus};
 pub use path_mapping::PathMapping;
 pub use port_forward::PortForwards;
+pub use port_forward_hosts::ShowPorts;
 
+use i18n::{Message, error_text, t, tr, tr_message};
 use std::time::Instant;
 
 use futures::FutureExt as _;
@@ -51,6 +55,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(project::lsp_store::GlobalLanguageServerLauncher(
         std::sync::Arc::new(launch_language_server),
     ));
+    port_forward_hosts::init(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(|workspace, _: &MeasureConnection, _window, cx| {
             measure_connection(workspace, cx);
@@ -80,7 +85,7 @@ fn measure_connection(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         workspace.show_toast(
             Toast::new(
                 id,
-                "Open a project on the other machine first (Open a Project on…), then measure from its window.",
+                t("Open a project on the other machine first (Open a Project on…), then measure from its window."),
             ),
             cx,
         );
@@ -92,7 +97,10 @@ fn measure_connection(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     workspace.show_toast(
         Toast::new(
             id.clone(),
-            format!("Measuring the connection to {host}; this takes about a minute…"),
+            tr!(
+                "Measuring the connection to {host}; this takes about a minute…",
+                host
+            ),
         ),
         cx,
     );
@@ -112,17 +120,24 @@ fn measure_connection(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     cx.spawn(async move |workspace, cx| {
         let text = match run_probe(&send, &Instant::now).await {
             Ok(report) => report.render(&host),
-            Err(error) => format!("Measuring the connection to {host} failed: {error:#}"),
+            Err(error) => tr_message!(
+                "Measuring the connection to {host} failed: {error}",
+                host,
+                error = Message::of(&error)
+            ),
         };
         log::info!("{text}");
         workspace
             .update(cx, |workspace, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                cx.write_to_clipboard(ClipboardItem::new_string(text.shown().to_string()));
                 workspace.dismiss_notification(&id, cx);
                 workspace.show_notification(id, cx, |cx| {
                     cx.new(|cx| {
-                        MessageNotification::new(format!("{text}\n\nCopied to the clipboard."), cx)
-                            .with_title("Connection measurement")
+                        MessageNotification::new(
+                            format!("{text:#}\n\n{}", t("Copied to the clipboard.")),
+                            cx,
+                        )
+                        .with_title(t("Connection measurement"))
                     })
                 });
             })
@@ -147,13 +162,17 @@ fn forward_port(workspace: &mut Workspace, action: ForwardPort, cx: &mut Context
         }
         .await;
         let message = match forwarded {
-            Ok(local_port) => format!(
-                "Port {} on {} is reachable here at 127.0.0.1:{local_port}",
-                action.port, action.host
+            Ok(local_port) => tr!(
+                "Port {port} on {host} is reachable here at 127.0.0.1:{local_port}",
+                port = action.port,
+                host = action.host,
+                local_port
             ),
-            Err(error) => format!(
-                "Couldn't forward port {} from {}: {error:#}",
-                action.port, action.host
+            Err(error) => tr!(
+                "Couldn't forward port {port} from {host}: {error}",
+                port = action.port,
+                host = action.host,
+                error = error_text(&error)
             ),
         };
         workspace

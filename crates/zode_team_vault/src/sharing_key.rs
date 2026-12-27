@@ -1,4 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use i18n::{mark, tr_message};
 use remote_relay_protocol::{DeviceKeypair, KEY_LEN, is_low_order_public_key};
 use sha2::{Digest as _, Sha256};
 use zeroize::{Zeroize as _, Zeroizing};
@@ -87,7 +88,7 @@ impl SharingKeypair {
     pub fn generate() -> Result<Self, TeamCryptoError> {
         DeviceKeypair::generate()
             .map(Self)
-            .map_err(|error| TeamCryptoError::Malformed(error.to_string()))
+            .map_err(|error| TeamCryptoError::Malformed(error.to_string().into()))
     }
 
     /// Rebuilds the pair from its private half, deriving the public half.
@@ -95,7 +96,7 @@ impl SharingKeypair {
         private_key: Zeroizing<[u8; KEY_LEN]>,
     ) -> Result<Self, TeamCryptoError> {
         let keypair = DeviceKeypair::from_private_key(private_key)
-            .map_err(|error| TeamCryptoError::Malformed(error.to_string()))?;
+            .map_err(|error| TeamCryptoError::Malformed(error.to_string().into()))?;
         if is_low_order_public_key(keypair.public_key()) {
             return Err(TeamCryptoError::LowOrderKey);
         }
@@ -134,7 +135,7 @@ pub fn decode_public_key(encoded: &str) -> Result<[u8; KEY_LEN], TeamCryptoError
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| {
-            TeamCryptoError::Malformed("a public key is 32 bytes of base64url".into())
+            TeamCryptoError::Malformed(mark("a public key is 32 bytes of base64url").into())
         })?;
     if is_low_order_public_key(&public_key) {
         return Err(TeamCryptoError::LowOrderKey);
@@ -167,9 +168,10 @@ pub fn open_private_key(
 ) -> Result<SharingKeypair, TeamCryptoError> {
     let mut bytes = decrypt_at(dek, user_id, &Resource::sharing_key(), envelope)?;
     let parsed = <[u8; KEY_LEN]>::try_from(bytes.as_slice()).map_err(|_| {
-        TeamCryptoError::Malformed(format!(
-            "the sealed sharing key is {} bytes, not {KEY_LEN}",
-            bytes.len()
+        TeamCryptoError::Malformed(tr_message!(
+            "the sealed sharing key is {count} bytes, not {KEY_LEN}",
+            count = bytes.len(),
+            KEY_LEN
         ))
     });
     // The decrypted copy must not outlive this function, parsed or not.

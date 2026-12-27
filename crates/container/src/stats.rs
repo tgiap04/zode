@@ -1,5 +1,6 @@
 //! One-shot resource usage, as the engines print it.
 
+use i18n::tr_message;
 use serde_json::Value;
 
 use crate::backend::ContainerError;
@@ -88,7 +89,7 @@ pub(crate) fn parse_engine_stats(stdout: &str) -> Result<Vec<Stats>, ContainerEr
         return Ok(Vec::new());
     }
     let parse_error = |error: serde_json::Error| ContainerError::Parse {
-        detail: format!("could not read stats output: {error}"),
+        detail: tr_message!("could not read stats output: {error}", error),
     };
     let rows: Vec<Value> = if trimmed.starts_with('[') {
         serde_json::from_str(trimmed).map_err(parse_error)?

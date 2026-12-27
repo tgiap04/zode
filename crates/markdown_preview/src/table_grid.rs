@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{Context, Subscription};
+use i18n::t;
 use language::{BufferSnapshot, TransactionId};
 
 use crate::markdown_preview_view::MarkdownPreviewView;
@@ -81,7 +82,7 @@ impl MarkdownPreviewView {
             });
             let Some((table, cell)) = found else {
                 self.refuse(
-                    "The table changed elsewhere, so what was typed was not written.",
+                    t("The table changed elsewhere, so what was typed was not written."),
                     cx,
                 );
                 return;
@@ -96,7 +97,7 @@ impl MarkdownPreviewView {
                 // Without the text: the log is no place for what a document holds.
                 log::error!("a cell could not be written into its table");
                 self.refuse(
-                    "The table cannot hold this text, so it was not written to the file.",
+                    t("The table cannot hold this text, so it was not written to the file."),
                     cx,
                 );
             }

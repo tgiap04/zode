@@ -1967,3 +1967,141 @@ mod resolve_worktree_tests {
         }
     }
 }
+
+mod paused_operations {
+    use std::{path::Path, sync::Arc};
+
+    use fs::FakeFs;
+    use git::{
+        Oid,
+        repository::{GitOperation, OperationOutcome, OperationStep, repo_path},
+    };
+    use gpui::{Entity, TestAppContext};
+    use project::{
+        Project,
+        git_store::{CommitAction, Repository},
+    };
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::path;
+
+    /// The project is returned to be held: dropping it stops the watching of
+    /// the folder.
+    async fn repository(
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Project>, Entity<Repository>) {
+        zlog::init_test();
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/project"), json!({ ".git": {}, "a.txt": "a" }))
+            .await;
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("the folder is a repository")
+        });
+        (fs, project, repository)
+    }
+
+    fn dot_git() -> &'static Path {
+        Path::new(path!("/project/.git"))
+    }
+
+    fn commit() -> Oid {
+        Oid::from_bytes(&[7; 20]).expect("20 bytes")
+    }
+
+    fn commands(fs: &FakeFs) -> Vec<String> {
+        fs.with_git_state(dot_git(), false, |state| state.operation_commands.clone())
+            .expect("the fake repository exists")
+    }
+
+    fn operation(repository: &Entity<Repository>, cx: &mut TestAppContext) -> Option<GitOperation> {
+        repository.read_with(cx, |repository, _| repository.operation)
+    }
+
+    #[gpui::test]
+    async fn test_the_snapshot_follows_the_paused_operation(cx: &mut TestAppContext) {
+        let (fs, _project, repository) = repository(cx).await;
+        assert_eq!(operation(&repository, cx), None);
+
+        fs.with_git_state(dot_git(), true, |state| {
+            state.operation = Some(GitOperation::Rebase);
+        })
+        .expect("the fake repository exists");
+        cx.executor().run_until_parked();
+        assert_eq!(operation(&repository, cx), Some(GitOperation::Rebase));
+
+        let outcome = repository
+            .update(cx, |repository, _| {
+                repository.step_operation(GitOperation::Rebase, OperationStep::Abort)
+            })
+            .await
+            .expect("the job runs")
+            .expect("git aborts");
+        cx.executor().run_until_parked();
+        assert_eq!(outcome, OperationOutcome::Finished);
+        assert_eq!(operation(&repository, cx), None);
+        assert_eq!(commands(&fs), ["rebase --abort"]);
+    }
+
+    #[gpui::test]
+    async fn test_a_commit_is_applied_and_a_conflict_reported(cx: &mut TestAppContext) {
+        let (fs, _project, repository) = repository(cx).await;
+        fs.with_git_state(dot_git(), false, |state| {
+            state.simulated_operation_conflicts = vec![repo_path("a.txt")];
+        })
+        .expect("the fake repository exists");
+
+        let outcome = repository
+            .update(cx, |repository, _| {
+                repository.apply_commit(CommitAction::CherryPick, commit())
+            })
+            .await
+            .expect("the job runs")
+            .expect("a conflict is not a failure");
+        cx.executor().run_until_parked();
+        assert_eq!(outcome, OperationOutcome::StoppedOnConflicts);
+        assert_eq!(operation(&repository, cx), Some(GitOperation::CherryPick));
+
+        let refused = repository
+            .update(cx, |repository, _| {
+                repository.apply_commit(CommitAction::Checkout, commit())
+            })
+            .await
+            .expect("the job runs");
+        assert!(refused.is_err(), "{refused:?}");
+
+        repository
+            .update(cx, |repository, _| {
+                repository.step_operation(GitOperation::CherryPick, OperationStep::Abort)
+            })
+            .await
+            .expect("the job runs")
+            .expect("git aborts");
+        for action in [CommitAction::Revert, CommitAction::Checkout] {
+            repository
+                .update(cx, |repository, _| {
+                    repository.apply_commit(action, commit())
+                })
+                .await
+                .expect("the job runs")
+                .expect("git applies it");
+        }
+        let sha = commit().to_string();
+        assert_eq!(
+            commands(&fs),
+            [
+                format!("cherry-pick {sha}"),
+                "cherry-pick --abort".to_string(),
+                format!("revert {sha}"),
+                format!("checkout --detach {sha}"),
+            ]
+        );
+    }
+}

@@ -11,14 +11,14 @@ use crate::{
     protocol::{Launch, Size},
 };
 
-const SIZE: Size = Size {
+pub(crate) const SIZE: Size = Size {
     columns: 80,
     rows: 24,
 };
-const LIMIT: Duration = Duration::from_secs(20);
+pub(crate) const LIMIT: Duration = Duration::from_secs(20);
 
 /// A shell that stays until told to leave, which is what an agent looks like.
-fn shell(directory: &Path) -> Launch {
+pub(crate) fn shell(directory: &Path) -> Launch {
     let (program, args) = if cfg!(windows) {
         ("cmd.exe", vec!["/Q".to_string(), "/K".to_string()])
     } else {
@@ -36,7 +36,7 @@ fn shell(directory: &Path) -> Launch {
     }
 }
 
-fn begin_host(directory: &Path) -> std::thread::JoinHandle<()> {
+pub(crate) fn begin_host(directory: &Path) -> std::thread::JoinHandle<()> {
     let host = std::thread::spawn({
         let directory = directory.to_path_buf();
         move || serve_until_idle_for(&directory, Duration::from_secs(2)).unwrap()
@@ -50,7 +50,7 @@ fn begin_host(directory: &Path) -> std::thread::JoinHandle<()> {
 }
 
 /// Reads until `wanted` has been printed; gives all that was.
-fn read_until(attached: &Attached, wanted: &str) -> String {
+pub(crate) fn read_until(attached: &Attached, wanted: &str) -> String {
     let mut seen = String::new();
     let started = Instant::now();
     while !seen.contains(wanted) {
@@ -63,13 +63,14 @@ fn read_until(attached: &Attached, wanted: &str) -> String {
                 seen.push_str(&String::from_utf8_lossy(&bytes));
             }
             Ok(FromHost::Exited(code)) => panic!("ended with {code:?} after {seen:?}"),
+            Ok(FromHost::Foreground(_)) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
     seen
 }
 
-fn read_exit(attached: &Attached) -> Option<i32> {
+pub(crate) fn read_exit(attached: &Attached) -> Option<i32> {
     let started = Instant::now();
     loop {
         assert!(started.elapsed() < LIMIT, "it never ended");
@@ -81,14 +82,14 @@ fn read_exit(attached: &Attached) -> Option<i32> {
     }
 }
 
-fn say(attached: &Attached, line: &str) {
+pub(crate) fn say(attached: &Attached, line: &str) {
     attached
         .commands
         .send_blocking(ToHost::Input(format!("{line}\r").into_bytes()))
         .unwrap();
 }
 
-fn echo_word() -> &'static str {
+pub(crate) fn echo_word() -> &'static str {
     if cfg!(windows) {
         "echo [%HOSTED_WORD%]"
     } else {

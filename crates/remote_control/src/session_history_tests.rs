@@ -153,15 +153,18 @@ fn a_cut_never_lands_inside_a_character() {
 #[test]
 fn every_agent_has_one_wire_name_the_other_end_can_read_back() {
     assert_eq!(
+        AgentKind::ALL.map(wire_agent),
         [
-            AgentKind::Claude,
-            AgentKind::Codex,
-            AgentKind::Copilot,
-            AgentKind::OpenCode,
-            AgentKind::Antigravity
+            "claude",
+            "codex",
+            "copilot",
+            "opencode",
+            "antigravity",
+            "gemini",
+            "cursor",
+            "droid",
+            "kimi"
         ]
-        .map(wire_agent),
-        ["claude", "codex", "copilot", "opencode", "antigravity"]
     );
     for kind in [
         AgentKind::Claude,

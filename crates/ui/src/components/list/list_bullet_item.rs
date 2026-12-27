@@ -1,6 +1,7 @@
 use crate::{ButtonLink, ListItem, prelude::*};
 use component::{Component, ComponentScope, example_group, single_example};
 use gpui::{IntoElement, ParentElement, SharedString};
+use i18n::t;
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct ListBulletItem {
@@ -79,27 +80,27 @@ impl Component for ListBulletItem {
         let basic_examples = vec![
             single_example(
                 "Simple",
-                ListBulletItem::new("First bullet item").into_any_element(),
+                ListBulletItem::new(t("First bullet item")).into_any_element(),
             ),
             single_example(
                 "Multiple Lines",
                 v_flex()
-                    .child(ListBulletItem::new("First item"))
-                    .child(ListBulletItem::new("Second item"))
-                    .child(ListBulletItem::new("Third item"))
+                    .child(ListBulletItem::new(t("First item")))
+                    .child(ListBulletItem::new(t("Second item")))
+                    .child(ListBulletItem::new(t("Third item")))
                     .into_any_element(),
             ),
             single_example(
                 "Long Text",
-                ListBulletItem::new(
+                ListBulletItem::new(t(
                     "A longer bullet item that demonstrates text wrapping behavior",
-                )
+                ))
                 .into_any_element(),
             ),
             single_example(
                 "With Link",
                 ListBulletItem::new("")
-                    .child(Label::new("Create a Zode account by"))
+                    .child(Label::new(t("Create a Zode account by")))
                     .child(ButtonLink::new("visiting the website", "https://zed.dev"))
                     .into_any_element(),
             ),

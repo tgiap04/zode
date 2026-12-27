@@ -1,6 +1,7 @@
 //! The repository row's menu, and the pieces every row shares.
 
 use gpui::{DismissEvent, Entity, Window};
+use i18n::t;
 use project::git_store::RepositoryId;
 use ui::{ContextMenu, prelude::*};
 
@@ -74,9 +75,9 @@ impl BranchPanel {
         ContextMenu::build(window, cx, move |menu, _window, _cx| {
             let mut menu = menu;
             for (label, op) in [
-                ("Fetch", RemoteOp::Fetch),
-                ("Pull", RemoteOp::Pull),
-                ("Push", RemoteOp::Push),
+                (t("Fetch"), RemoteOp::Fetch),
+                (t("Pull"), RemoteOp::Pull),
+                (t("Push"), RemoteOp::Push),
             ] {
                 let panel = panel.clone();
                 menu = menu.entry(label, None, move |window, cx| {
@@ -89,12 +90,12 @@ impl BranchPanel {
             let create = panel.clone();
             let clean_up = panel.clone();
             menu.separator()
-                .entry("Create Worktree\u{2026}", None, move |window, cx| {
+                .entry(t("Create Worktree\u{2026}"), None, move |window, cx| {
                     create.update(cx, |panel, cx| {
                         panel.open_create_worktree_modal(id, window, cx)
                     });
                 })
-                .entry("Clean Up Worktrees\u{2026}", None, move |window, cx| {
+                .entry(t("Clean Up Worktrees\u{2026}"), None, move |window, cx| {
                     clean_up.update(cx, |panel, cx| {
                         panel.confirm_clean_up_worktrees(id, window, cx)
                     });

@@ -2,6 +2,7 @@
 //! ZCode holds. Ported from Orca's `zcode-usage-fetcher.ts` and
 //! `zcode-usage-mapping.ts` (MIT).
 
+use i18n::{mark, tr_message};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -42,7 +43,7 @@ pub(crate) fn fetch(reach: Reach, handed: Handed) -> BoxFuture<'static, Outcome>
 }
 
 async fn read(reach: &Reach, handed: &Handed) -> Outcome {
-    let saved = match handed.secret(API_KEY, "GLM Coding Plan API key") {
+    let saved = match handed.secret(API_KEY, mark("GLM Coding Plan API key")) {
         Ok(saved) => saved,
         // What was read before may be of another key.
         Err(failure) => return Outcome::Clear(failure),
@@ -55,7 +56,7 @@ async fn read(reach: &Reach, handed: &Handed) -> Outcome {
         let Some(plan) = plan_for(&key, origin, SAVED_ACCOUNT) else {
             return Outcome::Keep(Failure::new(
                 FailureKind::Parse,
-                "The saved GLM Coding Plan API key is unusable",
+                mark("The saved GLM Coding Plan API key is unusable"),
             ));
         };
         return quota(reach, &plan, handed).await;
@@ -68,14 +69,16 @@ async fn read(reach: &Reach, handed: &Handed) -> Outcome {
         Found::OsKeychain => {
             return Outcome::Keep(Failure::new(
                 FailureKind::Parse,
-                "ZCode CLI credentials use OS keychain encryption and cannot be read \
+                mark(
+                    "ZCode CLI credentials use OS keychain encryption and cannot be read \
                  automatically. Save a GLM Coding Plan API key in Settings.",
+                ),
             ));
         }
         Found::Unreadable => {
             return Outcome::Keep(Failure::new(
                 FailureKind::Parse,
-                "Could not read the selected ZCode CLI Coding Plan credential",
+                mark("Could not read the selected ZCode CLI Coding Plan credential"),
             ));
         }
     };
@@ -86,7 +89,7 @@ async fn read(reach: &Reach, handed: &Handed) -> Outcome {
         _ => Outcome::Clear(
             Failure::new(
                 FailureKind::UsageUnavailable,
-                "ZCode Coding Plan account changed during refresh",
+                mark("ZCode Coding Plan account changed during refresh"),
             )
             .unavailable(),
         ),
@@ -164,8 +167,13 @@ impl Session<'_> {
 
     /// The quota of `team`'s project, or of the key's own plan.
     pub(crate) async fn quota(&self, team: Option<&Scope>) -> Attempt {
-        let unparsed = || Failure::new(FailureKind::Parse, "Could not parse ZCode quota response");
-        let unsent = || Failure::new(FailureKind::Network, "ZCode quota request failed");
+        let unparsed = || {
+            Failure::new(
+                FailureKind::Parse,
+                mark("Could not parse ZCode quota response"),
+            )
+        };
+        let unsent = || Failure::new(FailureKind::Network, mark("ZCode quota request failed"));
         let path = match team {
             Some(_) => format!("{QUOTA_PATH}?type=2"),
             None => QUOTA_PATH.to_string(),
@@ -186,7 +194,10 @@ impl Session<'_> {
                 } else {
                     FailureKind::Server
                 };
-                let failure = Failure::new(kind, format!("ZCode quota request failed ({status})"));
+                let failure = Failure::new(
+                    kind,
+                    tr_message!("ZCode quota request failed ({status})", status),
+                );
                 return if status == 429 || status >= 500 {
                     Attempt::Transient(waiting(failure, &reply))
                 } else {
@@ -228,7 +239,7 @@ impl Session<'_> {
         if windows.is_empty() {
             return Attempt::Refused(Failure::new(
                 FailureKind::Parse,
-                "ZCode quota response contained no usable limits",
+                mark("ZCode quota response contained no usable limits"),
             ));
         }
         Attempt::Read(Reading {

@@ -10,6 +10,7 @@ use github::{
     MAX_SUB_ISSUE_DEPTH, MAX_SUB_ISSUES_PER_PARENT, ParentIssue, SubIssuePosition,
 };
 use gpui::{App, Context, Entity, Task, Window};
+use i18n::{t, tr};
 use workspace::Workspace;
 
 use crate::issues::IssueDetailView;
@@ -85,9 +86,11 @@ pub fn move_position(
 }
 
 fn full_parent_error(number: u64) -> String {
-    format!(
-        "#{number} already has {MAX_SUB_ISSUES_PER_PARENT} sub-issues, the most GitHub allows. \
-         Remove one before adding another."
+    tr!(
+        "#{number} already has {count} sub-issues, the most GitHub allows. \
+         Remove one before adding another.",
+        number,
+        count = MAX_SUB_ISSUES_PER_PARENT
     )
 }
 
@@ -96,18 +99,22 @@ pub fn sub_issue_write_error(error: &GithubError) -> String {
     if let GithubError::Rejected { message } = error {
         let message = message.to_lowercase();
         if message.contains("depth") || message.contains("levels") || message.contains("nested") {
-            return format!(
-                "GitHub allows sub-issues at most {MAX_SUB_ISSUE_DEPTH} levels deep, and this \
-                 change would go deeper. ({error})"
+            return tr!(
+                "GitHub allows sub-issues at most {count} levels deep, and this \
+                 change would go deeper. ({error})",
+                count = MAX_SUB_ISSUE_DEPTH,
+                error
             );
         }
         if message.contains(&MAX_SUB_ISSUES_PER_PARENT.to_string()) {
-            return format!(
-                "A parent can have at most {MAX_SUB_ISSUES_PER_PARENT} sub-issues. ({error})"
+            return tr!(
+                "A parent can have at most {count} sub-issues. ({error})",
+                count = MAX_SUB_ISSUES_PER_PARENT,
+                error
             );
         }
     }
-    error.to_string()
+    format!("{error:#}")
 }
 
 impl IssueDetailView {
@@ -295,9 +302,13 @@ impl IssueDetailView {
                     Err(GithubError::NotFound) if number.is_some() => {
                         picker.results.clear();
                         let number = number.unwrap_or_default();
-                        picker.error = Some(format!("{repository} has no issue #{number}."));
+                        picker.error = Some(tr!(
+                            "{repository} has no issue #{number}.",
+                            repository,
+                            number
+                        ));
                     }
-                    Err(error) => picker.error = Some(error.to_string()),
+                    Err(error) => picker.error = Some(format!("{error:#}")),
                 }
                 cx.notify();
             })
@@ -344,7 +355,7 @@ impl IssueDetailView {
         }
         let Some(login) = self.login.clone() else {
             self.epic.error = Some(
-                "Zode is still reading which account is signed in; try again in a moment."
+                t("Zode is still reading which account is signed in; try again in a moment.")
                     .to_string(),
             );
             cx.notify();
@@ -391,10 +402,10 @@ impl IssueDetailView {
         cx: &mut Context<Self>,
     ) {
         self.epic.error = linked.err().map(|error| {
-            format!(
-                "Created #{}, but could not add it as a sub-issue: {}",
-                issue.number,
-                sub_issue_write_error(&error)
+            tr!(
+                "Created #{number}, but could not add it as a sub-issue: {error}",
+                number = issue.number,
+                error = sub_issue_write_error(&error)
             )
         });
         self.write_notice = notice;

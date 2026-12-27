@@ -5,6 +5,7 @@ use devices::{
     Device, DeviceKind, DeviceState, NO_PERMISSIONS_REASON, OFFLINE_REASON, UNAUTHORIZED_REASON,
 };
 use gpui::{AnyElement, Context};
+use i18n::t;
 use ui::design_metrics::panel;
 use ui::prelude::*;
 
@@ -22,19 +23,19 @@ pub(crate) fn guidance_for(device: &Device) -> Option<&'static str> {
     let DeviceState::Unusable(reason) = &device.state else {
         return None;
     };
-    match reason.as_str() {
-        UNAUTHORIZED_REASON => Some(
+    match &**reason {
+        UNAUTHORIZED_REASON => Some(t(
             "Unlock the phone and accept the \"Allow USB debugging?\" prompt, then Reload. \
              If no prompt appears, unplug the cable and plug it in again.",
-        ),
-        OFFLINE_REASON => Some(
+        )),
+        OFFLINE_REASON => Some(t(
             "Replug the cable, or turn USB debugging off and on, then Reload. \
              A phone connected over Wi-Fi needs Connect wirelessly again.",
-        ),
-        NO_PERMISSIONS_REASON => Some(
+        )),
+        NO_PERMISSIONS_REASON => Some(t(
             "On Linux, adb needs a udev rule for this phone. See the setup guide, \
              then replug the phone and Reload.",
-        ),
+        )),
         _ => None,
     }
 }
@@ -62,7 +63,7 @@ impl DevicesPanel {
             .py(rems_from_px(panel::WIRELESS_BUTTON_MARGIN_Y))
             .debug_selector(|| "devices-connect-wireless".to_string())
             .child(
-                Button::new("devices-connect-wireless", "Connect wirelessly\u{2026}")
+                Button::new("devices-connect-wireless", t("Connect wirelessly\u{2026}"))
                     .style(ButtonStyle::Outlined)
                     .label_size(LabelSize::Small)
                     .on_click(cx.listener(|_, _, window, cx| {

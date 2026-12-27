@@ -30,6 +30,39 @@ Tạo thêm terminal bằng `Cmd+N` (macOS) hoặc `Ctrl+N` (Linux/Windows) khi 
 
 Chia terminal theo chiều ngang bằng `Cmd+D` (macOS) hoặc `Ctrl+Shift+5` (Linux/Windows).
 
+## Terminal vẫn chạy tiếp {#terminals-that-keep-running}
+
+> Tính năng này đang thử nghiệm và mặc định tắt.
+
+Bật `terminal.keep_running` thì khi bạn thoát Zode, terminal vẫn chạy tiếp cùng mọi thứ đang chạy trong đó. Mở lại Zode, mỗi tab hiện đúng shell cũ, còn nguyên lịch sử cuộn:
+
+```json [settings]
+{
+  "terminal": {
+    "keep_running": true
+  }
+}
+```
+
+Các terminal này do một tiến trình Zode thứ hai, không cửa sổ, chạy. Đó cũng là tiến trình chạy các [agent vẫn chạy tiếp](./managing-agents.md#agent-vẫn-chạy-tiếp), và nó tự thoát khi không còn gì để chạy.
+
+- Đóng tab vẫn kết thúc terminal và thứ đang chạy trong đó. Đóng cửa sổ hoặc thoát Zode thì không, và Zode cũng không hỏi.
+- Cài đặt có tác dụng với terminal mở sau đó. Tắt đi không làm các terminal đang chạy kết thúc.
+- Tối đa hai megabyte đầu ra gần nhất được hiện lại. Những gì in ra trước đó thì mất.
+- Mỗi terminal chỉ hiện ở một tab. Nếu terminal của tab đang mở ở một Zode khác, hoặc đã kết thúc, tab mở shell mới trong cùng thư mục và báo điều đó ở dòng đầu.
+- Terminal không sống qua việc đăng xuất hay khởi động lại máy. Cập nhật Zode trong lúc chúng chạy có thể kết thúc chúng.
+- Tối đa 64 terminal được giữ chạy. Terminal mở thêm vẫn dùng bình thường nhưng kết thúc cùng Zode, và dòng đầu của nó nói rõ như vậy.
+
+Trang **Background** trong Manage Agents (`agent: manage agents`) liệt kê các terminal này, kể cả terminal không có tab nào, kèm chương trình đang chạy và thư mục. **Open** mở terminal trong dự án của nó, **Stop** kết thúc nó.
+
+Những terminal sau luôn kết thúc cùng Zode:
+
+- terminal của dự án từ xa (SSH, WSL và container)
+- terminal chạy task
+- terminal mở từ nơi khác ngoài bảng terminal và vùng soạn thảo, chẳng hạn bằng lệnh `zode`
+
+Terminal của dự án từ xa không giữ chạy được vì shell của nó gắn với kết nối mà Zode đang mở tới máy kia (chẳng hạn `ssh` hay `docker exec`), và kết nối đó đóng khi bạn thoát Zode.
+
 ## Cấu hình shell
 
 Theo mặc định, Zode dùng shell mặc định của hệ thống (từ `/etc/passwd` trên các hệ Unix). Để dùng shell khác:
@@ -283,6 +316,12 @@ Theo mặc định, văn bản vẫn được chọn sau khi sao chép. Để b�
 }
 ```
 
+### Gửi đoạn đang chọn cho agent {#send-a-selection-to-an-agent}
+
+Chọn chữ trong terminal hoặc trình soạn thảo, bấm chuột phải rồi chọn **Send Selection to Agent**, hoặc chạy `agent: send selection to agent` từ bảng lệnh. Zode đặt đoạn đó vào ô nhập của agent đang chạy trong dự án, kèm tên file và số dòng, rồi mở tab của agent. Chưa có gì được gửi cho tới khi bạn nhấn Enter, nên cứ viết thêm việc bạn muốn nó làm.
+
+Khi có nhiều agent đang chạy, đoạn chữ vào agent bạn đang nhìn thấy. Lệnh này chưa có phím tắt; bạn tự gán trong [keymap](./key-bindings.md).
+
 ## Tìm kiếm
 
 Tìm nội dung terminal bằng `Cmd+F` (macOS) hoặc `Ctrl+Shift+F` (Linux/Windows). Thao tác này mở cùng thanh tìm kiếm dùng trong trình soạn thảo.
@@ -297,6 +336,24 @@ Xoá màn hình terminal:
 
 - macOS: `Cmd+K`
 - Linux/Windows: `Ctrl+Shift+L`
+
+## Đặt lại terminal
+
+Chương trình dừng mà không dọn dẹp có thể để terminal bị kẹt: chuột gõ ra mã lạ, dán thì dính thêm dấu `~`, màn hình nằm mãi ở màn riêng của chương trình, hoặc `Ctrl+C` in ra chữ thay vì ngắt. Bấm chuột phải vào terminal rồi chọn **Reset Terminal**, hoặc chạy `terminal: reset terminal` từ bảng lệnh.
+
+Thao tác này tắt báo chuột và báo focus, chế độ dán có đánh dấu (bracketed paste), màn hình phụ và các chế độ bàn phím mà chương trình đã xin. Chương trình vẫn chạy, lịch sử cuộn còn nguyên. Chương trình nào đang vẽ dở có thể cần bạn bảo nó vẽ lại, thường là `Ctrl+L`.
+
+Với [terminal vẫn chạy tiếp](#terminals-that-keep-running), thoát Zode rồi mở lại thì terminal vẫn ở trạng thái đã đặt lại. Nếu tiến trình đang chạy nó do một bản Zode cũ chưa biết ghi lại thao tác này khởi động, tab mở ra sẽ lại kẹt như trước, và bạn đặt lại lần nữa.
+
+## Giao thức bàn phím
+
+Zode hỗ trợ [giao thức bàn phím của kitty](https://sw.kovidgoyal.net/kitty/keyboard-protocol/). Chương trình nào xin dùng sẽ phân biệt được những phím vốn trông giống nhau, như `Shift+Enter` với `Enter`, `Ctrl+I` với `Tab`, và nếu nó xin thì biết cả lúc phím được giữ hay thả. Bạn không phải thiết lập gì. Chương trình không xin thì nhận phím y như trước.
+
+- Phím mà Zode dùng làm phím tắt, gồm mọi tổ hợp có `Cmd` hoặc phím Windows, vẫn thuộc về Zode.
+- Phím ở bàn phím số được báo giống phím tương ứng ở bàn phím chính.
+- Bấm riêng `Shift`, `Ctrl` hoặc `Alt` thì không được báo.
+- Với ký hiệu cần Shift như `!`, chương trình nhận chính ký hiệu đó chứ không phải phím chứa nó.
+- Phím tắt trong keymap gửi chữ cố định (`terminal::SendText`) vẫn gửi đúng chữ đã ghi.
 
 ## Option làm Meta (macOS)
 
@@ -467,6 +524,41 @@ Hiện tiêu đề terminal trong thanh công cụ breadcrumb:
 ```
 
 Shell của bạn có thể đặt tiêu đề bằng chuỗi escape `\e]2;Title\007`.
+
+## Lệnh nhanh
+
+Nút lệnh trên thanh công cụ của bảng terminal liệt kê những lệnh bạn hay chạy. Chọn một mục thì lệnh được gõ vào terminal đang ở phía trước. Rê chuột lên mục để xem nó sẽ gõ gì.
+
+**Add Quick Command…** ở cuối menu hỏi tên và lệnh, rồi ghi vào cài đặt của bạn. Bạn cũng có thể tự viết:
+
+```json [settings]
+{
+  "terminal": {
+    "quick_commands": [
+      { "label": "Run tests", "command": "cargo test" },
+      { "label": "Log", "command": "git log --oneline -20", "submit": false },
+      {
+        "label": "Review",
+        "command": "Review the diff and list what could break",
+        "agent_prompt": true
+      }
+    ]
+  }
+}
+```
+
+- Lệnh được nhấn Enter giúp bạn, trừ khi ghi `"submit": false`.
+- Với `"agent_prompt": true`, đoạn chữ vào ô nhập của agent đang chạy trong dự án chứ không vào terminal. Zode không bao giờ tự gửi: bạn đọc lại rồi nhấn Enter.
+
+### Lệnh của dự án
+
+Dự án có thể liệt kê lệnh riêng trong `.zode/settings.json`, cùng khoá `terminal.quick_commands`. Người viết dự án là người chọn các lệnh đó, nên:
+
+- Chúng chỉ hiện sau khi bạn [tin cậy dự án](./worktree-trust.md).
+- Menu xếp chúng riêng, dưới mục **From This Project**.
+- Chúng chỉ được gõ ra. Zode không bao giờ nhấn Enter cho chúng, dù `submit` ghi gì, nên hãy đọc lệnh trước. Ở terminal sẽ chạy từng dòng ngay khi dán, nhiều dòng được gõ gộp thành một. Dấu tab trong lệnh được gõ thành dấu cách, vì shell có thể chạy một phần dòng lệnh khi gặp `Tab`.
+
+Zode chỉ đọc file cài đặt ở gốc mỗi thư mục, và lấy tối đa 50 lệnh từ đó.
 
 ## Tích hợp với task
 

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod stub_extension;
 pub mod wit;
 
 use crate::capability_granter::CapabilityGranter;
@@ -8,8 +10,8 @@ use dap::{DebugRequest, StartDebuggingRequestArgumentsRequest};
 use extension::{
     CodeLabel, Command, Completion, ContextServerConfiguration, DebugAdapterBinary,
     DebugTaskDefinition, ExtensionCapability, ExtensionHostProxy, KeyValueStoreDelegate,
-    ProjectDelegate, SlashCommand, SlashCommandArgumentCompletion, SlashCommandOutput, Symbol,
-    WorktreeDelegate,
+    PanelEvent, PanelExtension, PanelTree, ProjectDelegate, ProjectStorageDelegate, SlashCommand,
+    SlashCommandArgumentCompletion, SlashCommandOutput, Symbol, WorktreeDelegate,
 };
 use fs::Fs;
 use futures::future::LocalBoxFuture;
@@ -40,7 +42,7 @@ use task::{DebugScenario, SpawnInTerminal, TaskTemplate, ZodeDebugConfig};
 use util::paths::SanitizedPath;
 use wasmtime::{
     CacheStore, Engine, Store,
-    component::{Component, ResourceTable},
+    component::{Component, Resource, ResourceTable},
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wit::Extension;
@@ -529,6 +531,60 @@ impl extension::Extension for WasmExtension {
     }
 }
 
+#[async_trait]
+impl PanelExtension for WasmExtension {
+    fn manifest(&self) -> Arc<ExtensionManifest> {
+        self.manifest.clone()
+    }
+
+    async fn draw_panel(
+        &self,
+        panel_id: Arc<str>,
+        event: Option<PanelEvent>,
+        storage: Arc<dyn ProjectStorageDelegate>,
+    ) -> Result<PanelTree> {
+        self.call_interruptible(move |extension, store| {
+            async move {
+                let storage = store.data_mut().table.push(storage)?;
+                let handle = storage.rep();
+                let tree = extension
+                    .call_draw_panel(store, &panel_id, event, storage)
+                    .await;
+                store.data_mut().forget_storage(handle)?;
+                tree
+            }
+            .boxed()
+        })
+        .await?
+        .map_err(anyhow::Error::msg)?
+        .try_into()
+    }
+
+    async fn draw_file_view(
+        &self,
+        view_id: Arc<str>,
+        text: String,
+        event: Option<PanelEvent>,
+        storage: Arc<dyn ProjectStorageDelegate>,
+    ) -> Result<PanelTree> {
+        self.call_interruptible(move |extension, store| {
+            async move {
+                let storage = store.data_mut().table.push(storage)?;
+                let handle = storage.rep();
+                let tree = extension
+                    .call_draw_file_view(store, &view_id, &text, event, storage)
+                    .await;
+                store.data_mut().forget_storage(handle)?;
+                tree
+            }
+            .boxed()
+        })
+        .await?
+        .map_err(anyhow::Error::msg)?
+        .try_into()
+    }
+}
+
 pub struct WasmState {
     manifest: Arc<ExtensionManifest>,
     pub table: ResourceTable,
@@ -540,8 +596,18 @@ pub struct WasmState {
 type MainThreadCall = Box<dyn Send + for<'a> FnOnce(&'a mut AsyncApp) -> LocalBoxFuture<'a, ()>>;
 
 type ExtensionCall = Box<
-    dyn Send + for<'a> FnOnce(&'a mut Extension, &'a mut Store<WasmState>) -> BoxFuture<'a, ()>,
+    dyn Send
+        + for<'a> FnOnce(&'a mut Extension, &'a mut Store<WasmState>) -> BoxFuture<'a, InstanceState>,
 >;
+
+/// Whether an extension can be called again after a call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstanceState {
+    Usable,
+    /// The call crashed or was given up on halfway. Wasmtime refuses every
+    /// later call into such an instance, so it has to be started anew.
+    Spent,
+}
 
 fn wasm_engine(executor: &BackgroundExecutor) -> wasmtime::Engine {
     static WASM_ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();
@@ -656,53 +722,39 @@ impl WasmHost {
             })
         };
 
-        let load_extension = |zed_api_version: Version, component| async move {
-            let wasi_ctx = this.build_wasi_ctx(&manifest).await?;
-            let mut store = wasmtime::Store::new(
-                &this.engine,
-                WasmState {
-                    ctx: wasi_ctx,
-                    manifest: manifest.clone(),
-                    table: ResourceTable::new(),
-                    host: this.clone(),
-                    capability_granter: CapabilityGranter::new(
-                        this.granted_capabilities.clone(),
-                        manifest.clone(),
-                    ),
-                },
-            );
-            // Store will yield after 1 tick, and get a new deadline of 1 tick after each yield.
-            store.set_epoch_deadline(1);
-            store.epoch_deadline_async_yield_and_update(1);
-
-            let mut extension = Extension::instantiate_async(
-                &executor,
-                &mut store,
-                this.release_channel,
-                zed_api_version.clone(),
-                &component,
-            )
-            .await?;
-
-            extension
-                .call_init_extension(&mut store)
-                .await
-                .context("failed to initialize wasm extension")?;
+        let load_extension = |zed_api_version: Version, component: Component| async move {
+            let (mut extension, mut store) = this
+                .start_instance(&manifest, &executor, &zed_api_version, &component)
+                .await?;
 
             let (tx, mut rx) = mpsc::unbounded::<ExtensionCall>();
-            let extension_task = async move {
-                while let Some(call) = rx.next().await {
-                    (call)(&mut extension, &mut store).await;
+            let work_dir = this.work_dir.join(manifest.id.as_ref()).into();
+            let extension_task = {
+                let manifest = manifest.clone();
+                let zed_api_version = zed_api_version.clone();
+                async move {
+                    while let Some(call) = rx.next().await {
+                        if (call)(&mut extension, &mut store).await == InstanceState::Usable {
+                            continue;
+                        }
+                        log::warn!("starting extension {} anew", manifest.id);
+                        match this
+                            .start_instance(&manifest, &executor, &zed_api_version, &component)
+                            .await
+                        {
+                            Ok(started) => (extension, store) = started,
+                            Err(error) => {
+                                log::error!(
+                                    "failed to start extension {} anew: {error:#}",
+                                    manifest.id
+                                )
+                            }
+                        }
+                    }
                 }
             };
 
-            anyhow::Ok((
-                extension_task,
-                manifest.clone(),
-                this.work_dir.join(manifest.id.as_ref()).into(),
-                tx,
-                zed_api_version,
-            ))
+            anyhow::Ok((extension_task, manifest, work_dir, tx, zed_api_version))
         };
 
         cx.spawn(async move |cx| {
@@ -725,6 +777,48 @@ impl WasmHost {
                 _task: task,
             })
         })
+    }
+
+    async fn start_instance(
+        self: &Arc<Self>,
+        manifest: &Arc<ExtensionManifest>,
+        executor: &BackgroundExecutor,
+        zed_api_version: &Version,
+        component: &Component,
+    ) -> Result<(Extension, Store<WasmState>)> {
+        let wasi_ctx = self.build_wasi_ctx(manifest).await?;
+        let mut store = wasmtime::Store::new(
+            &self.engine,
+            WasmState {
+                ctx: wasi_ctx,
+                manifest: manifest.clone(),
+                table: ResourceTable::new(),
+                host: self.clone(),
+                capability_granter: CapabilityGranter::new(
+                    self.granted_capabilities.clone(),
+                    manifest.clone(),
+                ),
+            },
+        );
+        // Store will yield after 1 tick, and get a new deadline of 1 tick after each yield.
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_async_yield_and_update(1);
+
+        let extension = Extension::instantiate_async(
+            executor,
+            &mut store,
+            self.release_channel,
+            zed_api_version.clone(),
+            component,
+        )
+        .await?;
+
+        extension
+            .call_init_extension(&mut store)
+            .await
+            .context("failed to initialize wasm extension")?;
+
+        Ok((extension, store))
     }
 
     async fn build_wasi_ctx(&self, manifest: &Arc<ExtensionManifest>) -> Result<WasiCtx> {
@@ -878,21 +972,67 @@ impl WasmExtension {
             + for<'a> FnOnce(&'a mut Extension, &'a mut Store<WasmState>) -> BoxFuture<'a, T>,
     {
         let (return_tx, return_rx) = oneshot::channel();
-        self.tx
-            .unbounded_send(Box::new(move |extension, store| {
-                async {
-                    let result = f(extension, store).await;
-                    return_tx.send(result).ok();
+        self.send_call(Box::new(move |extension, store| {
+            async {
+                let result = f(extension, store).await;
+                return_tx.send(result).ok();
+                InstanceState::Usable
+            }
+            .boxed()
+        }))?;
+        self.receive_result(return_rx).await
+    }
+
+    /// Calls the extension and gives up on it once the returned future is
+    /// dropped, even in the middle of a loop that never ends. An extension that
+    /// was given up on or that crashed is started anew before the next call.
+    async fn call_interruptible<T, Fn>(&self, f: Fn) -> Result<T>
+    where
+        T: 'static + Send,
+        Fn: 'static
+            + Send
+            + for<'a> FnOnce(&'a mut Extension, &'a mut Store<WasmState>) -> BoxFuture<'a, Result<T>>,
+    {
+        let (mut return_tx, return_rx) = oneshot::channel();
+        self.send_call(Box::new(move |extension, store| {
+            async move {
+                // Given up on while it waited behind other calls.
+                if return_tx.is_canceled() {
+                    return InstanceState::Usable;
                 }
-                .boxed()
-            }))
-            .map_err(|_| {
-                anyhow!(
-                    "wasm extension channel should not be closed yet, extension {} (id {})",
-                    self.manifest.name,
-                    self.manifest.id,
-                )
-            })?;
+                let result = {
+                    let call = f(extension, store);
+                    futures::select_biased! {
+                        result = call.fuse() => Some(result),
+                        _ = return_tx.cancellation().fuse() => None,
+                    }
+                };
+                let Some(result) = result else {
+                    return InstanceState::Spent;
+                };
+                let state = match &result {
+                    Ok(_) => InstanceState::Usable,
+                    Err(_) => InstanceState::Spent,
+                };
+                return_tx.send(result).ok();
+                state
+            }
+            .boxed()
+        }))?;
+        self.receive_result(return_rx).await?
+    }
+
+    fn send_call(&self, call: ExtensionCall) -> Result<()> {
+        self.tx.unbounded_send(call).map_err(|_| {
+            anyhow!(
+                "wasm extension channel should not be closed yet, extension {} (id {})",
+                self.manifest.name,
+                self.manifest.id,
+            )
+        })
+    }
+
+    async fn receive_result<T>(&self, return_rx: oneshot::Receiver<T>) -> Result<T> {
         return_rx.await.with_context(|| {
             format!(
                 "wasm extension channel, extension {} (id {})",
@@ -932,6 +1072,14 @@ impl WasmState {
                 panic!("main thread message channel, extension {name} (id {id})")
             })
         }
+    }
+
+    /// The extension was only lent the storage: its place in the table is ours
+    /// to free, and a panel draws far too often to leave it taken.
+    fn forget_storage(&mut self, handle: u32) -> Result<()> {
+        self.table
+            .delete(Resource::<Arc<dyn ProjectStorageDelegate>>::new_own(handle))?;
+        Ok(())
     }
 
     fn work_dir(&self) -> PathBuf {
@@ -1004,6 +1152,7 @@ mod tests {
     use node_runtime::NodeRuntime;
     use serde_json::json;
     use settings::SettingsStore;
+    use stub_extension::DrawBehavior;
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -1107,5 +1256,211 @@ mod tests {
             result.is_err(),
             "symlink escape through deep non-existent path should be rejected, but got: {result:?}",
         );
+    }
+
+    async fn load(
+        version: &str,
+        draw: DrawBehavior,
+        release_channel: ReleaseChannel,
+        cx: &mut TestAppContext,
+    ) -> Result<WasmExtension> {
+        load_claiming(version, version, draw, release_channel, cx).await
+    }
+
+    /// Loads an extension built for the interface of `version` that says it was
+    /// built for `claimed`.
+    async fn load_claiming(
+        version: &str,
+        claimed: &str,
+        draw: DrawBehavior,
+        release_channel: ReleaseChannel,
+        cx: &mut TestAppContext,
+    ) -> Result<WasmExtension> {
+        init_test(cx);
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            release_channel::init_test(semver::Version::new(0, 0, 0), release_channel, cx)
+        });
+
+        let work_dir = tempfile::tempdir()?;
+        let host = cx.update(|cx| {
+            WasmHost::new(
+                Arc::new(fs::RealFs::new(None, cx.background_executor().clone())),
+                FakeHttpClient::with_200_response(),
+                NodeRuntime::unavailable(),
+                Arc::new(ExtensionHostProxy::default()),
+                work_dir.keep(),
+                cx,
+            )
+        });
+        let manifest: ExtensionManifest = toml::from_str(&format!(
+            r#"
+                id = "stub-{version}"
+                name = "Stub"
+                version = "1.0.0"
+                schema_version = 1
+            "#
+        ))?;
+        let bytes = stub_extension::build(version, claimed, draw)?;
+        host.load_extension(bytes, &Arc::new(manifest), &cx.to_async())
+            .await
+    }
+
+    struct NoStorage;
+
+    impl ProjectStorageDelegate for NoStorage {
+        fn get(&self, _key: &str) -> Option<String> {
+            None
+        }
+
+        fn set(&self, _key: String, _value: String) -> Result<()> {
+            Ok(())
+        }
+
+        fn remove(&self, _key: &str) {}
+
+        fn keys(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    async fn draw_error(extension: &WasmExtension) -> String {
+        let error = extension
+            .draw_panel("panel".into(), None, Arc::new(NoStorage))
+            .await
+            .expect_err("the panel should not be drawn");
+        format!("{error:#}")
+    }
+
+    async fn answers(extension: &WasmExtension) -> bool {
+        extension::Extension::suggest_docs_packages(extension, "docs".into())
+            .await
+            .is_ok()
+    }
+
+    const OLDER_VERSIONS: [&str; 10] = [
+        "0.0.1", "0.0.4", "0.0.6", "0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.8.0",
+    ];
+
+    #[gpui::test]
+    async fn extensions_of_every_older_api_version_still_load(cx: &mut TestAppContext) {
+        for version in OLDER_VERSIONS {
+            let extension = load(version, DrawBehavior::Answer, ReleaseChannel::Dev, cx)
+                .await
+                .unwrap_or_else(|error| panic!("version {version} does not load: {error:#}"));
+            assert_eq!(extension.zed_api_version.to_string(), version);
+            assert!(
+                draw_error(&extension).await.contains("without panels"),
+                "version {version} draws no panels and says so"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn the_version_with_panels_loads_on_every_channel(cx: &mut TestAppContext) {
+        for channel in [
+            ReleaseChannel::Dev,
+            ReleaseChannel::Nightly,
+            ReleaseChannel::Preview,
+            ReleaseChannel::Stable,
+        ] {
+            let extension = load("0.9.0", DrawBehavior::Answer, channel, cx)
+                .await
+                .unwrap();
+            // What it answers is an empty tree, which was checked.
+            assert_eq!(draw_error(&extension).await, "the tree is empty");
+        }
+    }
+
+    #[gpui::test]
+    async fn an_extension_for_a_later_api_version_is_refused(cx: &mut TestAppContext) {
+        let error = load_claiming(
+            "0.9.0",
+            "0.10.0",
+            DrawBehavior::Answer,
+            ReleaseChannel::Dev,
+            cx,
+        )
+        .await
+        .expect_err("a later version should be refused");
+        assert!(format!("{error:#}").contains("needs version 0.10.0"));
+    }
+
+    #[test]
+    fn the_version_with_panels_is_not_asked_of_the_registry() {
+        for channel in [
+            ReleaseChannel::Dev,
+            ReleaseChannel::Nightly,
+            ReleaseChannel::Preview,
+            ReleaseChannel::Stable,
+        ] {
+            assert!(!wit::is_supported_wasm_api_version(
+                channel,
+                Version::new(0, 9, 0)
+            ));
+            assert!(wit::is_supported_wasm_api_version(
+                channel,
+                Version::new(0, 7, 0)
+            ));
+        }
+    }
+
+    #[gpui::test]
+    async fn an_extension_that_crashed_is_started_anew(cx: &mut TestAppContext) {
+        let extension = load("0.9.0", DrawBehavior::Crash, ReleaseChannel::Dev, cx)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            let error = draw_error(&extension).await;
+            assert!(error.contains("unreachable"), "{error}");
+            assert!(answers(&extension).await, "later calls are answered");
+        }
+    }
+
+    #[gpui::test]
+    async fn an_endless_call_that_was_given_up_on_holds_nothing_up(cx: &mut TestAppContext) {
+        let extension = load("0.9.0", DrawBehavior::Hang, ReleaseChannel::Dev, cx)
+            .await
+            .unwrap();
+        // The engine is shared by every test of the process, and what makes
+        // running code yield ended with the first of them.
+        let engine = extension
+            .call(|_, store| async move { store.engine().clone() }.boxed())
+            .await
+            .unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ticker = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    engine.increment_epoch();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        });
+
+        let mut endless = extension
+            .draw_panel("panel".into(), None, Arc::new(NoStorage))
+            .fuse();
+        let (waited_tx, waited_rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            waited_tx.send(()).ok();
+        });
+        futures::select_biased! {
+            result = endless => panic!("an endless call returned {result:?}"),
+            _ = waited_rx.fuse() => {}
+        }
+        // Behind the endless one, and given up on before its turn.
+        let mut queued = extension
+            .draw_panel("panel".into(), None, Arc::new(NoStorage))
+            .fuse();
+        assert!(futures::poll!(&mut queued).is_pending());
+        drop(queued);
+        drop(endless);
+
+        assert!(answers(&extension).await);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        ticker.join().unwrap();
     }
 }

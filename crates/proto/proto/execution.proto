@@ -124,3 +124,24 @@ message ConnectHostPort {
   uint64 process_id = 2;
   uint32 port = 3;
 }
+
+// Asks for the TCP ports that programs of the server's user listen on here, so
+// that the other machine can offer to reach them.
+message ListHostPorts {
+  uint64 project_id = 1;
+}
+
+message HostPort {
+  uint32 port = 1;
+  string process_name = 2;
+  // The directory the process runs in, empty when it cannot be read.
+  string folder = 3;
+  // Started by the server itself, such as a language server.
+  bool started_by_zode = 4;
+}
+
+message ListHostPortsResponse {
+  repeated HostPort ports = 1;
+  // Why this machine cannot list its ports; empty when it can.
+  string unavailable = 2;
+}

@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use container::{Resource, ResourceKind, RunState};
 use gpui::{Anchor, AnyElement, Context};
+use i18n::t;
 use ui::{ContextMenu, PopoverMenu, prelude::*};
 
 use crate::container_panel::{ContainerPanel, ListState};
@@ -164,7 +165,7 @@ impl ContainerPanel {
                 .gap(px(8.))
                 .when(offered.running, |bar| {
                     bar.child(
-                        Button::new("container-filter-running", "Running")
+                        Button::new("container-filter-running", t("Running"))
                             .style(ButtonStyle::Outlined)
                             .size(ButtonSize::Medium)
                             .label_size(LabelSize::Small)
@@ -181,7 +182,7 @@ impl ContainerPanel {
                 })
                 .when(offered.dangling, |bar| {
                     bar.child(
-                        Button::new("container-filter-dangling", "Dangling")
+                        Button::new("container-filter-dangling", t("Dangling"))
                             .style(ButtonStyle::Outlined)
                             .size(ButtonSize::Medium)
                             .label_size(LabelSize::Small)
@@ -211,7 +212,9 @@ impl ContainerPanel {
     ) -> AnyElement {
         let handle = cx.entity().downgrade();
         let chosen = filter.compose_project;
-        let label = chosen.clone().unwrap_or_else(|| "All projects".to_string());
+        let label = chosen
+            .clone()
+            .unwrap_or_else(|| t("All projects").to_string());
         let mut projects = projects;
         if let Some(chosen) = &chosen
             && !projects.contains(chosen)
@@ -235,7 +238,7 @@ impl ContainerPanel {
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
                     ),
-                ui::Tooltip::text("Only one compose project"),
+                ui::Tooltip::text(t("Only one compose project")),
             )
             .anchor(Anchor::TopRight)
             .menu(move |window, cx| {
@@ -245,7 +248,7 @@ impl ContainerPanel {
                 Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                     let all = handle.clone();
                     menu = menu.toggleable_entry(
-                        "All projects",
+                        t("All projects"),
                         chosen.is_none(),
                         IconPosition::Start,
                         None,

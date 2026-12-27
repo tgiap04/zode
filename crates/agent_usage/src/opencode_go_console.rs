@@ -3,6 +3,7 @@
 //! the prepaid Zen balance. Ported from Orca's `opencode-go-usage-fetcher.ts`
 //! (MIT).
 
+use i18n::{Message, mark, tr_message};
 use std::time::Duration;
 
 use http_client::http::{HeaderName, HeaderValue};
@@ -30,14 +31,19 @@ const CONSOLE_DEADLINE: Duration = Duration::from_secs(20);
 const MAX_BODY_BYTES: usize = 1_000_000;
 
 const NO_COOKIE: &str =
-    "No auth cookie found — paste the full Cookie header from opencode.ai DevTools";
-const BAD_WORKSPACE: &str = "Invalid workspace ID format: must match ^(org|wrk|wk)_[A-Za-z0-9]+$";
-const NO_WORKSPACE: &str = "No workspace found for this cookie — add an OpenCode Go API key (or \
-     run /connect in OpenCode), or set a Workspace ID override";
-const COOKIE_REFUSED: &str = "Usage fetch failed (401) — paste the full Cookie header including \
-     __Host-console_session (auth alone is not enough)";
-const UNREAD: &str = "Could not parse usage data";
-const NOWHERE: &str = "Could not parse usage data from any available workspace";
+    mark("No auth cookie found — paste the full Cookie header from opencode.ai DevTools");
+const BAD_WORKSPACE: &str =
+    mark("Invalid workspace ID format: must match ^(org|wrk|wk)_[A-Za-z0-9]+$");
+const NO_WORKSPACE: &str = mark(
+    "No workspace found for this cookie — add an OpenCode Go API key (or \
+     run /connect in OpenCode), or set a Workspace ID override",
+);
+const COOKIE_REFUSED: &str = mark(
+    "Usage fetch failed (401) — paste the full Cookie header including \
+     __Host-console_session (auth alone is not enough)",
+);
+const UNREAD: &str = mark("Could not parse usage data");
+const NOWHERE: &str = mark("Could not parse usage data from any available workspace");
 
 struct Console<'a> {
     reach: &'a Reach,
@@ -93,7 +99,7 @@ impl Console<'_> {
         if !reply.status.is_success() {
             return Err(refused(
                 status,
-                format!("Workspaces fetch failed ({status})"),
+                tr_message!("Workspaces fetch failed ({status})", status),
             ));
         }
         let ids = reply::workspace_ids(&String::from_utf8_lossy(&reply.body));
@@ -127,7 +133,10 @@ impl Console<'_> {
             return Err(Failure::new(FailureKind::StaleToken, COOKIE_REFUSED));
         }
         if !reply.status.is_success() {
-            return Err(refused(status, format!("Usage fetch failed ({status})")));
+            return Err(refused(
+                status,
+                tr_message!("Usage fetch failed ({status})", status),
+            ));
         }
         match reply::status(&reply.body) {
             Status::Usage(windows) => Ok(Some(windows)),
@@ -180,11 +189,15 @@ fn reading(windows: Vec<UsageWindow>, balance: Result<Money, UnreadBalance>) -> 
 }
 
 fn header(value: &str) -> Result<HeaderValue, Failure> {
-    HeaderValue::from_str(value)
-        .map_err(|_| Failure::new(FailureKind::Unknown, "the usage request could not be built"))
+    HeaderValue::from_str(value).map_err(|_| {
+        Failure::new(
+            FailureKind::Unknown,
+            mark("the usage request could not be built"),
+        )
+    })
 }
 
-fn refused(status: u16, message: String) -> Failure {
+fn refused(status: u16, message: Message) -> Failure {
     let kind = match status {
         401 | 403 => FailureKind::StaleToken,
         429 => FailureKind::RateLimited,

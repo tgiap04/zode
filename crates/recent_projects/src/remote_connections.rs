@@ -10,6 +10,7 @@ use extension_host::ExtensionStore;
 use futures::{FutureExt as _, channel::oneshot, select};
 use gpui::{AppContext, AsyncApp, PromptLevel, WindowHandle};
 
+use i18n::{error_text, t};
 use project::trusted_worktrees;
 use remote::{
     DockerConnectionOptions, Interactive, RemoteConnection, RemoteConnectionOptions,
@@ -181,7 +182,7 @@ pub async fn open_remote_project(
                 workspace.update(cx, |workspace, cx| {
                     for item in open_results.iter().flatten() {
                         if let Err(e) = item {
-                            workspace.show_error(&e, cx);
+                            workspace.show_error(e, cx);
                         }
                     }
                 });
@@ -315,21 +316,24 @@ pub async fn open_remote_project(
                         window.prompt(
                             PromptLevel::Critical,
                             match connection_options {
-                                RemoteConnectionOptions::Ssh(_) => "Failed to connect over SSH",
-                                RemoteConnectionOptions::Wsl(_) => "Failed to connect to WSL",
+                                RemoteConnectionOptions::Ssh(_) => t("Failed to connect over SSH"),
+                                RemoteConnectionOptions::Wsl(_) => t("Failed to connect to WSL"),
                                 RemoteConnectionOptions::Docker(_) => {
-                                    "Failed to connect to Dev Container"
+                                    t("Failed to connect to Dev Container")
                                 }
                                 RemoteConnectionOptions::Relay(_) => {
-                                    "Failed to connect to the other Zode"
+                                    t("Failed to connect to the other Zode")
                                 }
                                 #[cfg(any(test, feature = "test-support"))]
                                 RemoteConnectionOptions::Mock(_) => {
                                     "Failed to connect to mock server"
                                 }
                             },
-                            Some(&format!("{e:#}")),
-                            &["Retry", "Cancel"],
+                            Some(&error_text(&e)),
+                            &[
+                                gpui::PromptButton::new(t("Retry")),
+                                gpui::PromptButton::cancel(t("Cancel")),
+                            ],
                             cx,
                         )
                     })?
@@ -379,21 +383,24 @@ pub async fn open_remote_project(
                         window.prompt(
                             PromptLevel::Critical,
                             match connection_options {
-                                RemoteConnectionOptions::Ssh(_) => "Failed to connect over SSH",
-                                RemoteConnectionOptions::Wsl(_) => "Failed to connect to WSL",
+                                RemoteConnectionOptions::Ssh(_) => t("Failed to connect over SSH"),
+                                RemoteConnectionOptions::Wsl(_) => t("Failed to connect to WSL"),
                                 RemoteConnectionOptions::Docker(_) => {
-                                    "Failed to connect to Dev Container"
+                                    t("Failed to connect to Dev Container")
                                 }
                                 RemoteConnectionOptions::Relay(_) => {
-                                    "Failed to connect to the other Zode"
+                                    t("Failed to connect to the other Zode")
                                 }
                                 #[cfg(any(test, feature = "test-support"))]
                                 RemoteConnectionOptions::Mock(_) => {
                                     "Failed to connect to mock server"
                                 }
                             },
-                            Some(&format!("{e:#}")),
-                            &["Retry", "Cancel"],
+                            Some(&error_text(&e)),
+                            &[
+                                gpui::PromptButton::new(t("Retry")),
+                                gpui::PromptButton::cancel(t("Cancel")),
+                            ],
                             cx,
                         )
                     })?

@@ -2,6 +2,7 @@ use crate::database_panel::DatabasePanel;
 use crate::query::{Page, QueryState, cell_text};
 use database::protocol::{Cell, ResultColumn};
 use gpui::{App, ClipboardItem, Context};
+use i18n::{t, tr};
 use ui::{Tab, Tooltip, prelude::*};
 
 impl DatabasePanel {
@@ -57,11 +58,11 @@ impl DatabasePanel {
                     .justify_between()
                     .border_b_1()
                     .border_color(colors.border)
-                    .child(Label::new(format!("Row {position}")).size(LabelSize::Small))
+                    .child(Label::new(tr!("Row {position}", position)).size(LabelSize::Small))
                     .child(
                         IconButton::new("database-row-detail-close", IconName::Close)
                             .icon_size(IconSize::Small)
-                            .tooltip(|_window, cx| Tooltip::simple("Close Row Detail", cx))
+                            .tooltip(|_window, cx| Tooltip::simple(t("Close Row Detail"), cx))
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.close_row_detail(cx);
                             })),
@@ -127,7 +128,7 @@ fn render_field(position: usize, column: &ResultColumn, cell: &Cell, cx: &App) -
                 .child(
                     IconButton::new(("database-row-detail-copy", position), IconName::Copy)
                         .icon_size(IconSize::XSmall)
-                        .tooltip(|_window, cx| Tooltip::simple("Copy Value", cx))
+                        .tooltip(|_window, cx| Tooltip::simple(t("Copy Value"), cx))
                         // A null has no text to copy; copying the word would paste
                         // a value that was never there.
                         .disabled(matches!(cell, Cell::Null))

@@ -6,6 +6,7 @@ use gpui::{
     App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Pixels, Subscription,
     Task, WeakEntity, Window, actions,
 };
+use i18n::t;
 use settings::Settings as _;
 use workspace::Workspace;
 use workspace::dock::{DockPosition, Panel, PanelEvent};
@@ -153,6 +154,8 @@ pub struct BranchPanel {
     pub(crate) listening_ports: super::listening_ports::PortsByCheckout,
     /// Rescans `listening_ports` while the panel is shown over a local project.
     pub(crate) _ports_scan: Option<Task<()>>,
+    /// Asks GitHub about the cards' pull requests while the panel is shown.
+    pub(crate) _pull_request_poll: Option<Task<()>>,
     /// Subscriptions live and die with the panel. Never `.detach()` one that is
     /// tied to panel state -- a detached subscription outlives the entity it
     /// updates and fires into a dropped handle forever after.
@@ -199,7 +202,7 @@ impl Panel for BranchPanel {
     }
 
     fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
-        Some("Branches")
+        Some(t("Branches"))
     }
 
     fn toggle_action(&self) -> Box<dyn gpui::Action> {
@@ -213,18 +216,20 @@ impl Panel for BranchPanel {
     /// The dock tells the panel when it is shown or hidden. A panel that is
     /// hidden marks itself stale and does nothing further until it is shown
     /// again -- see the performance constraints in the plan.
-    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_active == active {
             return;
         }
         self.is_active = active;
         if active {
             self.stale = true;
+            self.watch_pull_requests(window, cx);
             cx.notify();
         } else {
             // Nothing is drawing it, so nothing needs waking.
             self._activity_tick = None;
             self._ports_scan = None;
+            self._pull_request_poll = None;
         }
     }
 

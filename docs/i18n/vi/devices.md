@@ -129,6 +129,35 @@ Chạy app là chạy mã của chính project: Gradle wrapper (có thể tải 
 
 Dừng task hay đóng tab chỉ dừng công cụ dòng lệnh, không phải lúc nào cũng tắt app. Muốn tắt hẳn app, chạy `adb -s <serial> shell am force-stop <application id>` với Android, hoặc `xcrun simctl terminate <simulator> <bundle id>` với simulator.
 
+## Agent dùng máy của bạn
+
+Bật `devices.agent_tools` (**Device Tools For Agents** trong Settings Editor) thì tab agent của dự án trên máy này có thêm công cụ cho các simulator và emulator đang chạy, để agent tự thử app nó đang làm. Mặc định tắt. Claude Code, Codex, Copilot CLI và OpenCode dùng được các công cụ này. Agent nhận công cụ lúc khởi động, nên agent đang chạy phải khởi động lại mới có. Tắt cài đặt thì công cụ ngừng ngay, kể cả với agent đang chạy.
+
+| Agent làm được gì                             | Emulator Android | Simulator iOS |
+| --------------------------------------------- | ---------------- | ------------- |
+| Chụp màn hình                                 | Có               | Có            |
+| Đọc nội dung trên màn hình, kèm mã để bấm vào | Có               | Không         |
+| Bấm, vuốt, gõ chữ, nhấn home hoặc back, xoay  | Có               | Không         |
+| Cài app của bạn, mở app, đọc log của app      | Có               | Có            |
+
+- Xcode không có lệnh nào để bấm, vuốt, gõ, nhấn nút hay đọc màn hình simulator, nên trên iOS agent không làm được các việc đó. Zode cũng không cài công cụ nào khác để bù.
+- Chỉ gõ được ký tự ASCII in được, không xuống dòng.
+- Chỉ cài được file `.apk`, hoặc `.app` build cho simulator, nằm trong một thư mục đang mở mà bạn đã tin cậy. Bản build ở chỗ khác, chẳng hạn trong worktree riêng của agent mà bạn chưa mở, bị từ chối.
+- Chỉ mở được app đã cài thêm vào máy, không mở app của hệ thống.
+- Log là những dòng mới nhất của một app. Với app Android không còn chạy, đó là phần của app trong crash log.
+
+Những gì agent thấy (ảnh chụp, chữ trên màn hình, log) được gửi tới nhà cung cấp model của nó, như mọi thứ khác nó đọc. Đừng để tài khoản thật đăng nhập trên máy mà bạn cho agent dùng.
+
+### Agent được dùng máy nào
+
+- Simulator hay emulator do chính dự án của bạn bật, bằng **Boot** hoặc **Run** trong bảng này, thì dùng luôn, không hỏi. Zode quên điều này khi thấy máy đã tắt, hoặc khi bạn thoát Zode.
+- Với máy đang chạy khác, Zode hỏi, ví dụ _Let Claude Code use Pixel 8?_, một lần cho mỗi máy và mỗi tab agent. **Allow** cho tab đó dùng, **Don't Allow** từ chối hẳn với tab đó, còn **Not Now** từ chối trong mười phút: trong khoảng đó, lệnh nào của tab ấy gọi tới máy này đều bị từ chối luôn mà không hỏi bạn, và agent được báo là bạn đã từ chối.
+- Điện thoại thật không bao giờ được đưa cho agent. Agent cũng không bật, tắt, xóa dữ liệu hay xóa máy được.
+
+Trong lúc agent được dùng một máy, đầu bảng ghi rõ, ví dụ _Claude Code is using Pixel 8_, kèm nút **Take away**. Bấm nút thì lệnh đang chạy cho agent bị dừng, và tab đó không được hỏi lại nữa. Muốn trả lại máy, khởi động lại agent.
+
+Các giới hạn trên chỉ áp dụng cho bộ công cụ này. Agent được chạy lệnh trong terminal vẫn tự gọi `adb` hay `simctl` được, trong phạm vi các hộp thoại xin quyền của chính nó cho phép.
+
 ## Giới hạn
 
 - Máy không được nhúng vào Zode; chúng mở trong cửa sổ riêng, và trên macOS Zode ẩn hoặc hiện lại các cửa sổ đó khi bạn đổi project.
@@ -145,6 +174,7 @@ Dừng task hay đóng tab chỉ dừng công cụ dòng lệnh, không phải l
 | `devices_panel.default_width`          | `320`    | Chiều rộng của bảng khi mở lần đầu.                         |
 | `devices_panel.follow_project`         | `true`   | Ẩn cửa sổ máy của project khác khi bạn đổi project (macOS). |
 | `devices_panel.pause_hidden_emulators` | `false`  | Tạm dừng luôn emulator trong lúc nó bị ẩn.                  |
+| `devices.agent_tools`                  | `false`  | Cho agent công cụ điều khiển simulator và emulator.         |
 
 Xem [Tất cả cài đặt](./reference/all-settings.md) để biết cách đổi.
 

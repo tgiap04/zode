@@ -7,6 +7,7 @@
 use crate::connection_modal::{ConnectionModal, Step, TestState};
 use crate::driver_registry::{self, CatalogueEntry};
 use gpui::{ClickEvent, Entity, Focusable as _, FontWeight, Render, Window};
+use i18n::{t, tr};
 use ui::{
     Chip, CommonAnimationExt as _, KeyBinding, ListItem, ListSubHeader, Modal, ModalFooter,
     ModalHeader, ProgressBar, Section, Tooltip, brand_text_secondary, prelude::*,
@@ -75,8 +76,8 @@ impl ConnectionModal {
     /// and the close button at the right.
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title: SharedString = match self.engine() {
-            Some(engine) => format!("New {} Connection", engine.name).into(),
-            None => "New Connection".into(),
+            Some(engine) => tr!("New {name} Connection", name = engine.name).into(),
+            None => t("New Connection").into(),
         };
         let colors = cx.theme().colors();
         h_flex()
@@ -99,7 +100,7 @@ impl ConnectionModal {
                     IconButton::new("database-dialog-close", IconName::Close)
                         .icon_size(IconSize::Small)
                         .icon_color(Color::Muted)
-                        .tooltip(Tooltip::text("Cancel"))
+                        .tooltip(Tooltip::text(t("Cancel")))
                         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.cancel(cx))),
                 ),
             )
@@ -171,7 +172,7 @@ impl ConnectionModal {
                 .items_center()
                 .justify_center()
                 .child(
-                    Label::new("No database matches that search")
+                    Label::new(t("No database matches that search"))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -194,12 +195,15 @@ impl ConnectionModal {
         // which drivers it has, and where a download lands.
         let (headline, description) = match self.drivers.host_name() {
             Some(host_name) => (
-                format!("Choose a Database on {host_name}"),
-                format!("Drivers run on {host_name}, so localhost, sockets and files are its own."),
+                tr!("Choose a Database on {host_name}", host_name),
+                tr!(
+                    "Drivers run on {host_name}, so localhost, sockets and files are its own.",
+                    host_name
+                ),
             ),
             None => (
-                "Choose a Database".to_string(),
-                "Pick the type of database you want to connect to.".to_string(),
+                t("Choose a Database").to_string(),
+                t("Pick the type of database you want to connect to.").to_string(),
             ),
         };
         Modal::new("database-picker", None)
@@ -296,9 +300,9 @@ impl ConnectionModal {
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Muted)
                             .tooltip(Tooltip::text(if engine.hand_placed {
-                                "Remove the driver"
+                                t("Remove the driver")
                             } else {
-                                "Remove the downloaded driver"
+                                t("Remove the downloaded driver")
                             }))
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
@@ -315,9 +319,9 @@ impl ConnectionModal {
                         // state of an engine nobody has used yet -- and for the ones
                         // Zode publishes it is one button away from being untrue.
                         let text = if driver_registry::is_publishable(&engine.driver) {
-                            "Not Downloaded"
+                            t("Not Downloaded")
                         } else {
-                            "No Driver"
+                            t("No Driver")
                         };
                         element.child(Chip::new(text))
                     }),
@@ -345,7 +349,7 @@ impl ConnectionModal {
             .border_t_1()
             .border_color(cx.theme().colors().border)
             .child(
-                Label::new("Or connect from")
+                Label::new(t("Or connect from"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -353,7 +357,7 @@ impl ConnectionModal {
                 h_flex()
                     .gap_1()
                     .child(
-                        Button::new("database-import-url", "Import from URL…")
+                        Button::new("database-import-url", t("Import from URL…"))
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
                             .label_size(LabelSize::Small)
@@ -367,7 +371,7 @@ impl ConnectionModal {
                     // opens take over from here, and a dialog left behind would
                     // be one more thing to dismiss.
                     .child(
-                        Button::new("database-open-file", "Open File…")
+                        Button::new("database-open-file", t("Open File…"))
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
                             .label_size(LabelSize::Small)
@@ -382,7 +386,7 @@ impl ConnectionModal {
                             })),
                     )
                     .child(
-                        Button::new("database-open-folder", "Open Folder…")
+                        Button::new("database-open-folder", t("Open Folder…"))
                             .style(ButtonStyle::Subtle)
                             .size(ButtonSize::Compact)
                             .label_size(LabelSize::Small)
@@ -409,9 +413,9 @@ impl ConnectionModal {
         });
         let can_continue = installed || downloadable;
         let (label, icon) = if downloadable {
-            ("Download Driver", Some(IconName::Download))
+            (t("Download Driver"), Some(IconName::Download))
         } else {
-            ("Continue", None)
+            (t("Continue"), None)
         };
 
         ModalFooter::new().end_slot(
@@ -419,7 +423,7 @@ impl ConnectionModal {
                 .gap_1()
                 .debug_selector(|| "database-modal-actions".into())
                 .child(
-                    Button::new("database-picker-cancel", "Cancel")
+                    Button::new("database-picker-cancel", t("Cancel"))
                         .on_click(cx.listener(|this, _event, _window, cx| this.cancel(cx))),
                 )
                 .child(
@@ -442,8 +446,8 @@ impl ConnectionModal {
     fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self
             .engine()
-            .map(|engine| format!("New {} Connection", engine.name))
-            .unwrap_or_else(|| "New Connection".to_string());
+            .map(|engine| tr!("New {name} Connection", name = engine.name))
+            .unwrap_or_else(|| t("New Connection").to_string());
         let filling = matches!(self.step, Step::Filling { .. });
 
         Modal::new("database-form", None)
@@ -452,7 +456,9 @@ impl ConnectionModal {
                     .child(
                         IconButton::new("database-form-back", IconName::ArrowLeft)
                             .icon_size(IconSize::Small)
-                            .tooltip(|_window, cx| Tooltip::simple("Choose another database", cx))
+                            .tooltip(|_window, cx| {
+                                Tooltip::simple(t("Choose another database"), cx)
+                            })
                             .on_click(cx.listener(|this, _event, _window, cx| this.back(cx))),
                     )
                     .child(Headline::new(title).size(HeadlineSize::Small)),
@@ -465,7 +471,11 @@ impl ConnectionModal {
                         .gap_3()
                         .max_h(LIST_HEIGHT)
                         .overflow_y_scroll()
-                        .child(self.render_group(0, None, vec![("Name", self.name_editor.clone())]))
+                        .child(self.render_group(
+                            0,
+                            None,
+                            vec![(t("Name"), self.name_editor.clone())],
+                        ))
                         .children(self.render_url_import(cx))
                         .children(self.render_driver_groups(cx))
                         .children(self.render_status(cx)),
@@ -480,18 +490,18 @@ impl ConnectionModal {
                         .gap_1()
                         .debug_selector(|| "database-modal-actions".into())
                         .child(
-                            Button::new("database-form-cancel", "Cancel")
+                            Button::new("database-form-cancel", t("Cancel"))
                                 .on_click(cx.listener(|this, _event, _window, cx| this.cancel(cx))),
                         )
                         .child(
-                            Button::new("database-form-save", "Save")
+                            Button::new("database-form-save", t("Save"))
                                 .disabled(!filling)
                                 .on_click(cx.listener(|this, _event, window, cx| {
                                     this.save(false, window, cx);
                                 })),
                         )
                         .child(
-                            Button::new("database-form-save-connect", "Save & Connect")
+                            Button::new("database-form-save-connect", t("Save & Connect"))
                                 .style(ButtonStyle::Brand)
                                 .disabled(!filling)
                                 .key_binding(self.confirm_hint(cx))
@@ -521,7 +531,7 @@ impl ConnectionModal {
                             .with_keyed_rotate_animation("database-asking-driver", 2),
                     )
                     .child(
-                        Label::new(format!("Asking {}…", engine.name))
+                        Label::new(tr!("Asking {name}…", name = engine.name))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
@@ -532,14 +542,18 @@ impl ConnectionModal {
                 // that moved would be one this machine made up.
                 let (heading, status, fraction) = match self.drivers.host_name() {
                     Some(host_name) => (
-                        format!("Getting the {} driver on {host_name}", engine.name),
-                        format!("Downloading and checking it on {host_name}…").into(),
+                        tr!(
+                            "Getting the {name} driver on {host_name}",
+                            name = engine.name,
+                            host_name
+                        ),
+                        tr!("Downloading and checking it on {host_name}…", host_name).into(),
                         None,
                     ),
                     None => {
                         let (status, fraction) = ConnectionModal::download_status(progress);
                         (
-                            format!("Getting the {} driver", engine.name),
+                            tr!("Getting the {name} driver", name = engine.name),
                             status,
                             fraction,
                         )
@@ -560,11 +574,13 @@ impl ConnectionModal {
                                         .size(LabelSize::XSmall)
                                         .color(Color::Muted),
                                 )
-                                .child(Button::new("database-download-cancel", "Cancel").on_click(
-                                    cx.listener(|this, _event, _window, cx| {
-                                        this.cancel_download(cx)
-                                    }),
-                                )),
+                                .child(
+                                    Button::new("database-download-cancel", t("Cancel")).on_click(
+                                        cx.listener(|this, _event, _window, cx| {
+                                            this.cancel_download(cx)
+                                        }),
+                                    ),
+                                ),
                         )
                         .into_any_element(),
                 ]
@@ -576,9 +592,9 @@ impl ConnectionModal {
                 let retryable =
                     !engine.installed && driver_registry::is_publishable(&engine.driver);
                 let heading = if retryable {
-                    "That driver could not be downloaded."
+                    t("That driver could not be downloaded.")
                 } else {
-                    "That driver did not answer."
+                    t("That driver did not answer.")
                 };
                 vec![
                     v_flex()
@@ -592,7 +608,7 @@ impl ConnectionModal {
                         .when(retryable, |element| {
                             element.child(
                                 div().pt_1().child(
-                                    Button::new("database-download-retry", "Try Again")
+                                    Button::new("database-download-retry", t("Try Again"))
                                         .start_icon(
                                             Icon::new(IconName::RotateCw).size(IconSize::Small),
                                         )
@@ -684,9 +700,13 @@ impl ConnectionModal {
             return None;
         }
         let (message, colour, leading) = match &self.test {
-            TestState::Untested => (SharedString::new_static("Not tested"), Color::Muted, None),
+            TestState::Untested => (
+                SharedString::new_static(t("Not tested")),
+                Color::Muted,
+                None,
+            ),
             TestState::Running => (
-                SharedString::new_static("Connecting…"),
+                SharedString::new_static(t("Connecting…")),
                 Color::Muted,
                 Some(
                     Icon::new(IconName::LoadCircle)
@@ -697,7 +717,7 @@ impl ConnectionModal {
                 ),
             ),
             TestState::Reached(driver) => (
-                format!("Reached · {driver}").into(),
+                tr!("Reached · {driver}", driver).into(),
                 Color::Success,
                 Some(
                     Icon::new(IconName::Check)
@@ -733,7 +753,7 @@ impl ConnectionModal {
                         .min_w_0()
                         .gap_1()
                         .child(
-                            Label::new("Status")
+                            Label::new(t("Status"))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
@@ -746,7 +766,7 @@ impl ConnectionModal {
                         ),
                 )
                 .child(
-                    Button::new("database-test-connection", "Test Connection")
+                    Button::new("database-test-connection", t("Test Connection"))
                         .start_icon(Icon::new(IconName::PlayFilled).size(IconSize::Small))
                         .disabled(matches!(self.test, TestState::Running))
                         .on_click(cx.listener(|this, _event, window, cx| {

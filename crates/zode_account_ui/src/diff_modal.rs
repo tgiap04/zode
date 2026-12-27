@@ -1,7 +1,8 @@
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window};
+use i18n::t;
 use ui::{Modal, ModalFooter, ModalHeader, Tooltip, prelude::*};
 use workspace::ModalView;
-use zode_sync::SyncSession;
+use zode_sync::{Kind, SyncSession};
 
 /// What would change, before anything changes.
 ///
@@ -88,14 +89,18 @@ impl Render for DiffModal {
                         ModalHeader::new().child(
                             v_flex()
                                 .child(
-                                    Headline::new(format!("{kind} differs from the server"))
+                                    Headline::new(match kind {
+                                        Kind::Settings => t("settings differs from the server"),
+                                        Kind::Keymap => t("keymap differs from the server"),
+                                        Kind::Extensions => t("extensions differs from the server"),
+                                    })
                                         .size(HeadlineSize::Small),
                                 )
                                 .child(
                                     Label::new(if safe {
-                                        "This machine has not changed it since the last sync, so taking the server's copy loses nothing."
+                                        t("This machine has not changed it since the last sync, so taking the server's copy loses nothing.")
                                     } else {
-                                        "Both sides changed since the last sync. Whichever you choose, the other is replaced."
+                                        t("Both sides changed since the last sync. Whichever you choose, the other is replaced.")
                                     })
                                     .color(if safe { Color::Muted } else { Color::Warning })
                                     .mb_2(),
@@ -132,8 +137,8 @@ impl Render for DiffModal {
                             h_flex()
                                 .gap_1()
                                 .child(
-                                    Button::new("sync-diff-cancel", "Cancel")
-                                        .tooltip(Tooltip::text("Change nothing on either side"))
+                                    Button::new("sync-diff-cancel", t("Cancel"))
+                                        .tooltip(Tooltip::text(t("Change nothing on either side")))
                                         .on_click(cx.listener(|this, _, _window, cx| {
                                             this.session.update(cx, |session, cx| {
                                                 session.dismiss_pending(cx)
@@ -142,8 +147,8 @@ impl Render for DiffModal {
                                         })),
                                 )
                                 .child(
-                                    Button::new("sync-diff-keep-local", "Keep This Machine's Copy")
-                                        .tooltip(Tooltip::text("Overwrite the server"))
+                                    Button::new("sync-diff-keep-local", t("Keep This Machine's Copy"))
+                                        .tooltip(Tooltip::text(t("Overwrite the server")))
                                         .on_click(cx.listener(|this, _, _window, cx| {
                                             this.session
                                                 .update(cx, |session, cx| session.keep_local(cx));
@@ -151,10 +156,10 @@ impl Render for DiffModal {
                                         })),
                                 )
                                 .child(
-                                    Button::new("sync-diff-take-remote", "Take the Server's Copy")
+                                    Button::new("sync-diff-take-remote", t("Take the Server's Copy"))
                                         .style(ButtonStyle::Filled)
                                         .tooltip(Tooltip::text(
-                                            "The current file is copied aside first",
+                                            t("The current file is copied aside first"),
                                         ))
                                         .on_click(cx.listener(|this, _, _window, cx| {
                                             this.session

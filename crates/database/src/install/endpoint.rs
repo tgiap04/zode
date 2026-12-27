@@ -8,6 +8,7 @@
 //! only place that is checked is the handshake, not anywhere in this path.
 
 use anyhow::{Context as _, Result};
+use i18n::tr_message;
 use url::{Host, Url};
 
 use crate::install::manifest::MANIFEST_ASSET;
@@ -62,13 +63,20 @@ impl DriverEndpoint {
                 self.base
             )
         })?;
-        let target =
-            Url::parse(url).with_context(|| format!("unparsable driver asset url: {url:?}"))?;
+        let target = Url::parse(url).with_context(|| {
+            tr_message!(
+                "unparsable driver asset url: {url}",
+                url = format_args!("{:?}", url)
+            )
+        })?;
 
         anyhow::ensure!(
             target.username().is_empty() && target.password().is_none(),
-            "driver asset url carries userinfo, which can make it read as a different \
-             host than it is: {url:?}"
+            tr_message!(
+                "driver asset url carries userinfo, which can make it read as a different \
+             host than it is: {url}",
+                url = format_args!("{:?}", url)
+            )
         );
 
         let same_origin = target.scheme() == base.scheme()
@@ -76,14 +84,19 @@ impl DriverEndpoint {
             && target.port_or_known_default() == base.port_or_known_default();
         anyhow::ensure!(
             same_origin,
-            "driver asset url {:?} does not match the configured driver origin {:?}",
-            origin_of(&target),
-            origin_of(&base),
+            tr_message!(
+                "driver asset url {target} does not match the configured driver origin {base}",
+                target = format_args!("{:?}", origin_of(&target)),
+                base = format_args!("{:?}", origin_of(&base))
+            )
         );
 
         anyhow::ensure!(
             target.scheme() == "https" || is_loopback(&target),
-            "driver asset url is not https: {url:?}"
+            tr_message!(
+                "driver asset url is not https: {url}",
+                url = format_args!("{:?}", url)
+            )
         );
 
         Ok(())

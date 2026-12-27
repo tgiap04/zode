@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use github::{ReactionContent, Reactions};
 use gpui::{AnyElement, Entity, FontWeight, Hsla, Pixels, px};
+use i18n::t;
 use ui::{
     ButtonLike, ContextMenu, FieldColors, PopoverMenu, TintColor, Tooltip, brand_sunken,
     brand_text_secondary, design_metrics::github as metrics, prelude::*,
@@ -383,7 +384,7 @@ pub(crate) fn render_reaction_bar(
         .trigger_with_tooltip(
             Button::new(
                 SharedString::from(format!("github-react-{subject_id}")),
-                "React",
+                t("React"),
             )
             .start_icon(
                 Icon::new(IconName::Plus)
@@ -393,7 +394,7 @@ pub(crate) fn render_reaction_bar(
             .size(ButtonSize::Compact)
             .label_size(LabelSize::Small)
             .color(Color::Muted),
-            Tooltip::text("Add a reaction"),
+            Tooltip::text(t("Add a reaction")),
         )
         .menu(move |window, cx| {
             let reactions = reactions.clone();

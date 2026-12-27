@@ -2,6 +2,7 @@
 //! skills, what was spent, automations, and agents left running.
 
 mod accounts_page;
+mod activity_page;
 mod agents_page;
 mod automations_page;
 mod background_page;
@@ -17,11 +18,13 @@ use gpui::{
     AnyView, App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Render, WeakEntity,
     Window,
 };
+use i18n::t;
 use ui::prelude::*;
 use ui_input::manager_parts::{ManagerEntry, manager_window};
 use workspace::{ModalView, Workspace};
 
 use accounts_page::AccountsPage;
+use activity_page::ActivityPage;
 use agents_page::AgentsPage;
 use automations_page::AutomationsPage;
 use background_page::BackgroundPage;
@@ -73,10 +76,11 @@ enum Page {
     Tasks,
     Automations,
     Background,
+    Activity,
 }
 
 impl Page {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Accounts,
         Self::Agents,
         Self::Mcp,
@@ -85,18 +89,20 @@ impl Page {
         Self::Tasks,
         Self::Automations,
         Self::Background,
+        Self::Activity,
     ];
 
     fn title(self) -> &'static str {
         match self {
-            Self::Accounts => "Accounts",
-            Self::Agents => "Agents",
-            Self::Mcp => "MCP Servers",
-            Self::Skills => "Skills",
-            Self::Usage => "Tokens & Cost",
-            Self::Tasks => "Team Work",
-            Self::Automations => "Automations",
-            Self::Background => "Background",
+            Self::Accounts => t("Accounts"),
+            Self::Agents => t("Agents"),
+            Self::Mcp => t("MCP Servers"),
+            Self::Skills => t("Skills"),
+            Self::Usage => t("Tokens & Cost"),
+            Self::Tasks => t("Team Work"),
+            Self::Automations => t("Automations"),
+            Self::Background => t("Background"),
+            Self::Activity => t("Activity"),
         }
     }
 
@@ -110,6 +116,7 @@ impl Page {
             Self::Tasks => IconName::ListTree,
             Self::Automations => IconName::Clock,
             Self::Background => IconName::Terminal,
+            Self::Activity => IconName::BoltOutlined,
         }
     }
 
@@ -125,6 +132,7 @@ impl Page {
                 .new(|cx| AutomationsPage::new(workspace, window, cx))
                 .into(),
             Self::Background => cx.new(BackgroundPage::new).into(),
+            Self::Activity => cx.new(ActivityPage::new).into(),
         }
     }
 }
@@ -193,7 +201,7 @@ impl Render for AgentManager {
             ),
         });
         manager_window(
-            "Manage Agents",
+            t("Manage Agents"),
             entries,
             self.view.clone(),
             cx.listener(|_, _, _, cx| cx.emit(DismissEvent)),

@@ -21,6 +21,7 @@ use crate::statement_split::{SplitRules, TokenKind, statement_ranges, tokens};
 use collections::HashMap;
 use db::kvp::KeyValueStore;
 use gpui::{App, Context, PromptLevel, Window};
+use i18n::{t, tr};
 use settings::DatabaseSafety;
 use std::ops::Range;
 use util::ResultExt as _;
@@ -52,9 +53,9 @@ impl SafetyLevel {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Unrestricted => "Unrestricted",
-            Self::ConfirmWrites => "Confirm Writes",
-            Self::ReadOnly => "Read Only",
+            Self::Unrestricted => t("Unrestricted"),
+            Self::ConfirmWrites => t("Confirm Writes"),
+            Self::ReadOnly => t("Read Only"),
         }
     }
 
@@ -299,17 +300,18 @@ pub(crate) fn preview(dialect: Option<&Dialect>, sql: &str) -> String {
     let mut room = PREVIEW_CHARS;
     for (index, statement) in writes.iter().enumerate() {
         if room == 0 {
-            lines.push(format!(
-                "… and {} more statements that change data",
-                writes.len() - index
+            lines.push(tr!(
+                "… and {count} more statements that change data",
+                count = writes.len() - index
             ));
             break;
         }
         lines.push(truncated(statement, room));
         room = room.saturating_sub(statement.chars().count());
     }
-    lines.push(format!(
-        "Showing only the statements that change data, of {total} characters in all."
+    lines.push(tr!(
+        "Showing only the statements that change data, of {total} characters in all.",
+        total
     ));
     lines.join("\n")
 }
@@ -318,10 +320,10 @@ pub(crate) fn preview(dialect: Option<&Dialect>, sql: &str) -> String {
 /// what was left out.
 fn truncated(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
-        Some((cut, _)) => format!(
-            "{}… ({} more characters)",
-            &text[..cut],
-            text.chars().count() - limit
+        Some((cut, _)) => tr!(
+            "{text}… ({count} more characters)",
+            text = &text[..cut],
+            count = text.chars().count() - limit
         ),
         None => text.to_string(),
     }
@@ -356,10 +358,11 @@ pub(crate) fn read_overrides(cx: &App) -> HashMap<String, SafetyLevel> {
 /// higher level makes the statement work: the level decides what the editor
 /// sends, and the driver, or the database user, may still refuse to write.
 fn refusal_message(name: &str) -> String {
-    format!(
+    tr!(
         "{name} is set to Read Only, so this statement, which changes data, was not sent. \
          A higher safety level lets the editor send it; the driver or the database user \
-         may still refuse to write."
+         may still refuse to write.",
+        name
     )
 }
 
@@ -445,9 +448,12 @@ impl DatabasePanel {
         // not the one that runs a write.
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("This statement changes data on {name}. Run?"),
+            &tr!("This statement changes data on {name}. Run?", name),
             Some(&detail),
-            &["Cancel", "Run"],
+            &[
+                gpui::PromptButton::cancel(t("Cancel")),
+                gpui::PromptButton::new(t("Run")),
+            ],
             cx,
         );
         let task = cx.spawn_in(window, async move |this, cx| {

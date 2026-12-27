@@ -175,6 +175,16 @@ pub struct SettingsContent {
     /// Default: false
     pub keep_display_awake_always: Option<bool>,
 
+    /// Whether to keep the computer from sleeping while an agent is producing
+    /// output, leaving the display free to dim and turn off.
+    ///
+    /// Has no effect while `keep_display_awake` or `keep_display_awake_always`
+    /// is keeping the display lit, which already keeps the computer awake.
+    /// Released while running on battery. macOS and Windows.
+    ///
+    /// Default: false
+    pub keep_system_awake: Option<bool>,
+
     /// Whether to post an OS notification when an agent finishes answering or
     /// its CLI exits.
     pub agent_finished_notification: Option<AgentFinishedNotificationContent>,
@@ -196,6 +206,10 @@ pub struct SettingsContent {
     /// type into the agents and terminals running in this Zode.
     pub remote_control: Option<RemoteControlSettingsContent>,
 
+    /// What the `zode` command may do besides opening files. Only the user's
+    /// settings are read for it, never a project's.
+    pub cli: Option<CliSettingsContent>,
+
     /// Whether to show the combined CPU and RAM footprint of each tracked
     /// project's child processes in the status bar.
     ///
@@ -211,6 +225,9 @@ pub struct SettingsContent {
 
     /// Translating the selected text with a keyboard shortcut.
     pub translate: Option<TranslateSettingsContent>,
+
+    /// Speaking text into the focused field.
+    pub dictation: Option<DictationSettingsContent>,
 
     /// How the usage of agents with a saved key is asked for.
     pub agent_usage: Option<AgentUsageSettingsContent>,
@@ -228,6 +245,9 @@ pub struct SettingsContent {
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
     pub devices_panel: Option<DevicesPanelSettingsContent>,
+
+    /// Simulators and emulators.
+    pub devices: Option<DevicesSettingsContent>,
 
     pub github_panel: Option<GithubPanelSettingsContent>,
 
@@ -792,6 +812,12 @@ pub struct BranchPanelSettingsContent {
     ///
     /// Default: false
     pub starts_open: Option<bool>,
+
+    /// Whether a worktree's card shows the pull request of its branch. They
+    /// are asked for only once the GitHub tab is signed in.
+    ///
+    /// Default: true
+    pub show_pull_requests: Option<bool>,
 }
 
 #[derive(
@@ -1123,6 +1149,63 @@ pub enum HourFormat {
     Hour24,
 }
 
+/// Speaking text into the focused field.
+///
+/// The API key of the transcription service is not a setting: it lives in the
+/// system keychain.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
+pub struct DictationSettingsContent {
+    /// What turns speech into text.
+    ///
+    /// Default: automatic
+    pub engine: Option<DictationEngineContent>,
+    /// The language spoken, such as `vi-VN`. Empty uses the system's.
+    ///
+    /// Default: ""
+    pub language: Option<String>,
+    /// The name of the microphone, as the system shows it. Empty uses the
+    /// audio input setting, or the system's default.
+    ///
+    /// Default: ""
+    pub microphone: Option<String>,
+    /// The address of an OpenAI-compatible transcription service, up to and
+    /// including the version segment. `http` is only accepted for this
+    /// machine.
+    ///
+    /// Default: ""
+    pub service_address: Option<String>,
+    /// The model the service transcribes with.
+    ///
+    /// Default: "whisper-1"
+    pub service_model: Option<String>,
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    PartialEq,
+    Eq,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DictationEngineContent {
+    /// The system's speech recognition on macOS, the service elsewhere.
+    #[default]
+    Automatic,
+    /// The system's speech recognition (macOS only).
+    System,
+    /// An OpenAI-compatible transcription service.
+    Service,
+}
+
 /// Settings for translating the selected text.
 ///
 /// API keys are not settings: they live in the system keychain.
@@ -1439,6 +1522,36 @@ pub struct RemoteSettingsContent {
     pub dev_container_connections: Option<Vec<DevContainerConnection>>,
     pub read_ssh_config: Option<bool>,
     pub use_podman: Option<bool>,
+    /// Whether to offer to forward a port that a program starts listening on
+    /// on an SSH or container host. A connection's own setting wins.
+    ///
+    /// Default: ask
+    pub offer_port_forwarding: Option<OfferPortForwarding>,
+}
+
+#[with_fallible_options]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    Default,
+    PartialEq,
+    Eq,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferPortForwarding {
+    /// Offers a new port once, in a notification. Nothing is forwarded without
+    /// being asked for.
+    #[default]
+    Ask,
+    /// Never offers. The ports list still shows them.
+    Never,
 }
 
 #[with_fallible_options]
@@ -1476,6 +1589,9 @@ pub struct SshConnection {
     /// Timeout in seconds for SSH connection and downloading the remote server binary.
     /// Defaults to 10 seconds if not specified.
     pub connection_timeout: Option<u16>,
+    /// Whether to offer to forward new ports of this host, in place of the
+    /// general `offer_port_forwarding`.
+    pub offer_port_forwarding: Option<OfferPortForwarding>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, JsonSchema, MergeFrom, Debug)]
@@ -1660,6 +1776,18 @@ pub struct AgentsContent {
     ///
     /// Default: false
     pub hibernate_idle: Option<bool>,
+    /// Experimental: the same for idle Codex tabs, apart from the setting
+    /// above. Only a tab opened on an existing session, after a turn of its
+    /// own; not on Windows or in remote projects.
+    ///
+    /// Default: false
+    pub hibernate_idle_codex: Option<bool>,
+    /// Experimental: the same for idle OpenCode tabs. Only a tab opened on an
+    /// existing session of its own server, after a turn of its own; not in
+    /// remote projects.
+    ///
+    /// Default: false
+    pub hibernate_idle_opencode: Option<bool>,
     /// How long an agent has to be idle for that, in minutes, from 1 to 1440.
     ///
     /// Default: 30
@@ -1706,6 +1834,35 @@ pub struct AgentFinishedNotificationContent {
     ///
     /// Default: 12000
     pub quiet_period_ms: Option<u64>,
+    /// Whether to notify when an agent finishes answering.
+    ///
+    /// Default: true
+    pub finished: Option<bool>,
+    /// Whether to notify when an agent is waiting for your answer.
+    ///
+    /// Default: true
+    pub needs_you: Option<bool>,
+    /// Whether to notify when an agent's CLI exits.
+    ///
+    /// Default: true
+    pub cli_ended: Option<bool>,
+    /// The sound of a notification: `"default"` leaves it to the operating
+    /// system, `"none"` is silent, and anything else is the path of a sound
+    /// file (WAV, AIFF, MP3, FLAC or Ogg Vorbis). A file that is missing or
+    /// is not a sound falls back to the default.
+    ///
+    /// Default: "default"
+    pub sound: Option<String>,
+    /// How loud a sound file is played, from 0.0 to 1.0. Does not change the
+    /// operating system's own notification sound.
+    ///
+    /// Default: 1.0
+    pub volume: Option<f32>,
+    /// Whether the macOS Dock icon shows how many agent tabs are waiting for
+    /// you.
+    ///
+    /// Default: true
+    pub dock_badge: Option<bool>,
 }
 
 /// Settings for controlling this Zode from another device.
@@ -1732,6 +1889,17 @@ pub struct RemoteControlSettingsContent {
     /// tablets paired for remote control, while remote control is on. A device
     /// that already shows the agent concerned is not pushed to.
     pub push_notifications: Option<RemoteControlPushContent>,
+}
+
+/// What the `zode` command may do besides opening files.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct CliSettingsContent {
+    /// Whether `zode worktree`, `zode terminal`, `zode agent` and `zode
+    /// automation` may act on the running Zode. A program that can run them,
+    /// an agent in a tab included, can then type into other tabs.
+    ///
+    /// Default: false
+    pub allow_control: Option<bool>,
 }
 
 /// Which agent events reach paired devices as push notifications.

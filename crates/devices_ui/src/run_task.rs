@@ -4,6 +4,7 @@
 //! line to the shell without quoting (`ShellBuilder::build_no_quote`), so every
 //! argument is quoted here, for the shell that will read it.
 
+use i18n::{Message, mark, tr_message};
 use std::fmt;
 
 use devices::{HostOs, OpenInstalledAndroidApp, RunPlan, RunStep};
@@ -12,25 +13,29 @@ use task::{HideStrategy, RevealStrategy, Shell, ShellKind, SpawnInTerminal, Task
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RunTaskError {
     pub argument: String,
-    pub reason: String,
+    pub reason: Message,
 }
 
 impl fmt::Display for RunTaskError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "\"{}\" cannot be passed to the terminal's shell safely: {}.",
-            self.argument, self.reason
-        )
+        self.message().fmt(formatter)
     }
 }
 
 impl RunTaskError {
-    fn new(argument: &str, reason: impl Into<String>) -> Self {
+    fn new(argument: &str, reason: impl Into<Message>) -> Self {
         Self {
             argument: argument.to_string(),
             reason: reason.into(),
         }
+    }
+
+    pub(crate) fn message(&self) -> Message {
+        tr_message!(
+            "\"{argument}\" cannot be passed to the terminal's shell safely: {reason}.",
+            argument = self.argument,
+            reason = self.reason
+        )
     }
 }
 
@@ -64,12 +69,12 @@ pub(crate) fn spawn_in_terminal(
         (command, args, Shell::Program(shell))
     } else {
         let [step] = plan.steps.as_slice() else {
-            return Err(RunTaskError::new("", "the plan has no command"));
+            return Err(RunTaskError::new("", mark("the plan has no command")));
         };
         let command = checked_program(&step.program)?;
         (command, quoted_args(step, user_shell)?, Shell::System)
     };
-    let label = format!("{} #{run_number}", plan.label);
+    let label = format!("{} #{run_number}", plan.label.shown());
     Ok(SpawnInTerminal {
         id: TaskId(format!("devices-run-{run_number}-{}", plan.label)),
         full_label: label.clone(),
@@ -98,7 +103,7 @@ fn chained_command_line(
 ) -> Result<(String, Vec<String>), RunTaskError> {
     let mut steps = plan.steps.iter();
     let Some(first) = steps.next() else {
-        return Err(RunTaskError::new("", "the plan has no command"));
+        return Err(RunTaskError::new("", mark("the plan has no command")));
     };
     let command = chained_program(&first.program, shell_kind)?;
     let mut args = quoted_args(first, shell_kind)?;
@@ -211,7 +216,7 @@ fn chained_program(program: &str, shell_kind: ShellKind) -> Result<String, RunTa
     if !(relative_wrapper || absolute || checked_program(program).is_ok()) {
         return Err(RunTaskError::new(
             program,
-            "it is not a program name, the project's wrapper or an absolute path",
+            mark("it is not a program name, the project's wrapper or an absolute path"),
         ));
     }
     if let Some(character) = program
@@ -220,7 +225,10 @@ fn chained_program(program: &str, shell_kind: ShellKind) -> Result<String, RunTa
     {
         return Err(RunTaskError::new(
             program,
-            format!("it contains {character:?}, which the shell would interpret"),
+            tr_message!(
+                "it contains {character}, which the shell would interpret",
+                character = format_args!("{character:?}")
+            ),
         ));
     }
     if shell_kind != ShellKind::Cmd {
@@ -231,7 +239,10 @@ fn chained_program(program: &str, shell_kind: ShellKind) -> Result<String, RunTa
     if let Some(character) = program.chars().find(|character| *character == '^') {
         return Err(RunTaskError::new(
             program,
-            format!("it contains {character:?}, which cmd would interpret"),
+            tr_message!(
+                "it contains {character}, which cmd would interpret",
+                character = format_args!("{character:?}")
+            ),
         ));
     }
     Ok(if windows_absolute {
@@ -254,7 +265,10 @@ fn checked_program(program: &str) -> Result<String, RunTaskError> {
     if plain {
         Ok(program.to_string())
     } else {
-        Err(RunTaskError::new(program, "it is not a plain program name"))
+        Err(RunTaskError::new(
+            program,
+            mark("it is not a plain program name"),
+        ))
     }
 }
 
@@ -276,11 +290,22 @@ fn quote(argument: &str, shell_kind: ShellKind) -> Result<String, RunTaskError> 
     {
         return Err(RunTaskError::new(
             argument,
-            format!("it contains \"{character}\", which the shell would expand"),
+            tr_message!(
+                "it contains \"{character}\", which the shell would expand",
+                character
+            ),
         ));
     }
     shell_kind
         .try_quote(argument)
         .map(|quoted| quoted.into_owned())
-        .ok_or_else(|| RunTaskError::new(argument, format!("{shell_kind:?} cannot quote it")))
+        .ok_or_else(|| {
+            RunTaskError::new(
+                argument,
+                tr_message!(
+                    "{shell} cannot quote it",
+                    shell = format_args!("{shell_kind:?}")
+                ),
+            )
+        })
 }

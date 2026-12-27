@@ -2,6 +2,7 @@ use crate::Sidebar;
 use crate::rail::rail_button;
 use database_ui::DatabasePanel;
 use gpui::{AnyElement, App, Context, Window};
+use i18n::t;
 use ui::{Tooltip, prelude::*};
 
 impl Sidebar {
@@ -39,9 +40,9 @@ impl Sidebar {
             .tooltip(move |_window, cx| {
                 Tooltip::for_action(
                     if is_open {
-                        "Hide Database"
+                        t("Hide Database")
                     } else {
-                        "Show Database"
+                        t("Show Database")
                     },
                     &zode_actions::database::ToggleDatabase,
                     cx,

@@ -68,6 +68,57 @@ pub(crate) struct WindowsPlatformState {
     notifications: NotificationState,
     tray: RefCell<Option<crate::tray::WindowsTray>>,
     tray_click: crate::tray::ClickCallback,
+    /// Shared with the locks handed out, which outlive the call that made them.
+    awake: Rc<Cell<Awake>>,
+}
+
+/// Which wake locks are held. `SetThreadExecutionState` overwrites rather than
+/// nests, so every change states the whole of what is still held; restoring the
+/// value from before a lock would undo one taken after it.
+#[derive(Clone, Copy, Default)]
+struct Awake {
+    display: bool,
+    system: bool,
+}
+
+impl Awake {
+    fn flags(self) -> EXECUTION_STATE {
+        let mut flags = ES_CONTINUOUS;
+        // Both for the display: unlike macOS, where a lit panel is by definition
+        // not an idle system, `ES_DISPLAY_REQUIRED` and `ES_SYSTEM_REQUIRED`
+        // reset two independent idle timers. With only the first, a machine
+        // nobody touches can still reach its system-sleep timer and blank the
+        // screen on the way down.
+        if self.display {
+            flags |= ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED;
+        }
+        if self.system {
+            flags |= ES_SYSTEM_REQUIRED;
+        }
+        flags
+    }
+}
+
+/// Holds what `set` turns on until the returned lock is dropped. `gpui` keeps at
+/// most one lock of each kind outstanding, so a flag per kind is enough. The
+/// state is per-thread; the locks are taken and dropped on the foreground one.
+fn hold_awake(awake: Rc<Cell<Awake>>, set: fn(&mut Awake, bool)) -> Option<DisplayWakeLock> {
+    let mut held = awake.get();
+    set(&mut held, true);
+    // `0` means the call failed.
+    if unsafe { SetThreadExecutionState(held.flags()) } == EXECUTION_STATE(0) {
+        log::warn!("Windows refused to keep the computer awake");
+        return None;
+    }
+    awake.set(held);
+    Some(DisplayWakeLock::new(move || {
+        let mut held = awake.get();
+        set(&mut held, false);
+        awake.set(held);
+        if unsafe { SetThreadExecutionState(held.flags()) } == EXECUTION_STATE(0) {
+            log::warn!("could not release the wake lock");
+        }
+    }))
 }
 
 #[derive(Default)]
@@ -97,6 +148,7 @@ impl WindowsPlatformState {
             notifications: NotificationState::new(),
             tray: RefCell::new(None),
             tray_click: Default::default(),
+            awake: Default::default(),
         }
     }
 }
@@ -405,42 +457,15 @@ impl Platform for WindowsPlatform {
         // an oversight: `SetThreadExecutionState` takes flags and nothing else.
         // Nothing on Windows will show why the display is being held, so the
         // status-bar indicator is the only place a user can find out.
-        //
-        // The call returns the flags that were in force before it, and `0` means
-        // it failed. Restoring that previous value on drop, rather than blindly
-        // setting `ES_CONTINUOUS`, is what keeps this from stamping on a hold
-        // somebody else established: the state is per-thread and this API
-        // overwrites rather than nesting, so there is no reference count to lean
-        // on here. `App::keep_display_awake` is where that reference count now
-        // lives -- it collapses every caller down to at most one live call into
-        // this method at a time, so the single-owner assumption this drop relies
-        // on is an invariant `gpui` enforces, not a hope this file makes alone.
-        //
-        // Per-thread also means the release has to happen on the thread that took
-        // it. Nothing in the type can enforce that. It holds here because the
-        // policy layer lives on the foreground thread and `DisplayWakeLock` is
-        // dropped from the same entity that created it.
-        // Both flags, not just the display one. On macOS a single
-        // `PreventUserIdleDisplaySleep` assertion covers both halves, because a lit
-        // panel is by definition not an idle system. Windows does not work that
-        // way: `ES_DISPLAY_REQUIRED` and `ES_SYSTEM_REQUIRED` reset two
-        // independent idle timers. With only the first, a machine nobody touches
-        // can still reach its system-sleep timer and blank the screen on the way
-        // down, while the indicator goes on claiming the display is held -- which
-        // is the exact case this feature exists for.
-        let previous = unsafe {
-            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
-        };
-        if previous == EXECUTION_STATE(0) {
-            log::warn!("Windows refused to keep the display awake");
-            return None;
-        }
-        Some(DisplayWakeLock::new(move || {
-            let restored = unsafe { SetThreadExecutionState(previous) };
-            if restored == EXECUTION_STATE(0) {
-                log::warn!("could not restore the previous execution state");
-            }
-        }))
+        hold_awake(self.inner.state.awake.clone(), |held, on| held.display = on)
+    }
+
+    fn can_keep_system_awake(&self) -> bool {
+        true
+    }
+
+    fn keep_system_awake(&self, _reason: &str) -> Option<SystemWakeLock> {
+        hold_awake(self.inner.state.awake.clone(), |held, on| held.system = on)
     }
 
     fn set_tray_icon(&self, icon: Option<gpui::TrayIcon>) {
@@ -492,6 +517,16 @@ impl Platform for WindowsPlatform {
     fn post_notification(&self, notification: Notification) {
         self.inner.state.notifications.post(
             &notification,
+            false,
+            self.handle.into(),
+            self.inner.validation_number,
+        );
+    }
+
+    fn post_silent_notification(&self, notification: Notification) {
+        self.inner.state.notifications.post(
+            &notification,
+            true,
             self.handle.into(),
             self.inner.validation_number,
         );

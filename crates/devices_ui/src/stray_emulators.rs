@@ -3,6 +3,7 @@
 
 use devices::DeviceKey;
 use gpui::{AppContext as _, Context, Task};
+use i18n::{error_text, t, tr, translate};
 use util::ResultExt as _;
 
 use crate::device_follow::{STILL_RUNNING_NOTE, StrayEmulator};
@@ -62,8 +63,9 @@ impl DevicesPanel {
                         this.stray_emulators.insert(key.clone(), stray);
                         this.device_errors.insert(
                             key,
-                            DeviceError::new(format!(
-                                "Could not stop the emulator process: {error:#}"
+                            DeviceError::new(tr!(
+                                "Could not stop the emulator process: {error}",
+                                error = error_text(&error)
                             )),
                         );
                     }
@@ -90,7 +92,9 @@ impl DevicesPanel {
         self.device_errors.insert(
             key.clone(),
             DeviceError::new(format!(
-                "The earlier start of this emulator is still running.{STILL_RUNNING_NOTE}"
+                "{} {}",
+                t("The earlier start of this emulator is still running."),
+                translate(STILL_RUNNING_NOTE)
             )),
         );
     }

@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use base64::Engine as _;
+use i18n::mark;
 use serde_json::{Map, Value};
 use url::Url;
 
@@ -78,7 +79,7 @@ pub fn download_url(id: &str, chromium_version: &str) -> String {
 /// Verifies a downloaded package and unpacks it into `into/<id>`.
 pub fn install_crx(bytes: &[u8], id: &str, into: &Path) -> Result<Extension> {
     if !crx::is_id(id) {
-        bail!("That is not an extension id.");
+        bail!(mark("That is not an extension id."));
     }
     let verified = crx::verify(bytes, id)?;
     let staging = package::staging(into)?;
@@ -88,7 +89,7 @@ pub fn install_crx(bytes: &[u8], id: &str, into: &Path) -> Result<Extension> {
 
 /// Copies an unpacked extension into `into/<id>`.
 pub fn install_folder(source: &Path, into: &Path) -> Result<Extension> {
-    let source = std::fs::canonicalize(source).context("That folder could not be opened.")?;
+    let source = std::fs::canonicalize(source).context(mark("That folder could not be opened."))?;
     let manifest = read_manifest(&source)?;
     let key = match declared_key(&manifest)? {
         Some(key) => key,
@@ -98,7 +99,9 @@ pub fn install_folder(source: &Path, into: &Path) -> Result<Extension> {
         None => format!("zode-unpacked:{}", source.display()).into_bytes(),
     };
     if resolved(into)?.starts_with(&source) {
-        bail!("Choose an extension folder outside the place Zode keeps extensions.");
+        bail!(mark(
+            "Choose an extension folder outside the place Zode keeps extensions."
+        ));
     }
     let staging = package::staging(into)?;
     package::copy(&source, staging.path(), package::LIMITS)?;
@@ -149,7 +152,7 @@ fn finish(staging: tempfile::TempDir, destination: &Path, key: &[u8]) -> Result<
         staging.path().join(MANIFEST),
         serde_json::to_vec_pretty(&manifest)?,
     )
-    .context("Could not write the extension's manifest.")?;
+    .context(mark("Could not write the extension's manifest."))?;
     package::swap_in(staging, destination)?;
     read(destination)
 }
@@ -172,11 +175,13 @@ fn read_json(path: &Path) -> Option<Value> {
 fn read_manifest(folder: &Path) -> Result<Map<String, Value>> {
     let path = folder.join(MANIFEST);
     if !path.is_file() {
-        bail!("That extension has no manifest.json.");
+        bail!(mark("That extension has no manifest.json."));
     }
     match read_json(&path) {
         Some(Value::Object(manifest)) => Ok(manifest),
-        _ => Err(anyhow!("The extension's manifest.json cannot be read.")),
+        _ => Err(anyhow!(mark(
+            "The extension's manifest.json cannot be read."
+        ))),
     }
 }
 
@@ -186,7 +191,7 @@ fn declared_key(manifest: &Map<String, Value>) -> Result<Option<Vec<u8>>> {
         .map(|key| {
             key.as_str()
                 .and_then(|key| base64::engine::general_purpose::STANDARD.decode(key).ok())
-                .context("The extension's manifest.json has a damaged key.")
+                .context(mark("The extension's manifest.json has a damaged key."))
         })
         .transpose()
 }
@@ -196,7 +201,9 @@ fn describe(folder: &Path, manifest: &Map<String, Value>, id: String) -> Result<
         manifest.get("manifest_version").and_then(Value::as_i64),
         Some(2 | 3)
     ) {
-        bail!("The extension uses a manifest version this browser cannot load.");
+        bail!(mark(
+            "The extension uses a manifest version this browser cannot load."
+        ));
     }
     let text = |key: &str| manifest.get(key).and_then(Value::as_str);
     let version = text("version")
@@ -205,10 +212,10 @@ fn describe(folder: &Path, manifest: &Map<String, Value>, id: String) -> Result<
                 && version.split('.').count() <= 4
                 && version.split('.').all(|part| part.parse::<u32>().is_ok())
         })
-        .context("The extension's manifest.json has no valid version.")?;
+        .context(mark("The extension's manifest.json has no valid version."))?;
     let name = text("name")
         .filter(|name| !name.trim().is_empty())
-        .context("The extension's manifest.json has no name.")?;
+        .context(mark("The extension's manifest.json has no name."))?;
     let strings = |value: Option<&Value>| -> Vec<String> {
         value
             .and_then(Value::as_array)
@@ -239,7 +246,9 @@ fn describe(folder: &Path, manifest: &Map<String, Value>, id: String) -> Result<
     if sites.len() + permissions.len() + optional.len() > MAX_ENTRIES
         || asked.any(|entry| entry.len() > MAX_ENTRY)
     {
-        bail!("The extension's manifest.json asks for more than can be shown.");
+        bail!(mark(
+            "The extension's manifest.json asks for more than can be shown."
+        ));
     }
     let cut = |text: String, most: usize| {
         if text.chars().count() <= most {

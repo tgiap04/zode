@@ -11,6 +11,7 @@ use gpui::{
     App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString,
     Subscription, Task, Window,
 };
+use i18n::{error_text, t, tr};
 use ui::{KeyBinding, Modal, ModalFooter, ModalHeader, Section, prelude::*};
 use ui_input::{ErasedEditorEvent, InputField};
 use workspace::ModalView;
@@ -50,7 +51,7 @@ impl PasswordPrompt {
     ) -> Self {
         // Not a courtesy: this is typed in front of whoever is looking at the
         // screen, and in front of whatever is recording it.
-        let password_editor = cx.new(|cx| InputField::new(window, cx, "Password").masked(true));
+        let password_editor = cx.new(|cx| InputField::new(window, cx, t("Password")).masked(true));
 
         // Dismissed on blur, as every other modal here is: a password box left
         // behind a window is one someone types into later without looking.
@@ -104,7 +105,7 @@ impl PasswordPrompt {
             }
             Err(error) => {
                 this.update(cx, |this, cx| {
-                    this.error = Some(format!("{error:#}").into());
+                    this.error = Some(error_text(&error).into());
                     cx.notify();
                 })
                 .ok();
@@ -143,10 +144,15 @@ impl Render for PasswordPrompt {
                     .header(
                         ModalHeader::new()
                             .child(
-                                Headline::new(format!("Password for {}", self.connection))
-                                    .size(HeadlineSize::Small),
+                                Headline::new(tr!(
+                                    "Password for {connection}",
+                                    connection = self.connection
+                                ))
+                                .size(HeadlineSize::Small),
                             )
-                            .description("Stored in the system keychain, never in your settings."),
+                            .description(t(
+                                "Stored in the system keychain, never in your settings.",
+                            )),
                     )
                     .section(
                         Section::new()
@@ -159,7 +165,7 @@ impl Render for PasswordPrompt {
                                 section.child(inline_error(error))
                             })
                             .child(
-                                Label::new("Leave it empty to forget the stored password.")
+                                Label::new(t("Leave it empty to forget the stored password."))
                                     .size(LabelSize::XSmall)
                                     .color(Color::Muted),
                             ),
@@ -169,11 +175,13 @@ impl Render for PasswordPrompt {
                             h_flex()
                                 .gap_1()
                                 .debug_selector(|| "database-modal-actions".into())
-                                .child(Button::new("database-password-cancel", "Cancel").on_click(
-                                    cx.listener(|this, _event, _window, cx| this.cancel(cx)),
-                                ))
                                 .child(
-                                    Button::new("database-password-connect", "Connect")
+                                    Button::new("database-password-cancel", t("Cancel")).on_click(
+                                        cx.listener(|this, _event, _window, cx| this.cancel(cx)),
+                                    ),
+                                )
+                                .child(
+                                    Button::new("database-password-connect", t("Connect"))
                                         .style(ButtonStyle::Filled)
                                         .key_binding(
                                             KeyBinding::for_action_in(

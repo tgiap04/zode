@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 fs.workspace = true
 gpui.workspace = true
+i18n.workspace = true
 log.workspace = true
 reminders.workspace = true
 settings.workspace = true

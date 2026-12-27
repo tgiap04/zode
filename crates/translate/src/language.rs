@@ -1,4 +1,5 @@
 use crate::TranslateError;
+use i18n::mark;
 
 /// Lowercases the language, upper-cases a two-letter region and title-cases a
 /// four-letter script, so `PT_br` and `zh-hans` read as `pt-BR` and `zh-Hans`.
@@ -42,44 +43,44 @@ pub fn normalize_language_code(code: &str) -> Result<String, TranslateError> {
 }
 
 const LANGUAGE_NAMES: &[(&str, &str)] = &[
-    ("ar", "Arabic"),
-    ("bg", "Bulgarian"),
-    ("cs", "Czech"),
-    ("da", "Danish"),
-    ("de", "German"),
-    ("el", "Greek"),
-    ("en", "English"),
-    ("es", "Spanish"),
-    ("et", "Estonian"),
-    ("fi", "Finnish"),
-    ("fr", "French"),
-    ("he", "Hebrew"),
-    ("hi", "Hindi"),
-    ("hu", "Hungarian"),
-    ("id", "Indonesian"),
-    ("it", "Italian"),
-    ("ja", "Japanese"),
-    ("km", "Khmer"),
-    ("ko", "Korean"),
-    ("lo", "Lao"),
-    ("lt", "Lithuanian"),
-    ("lv", "Latvian"),
-    ("ms", "Malay"),
-    ("nb", "Norwegian Bokmål"),
-    ("nl", "Dutch"),
-    ("pl", "Polish"),
-    ("pt", "Portuguese"),
-    ("ro", "Romanian"),
-    ("ru", "Russian"),
-    ("sk", "Slovak"),
-    ("sl", "Slovenian"),
-    ("sv", "Swedish"),
-    ("th", "Thai"),
-    ("tl", "Filipino"),
-    ("tr", "Turkish"),
-    ("uk", "Ukrainian"),
-    ("vi", "Vietnamese"),
-    ("zh", "Chinese"),
+    ("ar", mark("Arabic")),
+    ("bg", mark("Bulgarian")),
+    ("cs", mark("Czech")),
+    ("da", mark("Danish")),
+    ("de", mark("German")),
+    ("el", mark("Greek")),
+    ("en", mark("English")),
+    ("es", mark("Spanish")),
+    ("et", mark("Estonian")),
+    ("fi", mark("Finnish")),
+    ("fr", mark("French")),
+    ("he", mark("Hebrew")),
+    ("hi", mark("Hindi")),
+    ("hu", mark("Hungarian")),
+    ("id", mark("Indonesian")),
+    ("it", mark("Italian")),
+    ("ja", mark("Japanese")),
+    ("km", mark("Khmer")),
+    ("ko", mark("Korean")),
+    ("lo", mark("Lao")),
+    ("lt", mark("Lithuanian")),
+    ("lv", mark("Latvian")),
+    ("ms", mark("Malay")),
+    ("nb", mark("Norwegian Bokmål")),
+    ("nl", mark("Dutch")),
+    ("pl", mark("Polish")),
+    ("pt", mark("Portuguese")),
+    ("ro", mark("Romanian")),
+    ("ru", mark("Russian")),
+    ("sk", mark("Slovak")),
+    ("sl", mark("Slovenian")),
+    ("sv", mark("Swedish")),
+    ("th", mark("Thai")),
+    ("tl", mark("Filipino")),
+    ("tr", mark("Turkish")),
+    ("uk", mark("Ukrainian")),
+    ("vi", mark("Vietnamese")),
+    ("zh", mark("Chinese")),
 ];
 
 /// Every language with a known name, as `(code, English name)`, sorted by code.
@@ -87,7 +88,8 @@ pub fn known_languages() -> &'static [(&'static str, &'static str)] {
     LANGUAGE_NAMES
 }
 
-/// The English name of a language, ignoring any region or script.
+/// The English name of a language, ignoring any region or script. It goes to a
+/// translation model as it is; `i18n::translate` gives the one to show.
 pub fn language_name(code: &str) -> Option<&'static str> {
     let base = base_language(code);
     LANGUAGE_NAMES

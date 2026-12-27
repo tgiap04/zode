@@ -1,5 +1,6 @@
 use crate::Sidebar;
 use gpui::{AnyElement, Context, SharedString, px};
+use i18n::t;
 use project::ProjectGroupKey;
 use std::hash::{Hash, Hasher};
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, prelude::*};
@@ -70,7 +71,7 @@ impl Sidebar {
                         let group_name = group_name.clone();
                         let multi_workspace = multi_workspace.clone();
                         this.entry(
-                            "Open Project in New Window",
+                            t("Open Project in New Window"),
                             Some(Box::new(workspace::MoveProjectToNewWindow)),
                             move |window, cx| {
                                 crate::project_actions::open_project_in_new_window(
@@ -83,7 +84,7 @@ impl Sidebar {
                             },
                         )
                     })
-                    .entry("Remove Project", None, {
+                    .entry(t("Remove Project"), None, {
                         let project_group_key = project_group_key.clone();
                         let group_name = group_name.clone();
                         move |window, cx| {

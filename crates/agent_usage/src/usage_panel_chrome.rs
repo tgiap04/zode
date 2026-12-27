@@ -3,6 +3,7 @@
 //! `UsageOptionsMenu.tsx` (MIT).
 
 use gpui::{Anchor, FontWeight, Stateful, point};
+use i18n::t;
 use ui::{PopoverMenu, Tooltip, design_metrics::overlay, prelude::*};
 
 use super::{Item, UsagePanel};
@@ -43,7 +44,7 @@ impl UsagePanel {
             .icon_size(IconSize::Small)
             .icon_color(Color::Muted)
             .loading(reading)
-            .tooltip(Tooltip::text("Refresh rate limits"))
+            .tooltip(Tooltip::text(t("Refresh rate limits")))
             .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx)));
         let options = PopoverMenu::new("agent-usage-options")
             .menu(|window, cx| Some(cx.new(|cx| UsageOptionsMenu::new(window, cx))))
@@ -51,7 +52,7 @@ impl UsagePanel {
                 IconButton::new("agent-usage-options-button", IconName::Sliders)
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted),
-                Tooltip::text("Usage options"),
+                Tooltip::text(t("Usage options")),
             )
             // Beside the panel, so that the rows it changes stay in sight.
             .anchor(Anchor::TopLeft)
@@ -70,14 +71,14 @@ impl UsagePanel {
                     .min_w_0()
                     .gap(px(6.))
                     .child(
-                        Label::new("Usage")
+                        Label::new(t("Usage"))
                             .size(LabelSize::Custom(rems_from_px(
                                 overlay::USAGE_PANEL_NAME_SIZE,
                             )))
                             .weight(FontWeight::SEMIBOLD),
                     )
                     .child(
-                        Label::new("· all agents")
+                        Label::new(t("· all agents"))
                             .size(LabelSize::Custom(rems_from_px(
                                 overlay::USAGE_PANEL_STATUS_SIZE,
                             )))

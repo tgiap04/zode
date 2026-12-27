@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fs::FakeFs;
+use git_ui::pull_request_host::{knows_pull_requests, learn_pull_requests_for_test};
 use github::{
     FakeGithubBackend, GithubBackend, GithubError, IssueState, RepositoryId, SignInStatus,
     StateReason, fake_issue,
@@ -11,7 +12,10 @@ use project::Project;
 use workspace::{MultiWorkspace, Workspace};
 
 use crate::github_view::{AuthState, DetailKey, GithubSection, GithubView};
-use crate::github_view_session::{end_test_session, session_ended_message};
+use crate::github_view_session::{
+    SessionAccount, SessionStamp, disconnect_everywhere, end_test_session, hold_session,
+    release_session, report_if_revoked, session_ended_message,
+};
 use crate::github_view_tests::{
     Setup, auth, draw, github_tab, install, press_toggle, status, workspace_over,
 };
@@ -543,4 +547,37 @@ async fn disconnecting_one_window_signs_out_another_holding_the_same_token(
         auth(&other, &mut other_cx),
         AuthState::SignedOut { .. }
     ));
+}
+
+/// The pull requests on the worktree cards were read as somebody: they go with
+/// that sign-in, and stay when only its tab is closed.
+#[gpui::test]
+fn the_cards_forget_pull_requests_with_the_sign_in(cx: &mut TestAppContext) {
+    let scope = cx.update(|cx| cx.new(|_| ()).entity_id());
+    let account = |login: &str| {
+        let account = SessionAccount {
+            login: login.to_string().into(),
+            token: None,
+        };
+        SessionStamp::new(scope, account)
+    };
+    let (work, home) = (account("work"), account("home"));
+    cx.update(|cx| {
+        hold_session(scope, work.clone(), cx);
+        learn_pull_requests_for_test(cx);
+        release_session(scope, cx);
+        hold_session(scope, work.clone(), cx);
+        assert!(knows_pull_requests(cx), "the tab was closed and opened");
+
+        hold_session(scope, home.clone(), cx);
+        assert!(!knows_pull_requests(cx), "another account");
+
+        learn_pull_requests_for_test(cx);
+        report_if_revoked(&GithubError::TokenRevoked, &home, cx);
+        assert!(!knows_pull_requests(cx), "a refused token");
+
+        learn_pull_requests_for_test(cx);
+        disconnect_everywhere(scope, scope, cx);
+        assert!(!knows_pull_requests(cx), "signed out");
+    });
 }

@@ -14,6 +14,7 @@ extend-exclude = [
 
     # Vietnamese prose: its words (tham, thay, ...) read as English misspellings.
     "docs/i18n/",
+    "assets/languages/",
     # Release notes carry a Vietnamese highlights section for the website.
     "docs/changelog/",
     ".tobi/memory/",

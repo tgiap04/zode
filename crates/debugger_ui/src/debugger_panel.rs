@@ -22,6 +22,7 @@ use gpui::{
     Subscription, Task, WeakEntity, anchored, deferred,
 };
 
+use i18n::{error_text, mark, t, tr};
 use itertools::Itertools as _;
 use language::Buffer;
 use project::debugger::session::{Session, SessionQuirks, SessionState, SessionStateEvent};
@@ -278,11 +279,12 @@ impl DebugPanel {
                 if let Err(error) = task.await {
                     let redacted_error = redact_command(&format!("{error:#}"));
                     log::error!("{redacted_error}");
+                    let shown_error = redact_command(&error_text(&error));
                     session
                         .update(cx, |session, cx| {
                             session
                                 .console_output(cx)
-                                .unbounded_send(format!("error: {:#}", redacted_error))
+                                .unbounded_send(tr!("error: {error}", error = shown_error))
                                 .ok();
                             session.shutdown(cx)
                         })
@@ -411,9 +413,9 @@ impl DebugPanel {
                     .update(cx, |session, cx| {
                         session
                             .console_output(cx)
-                            .unbounded_send(format!(
-                                "Session failed to restart with error: {}",
-                                error
+                            .unbounded_send(tr!(
+                                "Session failed to restart with error: {error}",
+                                error = error_text(&error)
                             ))
                             .ok();
                         session.shutdown(cx)
@@ -507,9 +509,9 @@ impl DebugPanel {
             if should_prompt {
                 let response = cx.prompt(
                     gpui::PromptLevel::Warning,
-                    "This Debug Session is still running. Are you sure you want to terminate it?",
+                    t("This Debug Session is still running. Are you sure you want to terminate it?"),
                     None,
-                    &["Yes", "No"],
+                    &[gpui::PromptButton::new(t("Yes")), gpui::PromptButton::new(t("No"))],
                 );
                 if response.await == Ok(1) {
                     return;
@@ -626,7 +628,7 @@ impl DebugPanel {
                     let focus_handle = focus_handle.clone();
                     move |_window, cx| {
                         Tooltip::for_action_in(
-                            "Start Debug Session",
+                            t("Start Debug Session"),
                             &crate::Start,
                             &focus_handle,
                             cx,
@@ -641,14 +643,14 @@ impl DebugPanel {
                 .on_click(|_, window, cx| {
                     window.dispatch_action(zode_actions::OpenProjectDebugTasks.boxed_clone(), cx);
                 })
-                .tooltip(Tooltip::text("Edit debug.json"))
+                .tooltip(Tooltip::text(t("Edit debug.json")))
         };
 
         let documentation_button = || {
             IconButton::new("debug-open-documentation", IconName::CircleHelp)
                 .icon_size(IconSize::Small)
                 .on_click(move |_, _, cx| cx.open_url("https://zodekit.com/docs/debugger"))
-                .tooltip(Tooltip::text("Open Documentation"))
+                .tooltip(Tooltip::text(t("Open Documentation")))
         };
 
         let logs_button = || {
@@ -657,7 +659,7 @@ impl DebugPanel {
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(debugger_tools::OpenDebugAdapterLogs.boxed_clone(), cx)
                 })
-                .tooltip(Tooltip::text("Open Debug Adapter Logs"))
+                .tooltip(Tooltip::text(t("Open Debug Adapter Logs")))
         };
 
         let close_bottom_panel_button = {
@@ -667,7 +669,7 @@ impl DebugPanel {
                     .on_click(move |_, window, cx| {
                         window.dispatch_action(workspace::ToggleBottomDock.boxed_clone(), cx)
                     })
-                    .tooltip(Tooltip::text("Close Panel")),
+                    .tooltip(Tooltip::text(t("Close Panel"))),
             )
         };
 
@@ -716,7 +718,7 @@ impl DebugPanel {
                                                     let focus_handle = focus_handle.clone();
                                                     move |_window, cx| {
                                                         Tooltip::for_action_in(
-                                                            "Pause Program",
+                                                            t("Pause Program"),
                                                             &Pause,
                                                             &focus_handle,
                                                             cx,
@@ -740,7 +742,7 @@ impl DebugPanel {
                                                     let focus_handle = focus_handle.clone();
                                                     move |_window, cx| {
                                                         Tooltip::for_action_in(
-                                                            "Continue Program",
+                                                            t("Continue Program"),
                                                             &Continue,
                                                             &focus_handle,
                                                             cx,
@@ -764,7 +766,7 @@ impl DebugPanel {
                                                 let focus_handle = focus_handle.clone();
                                                 move |_window, cx| {
                                                     Tooltip::for_action_in(
-                                                        "Step Over",
+                                                        t("Step Over"),
                                                         &StepOver,
                                                         &focus_handle,
                                                         cx,
@@ -786,7 +788,7 @@ impl DebugPanel {
                                                 let focus_handle = focus_handle.clone();
                                                 move |_window, cx| {
                                                     Tooltip::for_action_in(
-                                                        "Step In",
+                                                        t("Step In"),
                                                         &StepInto,
                                                         &focus_handle,
                                                         cx,
@@ -808,7 +810,7 @@ impl DebugPanel {
                                                 let focus_handle = focus_handle.clone();
                                                 move |_window, cx| {
                                                     Tooltip::for_action_in(
-                                                        "Step Out",
+                                                        t("Step Out"),
                                                         &StepOut,
                                                         &focus_handle,
                                                         cx,
@@ -830,7 +832,7 @@ impl DebugPanel {
                                                 let focus_handle = focus_handle.clone();
                                                 move |_window, cx| {
                                                     Tooltip::for_action_in(
-                                                        "Rerun Session",
+                                                        t("Rerun Session"),
                                                         &RerunSession,
                                                         &focus_handle,
                                                         cx,
@@ -868,9 +870,9 @@ impl DebugPanel {
                                                     .supports_terminate_threads_request
                                                     .unwrap_or_default()
                                                 {
-                                                    "Terminate Thread"
+                                                    t("Terminate Thread")
                                                 } else {
-                                                    "Terminate All Threads"
+                                                    t("Terminate All Threads")
                                                 };
                                                 move |_window, cx| {
                                                     Tooltip::for_action_in(
@@ -903,7 +905,7 @@ impl DebugPanel {
                                                 let focus_handle = focus_handle.clone();
                                                 move |_window, cx| {
                                                     Tooltip::for_action_in(
-                                                        "Detach",
+                                                        t("Detach"),
                                                         &Detach,
                                                         &focus_handle,
                                                         cx,
@@ -1149,7 +1151,7 @@ impl DebugPanel {
         self.workspace
             .update(cx, |workspace, cx| {
                 let Some(mut path) = workspace.absolute_path_of_worktree(worktree_id, cx) else {
-                    return Task::ready(Err(anyhow!("Couldn't get worktree path")));
+                    return Task::ready(Err(anyhow!(mark("Couldn't get worktree path"))));
                 };
 
                 let serialized_scenario = serde_json::to_value(scenario);
@@ -1183,9 +1185,9 @@ impl DebugPanel {
                             .project()
                             .read(cx)
                             .project_path_for_absolute_path(path, cx)
-                            .context(
+                            .context(mark(
                                 "Couldn't get project path for .zode/debug.json in active worktree",
-                            )
+                            ))
                     })??;
 
                     let editor = this
@@ -1242,7 +1244,7 @@ impl DebugPanel {
         let mut cursor = tree_sitter::QueryCursor::new();
         let syntax_tree = parser
             .parse(&content, None)
-            .context("could not parse debug.json")?;
+            .context(mark("could not parse debug.json"))?;
         let mut matches = cursor.matches(
             &LAST_ITEM_QUERY,
             syntax_tree.root_node(),
@@ -1411,7 +1413,7 @@ impl DebugPanel {
                                 .read(cx)
                                 .historic_snapshots();
 
-                            context_menu = context_menu.entry("Current State", None, {
+                            context_menu = context_menu.entry(t("Current State"), None, {
                                 let running_state = running_state.clone();
                                 move |_window, cx| {
                                     handler(None, running_state.clone(), cx);
@@ -1814,7 +1816,7 @@ impl Render for DebugPanel {
                         .justify_center()
                         .gap_2()
                         .child(
-                            Button::new("spawn-new-session-empty-state", "New Session")
+                            Button::new("spawn-new-session-empty-state", t("New Session"))
                                 .style(ButtonStyle::Brand)
                                 .size(ButtonSize::Medium)
                                 .start_icon(
@@ -1832,7 +1834,7 @@ impl Render for DebugPanel {
                                 .flex_wrap()
                                 .justify_center()
                                 .child(
-                                    Button::new("edit-debug-settings", "Edit debug.json")
+                                    Button::new("edit-debug-settings", t("Edit debug.json"))
                                         .style(ButtonStyle::Filled)
                                         .label_size(LabelSize::Small)
                                         .start_icon(
@@ -1848,7 +1850,7 @@ impl Render for DebugPanel {
                                         }),
                                 )
                                 .child(
-                                    Button::new("open-debugger-docs", "Debugger Docs")
+                                    Button::new("open-debugger-docs", t("Debugger Docs"))
                                         .style(ButtonStyle::Filled)
                                         .label_size(LabelSize::Small)
                                         .start_icon(
@@ -1863,7 +1865,7 @@ impl Render for DebugPanel {
                                 .child(
                                     Button::new(
                                         "spawn-new-session-install-extensions",
-                                        "Debugger Extensions",
+                                        t("Debugger Extensions"),
                                     )
                                     .style(ButtonStyle::Filled)
                                     .label_size(LabelSize::Small)
@@ -1920,7 +1922,7 @@ impl Render for DebugPanel {
                                     div()
                                         .debug_selector(|| "debug-breakpoints-title".into())
                                         .child(
-                                            Label::new("BREAKPOINTS")
+                                            Label::new(t("BREAKPOINTS"))
                                                 .size(LabelSize::XSmall)
                                                 .weight(gpui::FontWeight::SEMIBOLD)
                                                 .color(Color::Muted),
@@ -1938,7 +1940,7 @@ impl Render for DebugPanel {
                         .when(!has_breakpoints, |this| {
                             this.child(
                                 v_flex().size_full().items_center().justify_center().child(
-                                    Label::new("No breakpoints set")
+                                    Label::new(t("No breakpoints set"))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 ),

@@ -10,6 +10,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_zip::base::read::mem::ZipFileReader;
 use futures::AsyncReadExt as _;
+use i18n::{mark, tr_message};
 use tempfile::TempDir;
 
 #[derive(Clone, Copy)]
@@ -23,9 +24,9 @@ pub(super) const LIMITS: Limits = Limits {
     bytes: 200 * 1024 * 1024,
 };
 
-const TOO_LARGE: &str = "The extension is too large to install.";
-const DAMAGED: &str = "The extension package is damaged.";
-const WRITE_FAILED: &str = "Could not write the extension's files.";
+const TOO_LARGE: &str = mark("The extension is too large to install.");
+const DAMAGED: &str = mark("The extension package is damaged.");
+const WRITE_FAILED: &str = mark("Could not write the extension's files.");
 
 /// A folder beside the installed ones, removed unless it is swapped in.
 pub(super) fn staging(into: &Path) -> Result<TempDir> {
@@ -38,7 +39,7 @@ pub(super) fn staging(into: &Path) -> Result<TempDir> {
 
 /// Puts a complete folder where `destination` is, keeping the old one until then.
 pub(super) fn swap_in(staging: TempDir, destination: &Path) -> Result<()> {
-    let failed = "Could not replace the installed extension. Close its pages and try again.";
+    let failed = mark("Could not replace the installed extension. Close its pages and try again.");
     let rename = |from: &Path, to: &Path| crate::retry_while_busy(|| fs::rename(from, to));
     if !destination.exists() {
         return rename(staging.path(), destination).context(failed);
@@ -135,7 +136,10 @@ pub(super) fn unpack(archive: &[u8], into: &Path, limits: Limits) -> Result<()> 
         for (index, entry) in entries.iter().enumerate() {
             let name = entry.filename().as_str().context(DAMAGED)?;
             if !is_safe_name(name) {
-                bail!("The extension package has an unsafe file name: {name:?}");
+                bail!(tr_message!(
+                    "The extension package has an unsafe file name: {name}",
+                    name = format_args!("{:?}", name)
+                ));
             }
             let target = into.join(name);
             let folder = if name.ends_with('/') {
@@ -184,7 +188,7 @@ pub(super) fn unpack(archive: &[u8], into: &Path, limits: Limits) -> Result<()> 
 
 /// Copies an unpacked extension, without following any link out of it.
 pub(super) fn copy(source: &Path, into: &Path, limits: Limits) -> Result<()> {
-    let read_failed = "Could not read the extension's folder.";
+    let read_failed = mark("Could not read the extension's folder.");
     let mut folders = vec![(source.to_path_buf(), into.to_path_buf())];
     let mut files = 0;
     let mut bytes = 0;
@@ -203,10 +207,10 @@ pub(super) fn copy(source: &Path, into: &Path, limits: Limits) -> Result<()> {
                 continue;
             }
             if !kind.is_file() {
-                return Err(anyhow!(
-                    "The extension folder contains a link or special file: {}",
-                    entry.path().display()
-                ));
+                return Err(anyhow!(tr_message!(
+                    "The extension folder contains a link or special file: {path}",
+                    path = entry.path().display()
+                )));
             }
             let original = fs::File::open(entry.path()).context(read_failed)?;
             let mut file = fs::File::create(&target).context(WRITE_FAILED)?;

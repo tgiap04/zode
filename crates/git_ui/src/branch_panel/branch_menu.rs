@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{ClipboardItem, Entity, Window};
+use i18n::{t, tr};
 use project::git_store::RepositoryId;
 use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use util::ResultExt as _;
@@ -66,7 +67,7 @@ impl BranchPanel {
                 let start = panel.clone();
                 let branch = branch.clone();
                 menu = menu.item(
-                    ContextMenuEntry::new(format!("New {}", builtin.display_name))
+                    ContextMenuEntry::new(tr!("New {agent}", agent = builtin.display_name))
                         .icon(agent_ui::agent_icon(builtin.id))
                         .icon_position(IconPosition::Start)
                         .icon_color(Color::Custom(agent_ui::agent_color(builtin.id)))
@@ -91,7 +92,7 @@ impl BranchPanel {
             let reload = panel.clone();
             let menu = menu
                 .item(
-                    ContextMenuEntry::new("Open in Terminal")
+                    ContextMenuEntry::new(t("Open in Terminal"))
                         .icon(IconName::Terminal)
                         .icon_position(IconPosition::Start)
                         .handler(move |window, cx| {
@@ -109,7 +110,7 @@ impl BranchPanel {
                 // The way to work on the branch without touching the agents in
                 // this checkout: a checkout of its own.
                 .item(
-                    ContextMenuEntry::new("Open in New Worktree")
+                    ContextMenuEntry::new(t("Open in New Worktree"))
                         .icon(IconName::GitBranchPlus)
                         .icon_position(IconPosition::Start)
                         .handler(move |window, cx| {
@@ -126,7 +127,7 @@ impl BranchPanel {
                 )
                 .when_some(here, |menu, here| {
                     menu.item(
-                        ContextMenuEntry::new("Reload Agent Sessions")
+                        ContextMenuEntry::new(t("Reload Agent Sessions"))
                             .icon(IconName::RotateCw)
                             .icon_position(IconPosition::Start)
                             .handler(move |_, cx| {
@@ -141,9 +142,9 @@ impl BranchPanel {
             // up when there is none.
             let mut menu = menu.separator();
             for (label, op, needs_upstream) in [
-                ("Fetch", RemoteOp::Fetch, true),
-                ("Pull (Fast-Forward)", RemoteOp::Pull, true),
-                ("Push", RemoteOp::Push, false),
+                (t("Fetch"), RemoteOp::Fetch, true),
+                (t("Pull (Fast-Forward)"), RemoteOp::Pull, true),
+                (t("Push"), RemoteOp::Push, false),
             ] {
                 let run = panel.clone();
                 let branch = branch.clone();
@@ -164,7 +165,7 @@ impl BranchPanel {
                 .separator()
                 .when_some(pin_key, |menu, pin_key| {
                     menu.item(
-                        ContextMenuEntry::new(if pinned { "Unpin" } else { "Pin to Top" })
+                        ContextMenuEntry::new(if pinned { t("Unpin") } else { t("Pin to Top") })
                             .icon(IconName::Pin)
                             .icon_position(IconPosition::Start)
                             .handler(move |_, cx| {
@@ -173,7 +174,7 @@ impl BranchPanel {
                     )
                 })
                 .item(
-                    ContextMenuEntry::new("Copy Branch Name")
+                    ContextMenuEntry::new(t("Copy Branch Name"))
                         .icon(IconName::Copy)
                         .icon_position(IconPosition::Start)
                         .handler(move |_, cx| {
@@ -183,7 +184,7 @@ impl BranchPanel {
 
             let remove = panel.clone();
             menu.separator().item(
-                ContextMenuEntry::new("Delete Branch\u{2026}")
+                ContextMenuEntry::new(t("Delete Branch\u{2026}"))
                     .icon(IconName::Trash)
                     .icon_position(IconPosition::Start)
                     .icon_color(Color::Error)
@@ -264,12 +265,17 @@ impl BranchPanel {
             .iter()
             .find(|repo| repo.id == id)
             .map(|repo| branch_pin_key(&repo.anchor, &branch));
-        let detail = "Git refuses a branch with commits that are not merged anywhere else.\n\nThe agent sessions listed under it are kept.";
+        let detail = t(
+            "Git refuses a branch with commits that are not merged anywhere else.\n\nThe agent sessions listed under it are kept.",
+        );
         let prompt = window.prompt(
             gpui::PromptLevel::Warning,
-            &format!("Delete branch {branch}?"),
+            &tr!("Delete branch {branch}?", branch),
             Some(detail),
-            &["Delete", "Cancel"],
+            &[
+                gpui::PromptButton::new(t("Delete")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |panel, cx| {

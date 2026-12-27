@@ -80,6 +80,65 @@ says so. A tab you opened fresh has no session id Zode knows, so while such a ta
 of the same agent is running in that folder (for Antigravity, in that project),
 the delete is refused: close that tab first.
 
+## Looking through your sessions
+
+The history panel lists the sessions of the open project. Switch **All
+projects** on to list those of every folder on this computer, grouped by project
+or by day; the switch is off until you turn it on, and Zode remembers it. It is
+not offered in a remote project or a collaboration.
+
+Resuming a session of another project opens its folder first, the way opening a
+folder does, and then the session in it. A session whose folder is gone says so:
+it can be read and deleted, and not resumed, because the CLI would have to run
+somewhere else.
+
+The filter button narrows the list by agent, by when the session was last
+active, and by whether a tab is showing it. The search box finds words in what
+was said. Click a row to read the last few things you and the agent said;
+reading starts nothing.
+
+## Other CLIs
+
+Sessions of these CLIs are listed, searched, read and resumed on this computer:
+
+| CLI        | Where Zode reads | Resumed with            |
+| ---------- | ---------------- | ----------------------- |
+| Gemini CLI | `~/.gemini/tmp`  | `gemini --resume`       |
+| Cursor CLI | `~/.cursor`      | `cursor-agent --resume` |
+| Droid      | `~/.factory`     | `droid --resume`        |
+| Kimi       | `~/.kimi-code`   | `kimi --session`        |
+
+`GEMINI_CLI_HOME`, `FACTORY_HOME_OVERRIDE` and `KIMI_CODE_HOME` move the store,
+when set to a full path. Zode does not delete or fork these sessions, and does
+not list them from a remote host. A session whose folder Zode cannot tell from
+the store is left out. Amp, Qwen Code, Goose and Crush are not listed: Zode does
+not know the format of what they store.
+
+## Sessions of several accounts
+
+With several [accounts](./managing-agents.md#opencode-devin-and-kimi-code) of
+OpenCode or Kimi Code, the history lists, searches and previews the sessions of
+all of them, and each row names the account its session ran under. **Own
+sign-in** is the one your CLI has outside Zode.
+
+Resuming, forking and deleting happen in that account, whichever is in use now.
+**Copy Resume Command** includes the account's folder, so the command works in
+your own shell. When the account was removed its sessions are gone with it, and
+Zode says so instead of starting another conversation. If the store of one
+account cannot be read, its sessions are missing, the panel names that account
+at the bottom, and the others are listed as usual.
+
+This is for local projects; a remote host lists the sessions of its own sign-in.
+Devin's sessions are not listed.
+
+## Reading what subagents did
+
+Right-click the tab of a Claude Code, Codex or OpenCode session in a local
+project and choose **Read Subagents**. It lists the subagents the session
+started, finished ones too, and shows what the one you choose said and did. It
+is read only, and shows the end of a long conversation. A tab whose session Zode
+does not know, such as one you opened fresh with Codex, has no such entry.
+
 ## Forked sessions are not tracked
 
 **Continue in New Session…** in the history panel forks a session. The tab

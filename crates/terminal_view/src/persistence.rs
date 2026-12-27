@@ -254,7 +254,7 @@ async fn deserialize_pane_group(
                             .flatten();
                         let terminal = project
                             .update(cx, |project, cx| {
-                                project.create_terminal_shell(working_directory, cx)
+                                project.create_tab_terminal(working_directory, cx)
                             })
                             .await
                             .log_err();
@@ -426,6 +426,10 @@ impl Domain for TerminalDb {
         sql! (
             ALTER TABLE terminals ADD COLUMN agent_session TEXT;
         ),
+        // What the tab's terminal is found by again, when it outlives the app.
+        sql! (
+            ALTER TABLE terminals ADD COLUMN kept_terminal TEXT;
+        ),
     ];
 }
 
@@ -539,6 +543,34 @@ impl TerminalDb {
             statement.exec()
         })
         .await
+    }
+
+    pub async fn save_kept_terminal(
+        &self,
+        item_id: ItemId,
+        workspace_id: WorkspaceId,
+        kept_terminal: Option<String>,
+    ) -> Result<()> {
+        self.write(move |conn| {
+            let query = "INSERT INTO terminals (item_id, workspace_id, kept_terminal)
+                VALUES (?1, ?2, ?3)
+                ON CONFLICT (workspace_id, item_id) DO UPDATE SET
+                    kept_terminal = excluded.kept_terminal";
+            let mut statement = Statement::prepare(conn, query)?;
+            let mut next_index = statement.bind(&item_id, 1)?;
+            next_index = statement.bind(&workspace_id, next_index)?;
+            statement.bind(&kept_terminal, next_index)?;
+            statement.exec()
+        })
+        .await
+    }
+
+    query! {
+        pub fn get_kept_terminal(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<String>> {
+            SELECT kept_terminal
+            FROM terminals
+            WHERE item_id = ? AND workspace_id = ? AND kept_terminal IS NOT NULL
+        }
     }
 
     /// The agent session the tab was running. A row this build cannot read —

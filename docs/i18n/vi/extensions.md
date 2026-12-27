@@ -8,6 +8,7 @@ description: "Extend Zode with themes, language support, AI tools, and more thro
 Zode cho phép bạn thêm chức năng mới bằng các extension do người dùng định nghĩa.
 
 - [Cài đặt extension](./extensions/installing-extensions.md)
+- [Bảng và khung xem file](./extensions/extension-panels.md)
 - [Khả năng của extension](./extensions/capabilities.md)
 - [Phát triển extension](./extensions/developing-extensions.md)
   - [Phát triển extension ngôn ngữ](./extensions/languages.md)
@@ -15,6 +16,7 @@ Zode cho phép bạn thêm chức năng mới bằng các extension do người 
   - [Giao diện (theme) (không được nạp)](./extensions/themes.md)
   - [Bộ biểu tượng (không được nạp)](./extensions/icon-themes.md)
   - [Phát triển snippet](./extensions/snippets.md)
+  - [Phát triển bảng và khung xem file](./extensions/developing-panels.md)
 
 ## Extension agent-server không được hỗ trợ
 

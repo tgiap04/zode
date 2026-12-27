@@ -22,9 +22,26 @@ pub enum AgentKind {
     Copilot,
     OpenCode,
     Antigravity,
+    Gemini,
+    Cursor,
+    Droid,
+    Kimi,
 }
 
 impl AgentKind {
+    /// Every agent whose sessions are read, in the order they are declared.
+    pub const ALL: [Self; 9] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Copilot,
+        Self::OpenCode,
+        Self::Antigravity,
+        Self::Gemini,
+        Self::Cursor,
+        Self::Droid,
+        Self::Kimi,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
@@ -32,6 +49,10 @@ impl AgentKind {
             Self::Copilot => "Copilot",
             Self::OpenCode => "opencode",
             Self::Antigravity => "Antigravity",
+            Self::Gemini => "Gemini",
+            Self::Cursor => "Cursor",
+            Self::Droid => "Droid",
+            Self::Kimi => "Kimi",
         }
     }
 
@@ -49,6 +70,10 @@ impl AgentKind {
             Self::OpenCode => "opencode",
             // Matches `project::ANTIGRAVITY_AGENT_ID`.
             Self::Antigravity => "antigravity-acp",
+            Self::Gemini => "gemini",
+            Self::Cursor => "cursor",
+            Self::Droid => "droid",
+            Self::Kimi => "kimi",
         }
     }
 
@@ -63,15 +88,9 @@ impl AgentKind {
     /// than two tables that can disagree — `the_kind_bridge_round_trips` is what
     /// holds them together.
     pub fn from_builtin_agent_id(id: &str) -> Option<Self> {
-        [
-            Self::Claude,
-            Self::Codex,
-            Self::Copilot,
-            Self::OpenCode,
-            Self::Antigravity,
-        ]
-        .into_iter()
-        .find(|kind| kind.builtin_agent_id() == id)
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.builtin_agent_id() == id)
     }
 }
 
@@ -450,13 +469,7 @@ mod tests {
     /// ways. Nothing makes them agree at compile time, so this is what does.
     #[test]
     fn the_kind_bridge_round_trips() {
-        for kind in [
-            AgentKind::Claude,
-            AgentKind::Codex,
-            AgentKind::Copilot,
-            AgentKind::OpenCode,
-            AgentKind::Antigravity,
-        ] {
+        for kind in AgentKind::ALL {
             assert_eq!(
                 AgentKind::from_builtin_agent_id(kind.builtin_agent_id()),
                 Some(kind),

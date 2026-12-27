@@ -18,12 +18,17 @@ use crate::issues::issue_editor::{markdown_editor, single_line_editor};
 use crate::issues::paged_reads::{MAX_OPTION_PAGES, options_note, read_pages};
 use crate::markdown_composer::{MarkdownComposer, PreviewSource};
 use crate::untrusted_text::reveal_hidden_characters;
+use i18n::{mark, t, tr, translate};
 
-pub(crate) const EDIT_CONFLICT: &str = "Someone changed this issue on GitHub after you started editing. \
-     It has been reloaded; your text is still here. Save again to replace their version.";
+pub(crate) const EDIT_CONFLICT: &str = mark(
+    "Someone changed this issue on GitHub after you started editing. \
+     It has been reloaded; your text is still here. Save again to replace their version.",
+);
 
-const SENT_COMMENT_AFTER_OLDER: &str = "Your comment was sent. It shows after the older comments, once \
-     “Load more comments” has read them.";
+const SENT_COMMENT_AFTER_OLDER: &str = mark(
+    "Your comment was sent. It shows after the older comments, once \
+     “Load more comments” has read them.",
+);
 
 impl IssueDetailView {
     pub(crate) fn show_issue(&mut self, issue: Issue, cx: &mut Context<Self>) {
@@ -156,7 +161,7 @@ impl IssueDetailView {
         }
         let languages = self.languages.clone();
         let text = issue.body.clone().unwrap_or_default();
-        let body = markdown_editor(8, "Description (markdown)", &text, languages, window, cx);
+        let body = markdown_editor(8, t("Description (markdown)"), &text, languages, window, cx);
         let source = PreviewSource {
             repository: self.key.repository.clone(),
             backend: self.backend.clone(),
@@ -164,7 +169,7 @@ impl IssueDetailView {
         };
         let description = cx.new(|_| MarkdownComposer::new(body.clone(), source));
         self.edit = Some(IssueEdit {
-            title: single_line_editor("Title", &issue.title, window, cx),
+            title: single_line_editor(t("Title"), &issue.title, window, cx),
             body,
             description,
             base_updated_at: issue.updated_at.clone(),
@@ -194,7 +199,7 @@ impl IssueDetailView {
         };
         let title = edit.title.read(cx).text(cx).trim().to_string();
         if title.is_empty() {
-            edit.error = Some("A title is required.".to_string());
+            edit.error = Some(t("A title is required.").to_string());
             cx.notify();
             return;
         }
@@ -250,7 +255,7 @@ impl IssueDetailView {
                     this.note_error(&error, cx);
                     if let Some(edit) = &mut this.edit {
                         edit.saving = false;
-                        edit.error = Some(format!("Could not save: {error}"));
+                        edit.error = Some(tr!("Could not save: {error}", error));
                     }
                     cx.notify();
                 }
@@ -278,11 +283,11 @@ impl IssueDetailView {
                 if let Some(edit) = &mut self.edit {
                     edit.base_updated_at = updated_at;
                 }
-                EDIT_CONFLICT.to_string()
+                translate(EDIT_CONFLICT).to_string()
             }
             Err(error) => {
                 self.note_error(&error, cx);
-                format!("Could not check the issue before saving: {error}")
+                tr!("Could not check the issue before saving: {error}", error)
             }
         };
         if let Some(edit) = &mut self.edit {
@@ -336,7 +341,7 @@ impl IssueDetailView {
                 .add_labels(&self.key.repository, self.key.number, vec![name.clone()]);
         self.write_and_read_back(write, None, window, cx, move |issue| {
             (!issue.labels.iter().any(|label| label.name == name))
-                .then(|| format!("the label “{}”", reveal_hidden_characters(&name)))
+                .then(|| tr!("the label “{name}”", name = reveal_hidden_characters(&name)))
         });
     }
 
@@ -352,7 +357,12 @@ impl IssueDetailView {
                 .labels
                 .iter()
                 .any(|label| label.name == name)
-                .then(|| format!("removing the label “{}”", reveal_hidden_characters(&name)))
+                .then(|| {
+                    tr!(
+                        "removing the label “{name}”",
+                        name = reveal_hidden_characters(&name)
+                    )
+                })
         });
     }
 
@@ -398,7 +408,7 @@ impl IssueDetailView {
                 })
                 .map(|login| format!("@{}", reveal_hidden_characters(login)))
                 .collect::<Vec<_>>();
-            (!missing.is_empty()).then(|| format!("assigning {}", missing.join(", ")))
+            (!missing.is_empty()).then(|| tr!("assigning {people}", people = missing.join(", ")))
         });
     }
 
@@ -412,10 +422,12 @@ impl IssueDetailView {
             vec![login.clone()],
         );
         self.write_and_read_back(write, None, window, cx, move |issue| {
-            issue
-                .assignees
-                .contains(&login)
-                .then(|| format!("unassigning @{}", reveal_hidden_characters(&login)))
+            issue.assignees.contains(&login).then(|| {
+                tr!(
+                    "unassigning @{login}",
+                    login = reveal_hidden_characters(&login)
+                )
+            })
         });
     }
 
@@ -434,7 +446,7 @@ impl IssueDetailView {
             .set_milestone(&self.key.repository, self.key.number, milestone);
         self.write_and_read_back(write, None, window, cx, move |issue| {
             (issue.milestone.as_ref().map(|milestone| milestone.number) != milestone)
-                .then(|| "the milestone".to_string())
+                .then(|| t("the milestone").to_string())
         });
     }
 
@@ -470,7 +482,7 @@ impl IssueDetailView {
                 match (written, read_back) {
                     (Err(error), _) => {
                         this.note_error(&error, cx);
-                        this.write_error = Some(error.to_string());
+                        this.write_error = Some(format!("{error:#}"));
                     }
                     (Ok(_), Some((mark, Ok(issue)))) => {
                         // A refusal shown while this write was on its way is
@@ -488,14 +500,14 @@ impl IssueDetailView {
                         }
                     }
                     (Ok(_), read_back) => {
-                        let reason = read_back
-                            .and_then(|(_, read_back)| read_back.err())
-                            .map_or_else(String::new, |error| {
+                        let error = read_back.and_then(|(_, read_back)| read_back.err());
+                        this.write_error = Some(match error {
+                            Some(error) => {
                                 this.note_error(&error, cx);
-                                format!(": {error}")
-                            });
-                        this.write_error =
-                            Some(format!("Saved, but could not read the issue back{reason}"));
+                                tr!("Saved, but could not read the issue back: {error}", error)
+                            }
+                            None => t("Saved, but could not read the issue back").to_string(),
+                        });
                     }
                 }
                 cx.notify();
@@ -515,14 +527,14 @@ impl IssueDetailView {
         }
         if self.writing {
             self.write_error =
-                Some("A change is still being saved. Try again once it finishes.".into());
+                Some(t("A change is still being saved. Try again once it finishes.").into());
             cx.notify();
             return false;
         }
         // The save reads the issue back over whatever this would change.
         if self.is_saving_edit() {
             self.write_error =
-                Some("Wait until the title and description are saved, then try again.".into());
+                Some(t("Wait until the title and description are saved, then try again.").into());
             cx.notify();
             return false;
         }
@@ -533,12 +545,14 @@ impl IssueDetailView {
         let who = self
             .login
             .as_ref()
-            .map_or("This account".to_string(), |login| {
+            .map_or(t("This account").to_string(), |login| {
                 format!("@{}", reveal_hidden_characters(login))
             });
-        format!(
-            "GitHub did not apply {what}. {who} may not have permission to triage issues in {}.",
-            self.key.repository
+        tr!(
+            "GitHub did not apply {what}. {who} may not have permission to triage issues in {repository}.",
+            what,
+            who,
+            repository = self.key.repository
         )
     }
 
@@ -546,7 +560,7 @@ impl IssueDetailView {
         if let Some(editor) = &self.comment_editor {
             return editor.clone();
         }
-        let placeholder = "Leave a comment (markdown). ⌘↩ or Ctrl-↩ sends it.";
+        let placeholder = t("Leave a comment (markdown). ⌘↩ or Ctrl-↩ sends it.");
         let editor = markdown_editor(3, placeholder, "", self.languages.clone(), window, cx);
         let source = PreviewSource {
             repository: self.key.repository.clone(),
@@ -632,7 +646,7 @@ impl IssueDetailView {
                     }
                     Err(error) => {
                         this.note_error(&error, cx);
-                        this.comment_error = Some(format!("Could not send the comment: {error}"))
+                        this.comment_error = Some(tr!("Could not send the comment: {error}", error))
                     }
                 }
                 cx.notify();
@@ -658,7 +672,7 @@ impl IssueDetailView {
         } else if self.next_comment_cursor.is_some() {
             // Older comments are still unread: shown now, it would sit before
             // them. Load more reaches it in its place.
-            self.write_notice = Some(SENT_COMMENT_AFTER_OLDER.to_string());
+            self.write_notice = Some(translate(SENT_COMMENT_AFTER_OLDER).to_string());
         } else {
             let body = self.markdown(&comment.body, cx);
             self.comments.push(IssueComment { comment, body });
@@ -678,7 +692,7 @@ impl IssueDetailView {
         }
         if self.next_comment_cursor.is_some() {
             self.sent_during_load_more.clear();
-            self.write_notice = Some(SENT_COMMENT_AFTER_OLDER.to_string());
+            self.write_notice = Some(translate(SENT_COMMENT_AFTER_OLDER).to_string());
             return;
         }
         for comment in std::mem::take(&mut self.sent_during_load_more) {

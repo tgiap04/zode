@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use aes::cipher::{BlockDecryptMut as _, KeyIvInit as _, block_padding::Pkcs7};
 use anyhow::{Context as _, Result};
+use i18n::{mark, tr_message};
 use ring::{aead, digest, pbkdf2};
 use rusqlite::{Connection, Row, types::Value};
 use zeroize::Zeroizing;
@@ -225,12 +226,16 @@ pub(super) fn read_profile(
     label: &str,
     collector: &mut Collector,
 ) -> Result<()> {
-    let database = cookie_database(profile)
-        .with_context(|| format!("{label} has no cookies for this profile."))?;
+    let database = cookie_database(profile).with_context(|| {
+        tr_message!(
+            "{browser} has no cookies for this profile.",
+            browser = label
+        )
+    })?;
     let browser = BROWSERS
         .iter()
         .find(|browser| browser.kind == kind)
-        .context("Zode does not know how to read that browser.")?;
+        .context(mark("Zode does not know how to read that browser."))?;
     read_database(&database, label, collector, || platform_keys(browser, root))
 }
 
@@ -477,9 +482,10 @@ fn windows_keys(root: &Path, label: &str) -> Result<Keys> {
     use base64::Engine as _;
 
     let failed = || {
-        format!(
+        tr_message!(
             "Could not read {label}'s cookie key. Sign in to Windows as the person who uses \
-             {label} and try again."
+             {label} and try again.",
+            label
         )
     };
     let state = std::fs::read(root.join("Local State")).with_context(failed)?;
@@ -538,10 +544,10 @@ fn unprotect(protected: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 #[cfg(target_os = "macos")]
 fn platform_keys(browser: &Browser, _root: &Path) -> Result<Keys> {
     let failed = || {
-        format!(
-            "Could not read {}'s cookie key from the keychain. Allow access when macOS asks, \
+        tr_message!(
+            "Could not read {browser}'s cookie key from the keychain. Allow access when macOS asks, \
              then try again.",
-            browser.label
+            browser = browser.label
         )
     };
     let mut command = util::command::new_command("/usr/bin/security");

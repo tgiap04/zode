@@ -2,6 +2,7 @@
 //! of it in words, so the words are what there is to go by.
 
 use crate::{Failure, FailureKind, UNAVAILABLE_FOR_CONNECTION, codex::Unavailable};
+use i18n::mark;
 
 /// What the app-server says when the sign-in has to be made again, as Orca's
 /// list has it.
@@ -41,12 +42,13 @@ impl Unavailable {
     pub(crate) fn failure(self) -> Failure {
         match self {
             Self::NotInstalled => {
-                Failure::new(FailureKind::CliUnavailable, "Codex CLI not found.").unavailable()
+                Failure::new(FailureKind::CliUnavailable, mark("Codex CLI not found."))
+                    .unavailable()
             }
             Self::HostUnavailable => Failure::new(FailureKind::Network, UNAVAILABLE_FOR_CONNECTION),
             Self::Unreadable(reason) => Failure::new(FailureKind::Parse, reason),
             Self::NotSignedIn => {
-                Failure::new(FailureKind::MissingCredentials, "Codex not signed in")
+                Failure::new(FailureKind::MissingCredentials, mark("Codex not signed in"))
             }
             Self::Answered(failure) => failure,
             Self::Failed(reason) => {

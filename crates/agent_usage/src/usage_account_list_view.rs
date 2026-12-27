@@ -3,6 +3,7 @@
 
 use agent_toolkit::accounts::Provider;
 use gpui::{AnyElement, ClickEvent, MouseButton};
+use i18n::t;
 use settings::AgentUsagePercent;
 use ui::{ButtonLike, design_metrics::overlay, prelude::*};
 use workspace::{StatusBarSettings, item::Settings as _};
@@ -44,7 +45,7 @@ impl UsagePanel {
                 .child(
                     ButtonLike::new(("usage-account-sign-in", index))
                         .style(ButtonStyle::Outlined)
-                        .child(Label::new("Sign in").size(LabelSize::XSmall))
+                        .child(Label::new(t("Sign in")).size(LabelSize::XSmall))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.leave_for(&ManageAgents, window, cx);
@@ -107,20 +108,20 @@ impl UsagePanel {
 
     pub(super) fn account_section(&self, accounts: &Accounts, cx: &mut Context<Self>) -> Div {
         let side = match StatusBarSettings::get_global(cx).agent_usage_percent {
-            AgentUsagePercent::Used => "Used",
-            AgentUsagePercent::Remaining => "Left",
+            AgentUsagePercent::Used => t("Used"),
+            AgentUsagePercent::Remaining => t("Left"),
         };
         let mut list = section()
             .debug_selector(|| "usage-account-list".into())
             .gap(px(2.));
         let link = match &accounts.list {
-            AccountList::AddAnother => "Add another account…",
+            AccountList::AddAnother => t("Add another account…"),
             AccountList::Rows(rows) => {
                 list = list.child(
                     h_flex()
                         .w_full()
                         .justify_between()
-                        .child(note("Accounts"))
+                        .child(note(t("Accounts")))
                         .child(note(side)),
                 );
                 let mut group = Group::Listed;
@@ -128,15 +129,15 @@ impl UsagePanel {
                     if row.group != group {
                         group = row.group;
                         let heading = if group == Group::SignedOut {
-                            "Signed out"
+                            t("Signed out")
                         } else {
-                            "Usage unavailable"
+                            t("Usage unavailable")
                         };
                         list = list.child(note(heading));
                     }
                     list = list.child(self.account_row(accounts.provider, index, row, cx));
                 }
-                "Manage Accounts…"
+                t("Manage Accounts…")
             }
         };
         let footer = Button::new("usage-detail-accounts", link)

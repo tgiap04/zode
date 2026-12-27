@@ -1,11 +1,17 @@
 use alacritty_terminal::tty::Pty;
-use gpui::{Context, Task};
+use gpui::{AppContext as _, Context, Task};
 use parking_lot::{MappedRwLockReadGuard, Mutex, RwLock, RwLockReadGuard};
 #[cfg(target_os = "windows")]
 use std::num::NonZeroU32;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+};
 
 #[cfg(target_os = "windows")]
 use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
@@ -14,15 +20,36 @@ use sysinfo::{Pid, Process, ProcessRefreshKind, RefreshKind, System, UpdateKind}
 
 use crate::{Event, Terminal};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct ProcessIdGetter {
-    handle: i32,
+    source: ProcessIdSource,
     fallback_pid: u32,
+}
+
+#[derive(Clone)]
+enum ProcessIdSource {
+    /// The pty, or on Windows the process.
+    Handle(i32),
+    /// Whoever holds the pty says; 0 until then.
+    Reported(Arc<AtomicU32>),
 }
 
 impl ProcessIdGetter {
     pub fn fallback_pid(&self) -> Pid {
         Pid::from_u32(self.fallback_pid)
+    }
+
+    fn pid(&self) -> Option<Pid> {
+        match &self.source {
+            ProcessIdSource::Handle(handle) => self.pid_of(*handle),
+            ProcessIdSource::Reported(reported) => {
+                let reported = reported.load(Ordering::Relaxed);
+                [reported, self.fallback_pid]
+                    .into_iter()
+                    .find(|pid| *pid > 0)
+                    .map(Pid::from_u32)
+            }
+        }
     }
 }
 
@@ -30,16 +57,16 @@ impl ProcessIdGetter {
 impl ProcessIdGetter {
     fn new(pty: &Pty) -> ProcessIdGetter {
         ProcessIdGetter {
-            handle: pty.file().as_raw_fd(),
+            source: ProcessIdSource::Handle(pty.file().as_raw_fd()),
             fallback_pid: pty.child().id(),
         }
     }
 
-    fn pid(&self) -> Option<Pid> {
+    fn pid_of(&self, handle: i32) -> Option<Pid> {
         // Negative pid means error.
         // Zero pid means no foreground process group is set on the PTY yet.
         // Avoid killing the current process by returning a zero pid.
-        let pid = unsafe { libc::tcgetpgrp(self.handle) };
+        let pid = unsafe { libc::tcgetpgrp(handle) };
         if pid > 0 {
             return Some(Pid::from_u32(pid as u32));
         }
@@ -62,13 +89,13 @@ impl ProcessIdGetter {
         });
 
         ProcessIdGetter {
-            handle: handle as i32,
+            source: ProcessIdSource::Handle(handle as i32),
             fallback_pid: u32::from(fallback_pid),
         }
     }
 
-    fn pid(&self) -> Option<Pid> {
-        let pid = unsafe { GetProcessId(HANDLE(self.handle as _)) };
+    fn pid_of(&self, handle: i32) -> Option<Pid> {
+        let pid = unsafe { GetProcessId(HANDLE(handle as _)) };
         // the GetProcessId may fail and returns zero, which will lead to a stack overflow issue
         if pid == 0 {
             // in the builder process, there is a small chance, almost negligible,
@@ -99,6 +126,11 @@ pub struct PtyProcessInfo {
     task: Mutex<Option<Task<()>>>,
 }
 
+/// What a process on this machine is, whoever started it. Blocking.
+pub fn running_process(pid: u32) -> Option<ProcessInfo> {
+    PtyProcessInfo::reported(pid, None).load()
+}
+
 impl PtyProcessInfo {
     pub fn new(pty: &Pty) -> PtyProcessInfo {
         let process_refresh_kind = ProcessRefreshKind::nothing()
@@ -115,6 +147,43 @@ impl PtyProcessInfo {
             current: RwLock::new(None),
             task: Mutex::new(None),
         }
+    }
+
+    /// About a terminal whose pty another process on this machine holds.
+    /// `foreground` is the process it says is in front, if it has said.
+    pub(crate) fn reported(shell_pid: u32, foreground: Option<u32>) -> PtyProcessInfo {
+        PtyProcessInfo {
+            system: RwLock::new(System::new()),
+            refresh_kind: ProcessRefreshKind::nothing()
+                .with_cmd(UpdateKind::Always)
+                .with_cwd(UpdateKind::Always)
+                .with_exe(UpdateKind::Always),
+            pid_getter: ProcessIdGetter {
+                source: ProcessIdSource::Reported(Arc::new(AtomicU32::new(
+                    foreground.unwrap_or(0),
+                ))),
+                fallback_pid: shell_pid,
+            },
+            current: RwLock::new(None),
+            task: Mutex::new(None),
+        }
+    }
+
+    /// Takes another process for the one in front, and reads what it is.
+    pub(crate) fn report(self: &Arc<Self>, foreground: u32, cx: &mut Context<'_, Terminal>) {
+        if let ProcessIdSource::Reported(reported) = &self.pid_getter.source {
+            reported.store(foreground, Ordering::Relaxed);
+        }
+        let this = self.clone();
+        let read = cx.background_spawn(async move { this.load().is_some() });
+        cx.spawn(async move |terminal, cx| {
+            if read.await {
+                terminal
+                    .update(cx, |_, cx| cx.emit(Event::TitleChanged))
+                    .ok();
+            }
+        })
+        .detach();
     }
 
     pub fn pid_getter(&self) -> &ProcessIdGetter {
@@ -168,7 +237,7 @@ impl PtyProcessInfo {
         false
     }
 
-    fn load(&self) -> Option<ProcessInfo> {
+    pub(crate) fn load(&self) -> Option<ProcessInfo> {
         let process = self.refresh()?;
         let cwd = process.cwd().map_or(PathBuf::new(), |p| p.to_owned());
 

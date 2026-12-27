@@ -11,6 +11,7 @@ use std::{
 };
 
 use gpui::{AnyElement, ClipboardItem, Context, MouseButton, MouseDownEvent, Window};
+use i18n::{t, tr};
 use process_footprint::listening_ports::{self, ListeningPort};
 use ui::{ContextMenu, Tooltip, prelude::*};
 use util::ResultExt as _;
@@ -110,11 +111,11 @@ impl BranchPanel {
                 .children(ports.iter().enumerate().map(|(port_ix, port)| {
                     let open = port.clone();
                     let menu_for = port.clone();
-                    let tooltip = format!(
-                        "{} (pid {}) on {} — click to open, right-click for more",
-                        port.process_name,
-                        port.pid,
-                        port.url()
+                    let tooltip = tr!(
+                        "{process_name} (pid {pid}) on {url} — click to open, right-click for more",
+                        process_name = port.process_name,
+                        pid = port.pid,
+                        url = port.url()
                     );
                     div()
                         .on_mouse_down(
@@ -159,14 +160,14 @@ impl BranchPanel {
             let open = port.url();
             let copy = port.url();
             let stop = port.clone();
-            menu.entry("Open in Browser", None, move |window, cx| {
+            menu.entry(t("Open in Browser"), None, move |window, cx| {
                 workspace::open_link(&open, workspace::OpenLinkTarget::Default, window, cx);
             })
-            .entry("Copy URL", None, move |_, cx| {
+            .entry(t("Copy URL"), None, move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
             })
             .separator()
-            .entry("Stop Process\u{2026}", None, move |window, cx| {
+            .entry(t("Stop Process\u{2026}"), None, move |window, cx| {
                 panel.update(cx, |panel, cx| {
                     panel.confirm_stop_process(&stop, window, cx)
                 });
@@ -180,15 +181,20 @@ impl BranchPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let detail = format!(
-            "{} (pid {}) is listening on port {}. It is sent SIGTERM, as closing its terminal would.",
-            port.process_name, port.pid, port.port
+        let detail = tr!(
+            "{process_name} (pid {pid}) is listening on port {port}. It is sent SIGTERM, as closing its terminal would.",
+            process_name = port.process_name,
+            pid = port.pid,
+            port = port.port
         );
         let prompt = window.prompt(
             gpui::PromptLevel::Warning,
-            "Stop this process?",
+            t("Stop this process?"),
             Some(&detail),
-            &["Stop Process", "Cancel"],
+            &[
+                gpui::PromptButton::new(t("Stop Process")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         let pid = port.pid;

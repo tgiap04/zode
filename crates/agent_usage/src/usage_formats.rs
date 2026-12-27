@@ -1,6 +1,7 @@
 //! How plans, amounts and counts are written, as Orca writes them in US
 //! English. Zode has no locale of its own to write them in.
 
+use i18n::{t, tr};
 use project::CLAUDE_CODE_AGENT_ID;
 
 use crate::{
@@ -24,8 +25,11 @@ pub struct SpendAmount {
 impl SpendAmount {
     /// `~$4.20 today`, or `1.2M tok today`.
     pub fn today(&self) -> String {
-        let unit = if self.tokens { "tok today" } else { "today" };
-        format!("{} {unit}", self.amount)
+        if self.tokens {
+            tr!("{amount} tok today", amount = self.amount)
+        } else {
+            tr!("{amount} today", amount = self.amount)
+        }
     }
 }
 
@@ -117,7 +121,7 @@ fn grouped(digits: &str) -> String {
 
 /// The whole number of credits in `balance`, rounded from its digits, which
 /// may be more than any integer type holds.
-fn credit_count(balance: &str) -> Option<String> {
+pub(crate) fn credit_count(balance: &str) -> Option<String> {
     let (whole, fraction) = balance.split_once('.').unwrap_or((balance, ""));
     let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
     if whole.is_empty() || !digits(whole) || !digits(fraction) {
@@ -142,15 +146,18 @@ fn credit_count(balance: &str) -> Option<String> {
 /// `$5.00 bal`, `40 credits` or `Unlimited`; `None` where there is nothing
 /// left to state.
 pub fn format_balance(balance: &Balance) -> Option<String> {
-    let money_left = |money: &Money| format!("{} bal", format_money(money));
+    let money_left = |money: &Money| tr!("{money} bal", money = format_money(money));
     match balance {
         // Orca states none for a seat with no allowance: its plan says it.
         Balance::Unlimited | Balance::Unread(_) => None,
-        Balance::Credits(credits) if credits.unlimited => Some("Unlimited".to_string()),
+        Balance::Credits(credits) if credits.unlimited => Some(t("Unlimited").to_string()),
         Balance::Credits(credits) => {
             let count = credit_count(credits.balance.as_deref()?)?;
-            let unit = if count == "1" { "credit" } else { "credits" };
-            Some(format!("{count} {unit}"))
+            Some(if count == "1" {
+                tr!("{count} credit", count)
+            } else {
+                tr!("{count} credits", count)
+            })
         }
         Balance::Money(money) => Some(money_left(money)),
         Balance::Spend { balance, .. } => balance.as_ref().map(money_left),

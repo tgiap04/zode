@@ -8,6 +8,7 @@ use gpui::{
     AnyElement, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, WeakEntity,
     Window,
 };
+use i18n::{t, tr};
 use project::Project;
 use project::git_store::{Repository, RepositoryId};
 use ui::{
@@ -139,13 +140,13 @@ impl BranchPanel {
         let status = notes.status;
         let panel_for_status = panel.downgrade();
         let checkout_for_status = checkout.to_path_buf();
-        let menu = menu.submenu_with_icon("Status", IconName::ListTodo, move |menu, _, _| {
+        let menu = menu.submenu_with_icon(t("Status"), IconName::ListTodo, move |menu, _, _| {
             let choices = WorkStatus::ALL.map(Some).into_iter().chain([None]);
             choices.fold(menu, |menu, choice| {
                 let panel = panel_for_status.clone();
                 let checkout = checkout_for_status.clone();
                 menu.item(
-                    ContextMenuEntry::new(choice.map_or("None", WorkStatus::label))
+                    ContextMenuEntry::new(choice.map_or(t("None"), WorkStatus::label))
                         .toggleable(IconPosition::Start, choice == status)
                         .handler(move |_, cx| {
                             panel
@@ -166,9 +167,9 @@ impl BranchPanel {
         let panel_for_note = panel.downgrade();
         let checkout_for_note = checkout.to_path_buf();
         let title = if notes.note.is_empty() {
-            "Add Note\u{2026}"
+            t("Add Note\u{2026}")
         } else {
-            "Edit Note\u{2026}"
+            t("Edit Note\u{2026}")
         };
         let menu = menu.item(
             ContextMenuEntry::new(title)
@@ -192,10 +193,10 @@ impl BranchPanel {
         let Some(issue) = notes.issue.clone() else {
             return menu;
         };
-        let number = issue.number;
+        let reference = issue.reference.to_string();
         let menu = match browser_address(&issue).map(str::to_string) {
             Some(address) => menu.item(
-                ContextMenuEntry::new(format!("Open Issue #{number}"))
+                ContextMenuEntry::new(tr!("Open Issue {reference}", reference))
                     .icon(IconName::ArrowUpRight)
                     .icon_position(IconPosition::Start)
                     .handler(move |_, cx| cx.open_url(&address)),
@@ -205,7 +206,7 @@ impl BranchPanel {
         let panel = panel.downgrade();
         let checkout = checkout.to_path_buf();
         menu.item(
-            ContextMenuEntry::new(format!("Take Issue #{number} off the Card"))
+            ContextMenuEntry::new(tr!("Take Issue {reference} off the Card", reference))
                 .icon(IconName::Close)
                 .icon_position(IconPosition::Start)
                 .handler(move |_, cx| {
@@ -248,7 +249,7 @@ impl BranchPanel {
 
 fn render_issue(ix: usize, issue: LinkedIssue, cx: &App) -> AnyElement {
     let address = browser_address(&issue).map(str::to_string);
-    let tooltip = format!("{} ({})", issue.title, issue.repository);
+    let tooltip = format!("{} ({})", issue.title, issue.reference.place());
     let chip = h_flex()
         .id(("checkout-issue", ix))
         .debug_selector(|| "checkout-issue".into())
@@ -256,7 +257,7 @@ fn render_issue(ix: usize, issue: LinkedIssue, cx: &App) -> AnyElement {
         .min_w_0()
         .gap_1()
         .child(
-            Label::new(format!("#{}", issue.number))
+            Label::new(issue.reference.to_string())
                 .size(LabelSize::XSmall)
                 .color(Color::Accent),
         )
@@ -302,7 +303,7 @@ impl CheckoutNoteModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let note_input = cx.new(|cx| {
-            let input = InputField::new(window, cx, "What this checkout is for, or waits on");
+            let input = InputField::new(window, cx, t("What this checkout is for, or waits on"));
             input.set_text(note, window, cx);
             input
         });
@@ -354,20 +355,23 @@ impl Render for CheckoutNoteModal {
             .w(rems(30.))
             .child(
                 Modal::new("checkout-note", None)
-                    .header(ModalHeader::new().child(
-                        Headline::new(format!("Note for {}", self.label)).size(HeadlineSize::Small),
-                    ))
+                    .header(
+                        ModalHeader::new().child(
+                            Headline::new(tr!("Note for {label}", label = self.label))
+                                .size(HeadlineSize::Small),
+                        ),
+                    )
                     .section(Section::new().child(self.note_input.clone()))
                     .footer(
                         ModalFooter::new().end_slot(
                             h_flex()
                                 .gap_1()
                                 .child(
-                                    Button::new("cancel-note", "Cancel")
+                                    Button::new("cancel-note", t("Cancel"))
                                         .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                                 )
                                 .child(
-                                    Button::new("save-note", "Save")
+                                    Button::new("save-note", t("Save"))
                                         .style(ButtonStyle::Brand)
                                         .key_binding(
                                             KeyBinding::for_action_in(
@@ -428,8 +432,10 @@ mod tests {
 
     fn issue(url: &str) -> LinkedIssue {
         LinkedIssue {
-            repository: "octo/repo".to_string(),
-            number: 12,
+            reference: zode_actions::IssueReference::GitHub {
+                repository: "octo/repo".to_string(),
+                number: 12,
+            },
             title: "Login fails".to_string(),
             url: url.to_string(),
         }

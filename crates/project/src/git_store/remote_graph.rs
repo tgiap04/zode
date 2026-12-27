@@ -113,8 +113,13 @@ pub(super) fn commit_data_from_proto(commit: proto::GitGraphCommitData) -> Resul
 
 /// What the user is told when a graph request to the remote server failed.
 fn remote_graph_error_message(error: &anyhow::Error) -> SharedString {
-    crate::remote_request_error_message(error, "Reconnect to update it to show the git graph.")
-        .into()
+    crate::remote_request_error_message(
+        error,
+        mark("Reconnect to update it to show the git graph."),
+    )
+    .shown()
+    .to_string()
+    .into()
 }
 
 fn parse_sha(sha: &str) -> Result<Oid> {

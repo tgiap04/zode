@@ -1,6 +1,7 @@
 //! A process on the other machine, reached as a pair of byte streams: what a
 //! language server or debug adapter needs, without a terminal in between.
 
+use i18n::mark;
 use std::{
     collections::HashMap,
     io,
@@ -291,7 +292,7 @@ impl Opening {
     fn finish(mut self) -> Result<HostStdin> {
         self.stdin
             .take()
-            .context("the process was already handed over")
+            .context(mark("the process was already handed over"))
     }
 }
 

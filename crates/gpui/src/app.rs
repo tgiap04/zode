@@ -48,8 +48,8 @@ use crate::{
     MenuItem, Notification, OwnedMenu, PathPromptOptions, Pixels, Platform, PlatformDisplay,
     PlatformKeyboardLayout, PlatformKeyboardMapper, Point, Priority, PromptBuilder, PromptButton,
     PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle, Reservation,
-    ScreenCaptureSource, SharedString, SubscriberSet, Subscription, SvgRenderer, Task,
-    TextRenderingMode, TextSystem, ThermalState, TrayIcon, TrayIconAnchor, Window,
+    ScreenCaptureSource, SharedString, SubscriberSet, Subscription, SvgRenderer, SystemWakeLock,
+    Task, TextRenderingMode, TextSystem, ThermalState, TrayIcon, TrayIconAnchor, Window,
     WindowAppearance, WindowButtonLayout, WindowHandle, WindowId, WindowInvalidator,
     colors::{Colors, GlobalColors},
     hash, init_app_menus,
@@ -659,7 +659,9 @@ pub struct App {
     /// lock they share. Refcounted here so N callers collapse to one OS
     /// assertion instead of the platform layer stacking (or, on Windows,
     /// silently clobbering) one lock per caller.
-    display_wake_lock: Rc<RefCell<(usize, Option<DisplayWakeLock>)>>,
+    display_wake_lock: SharedWakeLock,
+    /// The same for [`App::keep_system_awake`].
+    system_wake_lock: SharedWakeLock,
 
     pub(crate) window_update_stack: Vec<WindowId>,
     pub(crate) mode: GpuiMode,
@@ -672,6 +674,39 @@ pub struct App {
     // Otherwise it may report false positives.
     #[cfg(any(test, feature = "leak-detection"))]
     _ref_counts: Arc<RwLock<EntityRefCounts>>,
+}
+
+/// The outstanding callers of one kind of wake lock, and the single platform
+/// lock they share.
+type SharedWakeLock = Rc<RefCell<(usize, Option<DisplayWakeLock>)>>;
+
+/// Counts one more caller of the lock in `shared`, taking it from the platform
+/// through `acquire` for the first.
+fn shared_wake_lock(
+    shared: &SharedWakeLock,
+    acquire: impl FnOnce() -> Option<DisplayWakeLock>,
+) -> Option<DisplayWakeLock> {
+    let mut state = shared.borrow_mut();
+    let (count, lock) = &mut *state;
+    if *count == 0 {
+        *lock = Some(acquire()?);
+    }
+    *count += 1;
+    // A `Weak`, or the cell would own a value that owns the cell. With the `App`
+    // gone the process is ending, so there is nothing left to release.
+    let weak_state = Rc::downgrade(shared);
+    Some(DisplayWakeLock::new(move || {
+        let Some(state) = weak_state.upgrade() else {
+            return;
+        };
+        let released_lock = {
+            let mut state = state.borrow_mut();
+            let (count, lock) = &mut *state;
+            *count = count.saturating_sub(1);
+            if *count == 0 { lock.take() } else { None }
+        };
+        drop(released_lock);
+    }))
 }
 
 impl App {
@@ -755,7 +790,8 @@ impl App {
 
                 #[cfg(any(test, feature = "test-support", debug_assertions))]
                 name: None,
-                display_wake_lock: Rc::new(RefCell::new((0, None))),
+                display_wake_lock: SharedWakeLock::default(),
+                system_wake_lock: SharedWakeLock::default(),
                 element_arena: RefCell::new(Arena::new(1024 * 1024)),
                 event_arena: Arena::new(1024 * 1024),
 
@@ -1191,44 +1227,28 @@ impl App {
     /// lasts, matching the existing stance that the assertion is not churned
     /// just to refresh a debug string.
     pub fn keep_display_awake(&self, reason: &str) -> Option<DisplayWakeLock> {
-        let mut state = self.display_wake_lock.borrow_mut();
-        let (count, lock) = &mut *state;
-        if *count > 0 {
-            *count += 1;
-            drop(state);
-            return Some(self.display_wake_lock_handle());
-        }
-
-        let Some(platform_lock) = self.platform.keep_display_awake(reason) else {
-            return None;
-        };
-        *lock = Some(platform_lock);
-        *count = 1;
-        drop(state);
-        Some(self.display_wake_lock_handle())
+        shared_wake_lock(&self.display_wake_lock, || {
+            self.platform.keep_display_awake(reason)
+        })
     }
 
-    /// Builds the handle returned to a `keep_display_awake` caller. The
-    /// closure captures a `Weak` rather than the `Rc` itself: a strong capture
-    /// here would be a reference cycle (the cell would own a value that in
-    /// turn owns a strong ref back into the cell), which never frees. If the
-    /// `App` has already been torn down, upgrading fails and the closure does
-    /// nothing -- the process is ending in that case, so there is nothing left
-    /// to release.
-    fn display_wake_lock_handle(&self) -> DisplayWakeLock {
-        let weak_state = Rc::downgrade(&self.display_wake_lock);
-        DisplayWakeLock::new(move || {
-            let Some(state) = weak_state.upgrade() else {
-                return;
-            };
-            let released_lock = {
-                let mut state = state.borrow_mut();
-                let (count, lock) = &mut *state;
-                *count = count.saturating_sub(1);
-                if *count == 0 { lock.take() } else { None }
-            };
-            drop(released_lock);
+    /// Asks the OS not to sleep until the returned handle is dropped, leaving
+    /// the display free to turn off. `None` when the platform cannot. Callers
+    /// share one platform assertion, as with [`App::keep_display_awake`].
+    pub fn keep_system_awake(&self, reason: &str) -> Option<SystemWakeLock> {
+        shared_wake_lock(&self.system_wake_lock, || {
+            self.platform.keep_system_awake(reason)
         })
+    }
+
+    /// Whether [`App::keep_system_awake`] can ever succeed on this platform.
+    pub fn can_keep_system_awake(&self) -> bool {
+        self.platform.can_keep_system_awake()
+    }
+
+    /// Shows `count` on the app's Dock icon, or clears the badge for zero.
+    pub fn set_dock_badge(&self, count: usize) {
+        self.platform.set_dock_badge(count);
     }
 
     /// Whether [`App::keep_display_awake`] can ever succeed on this platform.
@@ -1257,6 +1277,15 @@ impl App {
     /// up there. Posting the same id again restarts that time. One that
     /// [awaits the user](Notification::awaits_user) stays.
     pub fn post_notification(&self, notification: Notification) {
+        self.deliver_notification(notification, false);
+    }
+
+    /// [`App::post_notification`] without the operating system's own sound.
+    pub fn post_silent_notification(&self, notification: Notification) {
+        self.deliver_notification(notification, true);
+    }
+
+    fn deliver_notification(&self, notification: Notification, silent: bool) {
         let id = notification.id.clone();
         let awaits_user = notification.awaits_user;
         let generation = {
@@ -1265,7 +1294,11 @@ impl App {
             *generation += 1;
             *generation
         };
-        self.platform.post_notification(notification);
+        if silent {
+            self.platform.post_silent_notification(notification);
+        } else {
+            self.platform.post_notification(notification);
+        }
         if awaits_user {
             // No timer of its own will clear the entry, so it goes now; an
             // earlier post's timer finding no entry leaves this one alone.

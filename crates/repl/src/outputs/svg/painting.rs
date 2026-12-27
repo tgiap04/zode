@@ -1,5 +1,6 @@
 //! Draws an SVG into pixels, from its text on, away from the UI thread.
 
+use i18n::mark;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -36,16 +37,16 @@ pub(super) fn draw(
         .stack_size(STACK_SIZE)
         .spawn(move || draw_here(text, assets.as_ref(), &budget))?
         .join()
-        .map_err(|_| anyhow!("its renderer gave up"))?
+        .map_err(|_| anyhow!(mark("its renderer gave up")))?
 }
 
 fn draw_here(text: String, assets: &dyn AssetSource, budget: &Arc<PixelBudget>) -> Result<Drawn> {
     let Some(svg) = inspect(&text, assets)? else {
-        bail!("it is too large");
+        bail!(mark("it is too large"));
     };
     let charge = budget
         .take(svg.canvas)
-        .context("the SVG pictures on screen leave no room for it")?;
+        .context(mark("the SVG pictures on screen leave no room for it"))?;
     let displayed = |side: f32| side.round().max(1.) as u32;
     let size = (
         displayed(svg.tree.size().width()),
@@ -62,11 +63,12 @@ fn draw_here(text: String, assets: &dyn AssetSource, budget: &Arc<PixelBudget>) 
 /// The pixels as gpui makes them of an SVG.
 fn paint(svg: &Svg) -> Result<RenderImage> {
     let (width, height) = svg.canvas;
-    let mut pixmap = Pixmap::new(width, height).context("it has no size that can be drawn")?;
+    let mut pixmap =
+        Pixmap::new(width, height).context(mark("it has no size that can be drawn"))?;
     let transform = Transform::from_scale(SMOOTH_SVG_SCALE_FACTOR, SMOOTH_SVG_SCALE_FACTOR);
     resvg::render(&svg.tree, transform, &mut pixmap.as_mut());
     let mut buffer = image::ImageBuffer::from_raw(width, height, pixmap.take())
-        .context("its pixels are not all there")?;
+        .context(mark("its pixels are not all there"))?;
     for pixel in buffer.chunks_exact_mut(4) {
         swap_rgba_pa_to_bgra(pixel);
     }

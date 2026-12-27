@@ -13,6 +13,7 @@
 
 use crate::operations::ComposeTarget;
 use crate::resource::{Resource, ResourceKind};
+use i18n::mark;
 
 /// What a person has to type, on top of the name, to remove something that is
 /// still in use.
@@ -105,7 +106,7 @@ impl DestructivePlan {
         Some(Self {
             confirmation,
             warning: (kind == ResourceKind::Volume)
-                .then(|| "A volume holds data. Removing it cannot be undone.".to_string()),
+                .then(|| mark("A volume holds data. Removing it cannot be undone.").to_string()),
             targets,
             intent: Intent::Remove { kind },
             dependents: Vec::new(),
@@ -133,9 +134,9 @@ impl DestructivePlan {
             return None;
         }
         let warning = if with_volumes {
-            "This removes the project's volumes with it. Their data cannot be recovered."
+            mark("This removes the project's volumes with it. Their data cannot be recovered.")
         } else {
-            "Containers and networks are removed. Volumes are kept."
+            mark("Containers and networks are removed. Volumes are kept.")
         };
         Some(Self {
             confirmation: project.project.clone(),
@@ -170,8 +171,10 @@ impl DestructivePlan {
     pub fn forced(self, typed: &str) -> Option<Self> {
         self.forced_with_effect(
             typed,
-            "Forced: the engine removes this even where it is in use, and anything \
+            mark(
+                "Forced: the engine removes this even where it is in use, and anything \
              depending on it loses it.",
+            ),
         )
     }
 
@@ -202,9 +205,11 @@ impl DestructivePlan {
             // the part that actually informs.
             confirmation: "prune".to_string(),
             warning: scope.includes_volumes().then(|| {
-                "This includes volumes. A stopped database's volume counts as \
-                 unused, and its data will be gone."
-                    .to_string()
+                mark(
+                    "This includes volumes. A stopped database's volume counts as \
+                 unused, and its data will be gone.",
+                )
+                .to_string()
             }),
             intent: Intent::Prune { scope },
             dependents: Vec::new(),

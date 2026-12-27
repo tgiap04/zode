@@ -3,25 +3,32 @@ use editor::Editor;
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, Oid, ParsedGitRemote,
     parse_git_remote_url,
-    repository::{CommitDiff, CommitFile, LogOrder, LogSource, RepoPath, SearchCommitArgs},
+    repository::{
+        CommitDiff, CommitFile, LogOrder, LogSource, OperationOutcome, RepoPath, SearchCommitArgs,
+    },
     status::{FileStatus, StatusCode, TrackedStatus},
 };
 use git_graph_core::{
     AllCommitCount, GraphData, LANE_WIDTH, LEFT_PADDING, ROW_VERTICAL_PADDING, accent_colors_count,
 };
-use git_ui::{commit_tooltip::CommitAvatar, commit_view::CommitView, git_status_icon};
+use git_ui::{
+    commit_tooltip::CommitAvatar, commit_view::CommitView, git_panel::report_operation,
+    git_status_icon,
+};
 use gpui::{
-    Anchor, AnyElement, App, Bounds, ClickEvent, ClipboardItem, DefiniteLength, DragMoveEvent,
-    ElementId, Empty, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point, ScrollStrategy,
+    Anchor, AnyElement, App, AsyncWindowContext, Bounds, ClickEvent, ClipboardItem, DefiniteLength,
+    DismissEvent, DragMoveEvent, ElementId, Empty, Entity, EventEmitter, FocusHandle, Focusable,
+    MouseButton, MouseDownEvent, Pixels, Point, PromptButton, PromptLevel, ScrollStrategy,
     ScrollWheelEvent, SharedString, Subscription, Task, TextStyleRefinement,
     UniformListScrollHandle, WeakEntity, Window, actions, anchored, deferred, prelude::*, px,
     uniform_list,
 };
+use i18n::{error_text, mark, t, tr, tr_plural};
 use language::line_diff;
 use menu::{Cancel, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::git_store::{
-    CommitDataState, GitGraphEvent, GitStore, GitStoreEvent, GraphDataResponse, Repository,
-    RepositoryEvent, RepositoryId,
+    CommitAction, CommitDataState, GitGraphEvent, GitStore, GitStoreEvent, GraphDataResponse,
+    Repository, RepositoryEvent, RepositoryId,
 };
 use search::{
     SearchOption, SearchOptions, SearchSource, SelectNextMatch, SelectPreviousMatch,
@@ -36,11 +43,11 @@ use std::{
 };
 use time::{OffsetDateTime, UtcOffset, format_description::BorrowedFormatItem};
 use ui::{
-    ButtonLike, Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, DiffStat, Divider,
-    HeaderResizeInfo, HighlightedLabel, RedistributableColumnsState, ScrollableHandle, SplitGrip,
-    Table, TableInteractionState, TableRenderContext, TableResizeBehavior, Tooltip, WithScrollbar,
-    bind_redistributable_columns, prelude::*, render_redistributable_columns_resize_handles,
-    render_table_header, table_row::TableRow,
+    ButtonLike, Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, ContextMenuEntry,
+    DiffStat, Divider, HeaderResizeInfo, HighlightedLabel, RedistributableColumnsState,
+    ScrollableHandle, SplitGrip, Table, TableInteractionState, TableRenderContext,
+    TableResizeBehavior, Tooltip, WithScrollbar, bind_redistributable_columns, prelude::*,
+    render_redistributable_columns_resize_handles, render_table_header, table_row::TableRow,
 };
 use workspace::{
     Workspace,
@@ -174,7 +181,7 @@ impl ChangedFileEntry {
                         } else {
                             format!("{}/{}", dir_path, file_name).into()
                         };
-                        move |_, cx| Tooltip::with_meta("View Changes", None, meta.clone(), cx)
+                        move |_, cx| Tooltip::with_meta(t("View Changes"), None, meta.clone(), cx)
                     })
                     .on_click({
                         let entry = self.clone();
@@ -545,7 +552,7 @@ impl GitGraph {
 
         let search_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search commits…", window, cx);
+            editor.set_translated_placeholder_text(mark("Search commits…"), window, cx);
             editor
         });
 
@@ -810,11 +817,11 @@ impl GitGraph {
                         formatted_time = format_timestamp(data.commit_timestamp);
                     }
                     CommitDataState::Loading => {
-                        subject = "Loading…".into();
+                        subject = t("Loading…").into();
                         author_name = "".into();
                     }
                     CommitDataState::Failed(_) => {
-                        subject = "Unavailable".into();
+                        subject = t("Unavailable").into();
                         author_name = "".into();
                     }
                 }
@@ -1167,12 +1174,16 @@ impl GitGraph {
             return;
         };
 
+        self.open_commit(commit_entry.data.sha, window, cx);
+    }
+
+    fn open_commit(&mut self, sha: Oid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = self.get_repository(cx) else {
             return;
         };
 
         CommitView::open(
-            commit_entry.data.sha.to_string(),
+            sha.to_string(),
             repository.downgrade(),
             self.workspace.clone(),
             None,
@@ -1180,6 +1191,142 @@ impl GitGraph {
             window,
             cx,
         );
+    }
+
+    /// Runs from the sha and not the row: the log may be read again while the
+    /// menu is up.
+    fn apply_commit(
+        &mut self,
+        action: CommitAction,
+        sha: Oid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let command = match action {
+            CommitAction::Checkout => "checkout",
+            CommitAction::CherryPick => "cherry-pick",
+            CommitAction::Revert => "revert",
+        };
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let result: anyhow::Result<Option<OperationOutcome>> = async {
+                if action == CommitAction::Checkout
+                    && !may_leave_detached_head(&repository, sha, cx).await?
+                {
+                    return Ok(None);
+                }
+                repository
+                    .update(cx, |repository, _| repository.apply_commit(action, sha))
+                    .await?
+                    .map(Some)
+            }
+            .await;
+            if let Some(result) = result.transpose() {
+                cx.update(|_, cx| report_operation(&workspace, command, result, cx))?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn deploy_commit_menu(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(commit) = self.graph_data.commits.get(index) else {
+            return;
+        };
+        let sha = commit.data.sha;
+        let is_merge = commit.data.parents.len() > 1;
+        let Some(repository) = self.get_repository(cx) else {
+            return;
+        };
+        let read_only = self
+            .workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).project().read(cx).is_read_only(cx));
+        let blocked: Option<SharedString> = if read_only {
+            Some(t("This project is read-only").into())
+        } else {
+            repository.read(cx).operation.map(|operation| {
+                tr!(
+                    "Finish the paused {command} first",
+                    command = operation.command()
+                )
+                .into()
+            })
+        };
+        self.select_entry(index, ScrollStrategy::Nearest, cx);
+
+        let graph = cx.weak_entity();
+        let apply = |label: &'static str, action: CommitAction, disabled: bool| {
+            let graph = graph.clone();
+            ContextMenuEntry::new(label)
+                .disabled(disabled)
+                .handler(move |window, cx| {
+                    graph
+                        .update(cx, |graph, cx| graph.apply_commit(action, sha, window, cx))
+                        .ok();
+                })
+        };
+        let unappliable = blocked.is_some() || is_merge;
+        let reason = blocked
+            .clone()
+            .or_else(|| is_merge.then(|| t("No cherry-pick or revert of a merge").into()));
+        let checkout = apply(
+            t("Check Out Commit"),
+            CommitAction::Checkout,
+            blocked.is_some(),
+        );
+        let cherry_pick = apply(t("Cherry-Pick"), CommitAction::CherryPick, unappliable);
+        let revert = apply(t("Revert"), CommitAction::Revert, unappliable);
+        let open = graph.clone();
+
+        let context_menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            menu.item(checkout)
+                .item(cherry_pick)
+                .item(revert)
+                .when_some(reason, |menu, reason| menu.caption(reason))
+                .separator()
+                .entry(t("Copy SHA"), None, move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(sha.to_string()));
+                })
+                .entry(t("Open"), None, move |window, cx| {
+                    open.update(cx, |graph, cx| graph.open_commit(sha, window, cx))
+                        .ok();
+                })
+        });
+        window.focus(&context_menu.focus_handle(cx), cx);
+        let subscription = cx.subscribe_in(
+            &context_menu,
+            window,
+            |this, menu, _: &DismissEvent, window, cx| {
+                if menu.focus_handle(cx).contains_focused(window, cx) {
+                    window.focus(&this.focus_handle, cx);
+                }
+                this.context_menu.take();
+                cx.notify();
+            },
+        );
+        self.context_menu = Some((context_menu, position, subscription));
+        cx.notify();
+    }
+
+    fn handle_graph_secondary_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.row_at_position(event.position.y, window, cx) {
+            self.deploy_commit_menu(row, event.position, window, cx);
+        }
     }
 
     fn get_remote(
@@ -1246,7 +1393,7 @@ impl GitGraph {
                             .icon_size(IconSize::Small)
                             .tooltip(move |_, cx| {
                                 Tooltip::for_action_in(
-                                    "Select Previous Match",
+                                    t("Select Previous Match"),
                                     &SelectPreviousMatch,
                                     &focus_handle,
                                     cx,
@@ -1269,7 +1416,7 @@ impl GitGraph {
                             .icon_size(IconSize::Small)
                             .tooltip(move |_, cx| {
                                 Tooltip::for_action_in(
-                                    "Select Next Match",
+                                    t("Select Next Match"),
                                     &SelectNextMatch,
                                     &focus_handle,
                                     cx,
@@ -1378,10 +1525,15 @@ impl GitGraph {
                 Some(data.commit_timestamp),
                 data.subject.clone(),
             ),
-            CommitDataState::Loading => ("Loading…".into(), "".into(), None, "Loading…".into()),
-            CommitDataState::Failed(_) => {
-                ("Unavailable".into(), "".into(), None, "Unavailable".into())
+            CommitDataState::Loading => {
+                (t("Loading…").into(), "".into(), None, t("Loading…").into())
             }
+            CommitDataState::Failed(_) => (
+                t("Unavailable").into(),
+                "".into(),
+                None,
+                t("Unavailable").into(),
+            ),
         };
 
         let date_string = commit_timestamp
@@ -1499,9 +1651,9 @@ impl GitGraph {
                                 let is_copied = copied_state.read(cx).is_copied();
 
                                 let (icon, icon_color, tooltip_label) = if is_copied {
-                                    (IconName::Check, Color::Success, "Email Copied!")
+                                    (IconName::Check, Color::Success, t("Email Copied!"))
                                 } else {
-                                    (IconName::Envelope, Color::Muted, "Copy Email")
+                                    (IconName::Envelope, Color::Muted, t("Copy Email"))
                                 };
 
                                 let copy_email = author_email.clone();
@@ -1550,9 +1702,9 @@ impl GitGraph {
                                 let is_copied = copied_state.read(cx).is_copied();
 
                                 let (icon, icon_color, tooltip_label) = if is_copied {
-                                    (IconName::Check, Color::Success, "Commit SHA Copied!")
+                                    (IconName::Check, Color::Success, t("Commit SHA Copied!"))
                                 } else {
-                                    (IconName::Hash, Color::Muted, "Copy Commit SHA")
+                                    (IconName::Hash, Color::Muted, t("Copy Commit SHA"))
                                 };
 
                                 Button::new("sha-button", &full_sha)
@@ -1613,7 +1765,7 @@ impl GitGraph {
                                 this.child(
                                     Button::new(
                                         "view-on-provider",
-                                        format!("View on {}", provider_name),
+                                        tr!("View on {host}", host = provider_name),
                                     )
                                     .start_icon(
                                         Icon::new(icon).size(IconSize::Small).color(Color::Muted),
@@ -1645,14 +1797,10 @@ impl GitGraph {
                             .w_full()
                             .justify_between()
                             .child(
-                                Label::new(format!(
-                                    "{} Changed {}",
+                                Label::new(tr_plural!(
                                     changed_files_count,
-                                    if changed_files_count == 1 {
-                                        "File"
-                                    } else {
-                                        "Files"
-                                    }
+                                    "{count} Changed File",
+                                    "{count} Changed Files"
                                 ))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
@@ -1701,7 +1849,7 @@ impl GitGraph {
             .child(Divider::horizontal())
             .child(
                 h_flex().p_1p5().w_full().child(
-                    Button::new("view-commit", "View Commit")
+                    Button::new("view-commit", t("View Commit"))
                         .full_width()
                         .style(ButtonStyle::OutlinedGhost)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1953,11 +2101,11 @@ impl Render for GitGraph {
 
         let content = if commit_count == 0 {
             let message = if let Some(error) = &error {
-                format!("Error loading: {}", error)
+                tr!("Error loading: {error}", error)
             } else if is_loading {
-                "Loading".to_string()
+                t("Loading").to_string()
             } else {
-                "No commits found".to_string()
+                t("No commits found").to_string()
             };
             div()
                 .size_full()
@@ -2005,16 +2153,16 @@ impl Render for GitGraph {
                         .child(render_table_header(
                             TableRow::from_vec(
                                 vec![
-                                    Label::new("Graph")
+                                    Label::new(t("Graph"))
                                         .color(Color::Muted)
                                         .truncate()
                                         .into_any_element(),
-                                    Label::new("Description")
+                                    Label::new(t("Description"))
                                         .color(Color::Muted)
                                         .into_any_element(),
-                                    Label::new("Date").color(Color::Muted).into_any_element(),
-                                    Label::new("Author").color(Color::Muted).into_any_element(),
-                                    Label::new("Commit").color(Color::Muted).into_any_element(),
+                                    Label::new(t("Date")).color(Color::Muted).into_any_element(),
+                                    Label::new(t("Author")).color(Color::Muted).into_any_element(),
+                                    Label::new(t("Commit")).color(Color::Muted).into_any_element(),
                                 ],
                                 5,
                             ),
@@ -2062,6 +2210,12 @@ impl Render for GitGraph {
                                                                 cx.listener(Self::handle_graph_mouse_move),
                                                             )
                                                             .on_click(cx.listener(Self::handle_graph_click))
+                                                            .on_mouse_down(
+                                                                MouseButton::Right,
+                                                                cx.listener(
+                                                                    Self::handle_graph_secondary_mouse_down,
+                                                                ),
+                                                            )
                                                             .on_hover(cx.listener(
                                                                 |this, &is_hovered: &bool, _, cx| {
                                                                     if !is_hovered
@@ -2094,6 +2248,7 @@ impl Render for GitGraph {
                                                                     focus_handle.is_focused(window);
                                                                 let weak = weak_self.clone();
                                                                 let weak_for_hover = weak.clone();
+                                                                let weak_for_menu = weak.clone();
 
                                                                 let hover_bg = cx
                                                                     .theme()
@@ -2134,6 +2289,21 @@ impl Render for GitGraph {
                                                                             })
                                                                             .ok();
                                                                     })
+                                                                    .on_mouse_down(
+                                                                        MouseButton::Right,
+                                                                        move |event, window, cx| {
+                                                                            weak_for_menu
+                                                                                .update(cx, |this, cx| {
+                                                                                    this.deploy_commit_menu(
+                                                                                        index,
+                                                                                        event.position,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                })
+                                                                                .ok();
+                                                                        },
+                                                                    )
                                                                     .on_click(move |event, window, cx| {
                                                                         let click_count = event.click_count();
                                                                         weak.update(cx, |this, cx| {
@@ -2265,7 +2435,7 @@ impl Item for GitGraph {
         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
             move |_, _| {
                 v_flex()
-                    .child(Label::new("Git Graph"))
+                    .child(Label::new(t("Git Graph")))
                     .when_some(repo_name.clone(), |this, name| {
                         this.child(Label::new(name).color(Color::Muted).size(LabelSize::Small))
                     })
@@ -2282,7 +2452,7 @@ impl Item for GitGraph {
                     .file_name()
                     .map(|name| name.to_string_lossy().to_string())
             })
-            .map_or_else(|| "Git Graph".into(), |name| SharedString::from(name))
+            .map_or_else(|| t("Git Graph").into(), |name| SharedString::from(name))
     }
 
     fn show_toolbar(&self) -> bool {
@@ -3988,5 +4158,387 @@ mod tests {
                 computed_row_height, measured_item_height,
             );
         });
+    }
+}
+
+/// Whether `target` may be checked out. Asks when that leaves commits which
+/// only a detached HEAD holds, and which Git throws away in time.
+async fn may_leave_detached_head(
+    repository: &Entity<Repository>,
+    target: Oid,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<bool> {
+    let mut agreed_to_leave = None;
+    loop {
+        // `None` when it cannot be known, which is asked about too.
+        let checked = repository
+            .update(cx, |repository, _| repository.commits_left_behind(target))
+            .await?;
+        let (left_behind, problem) = match checked {
+            Ok(count) => (count, String::new()),
+            Err(error) => (None, format!(" ({})", error_text(&error))),
+        };
+        let (on_a_branch, head) = repository.read_with(cx, |repository, _| {
+            let head = repository.head_commit.as_ref();
+            (
+                repository.branch.is_some(),
+                head.map(|head| head.sha.chars().take(7).collect::<String>()),
+            )
+        });
+        if left_behind == Some(0)
+            || (left_behind.is_none() && on_a_branch)
+            // Asked again when more were made while the question was open.
+            || agreed_to_leave == Some(left_behind)
+        {
+            return Ok(true);
+        }
+
+        let question = match left_behind {
+            Some(count) => tr_plural!(
+                count,
+                "Leave {count} commit behind?",
+                "Leave {count} commits behind?"
+            ),
+            None => t("Leave commits behind?").to_string(),
+        };
+        let holds = match (left_behind, &head) {
+            (Some(count), Some(head)) => tr_plural!(
+                count,
+                "No branch or tag holds the last commit up to {head}.",
+                "No branch or tag holds the last {count} commits up to {head}.",
+                head
+            ),
+            (Some(count), None) => tr_plural!(
+                count,
+                "No branch or tag holds the last commit.",
+                "No branch or tag holds the last {count} commits."
+            ),
+            (None, Some(head)) => tr!(
+                "Zode could not check whether a branch or tag holds the commits up to \
+                 {head}{problem}.",
+                head,
+                problem
+            ),
+            (None, None) => tr!(
+                "Zode could not check whether a branch or tag holds the commits{problem}.",
+                problem
+            ),
+        };
+        let branch = format!("detached-{}", head.as_deref().unwrap_or("head"));
+        let create = tr!("Create Branch {branch}", branch);
+        let warning = t("Git deletes commits that nothing holds after a while.");
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                &question,
+                Some(&format!("{holds} {warning}")),
+                &[
+                    PromptButton::new(create),
+                    PromptButton::new(t("Leave Them")),
+                    PromptButton::cancel(t("Cancel")),
+                ],
+                cx,
+            )
+        })?;
+        match answer.await.ok() {
+            Some(0) => {
+                repository
+                    .update(cx, |repository, _| repository.create_branch(branch, None))
+                    .await??;
+                return Ok(true);
+            }
+            Some(1) => agreed_to_leave = Some(left_behind),
+            _ => return Ok(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod commit_menu_tests {
+    use super::*;
+    use fs::FakeFs;
+    use git::repository::{GitOperation, InitialGraphCommitData, repo_path};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+    use notifications::status_toast::StatusToast;
+    use project::Project;
+    use serde_json::json;
+    use settings::SettingsStore;
+    use smallvec::smallvec;
+    use std::{path::Path, sync::Arc};
+
+    fn oid(byte: u8) -> Oid {
+        Oid::from_bytes(&[byte; 20]).expect("20 bytes")
+    }
+
+    /// A merge of two commits that share a root.
+    fn log() -> Vec<Arc<InitialGraphCommitData>> {
+        let commit = |sha, parents| {
+            Arc::new(InitialGraphCommitData {
+                sha: oid(sha),
+                parents,
+                ref_names: Vec::new(),
+            })
+        };
+        vec![
+            commit(1, smallvec![oid(2), oid(3)]),
+            commit(2, smallvec![oid(4)]),
+            commit(3, smallvec![oid(4)]),
+            commit(4, smallvec![]),
+        ]
+    }
+
+    const MERGE_ROW: usize = 0;
+    const PLAIN_ROW: usize = 1;
+
+    fn dot_git() -> &'static Path {
+        Path::new("/project/.git")
+    }
+
+    async fn graph(
+        cx: &mut TestAppContext,
+    ) -> (
+        Arc<FakeFs>,
+        Entity<Workspace>,
+        Entity<GitGraph>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new("/project"),
+            json!({ ".git": {}, "file.txt": "content" }),
+        )
+        .await;
+        fs.set_graph_commits(dot_git(), log());
+        let project = Project::test(fs.clone(), [Path::new("/project")], cx).await;
+        cx.run_until_parked();
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(&*cx, |multi, _| multi.workspace().clone());
+        let repository_id = project.read_with(&*cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("the folder is a repository")
+                .read(cx)
+                .id
+        });
+        let git_store = project.read_with(&*cx, |project, _| project.git_store().clone());
+        let graph = workspace.update_in(cx, |workspace, window, cx| {
+            let handle = workspace.weak_handle();
+            let graph = cx.new(|cx| GitGraph::new(repository_id, git_store, handle, window, cx));
+            workspace.add_item_to_active_pane(Box::new(graph.clone()), None, true, window, cx);
+            graph
+        });
+        redraw(&graph, cx);
+        (fs, workspace, graph, cx)
+    }
+
+    fn redraw(graph: &Entity<GitGraph>, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        graph.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+
+    /// Where a row is, `beside` the lanes being in the table next to them.
+    fn row(
+        index: usize,
+        beside: bool,
+        graph: &Entity<GitGraph>,
+        cx: &mut VisualTestContext,
+    ) -> Point<Pixels> {
+        graph.update_in(cx, |graph, window, cx| {
+            let lanes = graph.graph_canvas_bounds.get().expect("the graph is drawn");
+            let x = if beside {
+                lanes.right() + px(40.)
+            } else {
+                lanes.center().x
+            };
+            let height = GitGraph::row_height(window, cx);
+            point(x, lanes.origin.y + height * (index as f32 + 0.5))
+        })
+    }
+
+    fn right_click(
+        index: usize,
+        beside: bool,
+        graph: &Entity<GitGraph>,
+        cx: &mut VisualTestContext,
+    ) {
+        let position = row(index, beside, graph, cx);
+        cx.simulate_mouse_down(position, gpui::MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(position, gpui::MouseButton::Right, Modifiers::default());
+        redraw(graph, cx);
+    }
+
+    fn choose(item: &'static str, graph: &Entity<GitGraph>, cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(item)
+            .unwrap_or_else(|| panic!("{item} is not in the menu"));
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        redraw(graph, cx);
+    }
+
+    fn commands(fs: &FakeFs) -> Vec<String> {
+        fs.with_git_state(dot_git(), false, |state| state.operation_commands.clone())
+            .expect("the fake repository exists")
+    }
+
+    fn menu_is_open(graph: &Entity<GitGraph>, cx: &mut VisualTestContext) -> bool {
+        graph.read_with(cx, |graph, _| graph.context_menu.is_some())
+    }
+
+    #[gpui::test]
+    async fn a_commit_is_picked_reverted_and_checked_out_from_its_menu(cx: &mut TestAppContext) {
+        let (fs, _workspace, graph, cx) = graph(cx).await;
+        let sha = oid(2).to_string();
+        for (item, command) in [
+            ("MENU_ITEM-Cherry-Pick", format!("cherry-pick {sha}")),
+            ("MENU_ITEM-Revert", format!("revert {sha}")),
+            (
+                "MENU_ITEM-Check Out Commit",
+                format!("checkout --detach {sha}"),
+            ),
+        ] {
+            right_click(PLAIN_ROW, true, &graph, cx);
+            choose(item, &graph, cx);
+            assert_eq!(commands(&fs).last(), Some(&command), "{item}");
+            assert!(!menu_is_open(&graph, cx));
+        }
+
+        right_click(PLAIN_ROW, false, &graph, cx);
+        choose("MENU_ITEM-Copy SHA", &graph, cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(sha)
+        );
+    }
+
+    fn detach(fs: &FakeFs, commits: usize) {
+        fs.with_git_state(dot_git(), true, |state| {
+            state.current_branch_name = None;
+            state.refs.insert("HEAD".into(), oid(9).to_string());
+            state.commits_left_behind = commits;
+        })
+        .expect("the fake repository exists");
+    }
+
+    #[gpui::test]
+    async fn leaving_commits_only_a_detached_head_holds_is_asked_about(cx: &mut TestAppContext) {
+        let (fs, _workspace, graph, cx) = graph(cx).await;
+        detach(&fs, 2);
+        redraw(&graph, cx);
+        let checkout = format!("checkout --detach {}", oid(2));
+
+        right_click(PLAIN_ROW, true, &graph, cx);
+        choose("MENU_ITEM-Check Out Commit", &graph, cx);
+        let (question, detail) = cx.pending_prompt().expect("the user is asked");
+        assert_eq!(question, "Leave 2 commits behind?");
+        assert!(detail.contains("2 commits up to 0909090"), "{detail}");
+        cx.simulate_prompt_answer("Cancel");
+        redraw(&graph, cx);
+        assert!(commands(&fs).is_empty(), "{:?}", commands(&fs));
+
+        right_click(PLAIN_ROW, true, &graph, cx);
+        choose("MENU_ITEM-Check Out Commit", &graph, cx);
+        // An agent commits while the question is open.
+        fs.with_git_state(dot_git(), false, |state| state.commits_left_behind = 3)
+            .expect("the fake repository exists");
+        cx.simulate_prompt_answer("Leave Them");
+        redraw(&graph, cx);
+        let (question, _) = cx.pending_prompt().expect("asked about the new one too");
+        assert_eq!(question, "Leave 3 commits behind?");
+        cx.simulate_prompt_answer("Leave Them");
+        redraw(&graph, cx);
+        assert_eq!(commands(&fs), [checkout]);
+    }
+
+    #[gpui::test]
+    async fn commits_of_a_detached_head_can_be_put_on_a_branch(cx: &mut TestAppContext) {
+        let (fs, _workspace, graph, cx) = graph(cx).await;
+        detach(&fs, 1);
+        redraw(&graph, cx);
+        right_click(PLAIN_ROW, true, &graph, cx);
+        choose("MENU_ITEM-Check Out Commit", &graph, cx);
+        cx.simulate_prompt_answer("Create Branch detached-0909090");
+        redraw(&graph, cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            commands(&fs),
+            [format!("checkout --detach {}", oid(2))],
+            "checked out once the branch is there"
+        );
+        let holds = fs
+            .with_git_state(dot_git(), false, |state| {
+                state.refs.get("refs/heads/detached-0909090").cloned()
+            })
+            .expect("the fake repository exists");
+        assert_eq!(holds, Some(oid(9).to_string()));
+    }
+
+    #[gpui::test]
+    async fn a_merge_commit_is_neither_picked_nor_reverted(cx: &mut TestAppContext) {
+        let (fs, _workspace, graph, cx) = graph(cx).await;
+        right_click(MERGE_ROW, true, &graph, cx);
+        assert!(
+            cx.debug_bounds("MENU_CAPTION-No cherry-pick or revert of a merge")
+                .is_some(),
+            "the reason is said"
+        );
+        choose("MENU_ITEM-Cherry-Pick", &graph, cx);
+        choose("MENU_ITEM-Revert", &graph, cx);
+        assert!(commands(&fs).is_empty(), "{:?}", commands(&fs));
+        choose("MENU_ITEM-Check Out Commit", &graph, cx);
+        assert_eq!(commands(&fs).len(), 1, "it can still be checked out");
+    }
+
+    #[gpui::test]
+    async fn nothing_is_applied_while_an_operation_is_paused(cx: &mut TestAppContext) {
+        let (fs, _workspace, graph, cx) = graph(cx).await;
+        fs.with_git_state(dot_git(), true, |state| {
+            state.operation = Some(GitOperation::Rebase);
+        })
+        .expect("the fake repository exists");
+        redraw(&graph, cx);
+        right_click(PLAIN_ROW, true, &graph, cx);
+        assert!(
+            cx.debug_bounds("MENU_CAPTION-Finish the paused rebase first")
+                .is_some()
+        );
+        for item in [
+            "MENU_ITEM-Check Out Commit",
+            "MENU_ITEM-Cherry-Pick",
+            "MENU_ITEM-Revert",
+        ] {
+            choose(item, &graph, cx);
+        }
+        assert!(commands(&fs).is_empty(), "{:?}", commands(&fs));
+    }
+
+    #[gpui::test]
+    async fn a_cherry_pick_that_conflicts_is_said_to_have_stopped(cx: &mut TestAppContext) {
+        let (fs, workspace, graph, cx) = graph(cx).await;
+        fs.with_git_state(dot_git(), false, |state| {
+            state.simulated_operation_conflicts = vec![repo_path("file.txt")];
+        })
+        .expect("the fake repository exists");
+        right_click(PLAIN_ROW, true, &graph, cx);
+        choose("MENU_ITEM-Cherry-Pick", &graph, cx);
+        let toast = workspace.read_with(cx, |workspace, cx| {
+            let toast = workspace
+                .toast_layer()
+                .read(cx)
+                .active_toast::<StatusToast>()?;
+            Some(toast.read(cx).text().to_string())
+        });
+        assert_eq!(
+            toast.as_deref(),
+            Some("git cherry-pick stopped on conflicts. Resolve them to go on")
+        );
     }
 }

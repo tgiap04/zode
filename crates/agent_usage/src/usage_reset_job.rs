@@ -25,6 +25,7 @@ use crate::{
     usage_reset_prompt::{Confirmed, ResetOffer},
     usage_sign_in,
 };
+use i18n::t;
 
 /// What using a reset takes.
 #[derive(Clone)]
@@ -64,7 +65,9 @@ impl Ended {
     pub(crate) fn message(&self) -> Option<&'static str> {
         let spent_nothing = self.outcome.proves() != Proves::Nothing && !self.outcome.spent_one();
         if self.resumed && spent_nothing {
-            return Some("No reset was used this time. The earlier try may have used one.");
+            return Some(t(
+                "No reset was used this time. The earlier try may have used one.",
+            ));
         }
         self.outcome.message()
     }

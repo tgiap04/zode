@@ -164,6 +164,30 @@ Ví dụ, task sau chỉ hiện trong modal spawn khi có đoạn văn bản đ�
 }
 ```
 
+## Hook của worktree
+
+Task có thể tự chạy khi Zode tạo hoặc gỡ một Git worktree. Ghi thời điểm vào `hooks`:
+
+```json
+[
+  {
+    "label": "Install dependencies",
+    "command": "npm install",
+    "hooks": ["create_worktree"]
+  },
+  {
+    "label": "Stop the database",
+    "command": "docker compose down",
+    "hooks": ["delete_worktree"]
+  }
+]
+```
+
+- `create_worktree` chạy trong worktree vừa tạo.
+- `delete_worktree` chạy trong worktree trước khi nó bị gỡ, và không chạy nếu Git sẽ từ chối gỡ. Task có 60 giây; nếu lỗi hoặc quá giờ, Zode hỏi bạn có vẫn gỡ worktree không.
+
+Cả hai chỉ chạy trong [project đã được tin cậy](./worktree-trust.md). `$ZODE_WORKTREE_ROOT` là worktree mà task đang chạy cho, còn `$ZODE_MAIN_GIT_WORKTREE` là checkout chính của repository.
+
 ## Task oneshot
 
 Cũng modal task mở bằng `task: spawn` hỗ trợ chạy lệnh kiểu bash tuỳ ý: gõ một lệnh vào ô văn bản của modal, rồi dùng `opt-enter` để chạy nó.

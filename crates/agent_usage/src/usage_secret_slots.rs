@@ -1,6 +1,7 @@
 //! One place for each secret: what is held of it in memory, and the queue that
 //! keeps what is asked of it in order.
 
+use i18n::mark;
 use std::collections::HashMap;
 
 use anyhow::{Context as _, Result};
@@ -70,7 +71,7 @@ pub(crate) async fn in_turn<Answer: 'static>(
     });
     answered
         .await
-        .context("the credential store was not asked")?
+        .context(mark("the credential store was not asked"))?
 }
 
 /// A person pressed refresh, for `agent` or for everything: a secret the store

@@ -18,6 +18,7 @@ editor.workspace = true
 execution_host.workspace = true
 file_icons.workspace = true
 fuzzy.workspace = true
+i18n.workspace = true
 itertools.workspace = true
 gpui.workspace = true
 menu.workspace = true

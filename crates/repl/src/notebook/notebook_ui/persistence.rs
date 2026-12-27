@@ -1,6 +1,7 @@
 //! Which notebook each tab showed, so that the tab comes back after a restart.
 //! Only the path is kept: the notebook is read from the disk again.
 
+use i18n::mark;
 use std::path::PathBuf;
 
 use db::{
@@ -39,7 +40,7 @@ impl SerializableItem for NotebookEditor {
         window.spawn(cx, async move |cx| {
             let path = db
                 .get_notebook_path(item_id, workspace_id)?
-                .context("no notebook was saved for this tab")?;
+                .context(mark("no notebook was saved for this tab"))?;
             let (worktree, relative_path) = project
                 .update(cx, |project, cx| {
                     project.find_or_create_worktree(path.clone(), false, cx)

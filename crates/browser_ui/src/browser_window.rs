@@ -8,6 +8,7 @@ use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, Render, TitlebarOptions, Window,
     WindowBounds, WindowKind, WindowOptions, px, size,
 };
+use i18n::t;
 use ui::prelude::*;
 
 /// `AlwaysOnTop` for the reasons `database_ui`'s floating window gives: an
@@ -22,7 +23,7 @@ fn window_options(cx: &App) -> WindowOptions {
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some("Browser".into()),
+            title: Some(t("Browser").into()),
             ..Default::default()
         }),
         kind: WindowKind::AlwaysOnTop,

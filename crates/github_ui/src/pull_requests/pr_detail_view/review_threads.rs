@@ -12,6 +12,7 @@ use crate::github_markdown::GithubMarkdown;
 use crate::github_view_session::session_ended_message;
 use crate::issues::markdown_editor;
 use crate::markdown_composer::{MarkdownComposer, PreviewSource};
+use i18n::{mark, t, tr};
 
 /// Pages read at once. The unresolved ones come first whatever page they are
 /// on, so one page would hide some of them; the rest waits for a click.
@@ -259,7 +260,7 @@ impl PullRequestDetailView {
         };
         let controls = self.review_threads.controls_mut(thread_id);
         let reply = controls.reply.get_or_insert_with(|| {
-            let placeholder = "Reply (markdown). ⌘↩ or Ctrl-↩ sends it.";
+            let placeholder = t("Reply (markdown). ⌘↩ or Ctrl-↩ sends it.");
             let editor = markdown_editor(2, placeholder, "", languages, window, cx);
             let composer = cx.new(|_| MarkdownComposer::new(editor.clone(), source).unframed());
             ReplyBox {
@@ -297,7 +298,7 @@ impl PullRequestDetailView {
             return;
         }
         if session_ended {
-            controls.error = Some(session_ended_message("pull request"));
+            controls.error = Some(session_ended_message(mark("pull request")));
             cx.notify();
             return;
         }
@@ -330,7 +331,7 @@ impl PullRequestDetailView {
         let controls = self.review_threads.controls_mut(thread_id);
         controls.sending = None;
         match answer {
-            Err(error) => controls.error = Some(format!("Could not send the reply: {error}")),
+            Err(error) => controls.error = Some(tr!("Could not send the reply: {error}", error)),
             Ok(comment) => {
                 // Changed since it was sent, it is the start of another.
                 if let Some(reply) = &mut controls.reply
@@ -385,7 +386,7 @@ impl PullRequestDetailView {
             return;
         }
         if session_ended {
-            controls.error = Some(session_ended_message("pull request"));
+            controls.error = Some(session_ended_message(mark("pull request")));
             cx.notify();
             return;
         }
@@ -418,8 +419,11 @@ impl PullRequestDetailView {
         controls.resolving = None;
         match answer {
             Err(error) => {
-                let what = if resolved { "resolve" } else { "unresolve" };
-                controls.error = Some(format!("Could not {what} the thread: {error}"));
+                controls.error = Some(if resolved {
+                    tr!("Could not resolve the thread: {error}", error)
+                } else {
+                    tr!("Could not unresolve the thread: {error}", error)
+                });
             }
             Ok(()) => {
                 controls.unfolded = false;

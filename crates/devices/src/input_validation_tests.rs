@@ -21,7 +21,7 @@ fn the_rejection_names_the_value_and_the_reason() {
     let message = error.to_string();
     assert!(message.contains("AVD name"), "{message}");
     assert!(message.contains("-wipe-data"), "{message}");
-    assert!(message.contains(&error.reason), "{message}");
+    assert!(message.contains(&*error.reason), "{message}");
     assert!(!error.reason.is_empty());
 }
 

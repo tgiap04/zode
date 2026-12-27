@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, Local, Utc};
 use gpui::SharedString;
+use i18n::{t, tr, translate};
 use project::{ANTIGRAVITY_AGENT_ID as ANTIGRAVITY, AgentId};
 use settings::{AgentUsageDisplay, AgentUsagePercent};
 use workspace::StatusBarSettings;
@@ -120,7 +121,7 @@ fn spend_status(spend: &ApiSpend, display: AgentUsageDisplay) -> Status {
             ..Status::default()
         };
     }
-    let tokens = format!("{} tok", format_token_count(spend.tokens));
+    let tokens = tr!("{tokens} tok", tokens = format_token_count(spend.tokens));
     let value = if written.tokens {
         tokens
     } else if spend.tokens > 0 {
@@ -129,8 +130,8 @@ fn spend_status(spend: &ApiSpend, display: AgentUsageDisplay) -> Status {
         written.amount
     };
     Status {
-        text: "API key · est.".into(),
-        second: Some(format!("today {value}")),
+        text: t("API key · est.").into(),
+        second: Some(tr!("today {value}", value)),
         ..Status::default()
     }
 }
@@ -144,18 +145,18 @@ fn failure_status(agent: &str, failure: &Failure) -> Status {
     let copy = status_copy(agent, failure);
     let signed_out = is_signed_out(failure);
     let text = if signed_out {
-        "not signed in".into()
+        t("not signed in").into()
     } else {
         copy.label
     };
     // A sign-in failure's detail is a sentence about sessions, which would
     // hide how to sign in.
     let hint = if signed_out {
-        let message = &failure.message;
+        let message = failure.message.shown();
         match &failure.host {
             _ if message.is_empty() => SharedString::default(),
-            Some(host) => format!("{message} (on {host})").into(),
-            None => message.clone(),
+            Some(host) => tr!("{message} (on {host})", message, host).into(),
+            None => message.to_string().into(),
         }
     } else {
         copy.detail
@@ -177,9 +178,9 @@ fn status_of(source: &SourceState, options: &RowOptions) -> Status {
         failure_status(agent, failure)
     } else {
         let text = if never_read {
-            "Loading usage…"
+            t("Loading usage…")
         } else {
-            "No usage data"
+            t("No usage data")
         };
         Status {
             text: text.into(),
@@ -216,9 +217,9 @@ fn body_of(source: &SourceState, options: &RowOptions) -> RowBody {
 fn detailed_prepaid(prepaid: &Prepaid) -> String {
     if prepaid.entries.is_empty() {
         return if prepaid.available {
-            NO_BALANCE
+            translate(NO_BALANCE)
         } else {
-            INSUFFICIENT_BALANCE
+            translate(INSUFFICIENT_BALANCE)
         }
         .to_string();
     }
@@ -228,10 +229,11 @@ fn detailed_prepaid(prepaid: &Prepaid) -> String {
         .map(|entry| {
             let total = format_money(&entry.total);
             if entry.granted.minor > 0 && entry.topped_up.minor > 0 {
-                format!(
-                    "{total} ({} topped up · {} granted)",
-                    format_money(&entry.topped_up),
-                    format_money(&entry.granted)
+                tr!(
+                    "{total} ({topped_up} topped up · {granted} granted)",
+                    total,
+                    topped_up = format_money(&entry.topped_up),
+                    granted = format_money(&entry.granted)
                 )
             } else {
                 total
@@ -239,7 +241,7 @@ fn detailed_prepaid(prepaid: &Prepaid) -> String {
         })
         .collect();
     if !prepaid.available {
-        parts.push("Insufficient balance".to_string());
+        parts.push(t("Insufficient balance").to_string());
     }
     parts.join("   ")
 }

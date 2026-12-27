@@ -5,6 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use gpui::SharedString;
+use i18n::{mark, t, tr, translate};
 use project::{CLAUDE_CODE_AGENT_ID as CLAUDE, CODEX_AGENT_ID as CODEX};
 use settings::{AgentUsageDisplay, AgentUsagePercent};
 
@@ -13,7 +14,7 @@ use crate::{
     usage_blocked::blocked_reason,
     usage_chip_values::{Role, role, shown_percent, window_name},
     usage_countdown::{countdown, window_length_label, window_minutes},
-    usage_detail::reset_caption,
+    usage_detail::{percent_with_side, reset_caption},
     usage_formats::format_balance,
     usage_order::is_scoped,
     usage_roster::is_signed_out,
@@ -98,9 +99,9 @@ pub(crate) enum Summary {
 }
 
 /// What is said where nothing could be read of an account.
-pub(crate) const UNREADABLE: &str = "Zode couldn't read this account's usage";
-const WAITS_FOR_CLAUDE: &str = "Updates when Claude runs";
-const SIGN_IN: &str = "Sign in to see usage";
+pub(crate) const UNREADABLE: &str = mark("Zode couldn't read this account's usage");
+const WAITS_FOR_CLAUDE: &str = mark("Updates when Claude runs");
+const SIGN_IN: &str = mark("Sign in to see usage");
 
 /// How a window's bar is coloured: by how full it is, or not at all while a
 /// spent window makes it of no use.
@@ -133,7 +134,7 @@ fn without(usage: &AccountUsage) -> Option<Without> {
     let agent = source.agent.as_ref();
     let Some(failure) = &source.failure else {
         let never_read = source.fetched_at.is_none() && source.reported_at.is_none();
-        return never_read.then_some(Without::Unread(UNREADABLE));
+        return never_read.then_some(Without::Unread(translate(UNREADABLE)));
     };
     Some(if needs_sign_in(usage) {
         Without::SignedOut
@@ -143,9 +144,9 @@ fn without(usage: &AccountUsage) -> Option<Without> {
             FailureKind::StaleToken | FailureKind::Deferred
         )
     {
-        Without::Unread(WAITS_FOR_CLAUDE)
+        Without::Unread(translate(WAITS_FOR_CLAUDE))
     } else if failure.unavailable {
-        Without::Unread(UNREADABLE)
+        Without::Unread(translate(UNREADABLE))
     } else {
         Without::Failed(status_copy(agent, failure).label)
     })
@@ -153,7 +154,11 @@ fn without(usage: &AccountUsage) -> Option<Without> {
 
 /// What is said of an account whose only windows are a model's own.
 fn not_checked(agent: &str) -> SharedString {
-    format!("Updates the next time {} runs.", provider_name(agent)).into()
+    tr!(
+        "Updates the next time {agent} runs.",
+        agent = provider_name(agent)
+    )
+    .into()
 }
 
 /// The windows an account is summed up by: not a model's own cap.
@@ -180,7 +185,7 @@ pub(crate) fn gauge(
         }
         return match without(usage) {
             Some(Without::Unread(why)) => Gauge::Unavailable(why.into()),
-            Some(Without::SignedOut) => Gauge::Text(SIGN_IN.into()),
+            Some(Without::SignedOut) => Gauge::Text(translate(SIGN_IN).into()),
             Some(Without::Failed(label)) => Gauge::Text(label),
             None => Gauge::Nothing,
         };
@@ -262,19 +267,15 @@ pub(crate) fn summary(
         let balance = source.balance.as_ref().and_then(format_balance);
         return match without(usage) {
             Some(Without::Unread(why)) => Summary::Unavailable(why.into()),
-            Some(Without::SignedOut) => Summary::Text(SIGN_IN.into()),
+            Some(Without::SignedOut) => Summary::Text(translate(SIGN_IN).into()),
             Some(Without::Failed(label)) => Summary::Text(label),
-            None => Summary::Text(balance.map_or_else(|| "No usage data".into(), Into::into)),
+            None => Summary::Text(balance.map_or_else(|| t("No usage data").into(), Into::into)),
         };
     };
     let of_kind = |kind| primary.iter().copied().find(|window| window.kind == kind);
     let windows = match (of_kind(WindowKind::Weekly), of_kind(WindowKind::Session)) {
         (Some(week), Some(session)) => vec![week, session],
         _ => vec![most_used],
-    };
-    let side = match setting {
-        AgentUsagePercent::Used => "used",
-        AgentUsagePercent::Remaining => "left",
     };
     let blocked_by = listed_with_blockers(source);
     let rows = windows.into_iter().map(|window| {
@@ -286,14 +287,14 @@ pub(crate) fn summary(
             .and_then(|(_, blocker)| *blocker);
         SummaryRow {
             period: match window.kind {
-                WindowKind::Weekly => "Weekly".to_string(),
+                WindowKind::Weekly => t("Weekly").to_string(),
                 kind => window_minutes(kind)
                     .map(window_length_label)
                     .unwrap_or_default(),
             },
             used: window.percent.min(100),
             percent,
-            value: format!("{percent}% {side}"),
+            value: percent_with_side(percent, setting),
             stale: source.failure.is_some() || (passed && window.percent > 0),
             blocked: blocker
                 .and_then(|blocker| blocked_reason(agent, blocker, &source.windows, now)),

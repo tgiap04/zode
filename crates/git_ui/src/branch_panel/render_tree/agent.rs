@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use agent_sessions::SubagentSummary;
 use gpui::{AnyElement, ClickEvent};
+use i18n::{t, tr, tr_plural};
 use ui::{CommonAnimationExt as _, Disclosure, Tooltip, prelude::*};
 
 use crate::branch_panel::panel::BranchPanel;
@@ -138,11 +139,11 @@ fn state_mark(entry: &AgentEntry, activity: AgentActivity, cx: &App) -> AnyEleme
 
 fn state_tooltip(activity: AgentActivity) -> &'static str {
     match activity {
-        AgentActivity::Responding => "Working",
-        AgentActivity::AwaitingApproval => "Waiting for approval",
-        AgentActivity::Unread => "Done · unread",
-        AgentActivity::Ready => "Idle",
-        AgentActivity::Gone => "Not running",
+        AgentActivity::Responding => t("Working"),
+        AgentActivity::AwaitingApproval => t("Waiting for approval"),
+        AgentActivity::Unread => t("Done · unread"),
+        AgentActivity::Ready => t("Idle"),
+        AgentActivity::Gone => t("Not running"),
     }
 }
 
@@ -229,7 +230,10 @@ impl BranchPanel {
         let details = entry.details().clone();
         let age = entry.updated_at().map(compact_age);
         let tooltip = {
-            let mut text = format!("Open session · {}", state_tooltip(activity));
+            let mut text = tr!(
+                "Open session · {activity}",
+                activity = state_tooltip(activity)
+            );
             if let Some(age) = &age {
                 text.push_str(" · ");
                 text.push_str(age);
@@ -464,7 +468,7 @@ impl BranchPanel {
             let handoff_entry = entry.clone();
 
             menu.item(
-                ui::ContextMenuEntry::new(if has_tab { "Go to Tab" } else { "Resume" })
+                ui::ContextMenuEntry::new(if has_tab { t("Go to Tab") } else { t("Resume") })
                     .icon(if has_tab {
                         IconName::ArrowUpRight
                     } else {
@@ -488,7 +492,7 @@ impl BranchPanel {
                 )
             })
             .when(can_hand_over, |menu| {
-                menu.submenu("Continue in Another Agent", move |mut menu, _, _| {
+                menu.submenu(t("Continue in Another Agent"), move |mut menu, _, _| {
                     for agent in project::offered_agents() {
                         let panel = handoff.clone();
                         let entry = handoff_entry.clone();
@@ -504,7 +508,7 @@ impl BranchPanel {
             })
             .separator()
             .item(
-                ui::ContextMenuEntry::new("Delete Session\u{2026}")
+                ui::ContextMenuEntry::new(t("Delete Session\u{2026}"))
                     .icon(IconName::Trash)
                     .icon_position(ui::IconPosition::Start)
                     .icon_color(Color::Error)
@@ -670,16 +674,21 @@ impl BranchPanel {
 
 /// The header over a card's agents: how many, and how many of them are running.
 fn agents_summary(total: usize, running: usize) -> String {
-    let count = if total == 1 {
-        "1 agent".to_string()
+    if running == 0 {
+        tr_plural!(total, "{count} agent", "{count} agents")
+    } else if running < total {
+        tr_plural!(
+            total,
+            "{count} agent · {running} running",
+            "{count} agents · {running} running",
+            running
+        )
     } else {
-        format!("{total} agents")
-    };
-    match running {
-        0 => count,
-        _ if running >= total && total == 1 => format!("{count} · running"),
-        _ if running >= total => format!("{count} · all running"),
-        _ => format!("{count} · {running} running"),
+        tr_plural!(
+            total,
+            "{count} agent · running",
+            "{count} agents · all running"
+        )
     }
 }
 
@@ -738,10 +747,9 @@ fn skip_prompts_label(entry: &AgentEntry, cx: &App) -> Option<&'static str> {
         AgentEntry::Open { view, .. } => view
             .upgrade()
             .filter(|view| view.read(cx).offers_restart_without_prompts())
-            .map(|_| "Restart Without Permission Prompts"),
-        AgentEntry::Past { agent, .. } => {
-            agent_ui::agent_can_skip_prompts(agent).then_some("Resume Without Permission Prompts")
-        }
+            .map(|_| t("Restart Without Permission Prompts")),
+        AgentEntry::Past { agent, .. } => agent_ui::agent_can_skip_prompts(agent)
+            .then_some(t("Resume Without Permission Prompts")),
     }
 }
 

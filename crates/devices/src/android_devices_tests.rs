@@ -96,7 +96,7 @@ fn physical_devices_are_split_by_serial_shape_and_offline_is_not_usable() {
             (
                 "R58M999",
                 DeviceKind::AndroidUsb,
-                DeviceState::Unusable("Offline".to_string())
+                DeviceState::Unusable("Offline".into())
             ),
         ]
     );

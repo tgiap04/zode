@@ -16,6 +16,7 @@ use gpui::{
     uniform_list,
 };
 
+use i18n::{mark, t, tr, translate};
 use language::Buffer;
 use platform_title_bar::PlatformTitleBar;
 use project::{Project, ProjectPath, Worktree, WorktreeId};
@@ -451,12 +452,12 @@ fn init_renderers(cx: &mut App) {
                     settings_window,
                     item,
                     settings_file,
-                    Button::new("open-in-settings-file", "Edit in settings.json")
+                    Button::new("open-in-settings-file", t("Edit in settings.json"))
                         .style(ButtonStyle::Outlined)
                         .size(ButtonSize::Medium)
                         .tab_index(0_isize)
                         .tooltip(Tooltip::for_action_title_in(
-                            "Edit in settings.json",
+                            t("Edit in settings.json"),
                             &OpenCurrentFile,
                             &settings_window.focus_handle,
                         ))
@@ -473,6 +474,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<String>(render_text_field)
         .add_basic_renderer::<SharedString>(render_text_field)
         .add_basic_renderer::<settings::SaturatingBool>(render_toggle_button)
+        .add_basic_renderer::<settings::UiLanguage>(render_ui_language)
         .add_basic_renderer::<settings::CursorShape>(render_dropdown)
         .add_basic_renderer::<settings::RestoreOnStartupBehavior>(render_dropdown)
         .add_basic_renderer::<settings::BottomDockLayout>(render_dropdown)
@@ -501,6 +503,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::ClosePosition>(render_dropdown)
         .add_basic_renderer::<settings::DockSide>(render_dropdown)
         .add_basic_renderer::<settings::TranslateProviderContent>(render_dropdown)
+        .add_basic_renderer::<settings::DictationEngineContent>(render_dropdown)
         .add_basic_renderer::<settings::TerminalDockPosition>(render_dropdown)
         .add_basic_renderer::<settings::DockPosition>(render_dropdown)
         .add_basic_renderer::<settings::GitGutterSetting>(render_dropdown)
@@ -558,6 +561,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::SteppingGranularity>(render_dropdown)
         .add_basic_renderer::<settings::ImageFileSizeUnit>(render_dropdown)
         .add_basic_renderer::<settings::OpenLinksIn>(render_dropdown)
+        .add_basic_renderer::<settings::OfferPortForwarding>(render_dropdown)
         .add_basic_renderer::<settings::StatusStyle>(render_dropdown)
         .add_basic_renderer::<settings::CommitMessageAgent>(render_dropdown)
         .add_basic_renderer::<settings::EncodingDisplayOptions>(render_dropdown)
@@ -686,7 +690,7 @@ pub fn open_settings_editor(
         cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Zode — Settings".into()),
+                    title: Some(window_title()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(12.0), px(12.0))),
                 }),
@@ -728,6 +732,10 @@ pub fn open_settings_editor(
         )
         .log_err();
     });
+}
+
+fn window_title() -> SharedString {
+    t("Zode — Settings").into()
 }
 
 /// The current sub page path that is selected.
@@ -969,7 +977,7 @@ impl SettingsPageItem {
 
         match self {
             SettingsPageItem::SectionHeader(header) => {
-                SettingsSectionHeader::new(SharedString::new_static(header))
+                SettingsSectionHeader::new(translate(header))
                     .first(first_in_section)
                     .into_any_element()
             }
@@ -1000,12 +1008,12 @@ impl SettingsPageItem {
                                 .relative()
                                 .w_full()
                                 .max_w_1_2()
-                                .child(Label::new(sub_page_link.title.clone()))
+                                .child(Label::new(sub_page_link.shown_title()))
                                 .when_some(
                                     sub_page_link.description.as_ref(),
                                     |this, description| {
                                         this.child(
-                                            Label::new(description.clone())
+                                            Label::new(in_ui_language(description))
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted),
                                         )
@@ -1015,7 +1023,7 @@ impl SettingsPageItem {
                         .child(
                             Button::new(
                                 ("sub-page".into(), sub_page_link.title.clone()),
-                                "Configure",
+                                t("Configure"),
                             )
                             .tab_index(0_isize)
                             .end_icon(
@@ -1143,10 +1151,10 @@ impl SettingsPageItem {
                                 .relative()
                                 .w_full()
                                 .max_w_1_2()
-                                .child(Label::new(action_link.title.clone()))
+                                .child(Label::new(in_ui_language(&action_link.title)))
                                 .when_some(action_link.description.as_ref(), |this, description| {
                                     this.child(
-                                        Label::new(description.clone())
+                                        Label::new(in_ui_language(description))
                                             .size(LabelSize::Small)
                                             .color(Color::Muted),
                                     )
@@ -1158,7 +1166,7 @@ impl SettingsPageItem {
                         .child(
                             Button::new(
                                 ("action-link".into(), action_link.title.clone()),
-                                action_link.button_text.clone(),
+                                in_ui_language(&action_link.button_text),
                             )
                             .tab_index(0_isize)
                             .end_icon(
@@ -1184,7 +1192,7 @@ impl SettingsPageItem {
 /// The page's own name above its first section: 18px, semibold.
 fn page_title(title: &'static str) -> impl IntoElement {
     div().mb_3().child(
-        Label::new(title)
+        Label::new(translate(title))
             .size(LabelSize::Custom(rems_from_px(metrics::PAGE_TITLE_SIZE)))
             .weight(gpui::FontWeight::SEMIBOLD),
     )
@@ -1218,7 +1226,7 @@ fn render_settings_item(
                         .w_full()
                         .gap_1()
                         .child(
-                            Label::new(SharedString::new_static(setting_item.title))
+                            Label::new(translate(setting_item.title))
                                 .weight(gpui::FontWeight::MEDIUM),
                         )
                         .when_some(
@@ -1234,7 +1242,7 @@ fn render_settings_item(
                                     IconButton::new("reset-to-default-btn", IconName::Undo)
                                         .icon_color(Color::Muted)
                                         .icon_size(IconSize::Small)
-                                        .tooltip(Tooltip::text("Reset to Default"))
+                                        .tooltip(Tooltip::text(t("Reset to Default")))
                                         .on_click({
                                             move |_, window, cx| {
                                                 reset_to_default(window, cx);
@@ -1247,9 +1255,9 @@ fn render_settings_item(
                             file_set_in.filter(|file_set_in| file_set_in != &file),
                             |this, file_set_in| {
                                 this.child(
-                                    Label::new(format!(
-                                        "—  Modified in {}",
-                                        settings_window
+                                    Label::new(tr!(
+                                        "—  Modified in {file}",
+                                        file = settings_window
                                             .display_name(&file_set_in)
                                             .expect("File name should exist")
                                     ))
@@ -1259,9 +1267,7 @@ fn render_settings_item(
                             },
                         ),
                 )
-                .child(description(SharedString::new_static(
-                    setting_item.description,
-                ))),
+                .child(description(translate(setting_item.description))),
         )
         .child(control)
         .when(settings_window.sub_page_stack.is_empty(), |this| {
@@ -1310,7 +1316,7 @@ fn render_settings_item_link(
                 .icon_color(link_icon_color)
                 .icon_size(IconSize::Small)
                 .shape(IconButtonShape::Square)
-                .tooltip(Tooltip::text("Copy Link"))
+                .tooltip(Tooltip::text(t("Copy Link")))
                 .when_some(json_path, |this, path| {
                     this.on_click(cx.listener(move |_, _, _, cx| {
                         let link = format!("zode://settings/{}", path);
@@ -1421,6 +1427,23 @@ struct SubPageLink {
     files: FileMask,
     render:
         fn(&SettingsWindow, &ScrollHandle, &mut Window, &mut Context<SettingsWindow>) -> AnyElement,
+}
+
+impl SubPageLink {
+    /// A programming language's own name is the same in every language.
+    fn shown_title(&self) -> SharedString {
+        if self.r#type == SubPageType::Language {
+            self.title.clone()
+        } else {
+            in_ui_language(&self.title)
+        }
+    }
+}
+
+/// `text` as it is drawn. What identifies an item or is searched for stays in
+/// English next to it.
+fn in_ui_language(text: &SharedString) -> SharedString {
+    i18n::translated(text).map_or_else(|| text.clone(), SharedString::new_static)
 }
 
 impl PartialEq for SubPageLink {
@@ -1536,7 +1559,7 @@ impl SettingsWindow {
         let current_file = SettingsUiFile::User;
         let search_bar = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search settings…", window, cx);
+            editor.set_translated_placeholder_text(mark("Search settings…"), window, cx);
             editor
         });
         cx.subscribe(&search_bar, |this, _, event: &EditorEvent, cx| {
@@ -1570,6 +1593,19 @@ impl SettingsWindow {
 
             cx.notify();
         })
+        .detach();
+
+        // The search knows the words of the language on screen.
+        cx.observe_global_in::<workspace::ui_language::ActiveUiLanguage>(
+            window,
+            |this, window, cx| {
+                window.set_window_title(&window_title());
+                this.build_search_index();
+                this.list_state.remeasure();
+                this.update_matches(cx);
+                cx.notify();
+            },
+        )
         .detach();
 
         // The GitHub section shows the GitHub tab's sign-in, which changes
@@ -2057,9 +2093,12 @@ impl SettingsWindow {
     }
 
     fn build_search_index(&mut self) {
+        // Found by the English words too: documentation and advice use them.
         fn split_into_words(parts: &[&str]) -> Vec<String> {
             parts
                 .iter()
+                .flat_map(|part| [Some(*part), i18n::translated(part)])
+                .flatten()
                 .flat_map(|s| {
                     s.split(|c: char| !c.is_alphanumeric())
                         .filter(|w| !w.is_empty())
@@ -2077,7 +2116,11 @@ impl SettingsWindow {
             key_index: usize,
             input: &str,
         ) {
-            for word in input.split_ascii_whitespace() {
+            let translated = i18n::translated(input).unwrap_or_default();
+            for word in input
+                .split_ascii_whitespace()
+                .chain(translated.split_ascii_whitespace())
+            {
                 fuzzy_match_candidates.push(StringMatchCandidate::new(key_index, word));
             }
         }
@@ -2335,15 +2378,19 @@ impl SettingsWindow {
             .enumerate()
             .filter(|(_, (_, entry))| !entry.is_root)
             .map(|(logical_index, (index, entry))| {
-                let title_lower = entry.title.to_lowercase();
-                let matching_words = query_words
-                    .iter()
-                    .filter(|query_word| {
-                        title_lower
-                            .split_whitespace()
-                            .any(|title_word| title_word.starts_with(*query_word))
-                    })
-                    .count();
+                let matching_words = |title: &str| {
+                    let title_lower = title.to_lowercase();
+                    query_words
+                        .iter()
+                        .filter(|query_word| {
+                            title_lower
+                                .split_whitespace()
+                                .any(|title_word| title_word.starts_with(*query_word))
+                        })
+                        .count()
+                };
+                let matching_words =
+                    matching_words(entry.title).max(matching_words(translate(entry.title)));
                 (logical_index, index, matching_words)
             })
             .filter(|(_, _, count)| *count > 0)
@@ -2362,11 +2409,13 @@ impl SettingsWindow {
             .enumerate()
             .find(|(_, (_, item))| match item {
                 SettingsPageItem::SectionHeader(title) => {
-                    let title_lower = title.to_lowercase();
-                    query_words.iter().all(|query_word| {
-                        title_lower
-                            .split_whitespace()
-                            .any(|title_word| title_word.starts_with(query_word))
+                    [*title, translate(title)].into_iter().any(|title| {
+                        let title_lower = title.to_lowercase();
+                        query_words.iter().all(|query_word| {
+                            title_lower
+                                .split_whitespace()
+                                .any(|title_word| title_word.starts_with(query_word))
+                        })
                     })
                 }
                 _ => false,
@@ -2526,7 +2575,7 @@ impl SettingsWindow {
                                         }),
                                     )
                                     .style(DropdownStyle::Subtle)
-                                    .trigger_tooltip(Tooltip::text("View Other Projects"))
+                                    .trigger_tooltip(Tooltip::text(t("View Other Projects")))
                                     .trigger_icon(IconName::ChevronDown)
                                     .attach(gpui::Anchor::BottomLeft)
                                     .offset(gpui::Point {
@@ -2539,12 +2588,12 @@ impl SettingsWindow {
                     }),
             )
             .child(
-                Button::new(edit_in_json_id, "Edit in settings.json")
+                Button::new(edit_in_json_id, t("Edit in settings.json"))
                     .tab_index(0_isize)
                     .style(ButtonStyle::Outlined)
                     .label_size(LabelSize::Small)
                     .tooltip(Tooltip::for_action_title_in(
-                        "Edit in settings.json",
+                        t("Edit in settings.json"),
                         &OpenCurrentFile,
                         &self.focus_handle,
                     ))
@@ -2556,7 +2605,7 @@ impl SettingsWindow {
 
     pub(crate) fn display_name(&self, file: &SettingsUiFile) -> Option<String> {
         match file {
-            SettingsUiFile::User => Some("User".to_string()),
+            SettingsUiFile::User => Some(t("User").to_string()),
             SettingsUiFile::Project((worktree_id, path)) => self
                 .worktree_root_dirs
                 .get(&worktree_id)
@@ -2790,7 +2839,7 @@ impl SettingsWindow {
                                     .map(|(entry_index, entry)| {
                                         TreeViewItem::new(
                                             ("settings-ui-navbar-entry", entry_index),
-                                            entry.title,
+                                            translate(entry.title),
                                         )
                                         .track_focus(&entry.focus_handle)
                                         .root_item(entry.is_root)
@@ -2847,13 +2896,13 @@ impl SettingsWindow {
                     .border_t_1()
                     .border_color(cx.theme().colors().border_variant)
                     .child(
-                        Button::new("reset-all-settings", "Reset All Settings")
+                        Button::new("reset-all-settings", t("Reset All Settings"))
                             .style(ButtonStyle::Tinted(ui::TintColor::Error))
                             .full_width()
                             .tab_index(NAVBAR_GROUP_TAB_INDEX)
-                            .tooltip(Tooltip::text(
+                            .tooltip(Tooltip::text(t(
                                 "Back up settings.json, then restore the defaults",
-                            ))
+                            )))
                             .on_click(cx.listener(|_, _, window, cx| {
                                 reset_all_settings::confirm_and_reset_all_settings(
                                     <dyn fs::Fs>::global(cx),
@@ -3045,15 +3094,15 @@ impl SettingsWindow {
     fn render_sub_page_breadcrumbs(&self) -> impl IntoElement {
         h_flex().min_w_0().gap_1().overflow_x_hidden().children(
             itertools::intersperse(
-                std::iter::once(self.current_page().title.into()).chain(
+                std::iter::once(translate(self.current_page().title).into()).chain(
                     self.sub_page_stack
                         .iter()
                         .enumerate()
                         .flat_map(|(index, page)| {
                             (index == 0)
-                                .then(|| page.section_header.clone())
+                                .then(|| in_ui_language(&page.section_header))
                                 .into_iter()
-                                .chain(std::iter::once(page.link.title.clone()))
+                                .chain(std::iter::once(page.link.shown_title()))
                         }),
                 ),
                 "/".into(),
@@ -3070,9 +3119,9 @@ impl SettingsWindow {
             .items_center()
             .justify_center()
             .gap_1()
-            .child(Label::new("No Results"))
+            .child(Label::new(t("No Results")))
             .child(
-                Label::new(format!("No settings match \"{}\"", search_query))
+                Label::new(tr!("No settings match \"{query}\"", query = search_query))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -3281,11 +3330,11 @@ impl SettingsWindow {
                 .when(current_sub_page.link.in_json, |this| {
                     this.child(
                         div().flex_shrink_0().child(
-                            Button::new("open-in-settings-file", "Edit in settings.json")
+                            Button::new("open-in-settings-file", t("Edit in settings.json"))
                                 .tab_index(0_isize)
                                 .style(ButtonStyle::OutlinedGhost)
                                 .tooltip(Tooltip::for_action_title_in(
-                                    "Edit in settings.json",
+                                    t("Edit in settings.json"),
                                     &OpenCurrentFile,
                                     &self.focus_handle,
                                 ))
@@ -3334,7 +3383,7 @@ impl SettingsWindow {
                     )
                     .action_slot(
                         div().pr_1().pb_1().child(
-                            Button::new("fix-in-json", "Fix in settings.json")
+                            Button::new("fix-in-json", t("Fix in settings.json"))
                                 .tab_index(0_isize)
                                 .style(ButtonStyle::Tinted(ui::TintColor::Warning))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -3351,7 +3400,7 @@ impl SettingsWindow {
                 .gap_2()
                 .when_some(parse_error, |this, err| {
                     this.child(banner(
-                        "Failed to load your settings. Some values may be incorrect and changes may be lost.",
+                        t("Failed to load your settings. Some values may be incorrect and changes may be lost."),
                         err,
                         &mut self.shown_errors,
                         cx,
@@ -3359,17 +3408,17 @@ impl SettingsWindow {
                 })
                 .map(|this| match &error.migration_status {
                     settings::MigrationStatus::Succeeded => this.child(banner(
-                        "Your settings are out of date, and need to be updated.",
+                        t("Your settings are out of date, and need to be updated."),
                         match &self.current_file {
-                            SettingsUiFile::User => "They can be automatically migrated to the latest version.",
-                            SettingsUiFile::Server(_) | SettingsUiFile::Project(_)  => "They must be manually migrated to the latest version."
+                            SettingsUiFile::User => t("They can be automatically migrated to the latest version."),
+                            SettingsUiFile::Server(_) | SettingsUiFile::Project(_)  => t("They must be manually migrated to the latest version.")
                         }.to_string(),
                         &mut self.shown_errors,
                         cx,
                     )),
                     settings::MigrationStatus::Failed { error: err } if !parse_failed => this
                         .child(banner(
-                            "Your settings file is out of date, automatic migration failed",
+                            t("Your settings file is out of date, automatic migration failed"),
                             err.clone(),
                             &mut self.shown_errors,
                             cx,
@@ -4074,14 +4123,14 @@ impl ProjectSettingsUpdateQueue {
                 cached_buffer
                     .update(cx, |buffer, cx| buffer.reload(cx))
                     .await
-                    .context("Failed to reload settings file")?;
+                    .context(mark("Failed to reload settings file"))?;
             }
             cached_buffer
         } else {
             let buffer = buffer_store
                 .update(cx, |store, cx| store.open_buffer(project_path.clone(), cx))
                 .await
-                .context("Failed to open settings file")?;
+                .context(mark("Failed to open settings file"))?;
 
             let _ = settings_window.update(cx, |this, _cx| {
                 this.project_setting_file_buffers
@@ -4105,7 +4154,7 @@ impl ProjectSettingsUpdateQueue {
         buffer_store
             .update(cx, |store, cx| store.save_buffer(buffer, cx))
             .await
-            .context("Failed to save settings file")?;
+            .context(mark("Failed to save settings file"))?;
 
         Ok(())
     }
@@ -4197,7 +4246,7 @@ fn render_image_path_field(
         .gap_1()
         .child(render_text_field(field, file.clone(), metadata, window, cx))
         .child(
-            Button::new("choose-background-image", "Choose…")
+            Button::new("choose-background-image", t("Choose…"))
                 .tab_index(0_isize)
                 .on_click({
                     let file = file.clone();
@@ -4206,7 +4255,7 @@ fn render_image_path_field(
                             files: true,
                             directories: false,
                             multiple: false,
-                            prompt: Some("Choose Image".into()),
+                            prompt: Some(t("Choose Image").into()),
                             show_hidden: false,
                         });
                         let file = file.clone();
@@ -4241,7 +4290,7 @@ fn render_image_path_field(
             this.child(
                 IconButton::new("clear-background-image", IconName::Close)
                     .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Remove Background Image"))
+                    .tooltip(Tooltip::text(t("Remove Background Image")))
                     .on_click(move |_, window, cx| {
                         update_settings_file(
                             file.clone(),
@@ -4322,6 +4371,63 @@ fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
                 )
                 .log_err(); // todo(settings_ui) don't log err
             }
+        })
+        .into_any_element()
+}
+
+fn render_ui_language(
+    field: SettingField<settings::UiLanguage>,
+    file: SettingsUiFile,
+    _metadata: Option<&SettingsFieldMetadata>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (_, current) =
+        SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
+    let current: SharedString = current
+        .map_or_else(|| i18n::SYSTEM.into(), |language| language.0.clone())
+        .into();
+    // Each language is named in itself, to be found by who cannot read the others.
+    let choices = [(i18n::SYSTEM, t("System")), (i18n::ENGLISH, "English")]
+        .into_iter()
+        .chain(i18n::languages());
+    let mut label = current.clone();
+    let mut entries = Vec::new();
+    for (code, name) in choices {
+        if current == code {
+            label = name.into();
+        }
+        entries.push((code, name));
+    }
+    let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+        for (code, name) in entries {
+            let file = file.clone();
+            let chosen = current == code;
+            menu =
+                menu.toggleable_entry(name, chosen, IconPosition::End, None, move |window, cx| {
+                    if chosen {
+                        return;
+                    }
+                    update_settings_file(
+                        file.clone(),
+                        field.json_path,
+                        window,
+                        cx,
+                        move |settings, _cx| {
+                            (field.write)(settings, Some(settings::UiLanguage(code.into())));
+                        },
+                    )
+                    .log_err();
+                });
+        }
+        menu
+    });
+    DropdownMenu::new("ui-language", label, menu)
+        .tab_index(0)
+        .select_trigger()
+        .offset(gpui::Point {
+            x: px(0.0),
+            y: px(2.0),
         })
         .into_any_element()
 }
@@ -4662,6 +4768,54 @@ pub mod test {
             settings_window.navbar_entries[settings_window.navbar_entry()],
             expected_settings_window.navbar_entries[expected_settings_window.navbar_entry()],
         );
+    }
+
+    #[gpui::test]
+    fn test_search_in_both_languages(cx: &mut gpui::TestAppContext) {
+        let _language = i18n::set_language_for_test("vi");
+        cx.update(|cx| {
+            register_settings(cx);
+            release_channel::init_test(
+                semver::Version::new(0, 0, 0),
+                release_channel::ReleaseChannel::Dev,
+                cx,
+            );
+            AppState::set_global(AppState::test(cx), cx);
+        });
+        let cx = cx.add_empty_window();
+        let window = cx.new_window_entity(|window, cx| {
+            let mut settings_window = SettingsWindow::test(window, cx);
+            settings_window.pages = page_data::settings_data(cx);
+            settings_window.build_filter_table();
+            settings_window.build_navbar(cx);
+            settings_window.build_search_index();
+            settings_window
+        });
+        for (query, title) in [
+            ("cursor blink", "Cursor Blink"),
+            ("nhấp nháy", "Cursor Blink"),
+            ("interface language", "Interface Language"),
+            ("ngôn ngữ giao diện", "Interface Language"),
+        ] {
+            window.update_in(cx, |settings_window, window, cx| {
+                settings_window
+                    .search_bar
+                    .update(cx, |search_bar, cx| search_bar.set_text(query, window, cx));
+                settings_window.update_matches(cx);
+            });
+            cx.run_until_parked();
+            window.read_with(cx, |settings_window, _| {
+                let shown = std::iter::zip(&settings_window.pages, &settings_window.filter_table)
+                    .flat_map(|(page, filter)| std::iter::zip(&page.items, filter))
+                    .filter(|(_, is_shown)| **is_shown)
+                    .filter_map(|(item, _)| match item {
+                        SettingsPageItem::SettingItem(item) => Some(item.title),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert!(shown.contains(&title), "{query:?} finds {shown:?}");
+            });
+        }
     }
 
     macro_rules! check_navbar_toggle {

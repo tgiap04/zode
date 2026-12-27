@@ -2,6 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use github::{GithubError, RateLimit, RateLimits, TokenSource, revoke_page, token_source_label};
 use gpui::{Context, IntoElement, Render, Window, px};
+use i18n::{t, tr};
 use ui::{
     Callout, CommonAnimationExt, CopyButton, brand_sunken, design_metrics::github as metrics,
     prelude::*, rems_from_px,
@@ -15,13 +16,10 @@ const OAUTH_RESTRICTIONS_HELP: &str = "https://docs.github.com/en/organizations/
 /// What to do about a token GitHub refused, by where it came from.
 pub fn revoked_advice(source: TokenSource) -> String {
     match source {
-        TokenSource::Keychain => "GitHub no longer accepts the token Zode signed in with. It may have been revoked, or replaced by a newer sign-in on another machine.".to_string(),
-        TokenSource::GhCli => "GitHub no longer accepts the GitHub CLI's token. Run `gh auth login`, then check again.".to_string(),
+        TokenSource::Keychain => t("GitHub no longer accepts the token Zode signed in with. It may have been revoked, or replaced by a newer sign-in on another machine.").to_string(),
+        TokenSource::GhCli => t("GitHub no longer accepts the GitHub CLI's token. Run `gh auth login`, then check again.").to_string(),
         // `gh auth login` cannot help: `gh` hands back the variable first.
-        TokenSource::GhEnvironment(variable) => format!(
-            "GitHub no longer accepts the token in the {} variable. Update the GH_TOKEN/GITHUB_TOKEN variable (or unset it to use the account `gh` is signed in with), restart Zode, then check again.",
-            variable.name()
-        ),
+        TokenSource::GhEnvironment(variable) => tr!("GitHub no longer accepts the token in the {variable} variable. Update the GH_TOKEN/GITHUB_TOKEN variable (or unset it to use the account `gh` is signed in with), restart Zode, then check again.", variable = variable.name()),
     }
 }
 
@@ -42,7 +40,7 @@ pub fn rate_limit_summary(rate_limits: &RateLimits, now_unix: u64) -> Option<Str
         .collect::<Vec<_>>()
         .join(" · ");
     let minutes = soonest.saturating_sub(now_unix).div_ceil(60);
-    Some(format!("{counts} · resets in {minutes} min"))
+    Some(tr!("{counts} · resets in {minutes} min", counts, minutes))
 }
 
 fn now_unix() -> u64 {
@@ -78,9 +76,9 @@ impl GithubView {
                         column.child(
                             Callout::new()
                                 .severity(Severity::Info)
-                                .title("Shared project")
+                                .title(t("Shared project"))
                                 .description(
-                                    "This project belongs to a collaborator, so nothing here changes its files.",
+                                    t("This project belongs to a collaborator, so nothing here changes its files."),
                                 ),
                         )
                     })
@@ -194,9 +192,12 @@ impl GithubView {
                         ),
                     )
                     .child(
-                        Label::new(format!("via {}", token_source_label(session.token_source)))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        Label::new(tr!(
+                            "via {token_source}",
+                            token_source = token_source_label(session.token_source)
+                        ))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
                     )
             })
             .child(div().flex_1())
@@ -210,7 +211,7 @@ impl GithubView {
             })
             .when(disconnect, |row| {
                 row.child(
-                    Button::new("github-disconnect", "Disconnect")
+                    Button::new("github-disconnect", t("Disconnect"))
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(|this, _, _window, cx| this.disconnect(cx))),
                 )
@@ -223,7 +224,7 @@ impl GithubView {
                     div().debug_selector(|| "github-reload".into()).child(
                         IconButton::new("github-reload", IconName::RotateCw)
                             .loading(matches!(self.auth, AuthState::Checking))
-                            .tooltip(ui::Tooltip::text("Reload"))
+                            .tooltip(ui::Tooltip::text(t("Reload")))
                             .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
                     ),
                 )
@@ -233,9 +234,11 @@ impl GithubView {
     /// Said beside the repository when the account is the GitHub CLI's.
     fn account_hint(&self) -> Option<&'static str> {
         match &self.auth {
-            AuthState::SignedIn(session) if session.token_source != TokenSource::Keychain => Some(
-                "Zode uses the account the GitHub CLI has active. With several accounts, change it with `gh auth switch`, then reload.",
-            ),
+            AuthState::SignedIn(session) if session.token_source != TokenSource::Keychain => {
+                Some(t(
+                    "Zode uses the account the GitHub CLI has active. With several accounts, change it with `gh auth switch`, then reload.",
+                ))
+            }
             _ => None,
         }
     }
@@ -252,7 +255,7 @@ impl GithubView {
                         .color(Color::Muted)
                         .with_rotate_animation(1),
                 )
-                .child(Label::new("Checking GitHub…").color(Color::Muted))
+                .child(Label::new(t("Checking GitHub…")).color(Color::Muted))
                 .into_any_element(),
             AuthState::SignedIn(_) => div().into_any_element(),
             AuthState::SignedOut { notice } => self.render_signed_out(notice.clone(), cx),
@@ -265,16 +268,17 @@ impl GithubView {
                     h_flex()
                         .gap_2()
                         .child(
-                            Button::new("github-check-again", "Check again")
+                            Button::new("github-check-again", t("Check again"))
                                 .on_click(cx.listener(|this, _, _window, cx| this.connect(cx))),
                         )
                         // Checking again reads the same entry; only deleting it
                         // gets past it.
                         .when(self.offers_disconnect(), |row| {
                             row.child(
-                                Button::new("github-forget-keychain-token", "Disconnect").on_click(
-                                    cx.listener(|this, _, _window, cx| this.disconnect(cx)),
-                                ),
+                                Button::new("github-forget-keychain-token", t("Disconnect"))
+                                    .on_click(
+                                        cx.listener(|this, _, _window, cx| this.disconnect(cx)),
+                                    ),
                             )
                         }),
                 )
@@ -295,28 +299,28 @@ impl GithubView {
             })
             .when(options.device_flow, |column| {
                 column.child(
-                    Button::new("github-sign-in", "Sign in with GitHub")
+                    Button::new("github-sign-in", t("Sign in with GitHub"))
                         .style(ButtonStyle::Filled)
                         .on_click(cx.listener(|this, _, _window, cx| this.sign_in_with_github(cx))),
                 )
             })
-            .child(Label::new(
+            .child(Label::new(t(
                 "Or use the GitHub CLI: run `gh auth login` in a terminal, then check again.",
-            ))
+            )))
             .child(
-                Button::new("github-check-again", "Check again")
+                Button::new("github-check-again", t("Check again"))
                     .on_click(cx.listener(|this, _, _window, cx| this.connect(cx))),
             )
             .into_any_element()
     }
 
     fn render_device_flow(&self, step: &DeviceFlowStep, cx: &mut Context<Self>) -> AnyElement {
-        let cancel = Button::new("github-cancel-sign-in", "Cancel")
+        let cancel = Button::new("github-cancel-sign-in", t("Cancel"))
             .on_click(cx.listener(|this, _, _window, cx| this.cancel_sign_in(cx)));
         match step {
             DeviceFlowStep::RequestingCode => h_flex()
                 .gap_2()
-                .child(Label::new("Asking GitHub for a code…").color(Color::Muted))
+                .child(Label::new(t("Asking GitHub for a code…")).color(Color::Muted))
                 .child(cancel)
                 .into_any_element(),
             DeviceFlowStep::WaitingForUser {
@@ -326,8 +330,9 @@ impl GithubView {
                 let uri = verification_uri.clone();
                 v_flex()
                     .gap_2()
-                    .child(Label::new(format!(
-                        "Enter this code at {verification_uri}, then come back:"
+                    .child(Label::new(tr!(
+                        "Enter this code at {verification_uri}, then come back:",
+                        verification_uri
                     )))
                     .child(
                         h_flex()
@@ -339,14 +344,14 @@ impl GithubView {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("github-open-verification", "Open GitHub")
+                                Button::new("github-open-verification", t("Open GitHub"))
                                     .style(ButtonStyle::Filled)
                                     .on_click(move |_, _window, cx| cx.open_url(&uri)),
                             )
                             .child(cancel),
                     )
                     .child(
-                        Label::new("Waiting for you to approve on GitHub…")
+                        Label::new(t("Waiting for you to approve on GitHub…"))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
@@ -366,7 +371,7 @@ impl GithubView {
                     .gap_2()
                     .when(can_sign_in, |row| {
                         row.child(
-                            Button::new("github-sign-in-again", "Sign in again")
+                            Button::new("github-sign-in-again", t("Sign in again"))
                                 .style(ButtonStyle::Filled)
                                 .on_click(
                                     cx.listener(|this, _, _window, cx| {
@@ -377,14 +382,15 @@ impl GithubView {
                     })
                     .when(from_zode, |row| {
                         row.child(
-                            Button::new("github-use-cli", "Use the GitHub CLI instead").on_click(
-                                cx.listener(|this, _, _window, cx| this.use_github_cli(cx)),
-                            ),
+                            Button::new("github-use-cli", t("Use the GitHub CLI instead"))
+                                .on_click(
+                                    cx.listener(|this, _, _window, cx| this.use_github_cli(cx)),
+                                ),
                         )
                     })
                     .when(!from_zode, |row| {
                         row.child(
-                            Button::new("github-check-again", "Check again")
+                            Button::new("github-check-again", t("Check again"))
                                 .on_click(cx.listener(|this, _, _window, cx| this.connect(cx))),
                         )
                     }),
@@ -395,19 +401,19 @@ impl GithubView {
     pub(crate) fn render_error(&self, error: &GithubError, cx: &mut Context<Self>) -> AnyElement {
         let link = match error {
             GithubError::SsoRequired { authorize_url } if is_github_page(authorize_url) => {
-                Some(("Authorize on GitHub", authorize_url.clone()))
+                Some((t("Authorize on GitHub"), authorize_url.clone()))
             }
             GithubError::OrgRestricted { .. } => {
                 let page = revoke_page(cx)
                     .filter(|_| self.signed_in_through_zode())
                     .unwrap_or_else(|| OAUTH_RESTRICTIONS_HELP.to_string());
-                Some(("Request access", page))
+                Some((t("Request access"), page))
             }
             _ => None,
         };
         let callout = Callout::new()
             .severity(Severity::Warning)
-            .description(error.to_string());
+            .description(format!("{error:#}"));
         match link {
             Some((label, url)) => callout
                 .actions_slot(
@@ -452,11 +458,12 @@ impl GithubView {
                 .into_any_element();
         }
         let text = match &self.active_repository {
-            Some(repository) => format!(
-                "{} of {repository} are not shown yet.",
-                self.section.label()
+            Some(repository) => tr!(
+                "{section} of {repository} are not shown yet.",
+                section = self.section.label(),
+                repository
             ),
-            None => "Pick a repository above.".to_string(),
+            None => t("Pick a repository above.").to_string(),
         };
         div()
             .flex_1()

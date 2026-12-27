@@ -9,6 +9,7 @@ use dap_types::{
 };
 use futures::channel::oneshot;
 use gpui::AsyncApp;
+use i18n::tr_message;
 use std::{
     hash::Hash,
     sync::atomic::{AtomicU64, Ordering},
@@ -149,7 +150,10 @@ impl DebugAdapterClient {
                     Ok(serde_json::from_value(Default::default())?)
                 }
             }
-            false => anyhow::bail!("Request failed: {}", response.message.unwrap_or_default()),
+            false => {
+                let message = response.message.unwrap_or_default();
+                anyhow::bail!(tr_message!("Request failed: {message}", message))
+            }
         }
     }
 

@@ -38,6 +38,16 @@ The Outline Panel ({#kb outline_panel::ToggleFocus}) shows a persistent tree vie
 
 [Learn more about the Outline Panel →](./outline-panel.md)
 
+## Jump Palette
+
+One field over everything that is open, with {#kb jump_palette::Toggle}:
+
+- every tab of every window and project: agents, terminals, browser tabs and files;
+- every worktree of the open projects, whether it is open or not;
+- your recent projects.
+
+Each entry says what it is, its project and branch, and for an agent tab whether it is working, waits for you or is done. Agents that wait for you come first, then what you used last. Type to match the title, project or branch, and press Enter to go there: the window comes to the front, and a worktree or project that is not open is opened.
+
 ## Tab Switcher
 
 Quickly switch between open tabs with {#kb tab_switcher::Toggle}. Tabs are sorted by recent use—keep holding Ctrl and press Tab to cycle through them.
@@ -57,3 +67,4 @@ Quickly switch between open tabs with {#kb tab_switcher::Toggle}. Tabs are sorte
 | Symbol in project | {#kb project_symbols::Toggle}    |
 | Outline Panel     | {#kb outline_panel::ToggleFocus} |
 | Tab Switcher      | {#kb tab_switcher::Toggle}       |
+| Jump Palette      | {#kb jump_palette::Toggle}       |

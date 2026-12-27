@@ -1,5 +1,6 @@
 //! REPL operations on an [`Editor`].
 
+use i18n::{mark, tr};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ pub fn assign_kernelspec(
     }
 
     let worktree_id = crate::repl_editor::worktree_id_for_editor(weak_editor.clone(), cx)
-        .context("editor is not in a worktree")?;
+        .context(mark("editor is not in a worktree"))?;
 
     store.update(cx, |store, cx| {
         store.set_active_kernelspec(worktree_id, kernel_specification.clone(), cx);
@@ -99,7 +100,7 @@ pub fn install_ipykernel_and_assign(
             workspace.show_toast(
                 workspace::Toast::new(
                     notification_id.clone(),
-                    format!("Installing ipykernel in {}...", env_name),
+                    tr!("Installing ipykernel in {env_name}...", env_name),
                 ),
                 cx,
             );
@@ -121,13 +122,13 @@ pub fn install_ipykernel_and_assign(
                 ])
                 .output()
                 .await
-                .context("failed to run uv pip install ipykernel")?
+                .context(mark("failed to run uv pip install ipykernel"))?
         } else {
             util::command::new_command(python_path.to_string_lossy().as_ref())
                 .args(&["-m", "pip", "install", "ipykernel"])
                 .output()
                 .await
-                .context("failed to run pip install ipykernel")?
+                .context(mark("failed to run pip install ipykernel"))?
         };
 
         if output.status.success() {
@@ -150,7 +151,7 @@ pub fn install_ipykernel_and_assign(
                             workspace.show_toast(
                                 workspace::Toast::new(
                                     notification_id.clone(),
-                                    format!("ipykernel installed in {}", env_name),
+                                    tr!("ipykernel installed in {env_name}", env_name),
                                 )
                                 .autohide(),
                                 cx,
@@ -183,9 +184,10 @@ pub fn install_ipykernel_and_assign(
                             workspace.show_toast(
                                 workspace::Toast::new(
                                     notification_id.clone(),
-                                    format!(
-                                        "Failed to install ipykernel in {}: {}",
-                                        env_name, error
+                                    tr!(
+                                        "Failed to install ipykernel in {env_name}: {error}",
+                                        env_name,
+                                        error = error
                                     ),
                                 ),
                                 cx,
@@ -213,7 +215,7 @@ pub fn run(
     }
     store.update(cx, |store, cx| store.ensure_kernelspecs(cx));
 
-    let editor = editor.upgrade().context("editor was dropped")?;
+    let editor = editor.upgrade().context(mark("editor was dropped"))?;
     let selected_range = editor
         .update(cx, |editor, cx| {
             editor

@@ -1,3 +1,5 @@
+use i18n::mark;
+
 /// A kind of thing an engine can list.
 ///
 /// Deliberately not a flat union of every engine's vocabulary: each backend
@@ -20,12 +22,12 @@ impl ResourceKind {
     /// What the group is called in the tree.
     pub fn label(self) -> &'static str {
         match self {
-            ResourceKind::Container => "Containers",
-            ResourceKind::Image => "Images",
-            ResourceKind::Volume => "Volumes",
-            ResourceKind::Network => "Networks",
-            ResourceKind::ComposeProject => "Compose",
-            ResourceKind::Pod => "Pods",
+            ResourceKind::Container => mark("Containers"),
+            ResourceKind::Image => mark("Images"),
+            ResourceKind::Volume => mark("Volumes"),
+            ResourceKind::Network => mark("Networks"),
+            ResourceKind::ComposeProject => mark("Compose"),
+            ResourceKind::Pod => mark("Pods"),
         }
     }
 }
@@ -121,14 +123,14 @@ pub enum ResourceAction {
 impl ResourceAction {
     pub fn label(self) -> &'static str {
         match self {
-            ResourceAction::Start => "Start",
-            ResourceAction::Stop => "Stop",
-            ResourceAction::Restart => "Restart",
-            ResourceAction::Pause => "Pause",
+            ResourceAction::Start => mark("Start"),
+            ResourceAction::Stop => mark("Stop"),
+            ResourceAction::Restart => mark("Restart"),
+            ResourceAction::Pause => mark("Pause"),
             // "Resume" rather than "Unpause": it is the word for what the person
             // wants, and the engine's own verb is nobody's business but the
             // backend's.
-            ResourceAction::Unpause => "Resume",
+            ResourceAction::Unpause => mark("Resume"),
         }
     }
 }

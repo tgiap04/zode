@@ -14,6 +14,7 @@ use gpui::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString,
     TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, px, size,
 };
+use i18n::t;
 use ui::prelude::*;
 use workspace::Workspace;
 use workspace::item::Item;
@@ -33,7 +34,7 @@ impl Item for ContainerPanel {
     type Event = ContainerItemEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "Containers".into()
+        t("Containers").into()
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<ui::Icon> {
@@ -198,7 +199,7 @@ fn window_options(cx: &App) -> WindowOptions {
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some("Containers".into()),
+            title: Some(t("Containers").into()),
             ..Default::default()
         }),
         kind: WindowKind::AlwaysOnTop,

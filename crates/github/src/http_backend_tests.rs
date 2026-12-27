@@ -18,7 +18,10 @@ use crate::model::{
     RepositoryVisibility, SubIssuePosition, SubIssuesSummary,
 };
 use crate::projects::ProjectFieldInput;
-use crate::pull_requests::{MergeMethod, NewPullRequest, PullRequestLink};
+use crate::pull_requests::{
+    FileChange, MergeMethod, NewPullRequest, PullRequestFile, PullRequestLink,
+};
+use crate::reviews::{DiffSide, NewReview, ReviewEvent, ReviewLineComment};
 use crate::token::{GithubToken, TokenSource};
 use crate::write_queue::{MIN_WRITE_INTERVAL, RATE_LIMITED_PAUSE};
 
@@ -2854,4 +2857,430 @@ async fn the_default_branch_is_read_from_the_repository(cx: &mut TestAppContext)
         harness.backend.default_branch(&repository()).await,
         Err(GithubError::UnexpectedResponse { .. })
     ));
+}
+
+#[gpui::test]
+async fn a_pull_requests_files_carry_their_diffs_and_are_paged(cx: &mut TestAppContext) {
+    let next =
+        r#"<https://api.github.com/repositories/1/pulls/7/files?per_page=100&page=2>; rel="next""#;
+    let first = json!([
+        {"filename": "src/lib.rs", "status": "modified", "changes": 2, "patch": "@@ -1 +1 @@\n-a\n+b"},
+        {"filename": "new.rs", "previous_filename": "old.rs", "status": "renamed", "changes": 0},
+        {"filename": "logo.png", "status": "added", "changes": 0}
+    ]);
+    let second = json!([{"filename": "big.rs", "status": "removed", "changes": 9000}]);
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(200, &[("link", next)], first.to_string()),
+            answer(200, &[], second.to_string()),
+        ],
+        cx,
+    );
+    let page = harness
+        .backend
+        .pull_request_files(&repository(), 7, None)
+        .await
+        .expect("the first page");
+    assert_eq!(
+        page.items,
+        vec![
+            PullRequestFile {
+                path: "src/lib.rs".to_string(),
+                previous_path: None,
+                change: FileChange::Modified,
+                changes: 2,
+                patch: Some("@@ -1 +1 @@\n-a\n+b".to_string()),
+            },
+            PullRequestFile {
+                path: "new.rs".to_string(),
+                previous_path: Some("old.rs".to_string()),
+                change: FileChange::Renamed,
+                changes: 0,
+                patch: None,
+            },
+            PullRequestFile {
+                path: "logo.png".to_string(),
+                previous_path: None,
+                change: FileChange::Added,
+                changes: 0,
+                patch: None,
+            },
+        ]
+    );
+    let last = harness
+        .backend
+        .pull_request_files(&repository(), 7, page.next_cursor)
+        .await
+        .expect("the second page");
+    assert_eq!(last.items[0].change, FileChange::Deleted);
+    assert_eq!(last.next_cursor, None);
+    let sent = harness.sent();
+    assert_eq!(sent[0].method, "GET");
+    assert_eq!(
+        sent[0].uri,
+        "https://api.github.com/repos/octo/repo/pulls/7/files?per_page=100&page=1"
+    );
+    assert_eq!(
+        sent[1].uri,
+        "https://api.github.com/repos/octo/repo/pulls/7/files?per_page=100&page=2"
+    );
+}
+
+fn review(event: ReviewEvent) -> NewReview {
+    NewReview {
+        commit_id: "abc123".to_string(),
+        event,
+        body: "Looks odd".to_string(),
+        comments: vec![
+            ReviewLineComment {
+                path: "src/lib.rs".to_string(),
+                side: DiffSide::Right,
+                line: 12,
+                start_line: None,
+                body: "Why?".to_string(),
+            },
+            ReviewLineComment {
+                path: "src/lib.rs".to_string(),
+                side: DiffSide::Left,
+                line: 8,
+                start_line: Some(5),
+                body: "This mattered.".to_string(),
+            },
+        ],
+    }
+}
+
+#[gpui::test]
+async fn a_review_is_posted_once_with_its_commit_and_lines(cx: &mut TestAppContext) {
+    let harness = set_up(TokenSource::GhCli, vec![answer(200, &[], "{}")], cx);
+    harness
+        .backend
+        .submit_review(&repository(), 7, review(ReviewEvent::RequestChanges))
+        .await
+        .expect("sent");
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].method, "POST");
+    assert_eq!(
+        sent[0].uri,
+        "https://api.github.com/repos/octo/repo/pulls/7/reviews"
+    );
+    assert_eq!(
+        sent[0].body,
+        json!({
+            "commit_id": "abc123",
+            "event": "REQUEST_CHANGES",
+            "body": "Looks odd",
+            "comments": [
+                {"path": "src/lib.rs", "line": 12, "side": "RIGHT", "body": "Why?"},
+                {"path": "src/lib.rs", "line": 8, "side": "LEFT", "start_line": 5,
+                 "start_side": "LEFT", "body": "This mattered."}
+            ]
+        })
+    );
+}
+
+#[gpui::test]
+async fn an_approval_with_nothing_to_say_sends_no_text_or_comments(cx: &mut TestAppContext) {
+    let harness = set_up(TokenSource::GhCli, vec![answer(200, &[], "{}")], cx);
+    let approval = NewReview {
+        body: String::new(),
+        comments: Vec::new(),
+        ..review(ReviewEvent::Approve)
+    };
+    harness
+        .backend
+        .submit_review(&repository(), 7, approval)
+        .await
+        .expect("sent");
+    assert_eq!(
+        harness.sent()[0].body,
+        json!({"commit_id": "abc123", "event": "APPROVE"})
+    );
+}
+
+#[gpui::test]
+async fn a_review_without_a_commit_is_never_sent(cx: &mut TestAppContext) {
+    let harness = set_up(TokenSource::GhCli, Vec::new(), cx);
+    let unpinned = NewReview {
+        commit_id: String::new(),
+        ..review(ReviewEvent::Approve)
+    };
+    let refused = harness
+        .backend
+        .submit_review(&repository(), 7, unpinned)
+        .await;
+    assert!(
+        matches!(refused, Err(GithubError::Rejected { .. })),
+        "{refused:?}"
+    );
+    assert!(harness.sent().is_empty());
+}
+
+#[gpui::test]
+async fn a_review_says_whether_it_may_have_reached_github(cx: &mut TestAppContext) {
+    let cases = [
+        (Canned::Fail, true),
+        (answer(502, &[], "Bad gateway"), true),
+        (
+            answer(422, &[], r#"{"message": "Validation Failed"}"#),
+            false,
+        ),
+        (
+            Canned::FailToConnect(std::io::ErrorKind::ConnectionRefused),
+            false,
+        ),
+    ];
+    for (canned, may_have) in cases {
+        let harness = set_up(TokenSource::GhCli, vec![canned], cx);
+        let sending = harness
+            .backend
+            .submit_review(&repository(), 7, review(ReviewEvent::Comment));
+        cx.executor().advance_clock(RATE_LIMITED_PAUSE);
+        let error = sending.await.expect_err("failed");
+        assert_eq!(error.may_have_been_applied(), may_have, "{error:?}");
+        assert_eq!(harness.sent().len(), 1, "never sent a second time");
+    }
+}
+
+#[gpui::test]
+async fn marking_a_file_viewed_names_the_pull_request_and_the_path(cx: &mut TestAppContext) {
+    let done = json!({"data": {"markFileAsViewed": {"clientMutationId": null}}});
+    let undone = json!({"data": {"unmarkFileAsViewed": {"clientMutationId": null}}});
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(200, &[], done.to_string()),
+            answer(200, &[], undone.to_string()),
+        ],
+        cx,
+    );
+    for viewed in [true, false] {
+        let marking =
+            harness
+                .backend
+                .set_file_viewed("PR_7".to_string(), "src/lib.rs".to_string(), viewed);
+        cx.executor().advance_clock(MIN_WRITE_INTERVAL);
+        marking.await.expect("marked");
+    }
+    let sent = harness.sent();
+    assert_eq!(
+        sent[0].body["variables"],
+        json!({"pullRequestId": "PR_7", "path": "src/lib.rs"})
+    );
+    assert!(
+        sent[0].body["query"]
+            .as_str()
+            .is_some_and(|query| query.contains("markFileAsViewed("))
+    );
+    assert!(
+        sent[1].body["query"]
+            .as_str()
+            .is_some_and(|query| query.contains("unmarkFileAsViewed("))
+    );
+}
+
+fn ok_body(data: Value) -> Canned {
+    answer(200, &[], json!({ "data": data }).to_string())
+}
+
+fn lifecycle_write(backend: &HttpBackend, which: usize) -> crate::backend::GithubFuture<()> {
+    let id = "PR_1".to_string();
+    match which {
+        0 => backend.set_pull_request_draft(id, false),
+        1 => backend.set_pull_request_draft(id, true),
+        2 => backend.enable_auto_merge(id, MergeMethod::Squash, "abc".to_string()),
+        3 => backend.disable_auto_merge(id),
+        4 => backend.enqueue_pull_request(id, "abc".to_string()),
+        _ => backend.dequeue_pull_request(id),
+    }
+}
+
+#[gpui::test]
+async fn each_lifecycle_write_posts_its_mutation_with_the_head_it_was_shown(
+    cx: &mut TestAppContext,
+) {
+    let answers = (0..6).map(|_| ok_body(json!({}))).collect();
+    let harness = set_up(TokenSource::GhCli, answers, cx);
+    for which in 0..6 {
+        let write = cx
+            .background_executor
+            .spawn(lifecycle_write(&harness.backend, which));
+        cx.run_until_parked();
+        cx.executor().advance_clock(MIN_WRITE_INTERVAL);
+        cx.run_until_parked();
+        write.await.expect("GitHub accepted it");
+    }
+    let sent = harness.sent();
+    let expected = [
+        (
+            documents::MARK_PULL_REQUEST_READY,
+            json!({ "pullRequestId": "PR_1" }),
+        ),
+        (
+            documents::CONVERT_PULL_REQUEST_TO_DRAFT,
+            json!({ "pullRequestId": "PR_1" }),
+        ),
+        (
+            documents::ENABLE_AUTO_MERGE,
+            json!({ "pullRequestId": "PR_1", "mergeMethod": "SQUASH", "expectedHeadOid": "abc" }),
+        ),
+        (
+            documents::DISABLE_AUTO_MERGE,
+            json!({ "pullRequestId": "PR_1" }),
+        ),
+        (
+            documents::ENQUEUE_PULL_REQUEST,
+            json!({ "pullRequestId": "PR_1", "expectedHeadOid": "abc" }),
+        ),
+        (documents::DEQUEUE_PULL_REQUEST, json!({ "id": "PR_1" })),
+    ];
+    assert_eq!(sent.len(), expected.len());
+    for (sent, (document, variables)) in sent.iter().zip(expected) {
+        assert_eq!(sent.body["query"], json!(document));
+        assert_eq!(sent.body["variables"], variables);
+    }
+}
+
+#[gpui::test]
+async fn a_refused_lifecycle_write_is_told_apart_from_one_that_may_have_landed(
+    cx: &mut TestAppContext,
+) {
+    for which in 0..6 {
+        let refusal = json!({
+            "data": null,
+            "errors": [{"type": "UNPROCESSABLE", "message": "Pull request is in a clean status"}]
+        });
+        let harness = set_up(
+            TokenSource::GhCli,
+            vec![answer(200, &[], refusal.to_string()), Canned::Fail],
+            cx,
+        );
+        let error = lifecycle_write(&harness.backend, which)
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(error, GithubError::Rejected { ref message } if message.contains("clean status")),
+            "{error:?}"
+        );
+        assert!(!error.may_have_been_applied());
+        cx.executor().advance_clock(MIN_WRITE_INTERVAL);
+        let error = lifecycle_write(&harness.backend, which)
+            .await
+            .expect_err("dropped");
+        assert!(error.may_have_been_applied(), "{error:?}");
+    }
+}
+
+fn stacked_json(number: u64, head: &str, base: &str, is_cross_repository: bool) -> Value {
+    json!({
+        "number": number, "title": format!("PR {number}"), "isDraft": false,
+        "headRefName": head, "baseRefName": base, "isCrossRepository": is_cross_repository
+    })
+}
+
+fn connection(nodes: Vec<Value>, has_next_page: bool) -> Value {
+    json!({ "nodes": nodes, "pageInfo": { "hasNextPage": has_next_page } })
+}
+
+#[gpui::test]
+async fn a_stack_is_read_in_one_query_without_forks_branches_of_the_same_name(
+    cx: &mut TestAppContext,
+) {
+    let data = json!({ "repository": {
+        "below": connection(vec![
+            stacked_json(3, "part-one", "main", false),
+            stacked_json(9, "part-one", "main", true),
+        ], false),
+        "above": connection(vec![stacked_json(5, "part-three", "part-two", false)], true),
+    }});
+    let harness = set_up(TokenSource::GhCli, vec![ok_body(data)], cx);
+    let stack = harness
+        .backend
+        .pull_request_stack(
+            &repository(),
+            "part-two".to_string(),
+            "part-one".to_string(),
+        )
+        .await
+        .expect("reads");
+    let numbers = |list: &[crate::pull_requests::StackedPullRequest]| {
+        list.iter().map(|entry| entry.number).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(&stack.below), vec![3]);
+    assert!(!stack.more_below);
+    assert_eq!(numbers(&stack.above), vec![5]);
+    assert!(stack.more_above);
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body["variables"]["head"], json!("part-two"));
+    assert_eq!(sent[0].body["variables"]["base"], json!("part-one"));
+}
+
+fn branch_node(number: u64, state: &str, head_repository: Value) -> Value {
+    json!({
+        "number": number, "title": format!("PR {number}"), "state": state, "isDraft": number == 2,
+        "reviewDecision": "APPROVED", "statusCheckRollup": {"state": "FAILURE"},
+        "headRepository": head_repository
+    })
+}
+
+#[gpui::test]
+async fn branches_are_looked_up_in_one_request_preferring_an_open_pull_request(
+    cx: &mut TestAppContext,
+) {
+    let own = json!({"nameWithOwner": "Octo/Repo"});
+    let fork = json!({"nameWithOwner": "hubot/repo"});
+    let list = |nodes: Vec<Value>| json!({ "nodes": nodes });
+    let data = json!({ "repository": {
+        "open0": list(vec![branch_node(9, "OPEN", fork.clone()), branch_node(2, "OPEN", own.clone())]),
+        "merged0": list(vec![branch_node(1, "MERGED", own.clone())]),
+        "open1": list(vec![branch_node(8, "OPEN", Value::Null)]),
+        "merged1": list(vec![branch_node(4, "MERGED", own.clone())]),
+        "open2": list(vec![]),
+        "merged2": list(vec![]),
+    }});
+    let harness = set_up(TokenSource::GhCli, vec![ok_body(data)], cx);
+    let branches = ["one", "two", "three"].map(str::to_string).to_vec();
+    let found = harness
+        .backend
+        .branch_pull_requests(&repository(), &repository(), branches)
+        .await
+        .expect("reads");
+    assert_eq!(found.len(), 2);
+    let one = &found["one"];
+    assert_eq!(
+        (one.number, one.state),
+        (2, crate::model::PullRequestState::Open)
+    );
+    assert!(one.is_draft);
+    assert_eq!(one.checks, Some(crate::pull_requests::ChecksState::Failing));
+    assert_eq!(
+        one.review_decision,
+        Some(crate::pull_requests::ReviewDecision::Approved)
+    );
+    assert_eq!(found["two"].number, 4);
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body["variables"]["branch2"], json!("three"));
+}
+
+#[gpui::test]
+async fn too_many_branches_or_none_send_nothing(cx: &mut TestAppContext) {
+    let harness = set_up(TokenSource::GhCli, Vec::new(), cx);
+    let none = harness
+        .backend
+        .branch_pull_requests(&repository(), &repository(), Vec::new())
+        .await
+        .expect("nothing to ask");
+    assert!(none.is_empty());
+    let many = (0..51).map(|index| format!("branch-{index}")).collect();
+    let error = harness
+        .backend
+        .branch_pull_requests(&repository(), &repository(), many)
+        .await
+        .expect_err("too many");
+    assert!(matches!(error, GithubError::Rejected { .. }), "{error:?}");
+    assert!(harness.sent().is_empty());
 }

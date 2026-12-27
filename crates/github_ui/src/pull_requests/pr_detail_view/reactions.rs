@@ -8,6 +8,7 @@ use gpui::{Context, Task};
 
 use super::PullRequestDetailView;
 use crate::github_view_session::session_ended_message;
+use i18n::{mark, tr};
 
 /// The most subjects GitHub looks up in one call.
 const SUBJECTS_PER_READ: usize = 100;
@@ -105,7 +106,7 @@ impl PullRequestDetailView {
                         }
                         Err(error) => {
                             this.note_error(&error, cx);
-                            this.reactions.read_error = Some(error.to_string());
+                            this.reactions.read_error = Some(format!("{error:#}"));
                         }
                     }
                     cx.notify();
@@ -133,7 +134,7 @@ impl PullRequestDetailView {
             return;
         }
         if session_ended {
-            subject.error = Some(session_ended_message("pull request"));
+            subject.error = Some(session_ended_message(mark("pull request")));
             cx.notify();
             return;
         }
@@ -185,8 +186,11 @@ impl PullRequestDetailView {
                     subject.accepted.insert(content, (accepted_at, reacted));
                 }
                 Err(error) => {
-                    let what = if reacted { "add" } else { "remove" };
-                    subject.error = Some(format!("Could not {what} the reaction: {error}"));
+                    subject.error = Some(if reacted {
+                        tr!("Could not add the reaction: {error}", error)
+                    } else {
+                        tr!("Could not remove the reaction: {error}", error)
+                    });
                 }
             }
         }

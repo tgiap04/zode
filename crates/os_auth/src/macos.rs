@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use block2::RcBlock;
+use i18n::mark;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2_foundation::{NSError, NSString};
@@ -27,14 +28,14 @@ pub(crate) fn support() -> Support {
 
     if usable {
         Support::Available {
-            method: "Touch ID or your login password",
+            method: mark("Touch ID or your login password"),
         }
     } else {
         // Reached when the machine has no biometrics AND no password set, or
         // when the process is not permitted to ask. Either way the honest
         // answer is that nothing will be verified.
         Support::Unsupported {
-            reason: "this Mac cannot verify it is you right now",
+            reason: mark("this Mac cannot verify it is you right now"),
         }
     }
 }

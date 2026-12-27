@@ -4,6 +4,7 @@ use gpui::{
     Pixels, Render, ScrollStrategy, Subscription, Task, UniformListScrollHandle, WeakEntity,
     Window, uniform_list,
 };
+use i18n::{mark, t, tr};
 use ui::{ContextMenu, ContextMenuEntry, Tooltip, prelude::*, right_click_menu};
 
 use crate::browser_url::is_web_url;
@@ -47,14 +48,14 @@ impl KindFilter {
 
     fn label(self) -> &'static str {
         match self {
-            KindFilter::All => "All",
+            KindFilter::All => t("All"),
             KindFilter::FetchXhr => "Fetch/XHR",
             KindFilter::Document => "Doc",
             KindFilter::Script => "JS",
             KindFilter::Stylesheet => "CSS",
             KindFilter::Image => "Img",
             KindFilter::WebSocket => "WS",
-            KindFilter::Other => "Other",
+            KindFilter::Other => t("Other"),
         }
     }
 
@@ -139,7 +140,7 @@ impl NetworkPanel {
     ) -> Self {
         let filter = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Filter URLs", window, cx);
+            editor.set_translated_placeholder_text(mark("Filter URLs"), window, cx);
             editor
         });
         let subscriptions = vec![
@@ -430,7 +431,7 @@ impl NetworkPanel {
         };
         ContextMenu::build(window, cx, move |menu, _, _| {
             menu.item(
-                ContextMenuEntry::new("Open in New Tab")
+                ContextMenuEntry::new(t("Open in New Tab"))
                     .disabled(!opens)
                     .handler(act(|this, id, window, cx| {
                         this.open_in_new_tab(id, window, cx)
@@ -438,52 +439,52 @@ impl NetworkPanel {
             )
             .separator()
             .entry(
-                "Copy URL",
+                t("Copy URL"),
                 None,
                 act(|this, id, _, cx| this.copy(id, |request| request.url.to_string(), cx)),
             )
             .entry(
-                "Copy as cURL (bash)",
+                t("Copy as cURL (bash)"),
                 None,
                 act(|this, id, _, cx| this.copy(id, curl_command, cx)),
             )
             .entry(
-                "Copy as fetch",
+                t("Copy as fetch"),
                 None,
                 act(|this, id, _, cx| this.copy(id, fetch_snippet, cx)),
             )
             .entry(
-                "Copy Request Headers",
+                t("Copy Request Headers"),
                 None,
                 act(|this, id, _, cx| {
                     this.copy(id, |request| headers_text(&request.request_headers), cx)
                 }),
             )
             .entry(
-                "Copy Response Headers",
+                t("Copy Response Headers"),
                 None,
                 act(|this, id, _, cx| {
                     this.copy(id, |request| headers_text(&request.response_headers), cx)
                 }),
             )
             .item(
-                ContextMenuEntry::new("Copy Response")
+                ContextMenuEntry::new(t("Copy Response"))
                     .disabled(!has_body)
                     .handler(act(|this, id, _, cx| this.copy_response(id, cx))),
             )
             .separator()
             .entry(
-                "Copy All URLs",
+                t("Copy All URLs"),
                 None,
                 act(|this, _, _, cx| this.copy_all(|request| request.url.to_string(), "\n", cx)),
             )
             .entry(
-                "Copy All as cURL (bash)",
+                t("Copy All as cURL (bash)"),
                 None,
                 act(|this, _, _, cx| this.copy_all(curl_command, " ;\n", cx)),
             )
             .separator()
-            .entry("Clear", None, act(|this, _, _, cx| this.clear(cx)))
+            .entry(t("Clear"), None, act(|this, _, _, cx| this.clear(cx)))
         })
     }
 
@@ -505,9 +506,9 @@ impl NetworkPanel {
             .child(toolbar_divider(cx))
             .child(
                 Label::new(if dropped > 0 {
-                    format!("{count} requests, {dropped} dropped")
+                    tr!("{count} requests, {dropped} dropped", count, dropped)
                 } else {
-                    format!("{count} requests")
+                    tr!("{count} requests", count)
                 })
                 .size(LabelSize::XSmall)
                 .color(Color::Muted),
@@ -515,7 +516,7 @@ impl NetworkPanel {
             .child(
                 IconButton::new("network-clear", IconName::Trash)
                     .icon_size(IconSize::XSmall)
-                    .tooltip(Tooltip::text("Clear"))
+                    .tooltip(Tooltip::text(t("Clear")))
                     .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
             )
     }
@@ -550,10 +551,10 @@ impl NetworkPanel {
             .bg(cx.theme().colors().title_bar_background)
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
-            .child(column("Status", SortBy::Status, Some(48.), cx))
-            .child(column("Name", SortBy::Start, None, cx))
-            .child(column("Size", SortBy::Size, Some(64.), cx))
-            .child(column("Time", SortBy::Duration, Some(64.), cx))
+            .child(column(t("Status"), SortBy::Status, Some(48.), cx))
+            .child(column(t("Name"), SortBy::Start, None, cx))
+            .child(column(t("Size"), SortBy::Size, Some(64.), cx))
+            .child(column(t("Time"), SortBy::Duration, Some(64.), cx))
     }
 
     fn render_detail(&self, request: RequestEntry, cx: &mut Context<Self>) -> impl IntoElement {
@@ -563,7 +564,7 @@ impl NetworkPanel {
                 .child(section_title(IconName::ListTree, title))
                 .when(headers.is_empty(), |this| {
                     this.child(
-                        Label::new("None recorded")
+                        Label::new(t("None recorded"))
                             .size(LabelSize::XSmall)
                             .color(Color::Muted),
                     )
@@ -593,12 +594,12 @@ impl NetworkPanel {
         let status = match (&request.error, request.status) {
             (Some(error), _) => error.to_string(),
             (None, Some(status)) => format!("{status} {}", request.status_text),
-            (None, None) => "Pending".to_string(),
+            (None, None) => t("Pending").to_string(),
         };
         let tabs = [
-            (DetailTab::Headers, "Headers"),
-            (DetailTab::Response, "Response"),
-            (DetailTab::Timing, "Timing"),
+            (DetailTab::Headers, t("Headers")),
+            (DetailTab::Response, t("Response")),
+            (DetailTab::Timing, t("Timing")),
         ];
         let content = match self.detail_tab {
             DetailTab::Headers => v_flex()
@@ -606,7 +607,7 @@ impl NetworkPanel {
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(section_title(IconName::Info, "General"))
+                        .child(section_title(IconName::Info, t("General")))
                         .child(
                             h_flex()
                                 .pl_4()
@@ -646,10 +647,10 @@ impl NetworkPanel {
                         ),
                 )
                 .when_some(request.frames, |this, frames| {
-                    this.child(Label::new(format!("{frames} frames")).size(LabelSize::XSmall))
+                    this.child(Label::new(tr!("{frames} frames", frames)).size(LabelSize::XSmall))
                 })
-                .child(headers("Request headers", &request.request_headers))
-                .child(headers("Response headers", &request.response_headers)),
+                .child(headers(t("Request headers"), &request.request_headers))
+                .child(headers(t("Response headers"), &request.response_headers)),
             DetailTab::Response => match self.response.clone() {
                 Some(response) => div().size_full().child(response),
                 None => {
@@ -664,7 +665,7 @@ impl NetworkPanel {
                         )
                         .when(opens, |this| {
                             this.child(
-                                Button::new("network-detail-open", "Open in New Tab")
+                                Button::new("network-detail-open", t("Open in New Tab"))
                                     .label_size(LabelSize::XSmall)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_in_new_tab(id, window, cx)
@@ -686,11 +687,11 @@ impl NetworkPanel {
                 };
                 v_flex()
                     .gap_0p5()
-                    .child(row("Started at", format_duration(Some(request.start))))
-                    .child(row("Duration", format_duration(request.duration)))
-                    .child(row("Size", format_size(request.size)))
+                    .child(row(t("Started at"), format_duration(Some(request.start))))
+                    .child(row(t("Duration"), format_duration(request.duration)))
+                    .child(row(t("Size"), format_size(request.size)))
                     .child(
-                        Label::new("Times count from when the page started loading")
+                        Label::new(t("Times count from when the page started loading"))
                             .size(LabelSize::XSmall)
                             .color(Color::Muted),
                     )
@@ -739,7 +740,7 @@ impl NetworkPanel {
                                 cx.new(|_| DraggedDetailEdge)
                             }
                         })
-                        .tooltip(Tooltip::text("Drag to size the detail")),
+                        .tooltip(Tooltip::text(t("Drag to size the detail"))),
                 )
             })
             .child(
@@ -779,9 +780,9 @@ impl NetworkPanel {
                         )
                         .icon_size(IconSize::XSmall)
                         .tooltip(Tooltip::text(if expanded {
-                            "Show the list"
+                            t("Show the list")
                         } else {
-                            "Fill the panel"
+                            t("Fill the panel")
                         }))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.detail_expanded = !this.detail_expanded;
@@ -791,7 +792,7 @@ impl NetworkPanel {
                     .child(
                         IconButton::new("network-detail-close", IconName::Close)
                             .icon_size(IconSize::XSmall)
-                            .tooltip(Tooltip::text("Close"))
+                            .tooltip(Tooltip::text(t("Close")))
                             .on_click(cx.listener(|this, _, _, cx| this.select(None, cx))),
                     ),
             )
@@ -812,14 +813,14 @@ impl NetworkPanel {
 /// Why the Response tab has no body to show for `request`.
 pub(crate) fn missing_body_note(request: &RequestEntry) -> &'static str {
     if request.status.is_none() && request.error.is_none() {
-        return "Waiting for the answer";
+        return t("Waiting for the answer");
     }
     if request.failed() {
-        return "The request failed, so there is no body";
+        return t("The request failed, so there is no body");
     }
     match request.kind {
-        RequestKind::WebSocket => "A WebSocket's frames are counted, not kept",
-        _ => "Not kept by the page, and only a GET is sent again to read its body",
+        RequestKind::WebSocket => t("A WebSocket's frames are counted, not kept"),
+        _ => t("Not kept by the page, and only a GET is sent again to read its body"),
     }
 }
 
@@ -858,7 +859,7 @@ fn render_row(
     let id = request.id;
     let failed = request.failed();
     let status = match (&request.error, request.status) {
-        (Some(_), _) => "Failed".to_string(),
+        (Some(_), _) => t("Failed").to_string(),
         (None, Some(status)) => status.to_string(),
         (None, None) => "…".to_string(),
     };
@@ -963,8 +964,8 @@ impl Render for NetworkPanel {
                         .min_h_0()
                         .child(empty_state(
                             IconName::ArrowRightLeft,
-                            "No requests",
-                            Some("Requests the page makes show up here"),
+                            t("No requests"),
+                            Some(t("Requests the page makes show up here")),
                         ))
                         .into_any_element()
                 } else {
@@ -1010,6 +1011,7 @@ mod tests {
             request_headers: Vec::new(),
             response_headers: Vec::new(),
             status,
+            status_assumed: false,
             status_text: "".into(),
             error: None,
             size: None,

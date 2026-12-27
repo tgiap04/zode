@@ -8,6 +8,7 @@ use collections::HashMap;
 use futures::channel::oneshot;
 use futures::{FutureExt as _, StreamExt as _, select_biased};
 use gpui::{AppContext as _, AsyncApp, BackgroundExecutor, Task};
+use i18n::tr_message;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -139,7 +140,8 @@ impl DriverClient {
         let encoded = serde_json::to_string(&request)?;
         if let Err(error) = self.transport.send(encoded).await {
             self.pending.lock().remove(&id);
-            return Err(error).with_context(|| format!("sending `{}` to the driver", M::NAME));
+            return Err(error)
+                .with_context(|| tr_message!("sending `{name}` to the driver", name = M::NAME));
         }
 
         let response = select_biased! {
@@ -147,10 +149,7 @@ impl DriverClient {
             _ = self.executor.timer(self.timeout).fuse() => {
                 self.pending.lock().remove(&id);
                 anyhow::bail!(
-                    "the database driver did not answer `{}` within {:?}",
-                    M::NAME,
-                    self.timeout
-                );
+                    tr_message!("the database driver did not answer `{name}` within {timeout}", name = M::NAME, timeout = format_args!("{:?}", self.timeout)));
             }
         };
         let response = response.with_context(|| {
@@ -160,11 +159,14 @@ impl DriverClient {
         if let Some(error) = response.error {
             return Err(DriverError(error).into());
         }
-        let result = response
-            .result
-            .with_context(|| format!("`{}` answered with neither result nor error", M::NAME))?;
+        let result = response.result.with_context(|| {
+            tr_message!(
+                "`{name}` answered with neither result nor error",
+                name = M::NAME
+            )
+        })?;
         serde_json::from_value(result)
-            .with_context(|| format!("decoding the answer to `{}`", M::NAME))
+            .with_context(|| tr_message!("decoding the answer to `{name}`", name = M::NAME))
     }
 
     /// Writes a batch of row edits in one transaction on the driver's side.

@@ -1,3 +1,4 @@
+use i18n::{error_text, mark, t, tr, tr_message};
 pub mod active_file_name;
 mod agent_browser_tools;
 pub mod dock;
@@ -36,6 +37,7 @@ pub mod tasks;
 mod theme_preview;
 mod toast_layer;
 mod toolbar;
+pub mod ui_language;
 pub mod welcome;
 pub mod window_backdrop;
 mod workspace_settings;
@@ -56,7 +58,8 @@ pub use remote::{
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
 
 pub use agent_browser_tools::{
-    AGENT_BROWSER_MCP_SERVER_NAME, AgentBrowserTools, AgentBrowserToolsServer,
+    AGENT_BROWSER_MCP_SERVER_NAME, AGENT_DEVICES_MCP_SERVER_NAME, AgentBrowserTools,
+    AgentBrowserToolsServer, AgentDeviceTab, AgentDeviceTools,
 };
 use anyhow::{Context as _, Result, anyhow};
 use client::{
@@ -125,7 +128,7 @@ use remote::{
     RemoteClientDelegate, RemoteConnection, RemoteConnectionOptions,
     remote_client::ConnectionIdentifier,
 };
-pub use remote_link_forwarding::{loopback_port, rewrite_to_local_port};
+pub use remote_link_forwarding::{RemotePortForwarder, loopback_port, rewrite_to_local_port};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use session::AppSession;
@@ -961,7 +964,10 @@ impl ProjectItemRegistry {
             .rev()
             .find_map(|open_project_item| open_project_item(project, path, window, cx))
         else {
-            return Task::ready(Err(anyhow!("cannot open file {:?}", path.path)));
+            return Task::ready(Err(anyhow!(tr_message!(
+                "cannot open file {file}",
+                file = format_args!("{:?}", path.path)
+            ))));
         };
         open_project_item
     }
@@ -3687,9 +3693,12 @@ impl Workspace {
                     let answer = cx.update(|window, cx| {
                         window.prompt(
                             PromptLevel::Warning,
-                            "Do you want to leave the current call?",
+                            t("Do you want to leave the current call?"),
                             None,
-                            &["Close window and hang up", "Cancel"],
+                            &[
+                                gpui::PromptButton::new(t("Close window and hang up")),
+                                gpui::PromptButton::cancel(t("Cancel")),
+                            ],
                             cx,
                         )
                     })?;
@@ -3908,9 +3917,13 @@ impl Workspace {
                         );
                         window.prompt(
                             PromptLevel::Warning,
-                            "Do you want to save all changes in the following files?",
+                            t("Do you want to save all changes in the following files?"),
                             Some(&detail),
-                            &["Save all", "Discard all", "Cancel"],
+                            &[
+                                gpui::PromptButton::new(t("Save all")),
+                                gpui::PromptButton::new(t("Discard all")),
+                                gpui::PromptButton::cancel(t("Cancel")),
+                            ],
                             cx,
                         )
                     })?;
@@ -4209,7 +4222,7 @@ impl Workspace {
         let project = self.project.read(cx);
         if project.is_via_collab() {
             self.show_error(
-                &anyhow!("You cannot add folders to someone else's project"),
+                &anyhow!(mark("You cannot add folders to someone else's project")),
                 cx,
             );
             return;
@@ -6134,9 +6147,12 @@ impl Workspace {
             if let Some(project_id) = other_project_id {
                 let app_state = self.app_state.clone();
                 crate::join_in_room_project(project_id, remote_participant.user.id, app_state, cx)
-                    .detach_and_prompt_err("Failed to join project", window, cx, |error, _, _| {
-                        Some(format!("{error:#}"))
-                    });
+                    .detach_and_prompt_err(
+                        t("Failed to join project"),
+                        window,
+                        cx,
+                        |error, _, _| Some(error_text(error)),
+                    );
             }
         }
 
@@ -6229,7 +6245,7 @@ impl Workspace {
         }
 
         if title.is_empty() {
-            title = "empty project".to_string();
+            title = t("empty project").to_string();
         }
 
         if let Some(path) = self.active_item(cx).and_then(|item| item.project_path(cx)) {
@@ -7541,22 +7557,22 @@ impl Workspace {
             .on_action(cx.listener(|workspace, action: &Save, window, cx| {
                 workspace
                     .save_active_item(action.save_intent.unwrap_or(SaveIntent::Save), window, cx)
-                    .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+                    .detach_and_prompt_err(t("Failed to save"), window, cx, |_, _, _| None);
             }))
             .on_action(cx.listener(|workspace, _: &FormatAndSave, window, cx| {
                 workspace
                     .save_active_item(SaveIntent::FormatAndSave, window, cx)
-                    .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+                    .detach_and_prompt_err(t("Failed to save"), window, cx, |_, _, _| None);
             }))
             .on_action(cx.listener(|workspace, _: &SaveWithoutFormat, window, cx| {
                 workspace
                     .save_active_item(SaveIntent::SaveWithoutFormat, window, cx)
-                    .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+                    .detach_and_prompt_err(t("Failed to save"), window, cx, |_, _, _| None);
             }))
             .on_action(cx.listener(|workspace, _: &SaveAs, window, cx| {
                 workspace
                     .save_active_item(SaveIntent::SaveAs, window, cx)
-                    .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+                    .detach_and_prompt_err(t("Failed to save"), window, cx, |_, _, _| None);
             }))
             .on_action(
                 cx.listener(|workspace, _: &ActivatePreviousPane, window, cx| {
@@ -8939,8 +8955,8 @@ fn notify_if_database_failed(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
                         cx,
                         |cx| {
                             cx.new(|cx| {
-                                MessageNotification::new("Failed to load the database file.", cx)
-                                    .primary_message("File an Issue")
+                                MessageNotification::new(t("Failed to load the database file."), cx)
+                                    .primary_message(t("File an Issue"))
                                     .primary_icon(IconName::Plus)
                                     .primary_on_click(|window, cx| {
                                         window.dispatch_action(Box::new(FileBugReport), cx)
@@ -9909,9 +9925,12 @@ async fn join_channel_internal(
                 .update(cx, |_, window, cx| {
                     window.prompt(
                         PromptLevel::Warning,
-                        "Do you want to switch channels?",
-                        Some("Leaving this call will unshare your current project."),
-                        &["Yes, Join Channel", "Cancel"],
+                        t("Do you want to switch channels?"),
+                        Some(t("Leaving this call will unshare your current project.")),
+                        &[
+                            gpui::PromptButton::new(t("Yes, Join Channel")),
+                            gpui::PromptButton::cancel(t("Cancel")),
+                        ],
                         cx,
                     )
                 })?
@@ -9932,7 +9951,7 @@ async fn join_channel_internal(
     // this loop will terminate within client::CONNECTION_TIMEOUT seconds.
     'outer: loop {
         let Some(status) = client_status.recv().await else {
-            anyhow::bail!("error connecting");
+            anyhow::bail!(mark("error connecting"));
         };
 
         match status {
@@ -10076,32 +10095,20 @@ pub fn join_channel(
                 active_window
                     .update(cx, |_, window, cx| {
                         let detail: SharedString = match err.error_code() {
-                            ErrorCode::SignedOut => "Please sign in to continue.".into(),
-                            ErrorCode::UpgradeRequired => concat!(
-                                "Your are running an unsupported version of Zode. ",
-                                "Please update to continue."
-                            )
-                            .into(),
-                            ErrorCode::NoSuchChannel => concat!(
-                                "No matching channel was found. ",
-                                "Please check the link and try again."
-                            )
-                            .into(),
-                            ErrorCode::Forbidden => concat!(
-                                "This channel is private, and you do not have access. ",
-                                "Please ask someone to add you and try again."
-                            )
-                            .into(),
+                            ErrorCode::SignedOut => t("Please sign in to continue.").into(),
+                            ErrorCode::UpgradeRequired => t("Your are running an unsupported version of Zode. Please update to continue.").into(),
+                            ErrorCode::NoSuchChannel => t("No matching channel was found. Please check the link and try again.").into(),
+                            ErrorCode::Forbidden => t("This channel is private, and you do not have access. Please ask someone to add you and try again.").into(),
                             ErrorCode::Disconnected => {
-                                "Please check your internet connection and try again.".into()
+                                t("Please check your internet connection and try again.").into()
                             }
-                            _ => format!("{}\n\nPlease try again.", err).into(),
+                            _ => tr!("{error}\n\nPlease try again.", error = err).into(),
                         };
                         window.prompt(
                             PromptLevel::Critical,
-                            "Failed to join channel",
+                            t("Failed to join channel"),
                             Some(&detail),
-                            &["Ok"],
+                            &[gpui::PromptButton::ok(t("Ok"))],
                             cx,
                         )
                     })?
@@ -10683,7 +10690,7 @@ pub fn open_paths(
                 workspace.update(cx, |workspace, cx| {
                     for item in open_task.iter().flatten() {
                         if let Err(e) = item {
-                            workspace.show_error(&e, cx);
+                            workspace.show_error(e, cx);
                         }
                     }
                 });
@@ -10734,10 +10741,10 @@ pub fn open_paths(
                     workspace.update(cx, |workspace, cx| {
                         workspace.show_notification(NotificationId::unique::<OpenInWsl>(), cx, move |cx| {
                             let display_path = util::markdown::MarkdownInlineCode(&path.to_string_lossy());
-                            let msg = format!("{display_path} is inside a WSL filesystem, some features may not work unless you open it with WSL remote");
+                            let msg = tr!("{display_path} is inside a WSL filesystem, some features may not work unless you open it with WSL remote", display_path);
                             cx.new(move |cx| {
                                 MessageNotification::new(msg, cx)
-                                    .primary_message("Open in WSL")
+                                    .primary_message(t("Open in WSL"))
                                     .primary_icon(IconName::FolderOpen)
                                     .primary_on_click(move |window, cx| {
                                         window.dispatch_action(Box::new(remote::OpenWslPath {
@@ -11018,7 +11025,7 @@ async fn open_remote_project_inner(
         for error in project_path_errors {
             if error.error_code() == proto::ErrorCode::DevServerProjectPathDoesNotExist {
                 if let Some(path) = error.error_tag("path") {
-                    workspace.show_error(&anyhow!("'{path}' does not exist"), cx)
+                    workspace.show_error(&anyhow!(tr_message!("'{path}' does not exist", path)), cx)
                 }
             } else {
                 workspace.show_error(&error, cx)
@@ -11166,9 +11173,12 @@ pub fn reload(cx: &mut App) {
             .update(cx, |_, window, cx| {
                 window.prompt(
                     PromptLevel::Info,
-                    "Are you sure you want to restart?",
+                    t("Are you sure you want to restart?"),
                     None,
-                    &["Restart", "Cancel"],
+                    &[
+                        gpui::PromptButton::new(t("Restart")),
+                        gpui::PromptButton::cancel(t("Cancel")),
+                    ],
                     cx,
                 )
             })
@@ -19043,7 +19053,10 @@ fn update_user_setting_now(
                 move |cx| {
                     cx.new(|cx| {
                         notifications::ErrorMessagePrompt::new(
-                            format!("Could not save the setting to the settings file: {failure}"),
+                            tr!(
+                                "Could not save the setting to the settings file: {failure}",
+                                failure
+                            ),
                             cx,
                         )
                     })

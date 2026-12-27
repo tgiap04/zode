@@ -3,6 +3,7 @@
 
 use github::IssueType;
 use gpui::{Context, Window};
+use i18n::t;
 use ui::{ContextMenu, DropdownMenu, IconPosition, prelude::*};
 
 use crate::issues::IssueDetailView;
@@ -84,7 +85,7 @@ impl IssueDetailView {
             issue_type.map(|issue_type| issue_type.id),
         );
         self.write_and_read_back(write, None, window, cx, move |issue| {
-            (issue.issue_type != wanted).then(|| "the issue type".to_string())
+            (issue.issue_type != wanted).then(|| t("the issue type").to_string())
         });
     }
 
@@ -108,7 +109,7 @@ impl IssueDetailView {
         let menu = ContextMenu::build(window, cx, {
             let current = current.clone();
             move |mut menu, _, _| {
-                menu = menu.entry("No type", None, {
+                menu = menu.entry(t("No type"), None, {
                     let this = this.clone();
                     move |window, cx| {
                         this.update(cx, |this, cx| this.set_issue_type(None, window, cx))
@@ -136,14 +137,14 @@ impl IssueDetailView {
                 menu
             }
         });
-        let label = current.map_or("Type".to_string(), |name| {
+        let label = current.map_or(t("Type").to_string(), |name| {
             reveal_hidden_characters(&name).into_owned()
         });
         Some(
             h_flex()
                 .gap_1()
                 .child(
-                    Label::new("Type")
+                    Label::new(t("Type"))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )

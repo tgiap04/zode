@@ -426,6 +426,26 @@ impl TestAppContext {
         self.test_platform.posted_notifications.borrow().clone()
     }
 
+    /// The reasons currently keeping the computer, but not the display, awake.
+    pub fn system_wake_reasons(&self) -> Vec<String> {
+        self.test_platform.system_wake_reasons.borrow().clone()
+    }
+
+    /// Sets whether the platform can keep the computer awake at all.
+    pub fn set_system_wake_supported(&self, supported: bool) {
+        *self.test_platform.system_wake_supported.borrow_mut() = supported;
+    }
+
+    /// The count on the app's Dock icon; zero is no badge.
+    pub fn dock_badge(&self) -> usize {
+        *self.test_platform.dock_badge.borrow()
+    }
+
+    /// The ids of the notifications posted without the OS's sound, in order.
+    pub fn silent_notifications(&self) -> Vec<String> {
+        self.test_platform.silent_notifications.borrow().clone()
+    }
+
     /// The ids of notifications taken back out of the notification centre, in
     /// order.
     pub fn withdrawn_notifications(&self) -> Vec<String> {

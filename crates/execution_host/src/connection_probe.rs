@@ -6,6 +6,7 @@
 //! the other side within a second, and round trips short enough for a
 //! language server to feel interactive.
 
+use i18n::{Message, mark, tr_message, translate};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -78,7 +79,7 @@ pub(crate) struct ProbeReport {
 
 pub(crate) struct Verdict {
     pub(crate) passed: bool,
-    pub(crate) line: String,
+    pub(crate) line: Message,
 }
 
 impl ProbeReport {
@@ -95,63 +96,78 @@ impl ProbeReport {
         [
             Verdict {
                 passed: self.round_trip.p95 < MAX_ROUND_TRIP_P95,
-                line: format!(
-                    "Round trip: p50 {}, p95 {}, max {} (p95 must stay under {})",
-                    format_duration(self.round_trip.p50),
-                    format_duration(self.round_trip.p95),
-                    format_duration(self.round_trip.max),
-                    format_duration(MAX_ROUND_TRIP_P95),
+                line: tr_message!(
+                    "Round trip: p50 {p50}, p95 {p95}, max {max} (p95 must stay under {format_duration})",
+                    p50 = format_duration(self.round_trip.p50),
+                    p95 = format_duration(self.round_trip.p95),
+                    max = format_duration(self.round_trip.max),
+                    format_duration = format_duration(MAX_ROUND_TRIP_P95)
                 ),
             },
             Verdict {
                 passed: self.save.p95 < MAX_SAVE_P95,
-                line: format!(
-                    "A saved file written there: p50 {}, p95 {} (p95 must stay under {})",
-                    format_duration(self.save.p50),
-                    format_duration(self.save.p95),
-                    format_duration(MAX_SAVE_P95),
+                line: tr_message!(
+                    "A saved file written there: p50 {p50}, p95 {p95} (p95 must stay under {format_duration})",
+                    p50 = format_duration(self.save.p50),
+                    p95 = format_duration(self.save.p95),
+                    format_duration = format_duration(MAX_SAVE_P95)
                 ),
             },
             Verdict {
                 passed: first_sync < MAX_FIRST_SYNC,
-                line: format!(
-                    "First copy of 200 MB in 5,000 files: about {} (must stay under {})",
-                    format_duration(first_sync),
-                    format_duration(MAX_FIRST_SYNC),
+                line: tr_message!(
+                    "First copy of 200 MB in 5,000 files: about {first_sync} (must stay under {format_duration})",
+                    first_sync = format_duration(first_sync),
+                    format_duration = format_duration(MAX_FIRST_SYNC)
                 ),
             },
         ]
     }
 
-    pub(crate) fn render(&self, host: &str) -> String {
+    pub(crate) fn render(&self, host: &str) -> Message {
         let verdicts = self.verdicts();
-        let mut text = format!("Connection to {host}\n");
+        let mut lines = vec![tr_message!("Connection to {host}", host)];
         for verdict in &verdicts {
-            let mark = if verdict.passed { "PASS" } else { "FAIL" };
-            text.push_str(&format!("{mark}  {}\n", verdict.line));
+            let outcome = if verdict.passed {
+                mark("PASS")
+            } else {
+                mark("FAIL")
+            };
+            lines.push(Message::new(
+                format!("{outcome}  {}", verdict.line),
+                format!("{}  {:#}", translate(outcome), verdict.line),
+            ));
         }
-        text.push_str(&format!(
-            "Upload {:.1} MB/s, download {:.1} MB/s, {:.0} small files written per second\n",
-            self.upload_bytes_per_second / 1_000_000.0,
-            self.download_bytes_per_second / 1_000_000.0,
-            self.small_files_per_second,
+        lines.push(tr_message!(
+            "Upload {upload} MB/s, download {download} MB/s, {files} small files written per second",
+            upload = format_args!("{:.1}", self.upload_bytes_per_second / 1_000_000.0),
+            download = format_args!("{:.1}", self.download_bytes_per_second / 1_000_000.0),
+            files = format_args!("{:.0}", self.small_files_per_second)
         ));
         let go = verdicts.iter().all(|verdict| verdict.passed);
-        text.push_str(if go { "Verdict: GO" } else { "Verdict: NO-GO" });
-        text
+        lines.push(Message::from(if go {
+            mark("Verdict: GO")
+        } else {
+            mark("Verdict: NO-GO")
+        }));
+        Message::separated(lines, "\n")
     }
 }
 
-fn format_duration(duration: Duration) -> String {
+fn format_duration(duration: Duration) -> Message {
     if duration < Duration::from_secs(1) {
-        format!("{} ms", duration.as_millis())
+        format!("{} ms", duration.as_millis()).into()
     } else if duration < Duration::from_secs(60) {
-        format!("{:.1} s", duration.as_secs_f64())
+        format!("{:.1} s", duration.as_secs_f64()).into()
     } else if duration == Duration::MAX {
-        "forever".to_string()
+        mark("forever").into()
     } else {
         let seconds = duration.as_secs();
-        format!("{} min {} s", seconds / 60, seconds % 60)
+        tr_message!(
+            "{minutes} min {seconds} s",
+            minutes = seconds / 60,
+            seconds = seconds % 60
+        )
     }
 }
 

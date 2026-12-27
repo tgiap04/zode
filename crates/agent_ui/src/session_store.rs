@@ -24,6 +24,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EntityId, Global, SharedString, Subscription, Task,
     WeakEntity,
 };
+use i18n::mark;
 use project::{
     Project,
     agent_session_host::{AgentSessionHost, SessionListing},
@@ -437,7 +438,9 @@ impl SessionStore {
 
         let Some((through, host)) = self.sweep_host(cx) else {
             self.install_listing(
-                Err(anyhow::anyhow!("no project on this remote host is open")),
+                Err(anyhow::anyhow!(mark(
+                    "no project on this remote host is open"
+                ))),
                 cx,
             );
             return;

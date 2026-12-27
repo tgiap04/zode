@@ -1,0 +1,51 @@
+[package]
+name = "extension_panels"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/extension_panels.rs"
+
+[dependencies]
+anyhow.workspace = true
+collections.workspace = true
+db.workspace = true
+editor.workspace = true
+extension.workspace = true
+file_icons.workspace = true
+futures.workspace = true
+github_ui.workspace = true
+gpui.workspace = true
+i18n.workspace = true
+language.workspace = true
+log.workspace = true
+markdown.workspace = true
+menu.workspace = true
+parking_lot.workspace = true
+project.workspace = true
+remote.workspace = true
+serde_json.workspace = true
+ui.workspace = true
+ui_input.workspace = true
+url.workspace = true
+util.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+# github_ui links git_ui; project's test-support turns on the mock connection
+# it must match.
+remote_connection = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+theme.workspace = true
+theme_settings.workspace = true
+workspace = { workspace = true, features = ["test-support"] }

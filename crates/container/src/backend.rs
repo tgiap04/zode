@@ -1,3 +1,4 @@
+use i18n::{Message, mark, tr, tr_message};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -53,26 +54,26 @@ pub enum ContainerError {
     /// it falls back to `localhost:8080` and reports a refused connection, which
     /// would send somebody looking for a cluster that was never the problem.
     /// Docker never returns this.
-    NotConfigured { detail: String },
+    NotConfigured { detail: Message },
     /// The tool answered, and the answer was "you may not".
-    NotAuthorized { detail: String },
+    NotAuthorized { detail: Message },
     /// Asked about something that is no longer there.
     NotFound { id: String },
     /// The command ran and failed for some other reason. `stderr` is the
     /// engine's own words and is untrusted text -- show it, never act on it.
     CommandFailed { program: String, stderr: String },
     /// The command succeeded and its output could not be read.
-    Parse { detail: String },
+    Parse { detail: Message },
     /// The machine the engine runs on cannot be asked at all: a remote
     /// project whose connection cannot start a command there. Never answered
     /// by running the engine on this machine instead.
-    HostUnavailable { detail: String },
+    HostUnavailable { detail: Message },
     /// A value was refused before any command was built: a name that would be
     /// read as an option, a reference with a space in it. Nothing ran.
-    Invalid { detail: String },
+    Invalid { detail: Message },
     /// This engine has no such operation. Reaching it means the caller did not
     /// ask [`ContainerBackend::offers`] first.
-    NotOffered { operation: String },
+    NotOffered { operation: Message },
 }
 
 impl std::fmt::Display for ContainerError {
@@ -102,6 +103,44 @@ impl std::fmt::Display for ContainerError {
 
 impl std::error::Error for ContainerError {}
 
+impl ContainerError {
+    /// The error in the language of the interface; `Display` is for logs.
+    pub fn shown(&self) -> String {
+        match self {
+            ContainerError::EngineMissing { program } => {
+                tr!("{program} is not installed", program)
+            }
+            ContainerError::EngineNotRunning { program } => {
+                tr!("{program} is installed but not running", program)
+            }
+            ContainerError::NotConfigured { detail } => {
+                tr!("not configured: {detail}", detail = detail.shown())
+            }
+            ContainerError::NotAuthorized { detail } => {
+                tr!("not authorized: {detail}", detail = detail.shown())
+            }
+            ContainerError::NotFound { id } => tr!("no longer there: {id}", id),
+            ContainerError::CommandFailed { program, stderr } => {
+                tr!("{program} failed: {stderr}", program, stderr)
+            }
+            ContainerError::Parse { detail } => {
+                tr!(
+                    "could not read the output: {detail}",
+                    detail = detail.shown()
+                )
+            }
+            ContainerError::HostUnavailable { detail } => detail.shown().to_string(),
+            ContainerError::Invalid { detail } => {
+                tr!("refused: {detail}", detail = detail.shown())
+            }
+            ContainerError::NotOffered { operation } => tr!(
+                "{operation} is not offered by this engine",
+                operation = operation.shown()
+            ),
+        }
+    }
+}
+
 /// Exit status a POSIX shell, and `env`, give for a program not on `PATH`.
 ///
 /// What a missing engine looks like through a remote host's wrapper, which
@@ -126,7 +165,11 @@ pub(crate) fn spawn_failure(
     match host.remote_name() {
         Some(name) if error.kind() == std::io::ErrorKind::NotFound => {
             ContainerError::HostUnavailable {
-                detail: format!("the command that reaches {name} could not be started: {error}"),
+                detail: tr_message!(
+                    "the command that reaches {name} could not be started: {error}",
+                    name,
+                    error
+                ),
             }
         }
         None if error.kind() == std::io::ErrorKind::NotFound => ContainerError::EngineMissing {
@@ -152,7 +195,11 @@ pub(crate) fn exit_failure(
             program: program.to_string(),
         }),
         (Some(WRAPPER_FAILED_EXIT), Some(name)) => Some(ContainerError::HostUnavailable {
-            detail: format!("{name} could not be reached: {}", stderr.trim()),
+            detail: tr_message!(
+                "{name} could not be reached: {error}",
+                name,
+                error = stderr.trim()
+            ),
         }),
         _ => None,
     }
@@ -166,7 +213,7 @@ pub(crate) fn host_command(
 ) -> Result<Command, ContainerError> {
     host.command(program, args, &[], None)
         .map_err(|error| ContainerError::HostUnavailable {
-            detail: format!("{error:#}"),
+            detail: Message::of(&error),
         })
 }
 
@@ -494,25 +541,25 @@ pub trait ContainerBackend: Send + Sync {
     /// is watching.
     async fn pull(&self, reference: &str) -> Result<(), ContainerError> {
         let _ = reference;
-        Err(not_offered("pulling an image"))
+        Err(not_offered(mark("pulling an image")))
     }
 
     async fn tag(&self, source: &str, target: &str) -> Result<(), ContainerError> {
         let _ = (source, target);
-        Err(not_offered("tagging an image"))
+        Err(not_offered(mark("tagging an image")))
     }
 
     /// The layers an image was built from, newest first.
     async fn history(&self, id: &str) -> Result<Vec<ImageLayer>, ContainerError> {
         let _ = id;
-        Err(not_offered("an image's history"))
+        Err(not_offered(mark("an image's history")))
     }
 
     /// `run` for `spec`, to start in a terminal. Every value is its own
     /// argument; an error names the value that was refused.
     fn run_command(&self, spec: &RunSpec) -> Result<(String, Vec<String>), ContainerError> {
         let _ = spec;
-        Err(not_offered("running an image"))
+        Err(not_offered(mark("running an image")))
     }
 
     async fn create_volume(
@@ -522,7 +569,7 @@ pub trait ContainerBackend: Send + Sync {
         labels: &[(String, String)],
     ) -> Result<(), ContainerError> {
         let _ = (name, driver, labels);
-        Err(not_offered("creating a volume"))
+        Err(not_offered(mark("creating a volume")))
     }
 
     async fn create_network(
@@ -532,7 +579,7 @@ pub trait ContainerBackend: Send + Sync {
         subnet: Option<&str>,
     ) -> Result<(), ContainerError> {
         let _ = (name, driver, subnet);
-        Err(not_offered("creating a network"))
+        Err(not_offered(mark("creating a network")))
     }
 
     async fn connect(
@@ -542,19 +589,21 @@ pub trait ContainerBackend: Send + Sync {
         alias: Option<&str>,
     ) -> Result<(), ContainerError> {
         let _ = (network, container, alias);
-        Err(not_offered("connecting a container to a network"))
+        Err(not_offered(mark("connecting a container to a network")))
     }
 
     /// Detaches a container from a network. Loses no data, so it is a plain
     /// call; the view still confirms it.
     async fn disconnect(&self, network: &str, container: &str) -> Result<(), ContainerError> {
         let _ = (network, container);
-        Err(not_offered("disconnecting a container from a network"))
+        Err(not_offered(mark(
+            "disconnecting a container from a network",
+        )))
     }
 }
 
 pub(crate) fn not_offered(operation: &str) -> ContainerError {
     ContainerError::NotOffered {
-        operation: operation.to_string(),
+        operation: operation.into(),
     }
 }

@@ -4,6 +4,7 @@ use super::{
     locators,
     session::{self, Session, SessionStateEvent},
 };
+use i18n::{mark, tr_message};
 use remote::Interactive;
 
 use crate::{
@@ -251,7 +252,7 @@ impl DapStore {
         match &self.mode {
             DapStoreMode::Local(_) => {
                 let Some(adapter) = DapRegistry::global(cx).adapter(&definition.adapter) else {
-                    return Task::ready(Err(anyhow!("Failed to find a debug adapter")));
+                    return Task::ready(Err(anyhow!(mark("Failed to find a debug adapter"))));
                 };
 
                 let settings_location = SettingsLocation {
@@ -363,9 +364,9 @@ impl DapStore {
                     })
                 })
             }
-            DapStoreMode::Collab => {
-                Task::ready(Err(anyhow!("Debugging is not yet supported via collab")))
-            }
+            DapStoreMode::Collab => Task::ready(Err(anyhow!(mark(
+                "Debugging is not yet supported via collab"
+            )))),
         }
     }
 
@@ -411,16 +412,16 @@ impl DapStore {
                             return Ok(result);
                         }
 
-                        anyhow::bail!(
-                            "None of the locators for task `{}` completed successfully",
-                            build_command.label
-                        )
+                        anyhow::bail!(tr_message!(
+                            "None of the locators for task `{label}` completed successfully",
+                            label = build_command.label
+                        ))
                     })
                 } else {
-                    Task::ready(Err(anyhow!(
-                        "Couldn't find any locator for task `{}`. Specify the `attach` or `launch` arguments in your debug scenario definition",
-                        build_command.label
-                    )))
+                    Task::ready(Err(anyhow!(tr_message!(
+                        "Couldn't find any locator for task `{label}`. Specify the `attach` or `launch` arguments in your debug scenario definition",
+                        label = build_command.label
+                    ))))
                 }
             }
             DapStoreMode::Remote(remote) => {
@@ -434,9 +435,9 @@ impl DapStore {
                     DebugRequest::from_proto(response)
                 })
             }
-            DapStoreMode::Collab => {
-                Task::ready(Err(anyhow!("Debugging is not yet supported via collab")))
-            }
+            DapStoreMode::Collab => Task::ready(Err(anyhow!(mark(
+                "Debugging is not yet supported via collab"
+            )))),
         }
     }
 

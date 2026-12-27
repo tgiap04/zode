@@ -7,6 +7,7 @@ use browser_data::{
 use futures::AsyncReadExt as _;
 use gpui::{App, Context, Entity, PromptLevel, Render, SharedString, Task, WeakEntity, Window};
 use http_client::{AsyncBody, HttpClient};
+use i18n::{mark, t, tr, tr_message, translate};
 use ui::prelude::*;
 use ui_input::{
     InputField,
@@ -17,7 +18,7 @@ use workspace::Workspace;
 use super::{OfProfile, TURNED, ask_for_path, leave_removed_profile, profile_picker};
 use crate::{browser_profiles, browser_view_render::extension_page, page_view::page_view_factory};
 
-const EVERY_SITE: &str = "every site you visit";
+const EVERY_SITE: &str = mark("every site you visit");
 /// The Web Store takes packages of up to 2 GB; the ones people use are far
 /// smaller, and this is read into memory.
 const MAX_PACKAGE_BYTES: u64 = 200 * 1024 * 1024;
@@ -71,7 +72,11 @@ impl ExtensionsPage {
             workspace,
             profile: store.read(cx).list().default_profile(),
             source: cx.new(|cx| {
-                InputField::new(window, cx, "A Chrome Web Store link or an extension's id")
+                InputField::new(
+                    window,
+                    cx,
+                    t("A Chrome Web Store link or an extension's id"),
+                )
             }),
             offered: None,
             busy: false,
@@ -120,7 +125,9 @@ impl ExtensionsPage {
         }
         let Some(id) = store_id(&self.source.read(cx).text(cx)) else {
             self.fail(
-                anyhow::anyhow!("That is not a link to an extension in the Chrome Web Store"),
+                anyhow::anyhow!(mark(
+                    "That is not a link to an extension in the Chrome Web Store"
+                )),
                 cx,
             );
             return;
@@ -142,7 +149,7 @@ impl ExtensionsPage {
                     version(cx)?
                 }
             };
-            let version = version.context("The browser did not say which version it is")?;
+            let version = version.context(mark("The browser did not say which version it is"))?;
             cx.background_spawn(async move {
                 let bytes = download(client.as_ref(), &download_url(&id, &version)).await?;
                 offer(|folder| install_crx(&bytes, &id, folder))
@@ -156,7 +163,7 @@ impl ExtensionsPage {
     }
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = ask_for_path(true, "Choose", cx);
+        let path = ask_for_path(true, t("Choose"), cx);
         let profile = self.profile.clone();
         cx.spawn_in(window, async move |this, cx| {
             let path = path.await;
@@ -197,7 +204,7 @@ impl ExtensionsPage {
         };
         let store = browser_profiles::global(cx);
         let Some(into) = store.read(cx).extensions_folder(&self.profile) else {
-            self.fail(anyhow::anyhow!("Extensions are not kept here"), cx);
+            self.fail(anyhow::anyhow!(mark("Extensions are not kept here")), cx);
             return;
         };
         let profile = self.profile.clone();
@@ -219,7 +226,7 @@ impl ExtensionsPage {
                 // have been here before the copy was.
                 cx.background_spawn(async move { browser_profiles::delete(&kept) })
                     .await
-                    .context("deleting the extensions of a removed profile")?;
+                    .context(mark("deleting the extensions of a removed profile"))?;
                 anyhow::bail!(browser_profiles::REMOVED);
             }
             cx.update(|cx| browser_profiles::apply_extensions(profile, Some(added.id), cx))
@@ -238,9 +245,12 @@ impl ExtensionsPage {
         let profile = self.profile.clone();
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Remove {}?", extension.name),
-            Some("What it kept in this profile goes with it."),
-            &["Remove", "Cancel"],
+            &tr!("Remove {name}?", name = extension.name),
+            Some(t("What it kept in this profile goes with it.")),
+            &[
+                gpui::PromptButton::new(t("Remove")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -251,7 +261,7 @@ impl ExtensionsPage {
                 let removing = cx.spawn(async move |_, cx| {
                     cx.background_spawn(async move {
                         std::fs::remove_dir_all(&extension.folder)
-                            .context("Its files could not be deleted")
+                            .context(mark("Its files could not be deleted"))
                     })
                     .await?;
                     cx.update(|cx| browser_profiles::apply_extensions(profile, None, cx))
@@ -306,7 +316,7 @@ impl ExtensionsPage {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("add-extension", "Add Extension")
+                        Button::new("add-extension", t("Add Extension"))
                             .style(ButtonStyle::Filled)
                             .disabled(self.busy)
                             .on_click(
@@ -314,7 +324,7 @@ impl ExtensionsPage {
                             ),
                     )
                     .child(
-                        Button::new("drop-extension", "Cancel").on_click(cx.listener(
+                        Button::new("drop-extension", t("Cancel")).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.offered = None;
                                 cx.notify();
@@ -332,8 +342,8 @@ impl ExtensionsPage {
         let key = extension.id.clone();
         let detail = installed_detail(&extension);
         let pages = [
-            ("Open", extension.popup.clone()),
-            ("Options", extension.options.clone()),
+            (t("Open"), extension.popup.clone()),
+            (t("Options"), extension.options.clone()),
         ];
         let to_remove = extension.clone();
         row(
@@ -366,7 +376,7 @@ impl ExtensionsPage {
 /// Has `install` put an extension in a folder of its own, away from any
 /// browser, for the user to say yes or no to.
 fn offer(install: impl FnOnce(&Path) -> Result<Extension>) -> Result<Offered> {
-    let folder = tempfile::tempdir().context("There is nowhere to put the extension")?;
+    let folder = tempfile::tempdir().context(mark("There is nowhere to put the extension"))?;
     let extension = install(folder.path())?;
     Ok(Offered { extension, folder })
 }
@@ -375,8 +385,10 @@ async fn download(client: &dyn HttpClient, url: &str) -> Result<Vec<u8>> {
     let mut response = client.get(url, AsyncBody::default(), true).await?;
     anyhow::ensure!(
         response.status().is_success(),
-        "The Chrome Web Store answered {}",
-        response.status()
+        tr_message!(
+            "The Chrome Web Store answered {status}",
+            status = response.status()
+        )
     );
     let mut bytes = Vec::new();
     response
@@ -386,11 +398,11 @@ async fn download(client: &dyn HttpClient, url: &str) -> Result<Vec<u8>> {
         .await?;
     anyhow::ensure!(
         !bytes.is_empty(),
-        "The Chrome Web Store has no such extension"
+        mark("The Chrome Web Store has no such extension")
     );
     anyhow::ensure!(
         bytes.len() as u64 <= MAX_PACKAGE_BYTES,
-        "This extension is too large"
+        mark("This extension is too large")
     );
     Ok(bytes)
 }
@@ -400,9 +412,9 @@ async fn download(client: &dyn HttpClient, url: &str) -> Result<Vec<u8>> {
 fn wanted_by(extension: &Extension) -> Vec<String> {
     let mut wants = Vec::new();
     if reads_every_site(extension) {
-        wants.push(format!("Read and change {EVERY_SITE}"));
+        wants.push(t("Read and change every site you visit").to_string());
     } else if !extension.sites.is_empty() {
-        wants.push("Read and change these sites:".to_string());
+        wants.push(t("Read and change these sites:").to_string());
     }
     if !is_everywhere(&extension.sites) {
         wants.extend(extension.sites.iter().map(|site| format!("    {site}")));
@@ -413,7 +425,10 @@ fn wanted_by(extension: &Extension) -> Vec<String> {
             .iter()
             .map(|name| explained(name))
             .collect();
-        wants.push(format!("Use: {}", permissions.join(", ")));
+        wants.push(tr!(
+            "Use: {permissions}",
+            permissions = permissions.join(", ")
+        ));
     }
     if !extension.optional.is_empty() {
         let optional: Vec<_> = extension
@@ -421,10 +436,13 @@ fn wanted_by(extension: &Extension) -> Vec<String> {
             .iter()
             .map(|name| explained(name))
             .collect();
-        wants.push(format!("May ask for later: {}", optional.join(", ")));
+        wants.push(tr!(
+            "May ask for later: {permissions}",
+            permissions = optional.join(", ")
+        ));
     }
     if wants.is_empty() {
-        wants.push("It asks for nothing special.".to_string());
+        wants.push(t("It asks for nothing special.").to_string());
     }
     wants
 }
@@ -432,12 +450,12 @@ fn wanted_by(extension: &Extension) -> Vec<String> {
 /// The names of these say too little of what they allow.
 fn explained(permission: &str) -> String {
     let allows = match permission {
-        "cookies" => "read your sign-ins for those sites",
-        "debugger" => "control any page as developer tools do",
-        "devtools_page" => "read a page you inspect",
-        "history" => "read which pages you visited",
-        "nativeMessaging" => "talk to other programs on this computer",
-        "proxy" => "decide where your traffic goes",
+        "cookies" => t("read your sign-ins for those sites"),
+        "debugger" => t("control any page as developer tools do"),
+        "devtools_page" => t("read a page you inspect"),
+        "history" => t("read which pages you visited"),
+        "nativeMessaging" => t("talk to other programs on this computer"),
+        "proxy" => t("decide where your traffic goes"),
         _ => return permission.to_string(),
     };
     format!("{permission} ({allows})")
@@ -478,7 +496,7 @@ fn installed_detail(extension: &Extension) -> String {
     }
     let mut detail = extension.version.clone();
     if let Some(sites) = sites_wanted(extension) {
-        detail.push_str(&format!(" · reads and changes {sites}"));
+        detail.push_str(&tr!(" · reads and changes {sites}", sites));
     }
     detail
 }
@@ -486,7 +504,7 @@ fn installed_detail(extension: &Extension) -> String {
 fn sites_wanted(extension: &Extension) -> Option<String> {
     let sites = &extension.sites;
     if reads_every_site(extension) {
-        return Some(EVERY_SITE.to_string());
+        return Some(translate(EVERY_SITE).to_string());
     }
     if sites.is_empty() {
         return None;
@@ -498,7 +516,7 @@ fn sites_wanted(extension: &Extension) -> Option<String> {
         .collect::<Vec<_>>()
         .join(", ");
     if sites.len() > SITES_SHOWN {
-        said.push_str(&format!(" and {} more", sites.len() - SITES_SHOWN));
+        said.push_str(&tr!(" and {count} more", count = sites.len() - SITES_SHOWN));
     }
     Some(said)
 }
@@ -506,15 +524,17 @@ fn sites_wanted(extension: &Extension) -> Option<String> {
 impl Render for ExtensionsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = page(
-            "Extensions",
-            "Chrome extensions for browser tabs, kept apart for each profile. One can read and \
+            t("Extensions"),
+            t(
+                "Chrome extensions for browser tabs, kept apart for each profile. One can read and \
              change the pages it is let into, so add only those you trust.",
+            ),
             self.problem.as_ref(),
         );
         if !page_view_factory(cx).is_some_and(|factory| factory.supports_extensions()) {
-            return page.child(muted(
+            return page.child(muted(t(
                 "The webview macOS gives apps cannot run Chrome extensions.",
-            ));
+            )));
         }
         let extensions = browser_profiles::global(cx)
             .read(cx)
@@ -532,11 +552,11 @@ impl Render for ExtensionsPage {
         page.child(
             h_flex()
                 .gap_2()
-                .child(Label::new("In the profile"))
+                .child(Label::new(t("In the profile")))
                 .child(profile_picker(self, window, cx)),
         )
         .child(
-            section("Add one").child(card(
+            section(t("Add one")).child(card(
                 [form()
                     .child(
                         h_flex()
@@ -546,7 +566,7 @@ impl Render for ExtensionsPage {
                             }))
                             .child(div().flex_1().min_w_0().child(self.source.clone()))
                             .child(
-                                Button::new("fetch-extension", "Find")
+                                Button::new("fetch-extension", t("Find"))
                                     .style(ButtonStyle::Filled)
                                     .disabled(self.busy)
                                     .on_click(
@@ -554,26 +574,26 @@ impl Render for ExtensionsPage {
                                     ),
                             )
                             .child(
-                                Button::new("extension-folder", "From a Folder…")
+                                Button::new("extension-folder", t("From a Folder…"))
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.choose_folder(window, cx)
                                     })),
                             ),
                     )
-                    .when(self.busy, |form| form.child(muted("Working…")))],
+                    .when(self.busy, |form| form.child(muted(t("Working…"))))],
                 cx,
             )),
         )
         .when_some(offered, |page, offered| {
-            page.child(section("Add this extension?").child(card([offered], cx)))
+            page.child(section(t("Add this extension?")).child(card([offered], cx)))
         })
         .child(
-            section(format!("Installed ({count})")).child(if rows.is_empty() {
+            section(tr!("Installed ({count})", count)).child(if rows.is_empty() {
                 empty(
                     IconName::Blocks,
-                    "No extensions yet",
-                    "Open pages have to be reloaded before a new one works in them",
+                    t("No extensions yet"),
+                    t("Open pages have to be reloaded before a new one works in them"),
                     cx,
                 )
             } else {

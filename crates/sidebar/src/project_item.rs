@@ -1,6 +1,7 @@
 use crate::Sidebar;
 use crate::project_list::ListEntry;
 use gpui::{AnyElement, Context, SharedString, Window, px};
+use i18n::t;
 use remote::RemoteConnectionOptions;
 use ui::{GradientFade, HighlightedLabel, Tab, Tooltip, prelude::*};
 use workspace::project_avatar::ProjectAvatar;
@@ -46,7 +47,7 @@ impl Sidebar {
                         .size(IconSize::XSmall)
                         .color(Color::Muted),
                 )
-                .tooltip(Tooltip::text("Remote Project"))
+                .tooltip(Tooltip::text(t("Remote Project")))
                 .into_any_element(),
         )
     }
@@ -65,7 +66,7 @@ impl Sidebar {
                             .size(IconSize::XSmall)
                             .color(Color::Warning),
                     )
-                    .tooltip(Tooltip::text("Re-indexing after waking"))
+                    .tooltip(Tooltip::text(t("Re-indexing after waking")))
                     .into_any_element(),
             );
         }
@@ -78,7 +79,7 @@ impl Sidebar {
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
                     )
-                    .tooltip(Tooltip::text("Hibernated — will wake when opened"))
+                    .tooltip(Tooltip::text(t("Hibernated — will wake when opened")))
                     .into_any_element(),
             );
         }

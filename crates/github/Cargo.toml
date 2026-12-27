@@ -23,6 +23,7 @@ credentials_provider.workspace = true
 futures.workspace = true
 gpui.workspace = true
 http_client.workspace = true
+i18n.workspace = true
 log.workspace = true
 parking_lot = { workspace = true, optional = true }
 reqwest.workspace = true
@@ -38,5 +39,6 @@ which.workspace = true
 github = { path = ".", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
+i18n = { workspace = true, features = ["test-support"] }
 reqwest_client.workspace = true
 tempfile.workspace = true

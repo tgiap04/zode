@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use github::{PullRequest, PullRequestStateFilter};
 use gpui::{App, Context, EventEmitter, Task, Window};
+use i18n::t;
 use workspace::Workspace;
 
 use crate::github_view::{DetailKey, GithubContext};
@@ -22,8 +23,8 @@ impl PullRequestMine {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Authored => "Created by me",
-            Self::ReviewRequested => "Review requested",
+            Self::Authored => t("Created by me"),
+            Self::ReviewRequested => t("Review requested"),
         }
     }
 

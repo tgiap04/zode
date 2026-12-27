@@ -14,6 +14,7 @@
 //! to be opened again, which is what [`ProxyLaunchError::ServerNotRunning`]
 //! tells the client.
 
+use i18n::{Message, mark, t, tr_message};
 use std::{
     path::PathBuf,
     sync::{
@@ -214,10 +215,13 @@ impl Sessions {
 }
 
 /// The sentence shown when the two Zodes are not the same build.
-fn version_mismatch_message(local: &str, host_name: &str, remote: &str) -> String {
-    format!(
+fn version_mismatch_message(local: &str, host_name: &str, remote: &str) -> Message {
+    tr_message!(
         "This Zode is version {local} but {host_name} runs {remote}. Update both Zodes to the \
-         same version to open its projects."
+         same version to open its projects.",
+        local,
+        host_name,
+        remote
     )
 }
 
@@ -227,7 +231,7 @@ impl RelayRemoteConnection {
         delegate: Arc<dyn RemoteClientDelegate>,
         cx: &mut AsyncApp,
     ) -> Result<Self> {
-        delegate.set_status(Some("Connecting through zodekit"), cx);
+        delegate.set_status(Some(t("Connecting through zodekit")), cx);
         let sessions = Arc::new(Sessions::default());
         let (stream, facts) =
             Self::open_project_stream(&options, &sessions, delegate.as_ref(), cx).await?;
@@ -294,13 +298,13 @@ impl RelayRemoteConnection {
             )));
         }
         if !can_serve {
-            return Err(anyhow!(
-                "{} cannot serve projects: it was built without the project server",
-                options.host_name
-            ));
+            return Err(anyhow!(tr_message!(
+                "{host_name} cannot serve projects: it was built without the project server",
+                host_name = options.host_name
+            )));
         }
 
-        delegate.set_status(Some("Starting the project server"), cx);
+        delegate.set_status(Some(t("Starting the project server")), cx);
         let (inbound_sender, inbound) = RelaySession::stream_channel();
         let (stream_id, reply) = session.update(cx, |session, cx| {
             let stream_id = session.allocate_stream_id();
@@ -323,7 +327,7 @@ impl RelayRemoteConnection {
         })?;
         let reply = reply
             .await
-            .context("the other Zode did not answer")?
+            .context(mark("the other Zode did not answer"))?
             .map_err(|error| match error {
                 SessionError::Remote { code, .. } if code == "version" => {
                     anyhow!(version_mismatch_message(
@@ -332,7 +336,7 @@ impl RelayRemoteConnection {
                         &host_version
                     ))
                 }
-                other => anyhow!("{other}"),
+                other => anyhow!(other),
             })?;
         let Control::IdeOpened {
             path_style,
@@ -341,15 +345,18 @@ impl RelayRemoteConnection {
             ..
         } = reply
         else {
-            return Err(anyhow!("the other Zode answered with something unexpected"));
+            return Err(anyhow!(mark(
+                "the other Zode answered with something unexpected"
+            )));
         };
         let path_style = match path_style.as_deref() {
             Some("posix") => PathStyle::Posix,
             Some("windows") => PathStyle::Windows,
             other => {
-                return Err(anyhow!(
-                    "the other Zode reported an unknown path style {other:?}"
-                ));
+                return Err(anyhow!(tr_message!(
+                    "the other Zode reported an unknown path style {other}",
+                    other = format_args!("{:?}", other)
+                )));
             }
         };
         let facts = HostFacts {
@@ -398,8 +405,8 @@ impl RelayRemoteConnection {
         });
 
         let outcome = select_biased! {
-            result = reading.fuse() => result.context("reading from the other Zode"),
-            result = writing.fuse() => result.context("writing to the other Zode"),
+            result = reading.fuse() => result.context(mark("reading from the other Zode")),
+            result = writing.fuse() => result.context(mark("writing to the other Zode")),
         };
         // Tells the other Zode to stop its project server; best effort,
         // because the session may be the thing that ended.
@@ -410,7 +417,9 @@ impl RelayRemoteConnection {
             .map_err(|error| log::debug!("could not end the project stream: {error}"))
             .ok();
         outcome?;
-        Err(anyhow!("the other Zode closed the project connection"))
+        Err(anyhow!(mark(
+            "the other Zode closed the project connection"
+        )))
     }
 }
 
@@ -450,10 +459,10 @@ impl RemoteConnection for RelayRemoteConnection {
                 Some(stream) => stream,
                 None => {
                     if sessions.is_killed() {
-                        return Err(anyhow!(
-                            "the connection to {} was lost; open the project again",
-                            options.host_name
-                        ));
+                        return Err(anyhow!(tr_message!(
+                            "the connection to {host_name} was lost; open the project again",
+                            host_name = options.host_name
+                        )));
                     }
                     Self::open_project_stream(&options, &sessions, delegate.as_ref(), cx)
                         .await?
@@ -472,9 +481,9 @@ impl RemoteConnection for RelayRemoteConnection {
         _dest_path: RemotePathBuf,
         _cx: &App,
     ) -> Task<Result<()>> {
-        Task::ready(Err(anyhow!(
+        Task::ready(Err(anyhow!(mark(
             "files cannot be uploaded over the relay: both Zodes must run the same version"
-        )))
+        ))))
     }
 
     /// Ends the connection if no window is using it. A window that reconnects
@@ -499,16 +508,16 @@ impl RemoteConnection for RelayRemoteConnection {
         _port_forward: Option<(u16, String, u16)>,
         _interactive: Interactive,
     ) -> Result<CommandTemplate> {
-        Err(anyhow!(
+        Err(anyhow!(mark(
             "there is no local command that reaches another Zode; its terminals run through the project server"
-        ))
+        )))
     }
 
     fn build_forward_ports_command(
         &self,
         _forwards: Vec<(u16, String, u16)>,
     ) -> Result<CommandTemplate> {
-        Err(anyhow!("ports cannot be forwarded through the relay"))
+        Err(anyhow!(mark("ports cannot be forwarded through the relay")))
     }
 
     fn connection_options(&self) -> RemoteConnectionOptions {

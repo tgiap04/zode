@@ -3,6 +3,7 @@
 //! `UsageOptionsMenu.tsx` (MIT). It stays open, so that a change shows.
 
 use gpui::{DismissEvent, EventEmitter, FocusHandle, Focusable, Subscription};
+use i18n::{mark, translate};
 use settings::{AgentUsageDisplay, AgentUsagePercent};
 use ui::{design_metrics::overlay, prelude::*};
 use workspace::{StatusBarSettings, item::Settings as _};
@@ -16,31 +17,31 @@ pub(crate) enum Choice {
 /// Each section, its choices and their words.
 const SECTIONS: [(&str, [(&str, &str, Choice); 2]); 2] = [
     (
-        "View",
+        mark("View"),
         [
             (
                 "usage-option-detailed",
-                "Detailed",
+                mark("Detailed"),
                 Choice::View(AgentUsageDisplay::Detailed),
             ),
             (
                 "usage-option-compact",
-                "Compact",
+                mark("Compact"),
                 Choice::View(AgentUsageDisplay::Compact),
             ),
         ],
     ),
     (
-        "Show",
+        mark("Show"),
         [
             (
                 "usage-option-left",
-                "Left",
+                mark("Left"),
                 Choice::Show(AgentUsagePercent::Remaining),
             ),
             (
                 "usage-option-used",
-                "Used",
+                mark("Used"),
                 Choice::Show(AgentUsagePercent::Used),
             ),
         ],
@@ -125,7 +126,7 @@ impl UsageOptionsMenu {
                 gpui::transparent_black()
             })
             .child(
-                Button::new(id, label)
+                Button::new(id, translate(label))
                     .label_size(LabelSize::Small)
                     .style(if current {
                         ButtonStyle::Filled
@@ -158,7 +159,11 @@ impl Render for UsageOptionsMenu {
                     .map(|(index, choice)| self.choice(section * 2 + index, choice, cx));
                 v_flex()
                     .gap(px(4.))
-                    .child(Label::new(title).size(LabelSize::Small).color(Color::Muted))
+                    .child(
+                        Label::new(translate(title))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
                     .child(h_flex().gap(px(2.)).children(choices))
             })
             .collect();

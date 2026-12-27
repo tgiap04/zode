@@ -2,6 +2,7 @@
 
 use editor::{Editor, MultiBufferOffset};
 use gpui::{Context, Entity, Window};
+use i18n::t;
 use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -17,16 +18,16 @@ impl MarkdownPreviewView {
                 div()
                     .debug_selector(|| "markdown-preview-source-switch".to_string())
                     .child(
-                        Button::new("markdown-preview-source", "Source")
+                        Button::new("markdown-preview-source", t("Source"))
                             .label_size(LabelSize::Small)
-                            .tooltip(Tooltip::text("Edit the Markdown source"))
+                            .tooltip(Tooltip::text(t("Edit the Markdown source")))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.show_source(window, cx)),
                             ),
                     ),
             )
             .child(
-                Button::new("markdown-preview-rendered", "Preview")
+                Button::new("markdown-preview-rendered", t("Preview"))
                     .label_size(LabelSize::Small)
                     .toggle_state(true),
             )

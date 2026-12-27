@@ -1,10 +1,14 @@
 use std::{path::Path, time::Duration};
 
-use agent_toolkit::accounts::{self, Account, Accounts, Provider};
+use agent_toolkit::{
+    accounts::{self, Account, Accounts, Provider},
+    separate_accounts,
+};
 use agent_usage::{AccountUsage, AccountsWatch};
 use anyhow::{Context as _, Result, ensure};
 use collections::HashMap;
 use gpui::{Context, Entity, PromptLevel, Render, SharedString, Subscription, WeakEntity, Window};
+use i18n::{mark, t, tr, tr_message};
 use project::{
     AgentBinary, AgentId,
     agent_server_store::{CLAUDE_CODE_AGENT_ID, CODEX_AGENT_ID},
@@ -21,12 +25,16 @@ use super::{
 };
 use crate::account_launch;
 
+mod separate;
+
 /// How long removing an account waits for Codex to forget its sign-in.
 const SIGN_OUT_LIMIT: Duration = Duration::from_secs(10);
 
 pub(super) struct AccountsPage {
     workspace: WeakEntity<Workspace>,
     accounts: Accounts,
+    /// Those of the CLIs with no usage to show and no switching.
+    separate: separate_accounts::Accounts,
     /// Who each account is signed in as, by id; the CLI's own sign-in goes
     /// under the provider's name.
     people: HashMap<String, Option<String>>,
@@ -120,8 +128,9 @@ impl AccountsPage {
         Self {
             workspace,
             accounts: Accounts::default(),
+            separate: separate_accounts::Accounts::default(),
             people: HashMap::default(),
-            label: cx.new(|cx| InputField::new(window, cx, "Name, such as Work")),
+            label: cx.new(|cx| InputField::new(window, cx, t("Name, such as Work"))),
             usage_sources: cx.new(|cx| UsageSources::new(Facts::of_this_run(cx), window, cx)),
             problem: None,
             _usage_reads: Provider::ALL
@@ -135,6 +144,7 @@ impl AccountsPage {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         Self::work(cx, read, Self::show);
+        self.reload_separate(cx);
     }
 
     fn show(&mut self, (accounts, people): Read, _: &mut Context<Self>) {
@@ -153,13 +163,21 @@ impl AccountsPage {
         );
     }
 
-    fn add(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
+    /// The name typed for a new account, taken out of its field.
+    fn take_label(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let label = self.label.read(cx).text(cx).trim().to_string();
         if label.is_empty() {
-            self.fail(anyhow::anyhow!("Give the account a name first"), cx);
-            return;
+            self.fail(anyhow::anyhow!(mark("Give the account a name first")), cx);
+            return None;
         }
         self.label.update(cx, |field, cx| field.clear(window, cx));
+        Some(label)
+    }
+
+    fn add(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(label) = self.take_label(window, cx) else {
+            return;
+        };
         let workspace = self.workspace.clone();
         let handle = window.window_handle();
         Self::work(
@@ -170,14 +188,14 @@ impl AccountsPage {
                     added = Some(accounts.add(provider, &label));
                     Ok(())
                 })?;
-                Ok((read, added.context("the account was not added")?))
+                Ok((read, added.context(mark("the account was not added"))?))
             },
             move |this, (read, account), cx| {
                 this.show(read, cx);
                 // Its row in the popover, and its card here, are read with the
                 // others.
                 agent_usage::list_accounts_again(cx);
-                sign_in(workspace, account, handle, cx);
+                sign_in(workspace, SignIn::WithUsage(account), handle, cx);
             },
         );
     }
@@ -187,17 +205,20 @@ impl AccountsPage {
             Ok(home) => home,
             Err(error) => return self.fail(error, cx),
         };
-        if let Some(why) = account_launch::in_use(&account, &home, cx) {
+        if let Some(why) = account_launch::in_use(&account.id, &account.label, &home, cx) {
             return self.fail(anyhow::anyhow!(why), cx);
         }
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Remove the account {}?", account.label),
-            Some(
+            &tr!("Remove the account {name}?", name = account.label),
+            Some(t(
                 "Its sign-in and settings kept by Zode are deleted. Your sessions, and the \
                  account itself, are not.",
-            ),
-            &["Remove", "Cancel"],
+            )),
+            &[
+                gpui::PromptButton::new(t("Remove")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -206,7 +227,7 @@ impl AccountsPage {
             }
             this.update(cx, |this, cx| {
                 // One can have been opened while the question was.
-                if let Some(why) = account_launch::in_use(&account, &home, cx) {
+                if let Some(why) = account_launch::in_use(&account.id, &account.label, &home, cx) {
                     return this.fail(anyhow::anyhow!(why), cx);
                 }
                 let provider = account.provider;
@@ -216,8 +237,11 @@ impl AccountsPage {
                     move || {
                         ensure!(
                             !crate::hosted::any_under_account(&home)?,
-                            "An agent in the background is running under {}. Stop it first.",
-                            account.label
+                            "{}",
+                            tr!(
+                                "An agent in the background is running under {account}. Stop it first.",
+                                account = account.label
+                            )
                         );
                         sign_out(&account);
                         // The sign-in first: an entry that is left can be
@@ -255,10 +279,10 @@ impl AccountsPage {
             (Some(person), _) => person.clone(),
             // Claude keeps the sign-in in the keychain on macOS, so not
             // finding one is not proof there is none.
-            (None, _) => "Not signed in, as far as Zode can tell".to_string(),
+            (None, _) => t("Not signed in, as far as Zode can tell").to_string(),
         };
         let title: SharedString = account.map_or_else(
-            || "The sign-in your CLI has now".into(),
+            || t("The sign-in your CLI has now").into(),
             |account| account.label.clone().into(),
         );
         let usage = agent_usage::account_usage(provider, id.as_deref(), cx)
@@ -280,11 +304,11 @@ impl AccountsPage {
                     let to_remove = account.clone();
                     actions
                         .child(
-                            Button::new(SharedString::from(format!("sign-in-{key}")), "Sign In")
+                            Button::new(SharedString::from(format!("sign-in-{key}")), t("Sign In"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     sign_in(
                                         this.workspace.clone(),
-                                        account.clone(),
+                                        SignIn::WithUsage(account.clone()),
                                         window.window_handle(),
                                         cx,
                                     )
@@ -296,7 +320,7 @@ impl AccountsPage {
                 })
                 .when(!selected, |actions| {
                     actions.child(
-                        Button::new(SharedString::from(format!("use-{key}")), "Use")
+                        Button::new(SharedString::from(format!("use-{key}")), t("Use"))
                             .style(ButtonStyle::Filled)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select(provider, id.clone(), cx)
@@ -307,7 +331,7 @@ impl AccountsPage {
             .gap_2()
             .child(Label::new(title).truncate())
             .when(selected, |title| {
-                title.child(Chip::new("In use").label_color(Color::Success))
+                title.child(Chip::new(t("In use")).label_color(Color::Success))
             });
         row(
             agent_glyph(agent_of(provider)),
@@ -329,8 +353,8 @@ fn usage_of(
     let gauge = format!("accounts-usage-{key}");
     let refresh = format!("accounts-usage-refresh-{key}");
     let tooltip = match provider {
-        Provider::Claude => "Refresh Claude usage",
-        Provider::Codex => "Refresh Codex usage",
+        Provider::Claude => t("Refresh Claude usage"),
+        Provider::Codex => t("Refresh Codex usage"),
     };
     h_flex()
         .gap_1()
@@ -368,11 +392,68 @@ fn sign_out(account: &Account) {
     accounts::sign_out_of_keyring(&accounts::root(), account, &codex, SIGN_OUT_LIMIT).log_err();
 }
 
+/// An account to be signed in to.
+#[derive(Clone)]
+enum SignIn {
+    WithUsage(Account),
+    Separate(separate_accounts::Account),
+}
+
+impl SignIn {
+    fn agent(&self) -> &'static str {
+        match self {
+            Self::WithUsage(account) => agent_of(account.provider),
+            Self::Separate(account) => account_launch::separate::agent_of(account.cli),
+        }
+    }
+
+    fn cli_name(&self) -> &'static str {
+        match self {
+            Self::WithUsage(account) => name(account.provider),
+            Self::Separate(account) => account_launch::separate::name(account.cli),
+        }
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            Self::WithUsage(account) => &account.id,
+            Self::Separate(account) => &account.id,
+        }
+    }
+
+    fn label(&self) -> &str {
+        match self {
+            Self::WithUsage(account) => &account.label,
+            Self::Separate(account) => &account.label,
+        }
+    }
+
+    /// `has_private_server` for an OpenCode that would have a server running in
+    /// the background, the user's own, sign in instead.
+    fn args(&self, has_private_server: bool) -> Vec<&'static str> {
+        let args = match self {
+            Self::WithUsage(account) => account.provider.sign_in_args(),
+            Self::Separate(account) => account.cli.sign_in_args(),
+        };
+        let mut args = args.to_vec();
+        args.extend(has_private_server.then_some("--standalone"));
+        args
+    }
+
+    /// Blocking.
+    fn prepare(&self) -> Result<account_launch::AccountLaunch> {
+        match self {
+            Self::WithUsage(account) => account_launch::prepare_account(account),
+            Self::Separate(account) => account_launch::separate::prepare_account(account),
+        }
+    }
+}
+
 /// Opens a terminal in which the CLI signs in under `account`. What is typed
 /// there goes to the CLI and nowhere else.
 fn sign_in(
     workspace: WeakEntity<Workspace>,
-    account: Account,
+    account: SignIn,
     window: gpui::AnyWindowHandle,
     cx: &mut Context<AccountsPage>,
 ) {
@@ -392,35 +473,47 @@ fn sign_in(
 
 async fn open_sign_in(
     workspace: &WeakEntity<Workspace>,
-    account: Account,
+    account: SignIn,
     window: gpui::AnyWindowHandle,
     cx: &mut gpui::AsyncApp,
 ) -> Result<()> {
-    let provider = account.provider;
-    let agent = AgentId::new(agent_of(provider));
+    let agent = AgentId::new(account.agent());
     let (is_local, store) = workspace.read_with(cx, |workspace, cx| {
         let project = workspace.project().read(cx);
         (project.is_local(), project.agent_server_store().clone())
     })?;
     ensure!(
         is_local,
-        "Accounts are kept on this machine: sign in from a local project"
+        t("Accounts are kept on this machine: sign in from a local project")
     );
     let binary = store
         .update(cx, |store, cx| store.resolve_agent_binary(&agent, cx))
         .await?;
     let AgentBinary::Found(binary) = binary else {
-        anyhow::bail!("{provider:?}'s command is not installed");
+        anyhow::bail!(tr_message!(
+            "{cli_name}'s command is not installed",
+            cli_name = account.cli_name()
+        ));
+    };
+    let has_private_server = agent.as_ref() == project::OPENCODE_AGENT_ID && {
+        let version = store.update(cx, |store, cx| store.opencode_version(&agent, &binary, cx));
+        crate::agent_browser_launch::opencode_standalone_from_probe(version.await)
     };
     // Until the terminal has ended: its account cannot be removed meanwhile.
-    let _signing_in = cx.update(|cx| account_launch::signing_in(&account, cx));
+    let _signing_in = cx.update(|cx| account_launch::signing_in(account.id(), cx));
     let launch = cx
         .background_spawn({
             let account = account.clone();
-            async move { account_launch::prepare_account(&account) }
+            async move { account.prepare() }
         })
         .await?;
-    let task = account_launch::sign_in_task(&account, Path::new(&binary), launch);
+    let task = account_launch::sign_in_task(
+        account.id(),
+        account.label(),
+        Path::new(&binary),
+        &account.args(has_private_server),
+        launch,
+    );
     let finished = cx.update_window(window, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.spawn_in_terminal(task, window, cx)
@@ -436,10 +529,10 @@ fn claude_usage_switch(cx: &App) -> Div {
     let on = StatusBarSettings::get_global(cx).claude_usage_polling;
     let switch = SwitchField::new(
         "claude-usage-polling",
-        Some("Check Claude usage"),
+        Some(t("Check Claude usage")),
         Some(
-            "Use your Claude Code login to check usage, credits and inactive accounts. Turn off \
-             for terminal readings only."
+            t("Use your Claude Code login to check usage, credits and inactive accounts. Turn off \
+             for terminal readings only.")
                 .into(),
         ),
         on,
@@ -461,9 +554,11 @@ fn claude_usage_switch(cx: &App) -> Div {
 impl Render for AccountsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = page(
-            "Accounts",
-            "Agents opened from now on in local projects run under the account in use. \
-             Sessions, skills and settings are shared between accounts.",
+            t("Accounts"),
+            t(
+                "Agents opened from now on in local projects run under the account in use. \
+             Claude Code and Codex accounts share sessions, skills and settings.",
+            ),
             self.problem.as_ref(),
         );
         for provider in Provider::ALL {
@@ -480,14 +575,19 @@ impl Render for AccountsPage {
             }
             body = body.child(section(name(provider)).child(card(rows, cx)));
         }
+        for section in self.render_separate(cx) {
+            body = body.child(section);
+        }
         let this = cx.weak_entity();
         let switch = SwitchField::new(
             "auto-switch",
-            Some("Switch when the account in use runs out"),
+            Some(t("Switch when the account in use runs out")),
             Some(
-                "New sessions, and running ones that reach the limit, go on under the account \
-                 with the most left."
-                    .into(),
+                t(
+                    "New sessions of Claude Code and Codex, and running ones that reach the limit, \
+                 go on under the account with the most left.",
+                )
+                .into(),
             ),
             self.accounts.auto_switch,
             move |state, _, cx| {
@@ -509,7 +609,7 @@ impl Render for AccountsPage {
             },
         );
         body.child(
-            section("Add an account").child(card(
+            section(t("Add an account")).child(card(
                 [form()
                     .child(
                         h_flex()
@@ -518,7 +618,7 @@ impl Render for AccountsPage {
                             .children(Provider::ALL.map(|provider| {
                                 Button::new(
                                     SharedString::from(format!("add-{provider:?}")),
-                                    format!("Add {}", name(provider)),
+                                    tr!("Add {provider}", provider = name(provider)),
                                 )
                                 .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(
@@ -526,14 +626,15 @@ impl Render for AccountsPage {
                                 ))
                             })),
                     )
-                    .child(muted(
+                    .child(self.render_add_separate(cx))
+                    .child(muted(t(
                         "A terminal opens in which the CLI signs in. Zode does not see what you \
                          type there. Check that your plan's terms allow using several accounts.",
-                    ))],
+                    )))],
                 cx,
             )),
         )
-        .child(section("When a limit is reached").child(card([form().child(switch)], cx)))
+        .child(section(t("When a limit is reached")).child(card([form().child(switch)], cx)))
         .child(self.usage_sources.clone())
     }
 }

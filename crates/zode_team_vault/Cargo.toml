@@ -29,6 +29,7 @@ base64.workspace = true
 db.workspace = true
 futures.workspace = true
 gpui.workspace = true
+i18n.workspace = true
 log.workspace = true
 remote_relay_protocol.workspace = true
 ring.workspace = true

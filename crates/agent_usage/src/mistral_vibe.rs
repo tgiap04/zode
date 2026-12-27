@@ -1,6 +1,7 @@
 //! Mistral Vibe's monthly budget, asked with the API key or the browser
 //! sign-in the Vibe CLI uses. Vibe alone renews that sign-in.
 
+use i18n::{mark, tr_message};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -27,11 +28,13 @@ const BODY_LIMIT: usize = 64 * 1024;
 /// Vibe takes a token for stale this long before it expires.
 const SKEW_SECONDS: f64 = 30.0;
 const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-const RUN_VIBE: &str = "Mistral Vibe session expired — run vibe, then retry usage.";
-const KEYRING_UNREADABLE: &str = "Unable to read the Mistral Vibe keyring";
-const MACOS_SIGN_IN: &str = "Signed in to Mistral Vibe with a browser login, which Zode cannot \
+const RUN_VIBE: &str = mark("Mistral Vibe session expired — run vibe, then retry usage.");
+const KEYRING_UNREADABLE: &str = mark("Unable to read the Mistral Vibe keyring");
+const MACOS_SIGN_IN: &str = mark(
+    "Signed in to Mistral Vibe with a browser login, which Zode cannot \
                              read on macOS without a Keychain prompt. Set MISTRAL_API_KEY or \
-                             sign in to Vibe with an API key.";
+                             sign in to Vibe with an API key.",
+);
 
 pub(crate) fn fetch(reach: Reach, handed: Handed) -> BoxFuture<'static, Outcome> {
     async move {
@@ -85,7 +88,7 @@ fn account(credential: &Credential) -> AccountKey {
 
 /// The month's window, `None` for an account with no Vibe budget.
 async fn budget(reach: &Reach, credential: &Credential) -> Result<Option<UsageWindow>, Failure> {
-    let failed = |kind: FailureKind| Failure::new(kind, "Mistral Vibe usage request failed");
+    let failed = |kind: FailureKind| Failure::new(kind, mark("Mistral Vibe usage request failed"));
     let lapsed = || Failure::new(FailureKind::DelegatedRefresh, RUN_VIBE);
     let secret =
         |value: &str| usage_http::secret_header(value).ok_or_else(|| failed(FailureKind::Unknown));
@@ -143,7 +146,7 @@ async fn budget(reach: &Reach, credential: &Credential) -> Result<Option<UsageWi
     let refused = |kind: FailureKind| {
         Failure::new(
             kind,
-            format!("Mistral Vibe usage request failed (HTTP {status})"),
+            tr_message!("Mistral Vibe usage request failed (HTTP {status})", status),
         )
     };
     match status {
@@ -152,13 +155,13 @@ async fn budget(reach: &Reach, credential: &Credential) -> Result<Option<UsageWi
         401 => {
             return Err(Failure::new(
                 FailureKind::StaleToken,
-                "Mistral API key was rejected (HTTP 401)",
+                mark("Mistral API key was rejected (HTTP 401)"),
             ));
         }
         403 => {
             return Err(Failure::new(
                 FailureKind::MissingScope,
-                "Mistral Vibe usage needs permission to view organization usage",
+                mark("Mistral Vibe usage needs permission to view organization usage"),
             ));
         }
         404 => return Ok(None),
@@ -170,7 +173,7 @@ async fn budget(reach: &Reach, credential: &Credential) -> Result<Option<UsageWi
                 .and_then(|value| retry_after::parse(value, now));
             return Err(Failure::new(
                 FailureKind::RateLimited,
-                "Mistral Vibe usage request was rate limited",
+                mark("Mistral Vibe usage request was rate limited"),
             )
             .retry_after(wait, now));
         }
@@ -182,7 +185,7 @@ async fn budget(reach: &Reach, credential: &Credential) -> Result<Option<UsageWi
     monthly(&data).ok_or_else(|| {
         Failure::new(
             FailureKind::Parse,
-            "Mistral Vibe usage response was invalid",
+            mark("Mistral Vibe usage response was invalid"),
         )
     })
 }

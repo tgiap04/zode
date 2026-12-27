@@ -10,6 +10,7 @@ use anyhow::{Result, bail};
 use git::repository::DiffType;
 use gpui::{AsyncApp, Entity};
 
+use i18n::{mark, tr_message};
 use settings::CommitMessageAgent;
 
 use crate::agent_server_store::{
@@ -339,7 +340,7 @@ pub async fn generate_commit_message(
         (staged, true)
     };
     if diff.trim().is_empty() {
-        bail!("There are no changes to describe.");
+        bail!(mark("There are no changes to describe."));
     }
 
     let branch = repository.read_with(cx, |repository, _| {
@@ -378,7 +379,7 @@ pub async fn generate_commit_message(
         .await?;
     match clean_answer(&answer) {
         Some(message) => Ok(message),
-        None => bail!("The agent answered with no commit message."),
+        None => bail!(mark("The agent answered with no commit message.")),
     }
 }
 
@@ -418,7 +419,9 @@ pub async fn generate_pull_request_description(
         .update(cx, |repository, _| repository.default_branch(true))
         .await??;
     let Some(base) = base else {
-        bail!("This repository has no default branch to compare the branch with.");
+        bail!(mark(
+            "This repository has no default branch to compare the branch with."
+        ));
     };
     let diff = repository
         .update(cx, |repository, cx| {
@@ -431,7 +434,10 @@ pub async fn generate_pull_request_description(
         })
         .await??;
     if diff.trim().is_empty() {
-        bail!("The branch has no changes against {base}.");
+        bail!(tr_message!(
+            "The branch has no changes against {base}.",
+            base
+        ));
     }
     let branch = repository.read_with(cx, |repository, _| {
         repository
@@ -454,7 +460,7 @@ pub async fn generate_pull_request_description(
         .await?;
     match PullRequestDraft::from_answer(&answer) {
         Some(draft) => Ok(draft),
-        None => bail!("The agent answered with no pull request title."),
+        None => bail!(mark("The agent answered with no pull request title.")),
     }
 }
 

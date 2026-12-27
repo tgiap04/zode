@@ -22,6 +22,7 @@
 //! the JSON *key names* it could not make sense of — never their values, since
 //! this payload comes from a process holding an authenticated session.
 
+use i18n::{Message, mark, tr_message};
 use std::path::Path;
 use std::time::Duration;
 
@@ -71,7 +72,7 @@ const HOST_UNREACHABLE_EXIT: i32 = 255;
 
 /// How a failure of the app-server's own request begins.
 const REFUSED_BY_CODEX: &str = "codex refused the request: ";
-const NO_ANSWER_IN_TIME: &str = "codex app-server did not answer in time";
+const NO_ANSWER_IN_TIME: &str = mark("codex app-server did not answer in time");
 
 /// Who started the app-server, which decides what its exit code means.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,9 +98,9 @@ pub enum Unavailable {
     HostUnavailable,
     /// The server answered, but this build could not find the windows in it.
     /// The payload is logged when this is produced.
-    Unreadable(SharedString),
+    Unreadable(Message),
     /// The process could not be started, or did not answer in time.
-    Failed(SharedString),
+    Failed(Message),
     /// The home holds no sign-in.
     NotSignedIn,
     /// A failure whose kind is known without reading the app-server's words.
@@ -301,14 +302,17 @@ fn parse_answer(line: &str) -> Result<Answer, Unavailable> {
             "codex app-server sent a line that is not JSON ({} bytes)",
             line.len()
         );
-        Unavailable::Unreadable("the response was not JSON-RPC".into())
+        Unavailable::Unreadable(mark("the response was not JSON-RPC").into())
     })?;
 
     if let Some(error) = envelope.error {
-        let message = error.message.unwrap_or_else(|| "no message".into());
-        return Err(Unavailable::Failed(
-            format!("{REFUSED_BY_CODEX}{message}").into(),
-        ));
+        let message = error
+            .message
+            .map_or_else(|| Message::from(mark("no message")), Message::from);
+        return Err(Unavailable::Failed(tr_message!(
+            "codex refused the request: {message}",
+            message
+        )));
     }
 
     let (limits, resets) = envelope.result.map_or((None, None), |result| {
@@ -339,7 +343,7 @@ fn parse_answer(line: &str) -> Result<Answer, Unavailable> {
         // With it, the reply stands, and its plan and credits with it.
         if !replied {
             return Err(Unavailable::Unreadable(
-                "codex answered, but this build could not read its rate limits".into(),
+                mark("codex answered, but this build could not read its rate limits").into(),
             ));
         }
     }
@@ -354,7 +358,7 @@ impl Unavailable {
     fn contact(&self) -> Option<Contact> {
         match self {
             Self::Unreadable(_) => Some(Contact::Busy),
-            Self::Failed(reason) if reason.as_ref() == NO_ANSWER_IN_TIME => Some(Contact::Unclear),
+            Self::Failed(reason) if &**reason == NO_ANSWER_IN_TIME => Some(Contact::Unclear),
             Self::Failed(reason) if reason.starts_with(REFUSED_BY_CODEX) => {
                 if self.was_answered_401() {
                     return Some(Contact::Refused);
@@ -496,17 +500,20 @@ async fn read_answer(mut command: Command, launched: Launched) -> Result<Answer,
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| {
-            Unavailable::Failed(format!("codex app-server would not start: {error}").into())
+            Unavailable::Failed(tr_message!(
+                "codex app-server would not start: {error}",
+                error
+            ))
         })?;
 
     let stdin = child
         .stdin
         .take()
-        .ok_or_else(|| Unavailable::Failed("codex app-server has no stdin".into()));
+        .ok_or_else(|| Unavailable::Failed(mark("codex app-server has no stdin").into()));
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| Unavailable::Failed("codex app-server has no stdout".into()));
+        .ok_or_else(|| Unavailable::Failed(mark("codex app-server has no stdout").into()));
     let (reply, stop) = match (stdin, stdout) {
         (Ok(stdin), Ok(stdout)) => {
             let reply = exchange(stdin, stdout).await;
@@ -546,7 +553,7 @@ async fn read_answer(mut command: Command, launched: Launched) -> Result<Answer,
             Err(Unavailable::HostUnavailable)
         }
         Ok(None) => Err(Unavailable::Failed(
-            "codex app-server closed without answering".into(),
+            mark("codex app-server closed without answering").into(),
         )),
         Err(error) => Err(error),
     }
@@ -571,7 +578,7 @@ async fn exchange(
     );
     for message in [initialize, request] {
         stdin.write_all(message.as_bytes()).await.map_err(|error| {
-            Unavailable::Failed(format!("could not talk to codex: {error}").into())
+            Unavailable::Failed(tr_message!("could not talk to codex: {error}", error))
         })?;
     }
     if let Err(error) = stdin.flush().await {
@@ -584,7 +591,7 @@ async fn exchange(
     // no id at all.
     let mut lines = Lines::new(stdout);
     while let Some(line) = lines.next().await.map_err(|error| {
-        Unavailable::Failed(format!("could not read codex's reply: {error}").into())
+        Unavailable::Failed(tr_message!("could not read codex's reply: {error}", error))
     })? {
         if is_reply_to(&line, RATE_LIMITS_ID) {
             return Ok(Some(line));
@@ -609,7 +616,7 @@ pub(crate) async fn read(
         Presence::Unreadable => {
             return Err(Unavailable::Answered(Failure::new(
                 FailureKind::Unknown,
-                "Codex sign-in status is unavailable",
+                mark("Codex sign-in status is unavailable"),
             )));
         }
     }
@@ -686,7 +693,7 @@ async fn ask_endpoint(login: Option<&Login>, backend: &Backend) -> Result<Answer
         Some(Login::ChatGpt(tokens)) => backend.ask(tokens).await,
         _ => Err(Failure::new(
             FailureKind::Unknown,
-            "there is no ChatGPT sign-in to ask with",
+            mark("there is no ChatGPT sign-in to ask with"),
         )),
     }
 }
@@ -720,7 +727,7 @@ async fn after_refused_sign_in(
         // in again repairs those.
         failure = Unavailable::Answered(Failure::new(
             FailureKind::StaleToken,
-            "codex asks for a ChatGPT sign-in",
+            mark("codex asks for a ChatGPT sign-in"),
         ));
     }
     if !managed {

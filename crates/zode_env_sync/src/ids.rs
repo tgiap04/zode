@@ -1,6 +1,7 @@
 use ring::rand::{SecureRandom as _, SystemRandom};
 
 use crate::EnvCryptoError;
+use i18n::{mark, tr_message};
 
 /// 128 bits. Long enough that two clients never collide without coordination,
 /// short enough to read in a log line.
@@ -14,7 +15,7 @@ const ID_CHARS: usize = ID_BYTES * 2;
 /// point: a project id must never be usable where an entry id is expected, and
 /// the compiler is a better guard for that than care.
 macro_rules! id_type {
-    ($name:ident, $what:literal) => {
+    ($name:ident, $what:expr) => {
         #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name([u8; ID_BYTES]);
 
@@ -27,9 +28,9 @@ macro_rules! id_type {
             /// input is an id the server cannot guess its way back from.
             pub fn generate() -> anyhow::Result<Self> {
                 let mut bytes = [0u8; ID_BYTES];
-                SystemRandom::new()
-                    .fill(&mut bytes)
-                    .map_err(|_| anyhow::anyhow!("the system random number generator refused"))?;
+                SystemRandom::new().fill(&mut bytes).map_err(|_| {
+                    anyhow::anyhow!(mark("the system random number generator refused"))
+                })?;
                 Ok(Self(bytes))
             }
 
@@ -41,10 +42,11 @@ macro_rules! id_type {
             /// slots on the server for one file.
             pub fn parse(raw: &str) -> Result<Self, EnvCryptoError> {
                 if raw.len() != ID_CHARS {
-                    return Err(EnvCryptoError::Malformed(format!(
-                        concat!("a ", $what, " has {} characters, this one has {}"),
-                        ID_CHARS,
-                        raw.len()
+                    return Err(EnvCryptoError::Malformed(tr_message!(
+                        "a {what} has {expected} characters, this one has {count}",
+                        what = i18n::Message::from($what),
+                        expected = ID_CHARS,
+                        count = raw.len()
                     )));
                 }
                 let mut bytes = [0u8; ID_BYTES];
@@ -99,15 +101,15 @@ fn hex_value(byte: u8) -> Result<u8, EnvCryptoError> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
         b'a'..=b'f' => Ok(byte - b'a' + 10),
-        other => Err(EnvCryptoError::Malformed(format!(
-            "'{}' is not lowercase hexadecimal",
-            other as char
+        other => Err(EnvCryptoError::Malformed(tr_message!(
+            "'{char}' is not lowercase hexadecimal",
+            char = other as char
         ))),
     }
 }
 
-id_type!(EntryId, "entry id");
-id_type!(ProjectId, "project id");
+id_type!(EntryId, mark("entry id"));
+id_type!(ProjectId, mark("project id"));
 
 #[cfg(test)]
 mod tests {

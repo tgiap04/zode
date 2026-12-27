@@ -3,11 +3,12 @@
 //! take as a single one is refused, so that nothing is left to a second opinion.
 
 use anyhow::{Context as _, Result, bail};
+use i18n::mark;
 use roxmltree::Node;
 use simplecss::DeclarationTokenizer;
 use svgtypes::{FuncIRI, IRI, Paint};
 
-const UNREADABLE: &str = "one of its references cannot be read";
+const UNREADABLE: &str = mark("one of its references cannot be read");
 
 /// The ids that an element refers to, as the renderer looks them up: compared
 /// with the values of `id` byte for byte.

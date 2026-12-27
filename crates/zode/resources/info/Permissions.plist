@@ -19,4 +19,6 @@
 <key>NSCameraUsageDescription</key>
 <string>A web page open in the Zode browser is asking to use the camera.</string>
 <key>NSMicrophoneUsageDescription</key>
-<string>A web page open in the Zode browser is asking to use the microphone.</string>
+<string>Zode uses the microphone while you dictate, and when a web page open in its browser asks for it.</string>
+<key>NSSpeechRecognitionUsageDescription</key>
+<string>Zode turns what you dictate into text with the speech recognition of macOS.</string>

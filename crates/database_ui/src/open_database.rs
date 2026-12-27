@@ -13,6 +13,7 @@ use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, PathPromptOptions,
     WeakEntity, Window,
 };
+use i18n::{t, tr, tr_plural};
 use settings::Settings as _;
 use ui::{Checkbox, ModalFooter, ModalHeader, ToggleState, prelude::*};
 use util::ResultExt as _;
@@ -118,7 +119,7 @@ pub(crate) fn open_files(
         files: true,
         directories: false,
         multiple: true,
-        prompt: Some("Open Database".into()),
+        prompt: Some(t("Open Database").into()),
         show_hidden: false,
     });
     let handle = cx.weak_entity();
@@ -155,7 +156,7 @@ pub(crate) fn open_folder(
         files: false,
         directories: true,
         multiple: false,
-        prompt: Some("Open Folder".into()),
+        prompt: Some(t("Open Folder").into()),
         show_hidden: false,
     });
     let fs = workspace.project().read(cx).fs().clone();
@@ -172,7 +173,11 @@ pub(crate) fn open_folder(
             Err(error) => {
                 toast(
                     &handle,
-                    format!("Could not read {}: {error}", folder.display()),
+                    tr!(
+                        "Could not read {folder}: {error}",
+                        folder = folder.display(),
+                        error
+                    ),
                     cx,
                 );
                 return;
@@ -181,10 +186,10 @@ pub(crate) fn open_folder(
         match files.as_slice() {
             [] => toast(
                 &handle,
-                format!(
-                    "No database files in {} (looked for .{}).",
-                    folder.display(),
-                    DATABASE_FILE_EXTENSIONS.join(", .")
+                tr!(
+                    "No database files in {folder} (looked for .{extensions}).",
+                    folder = folder.display(),
+                    extensions = DATABASE_FILE_EXTENSIONS.join(", .")
                 ),
                 cx,
             ),
@@ -215,7 +220,7 @@ fn refuse_remote(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool
     workspace.show_toast(
         Toast::new(
             NotificationId::unique::<OpenDatabaseRefused>(),
-            "Opening a database file works in local projects. Add a remote one with Add Connection.",
+            t("Opening a database file works in local projects. Add a remote one with Add Connection."),
         ),
         cx,
     );
@@ -236,10 +241,10 @@ fn not_a_database_notice(skipped: &[PathBuf]) -> String {
                 .unwrap_or_else(|| path.display().to_string())
         })
         .collect();
-    format!(
-        "Skipped {} (not a database file; looked for .{}).",
-        names.join(", "),
-        DATABASE_FILE_EXTENSIONS.join(", .")
+    tr!(
+        "Skipped {names} (not a database file; looked for .{extensions}).",
+        names = names.join(", "),
+        extensions = DATABASE_FILE_EXTENSIONS.join(", .")
     )
 }
 
@@ -279,7 +284,10 @@ fn add_connections(
                 workspace.show_toast(
                     Toast::new(
                         NotificationId::unique::<OpenDatabaseFailed>(),
-                        format!("Could not open {} as a database.", first.path.display()),
+                        tr!(
+                            "Could not open {path} as a database.",
+                            path = first.path.display()
+                        ),
                     ),
                     cx,
                 );
@@ -385,10 +393,7 @@ impl Focusable for FolderDatabases {
 impl Render for FolderDatabases {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chosen = self.files.iter().filter(|(_, chosen)| *chosen).count();
-        let add_label: SharedString = match chosen {
-            1 => "Add 1 Connection".into(),
-            count => format!("Add {count} Connections").into(),
-        };
+        let add_label = tr_plural!(chosen, "Add 1 Connection", "Add {count} Connections");
         v_flex()
             .key_context("FolderDatabases")
             .track_focus(&self.focus_handle)
@@ -398,7 +403,7 @@ impl Render for FolderDatabases {
             .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| this.confirm(window, cx)))
             .child(
                 ModalHeader::new()
-                    .headline("Databases in this folder")
+                    .headline(t("Databases in this folder"))
                     .description(self.folder.display().to_string()),
             )
             .child(
@@ -436,7 +441,7 @@ impl Render for FolderDatabases {
                     h_flex()
                         .gap_1()
                         .child(
-                            Button::new("folder-databases-cancel", "Cancel")
+                            Button::new("folder-databases-cancel", t("Cancel"))
                                 .on_click(cx.listener(|_, _, _window, cx| cx.emit(DismissEvent))),
                         )
                         .child(

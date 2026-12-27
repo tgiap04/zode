@@ -1,0 +1,47 @@
+[package]
+name = "jump_palette"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/jump_palette.rs"
+doctest = false
+
+[dependencies]
+agent_ui.workspace = true
+browser_ui.workspace = true
+fuzzy_nucleo.workspace = true
+git_ui.workspace = true
+gpui.workspace = true
+i18n.workspace = true
+log.workspace = true
+picker.workspace = true
+project.workspace = true
+recent_projects.workspace = true
+terminal_view.workspace = true
+ui.workspace = true
+util.workspace = true
+workspace.workspace = true
+zode_actions.workspace = true
+
+[dev-dependencies]
+agent_ui = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+git = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+menu.workspace = true
+project = { workspace = true, features = ["test-support"] }
+recent_projects = { workspace = true, features = ["test-support"] }
+remote_connection = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+terminal_view = { workspace = true, features = ["test-support"] }
+theme = { workspace = true, features = ["test-support"] }
+theme_settings.workspace = true
+util = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }

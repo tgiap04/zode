@@ -12,6 +12,7 @@ use url::Url;
 use crate::backend::{GithubBackend, GithubFuture};
 use crate::error::{GithubError, GithubResult, shorten_message, unexpected};
 use crate::graphql::{self, documents};
+use crate::graphql_lifecycle;
 use crate::graphql_projects;
 use crate::graphql_reviews;
 use crate::http_transport::{RestAnswer, Transport, api_url};
@@ -22,13 +23,16 @@ use crate::model::{
     SharedProjects, SubIssuePosition, Viewer,
 };
 use crate::projects::{ProjectDetails, ProjectFieldInput, ProjectOwners};
-use crate::pull_requests::{MergeMethod, NewPullRequest, PullRequestDetails, PullRequestLink};
+use crate::pull_requests::{
+    BranchPullRequest, MAX_BRANCHES_PER_LOOKUP, MergeMethod, NewPullRequest, PullRequestDetails,
+    PullRequestFile, PullRequestLink, PullRequestStack,
+};
 use crate::rest::{self, PER_PAGE};
 use crate::rest_payloads::{
-    CommentPayload, IssuePayload, LabelPayload, MilestonePayload, PullRequestPayload,
-    RepositoryPayload, SearchIssuesPayload, UserPayload, state_reason_name,
+    CommentPayload, IssuePayload, LabelPayload, MilestonePayload, PullRequestFilePayload,
+    PullRequestPayload, RepositoryPayload, SearchIssuesPayload, UserPayload, state_reason_name,
 };
-use crate::reviews::{ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
+use crate::reviews::{NewReview, ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
 use crate::token::{GithubToken, TokenSource};
 use crate::write_queue::{WriteQueues, WriteTicket};
 
@@ -74,6 +78,16 @@ impl HttpBackend {
     {
         let ticket = self.transport.write_queue.ticket();
         work(self.transport.clone(), ticket).boxed()
+    }
+
+    /// A mutation whose answer only has to carry no error.
+    fn write_document(&self, document: &'static str, variables: Value) -> GithubFuture<()> {
+        self.run_write(move |transport, ticket| async move {
+            transport
+                .graphql_mutation(ticket, document, variables)
+                .await?;
+            Ok(())
+        })
     }
 
     fn write_reaction(
@@ -1082,6 +1096,77 @@ impl GithubBackend for HttpBackend {
         })
     }
 
+    fn pull_request_files(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> GithubFuture<Page<PullRequestFile>> {
+        let repository = repository.clone();
+        self.run(move |transport| async move {
+            let mut query = page_query(cursor.as_deref())?;
+            // GitHub's largest page: a file is found by reading them in turn.
+            for (name, value) in &mut query {
+                if *name == "per_page" {
+                    *value = FILES_PER_PAGE.to_string();
+                }
+            }
+            let number = number.to_string();
+            let url = api_url(
+                &repository_segments(&repository, &["pulls", &number, "files"]),
+                &query,
+            )?;
+            rest_page::<PullRequestFilePayload, PullRequestFile>(transport.get(url, true).await?)
+        })
+    }
+
+    fn submit_review(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        review: NewReview,
+    ) -> GithubFuture<()> {
+        if review.commit_id.is_empty() {
+            return futures::future::ready(Err(GithubError::Rejected {
+                message: "Zode does not know which commit this review is of. Reload and try again."
+                    .to_string(),
+            }))
+            .boxed();
+        }
+        let repository = repository.clone();
+        self.run_write(move |transport, ticket| async move {
+            let number = number.to_string();
+            let url = api_url(
+                &repository_segments(&repository, &["pulls", &number, "reviews"]),
+                &[],
+            )?;
+            transport
+                .write(ticket, Method::POST, url, Some(review_body(review)))
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn set_file_viewed(
+        &self,
+        pull_request_id: String,
+        path: String,
+        viewed: bool,
+    ) -> GithubFuture<()> {
+        let document = if viewed {
+            documents::MARK_FILE_AS_VIEWED
+        } else {
+            documents::UNMARK_FILE_AS_VIEWED
+        };
+        let variables = json!({ "pullRequestId": pull_request_id, "path": path });
+        self.run_write(move |transport, ticket| async move {
+            transport
+                .graphql_mutation(ticket, document, variables)
+                .await?;
+            Ok(())
+        })
+    }
+
     fn merge_pull_request(
         &self,
         pull_request_id: String,
@@ -1118,6 +1203,92 @@ impl GithubBackend for HttpBackend {
                 .graphql_mutation(ticket, documents::REOPEN_PULL_REQUEST, variables)
                 .await?;
             Ok(())
+        })
+    }
+
+    fn set_pull_request_draft(&self, pull_request_id: String, draft: bool) -> GithubFuture<()> {
+        let document = if draft {
+            documents::CONVERT_PULL_REQUEST_TO_DRAFT
+        } else {
+            documents::MARK_PULL_REQUEST_READY
+        };
+        self.write_document(document, json!({ "pullRequestId": pull_request_id }))
+    }
+
+    fn enable_auto_merge(
+        &self,
+        pull_request_id: String,
+        method: MergeMethod,
+        expected_head_oid: String,
+    ) -> GithubFuture<()> {
+        let variables = json!({
+            "pullRequestId": pull_request_id,
+            "mergeMethod": method.graphql_name(),
+            "expectedHeadOid": expected_head_oid,
+        });
+        self.write_document(documents::ENABLE_AUTO_MERGE, variables)
+    }
+
+    fn disable_auto_merge(&self, pull_request_id: String) -> GithubFuture<()> {
+        let variables = json!({ "pullRequestId": pull_request_id });
+        self.write_document(documents::DISABLE_AUTO_MERGE, variables)
+    }
+
+    fn enqueue_pull_request(
+        &self,
+        pull_request_id: String,
+        expected_head_oid: String,
+    ) -> GithubFuture<()> {
+        let variables = json!({
+            "pullRequestId": pull_request_id,
+            "expectedHeadOid": expected_head_oid,
+        });
+        self.write_document(documents::ENQUEUE_PULL_REQUEST, variables)
+    }
+
+    fn dequeue_pull_request(&self, pull_request_id: String) -> GithubFuture<()> {
+        let variables = json!({ "id": pull_request_id });
+        self.write_document(documents::DEQUEUE_PULL_REQUEST, variables)
+    }
+
+    fn pull_request_stack(
+        &self,
+        repository: &RepositoryId,
+        head_branch: String,
+        base_branch: String,
+    ) -> GithubFuture<PullRequestStack> {
+        let mut variables = repository_variables(repository);
+        variables["head"] = json!(head_branch);
+        variables["base"] = json!(base_branch);
+        self.run(move |transport| async move {
+            let data = transport
+                .graphql(documents::PULL_REQUEST_STACK, variables)
+                .await?;
+            graphql_lifecycle::parse_stack(repository_of(&data)?)
+        })
+    }
+
+    fn branch_pull_requests(
+        &self,
+        repository: &RepositoryId,
+        head: &RepositoryId,
+        branches: Vec<String>,
+    ) -> GithubFuture<HashMap<String, BranchPullRequest>> {
+        if branches.is_empty() {
+            return futures::future::ready(Ok(HashMap::new())).boxed();
+        }
+        if branches.len() > MAX_BRANCHES_PER_LOOKUP {
+            return futures::future::ready(Err(graphql_lifecycle::too_many_branches())).boxed();
+        }
+        let mut variables = repository_variables(repository);
+        for (index, branch) in branches.iter().enumerate() {
+            variables[format!("branch{index}")] = json!(branch);
+        }
+        let head = head.clone();
+        self.run(move |transport| async move {
+            let document = graphql_lifecycle::branch_pull_requests_document(branches.len());
+            let data = transport.graphql(&document, variables).await?;
+            graphql_lifecycle::parse_branch_pull_requests(repository_of(&data)?, &head, &branches)
         })
     }
 
@@ -1229,6 +1400,40 @@ impl GithubBackend for HttpBackend {
             Ok(())
         })
     }
+}
+
+const FILES_PER_PAGE: u32 = 100;
+
+fn review_body(review: NewReview) -> Value {
+    let mut body = json!({
+        "commit_id": review.commit_id,
+        "event": review.event.rest_name(),
+    });
+    if !review.body.is_empty() {
+        body["body"] = json!(review.body);
+    }
+    if !review.comments.is_empty() {
+        let comments = review
+            .comments
+            .into_iter()
+            .map(|comment| {
+                let side = comment.side.rest_name();
+                let mut entry = json!({
+                    "path": comment.path,
+                    "line": comment.line,
+                    "side": side,
+                    "body": comment.body,
+                });
+                if let Some(start_line) = comment.start_line {
+                    entry["start_line"] = json!(start_line);
+                    entry["start_side"] = json!(side);
+                }
+                entry
+            })
+            .collect::<Vec<_>>();
+        body["comments"] = Value::Array(comments);
+    }
+    body
 }
 
 /// What `updateRefs` reads as "delete the ref".

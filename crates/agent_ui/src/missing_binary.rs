@@ -1,4 +1,5 @@
 use gpui::{AnyElement, ClipboardItem, Entity, WeakEntity, Window};
+use i18n::{t, tr};
 use project::AgentBinaryMissing;
 use terminal_view::terminal_panel::TerminalPanel;
 use ui::{Tooltip, prelude::*};
@@ -25,7 +26,7 @@ pub(crate) fn notify(
     let binary = missing.binary;
     let install = missing.install_command;
     let docs = missing.docs_url;
-    let message = format!("`{binary}` was not found on this machine.");
+    let message = tr!("`{binary}` was not found on this machine.", binary);
 
     workspace
         .update(cx, |workspace, cx| {
@@ -38,12 +39,12 @@ pub(crate) fn notify(
                             message.clone(),
                             cx,
                         )
-                        .primary_message("Copy install command")
+                        .primary_message(t("Copy install command"))
                         .primary_icon(IconName::Copy)
                         .primary_on_click(move |_window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(install.to_string()));
                         })
-                        .more_info_message("Installation docs")
+                        .more_info_message(t("Installation docs"))
                         .more_info_url(docs)
                     })
                 },
@@ -82,7 +83,7 @@ pub(crate) fn open_install_terminal(
         })?;
         anyhow::Ok(())
     })
-    .detach_and_prompt_err("Failed to open a terminal", window, cx, |_, _, _| None);
+    .detach_and_prompt_err(t("Failed to open a terminal"), window, cx, |_, _, _| None);
 }
 
 pub(crate) fn render(
@@ -101,12 +102,13 @@ pub(crate) fn render(
         Icon::new(IconName::Warning)
             .size(IconSize::Medium)
             .color(Color::Warning),
-        format!("{display_name} is not installed"),
+        tr!("{agent} is not installed", agent = display_name),
         Color::Default,
     )
     .child(
-        Label::new(format!(
-            "zode could not find `{binary}` in your shell environment."
+        Label::new(tr!(
+            "zode could not find `{binary}` in your shell environment.",
+            binary
         ))
         .color(Color::Muted),
     )
@@ -131,7 +133,7 @@ pub(crate) fn render(
             .child(
                 IconButton::new("copy-install-command", IconName::Copy)
                     .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Copy"))
+                    .tooltip(Tooltip::text(t("Copy")))
                     .on_click(move |_, _window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(install.to_string()));
                     }),
@@ -141,11 +143,11 @@ pub(crate) fn render(
         h_flex()
             .gap_2()
             .child(
-                Button::new("install-now", "Install Now")
+                Button::new("install-now", t("Install Now"))
                     .style(ButtonStyle::Filled)
-                    .tooltip(Tooltip::text(
+                    .tooltip(Tooltip::text(t(
                         "Opens a terminal with the command typed, ready for you to run",
-                    ))
+                    )))
                     .on_click({
                         let view = view.downgrade();
                         move |_, window, cx| {
@@ -159,7 +161,7 @@ pub(crate) fn render(
             // The CLI can be installed while this screen is open, so there has
             // to be a way back that is not "close the tab and click again".
             .child(
-                Button::new("check-again", "Check Again")
+                Button::new("check-again", t("Check Again"))
                     .style(ButtonStyle::Subtle)
                     .start_icon(Icon::new(IconName::RotateCw).size(IconSize::Small))
                     .loading(checking)
@@ -172,7 +174,7 @@ pub(crate) fn render(
                     }),
             )
             .child(
-                Button::new("install-docs", "Docs")
+                Button::new("install-docs", t("Docs"))
                     .style(ButtonStyle::Subtle)
                     .on_click(move |_, _window, cx| cx.open_url(docs)),
             ),

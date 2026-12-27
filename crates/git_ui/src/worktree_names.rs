@@ -1,4 +1,5 @@
 use collections::HashSet;
+use i18n::mark;
 use rand::Rng;
 
 const ADJECTIVES: &[&str] = &[
@@ -72,38 +73,57 @@ pub fn validate_worktree_name(name: &str) -> Result<(), &'static str> {
     use std::path::{Component, Path};
 
     if name.trim().is_empty() {
-        return Err("a worktree name cannot be empty");
+        return Err(mark("a worktree name cannot be empty"));
     }
     if name != name.trim() {
-        return Err("a worktree name cannot start or end with whitespace");
+        return Err(mark("a worktree name cannot start or end with whitespace"));
     }
     if name.chars().any(|c| c.is_control()) {
-        return Err("a worktree name cannot contain control characters");
+        return Err(mark("a worktree name cannot contain control characters"));
     }
     // Rejected on every platform, not just Windows: on unix a backslash is a
     // legal filename character, but the same string is handed to git as a
     // branch name and travels to remote machines that may not be unix.
     if name.contains('\\') {
-        return Err("a worktree name cannot contain a backslash");
+        return Err(mark("a worktree name cannot contain a backslash"));
     }
 
     let path = Path::new(name);
     if path.is_absolute() || path.has_root() {
-        return Err("a worktree name cannot be an absolute path");
+        return Err(mark("a worktree name cannot be an absolute path"));
     }
     for component in path.components() {
         match component {
             Component::ParentDir => {
-                return Err("a worktree name cannot contain `..`");
+                return Err(mark("a worktree name cannot contain `..`"));
             }
             Component::CurDir => {
-                return Err("a worktree name cannot contain `.` as a path segment");
+                return Err(mark("a worktree name cannot contain `.` as a path segment"));
             }
             Component::RootDir | Component::Prefix(_) => {
-                return Err("a worktree name cannot be an absolute path");
+                return Err(mark("a worktree name cannot be an absolute path"));
             }
             Component::Normal(_) => {}
         }
+    }
+    Ok(())
+}
+
+/// Whether `base` can be handed to Git as the commit a branch starts from. It
+/// comes from a text field, and one that starts with a dash is read as an
+/// option.
+pub fn validate_base(base: &str) -> Result<(), &'static str> {
+    if base.is_empty() {
+        return Err(mark("name a branch, tag or commit"));
+    }
+    if base.starts_with('-') {
+        return Err(mark("a base cannot start with a dash"));
+    }
+    if base
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(mark("a base cannot contain spaces or control characters"));
     }
     Ok(())
 }

@@ -14,11 +14,12 @@ use crate::sql_dialect::Dialect;
 use database::client::DriverError;
 use database::protocol::{Cell, ColumnValue, EditValue, ErrorCode, RowChange};
 use gpui::{Context, PromptLevel, SharedString, Window};
+use i18n::{error_text, mark, t, tr, tr_plural, translate};
 use std::collections::BTreeMap;
 
 /// What a failed save says about a row that matched nothing: a conflict, in the
 /// words the cell shows.
-const CONFLICT: &str = "changed or removed since it was read — reload the page";
+const CONFLICT: &str = mark("changed or removed since it was read — reload the page");
 
 /// Everything one save sends, and where each part came from on the page, so a
 /// refusal that names change `n` can be put on the cell it was about.
@@ -40,12 +41,12 @@ impl Page {
         let browse = self
             .browse
             .as_ref()
-            .ok_or_else(|| "this is not a table".to_string())?;
+            .ok_or_else(|| t("this is not a table").to_string())?;
         // The level, the dialect and the session all come from the page's
         // connection. A batch for the table of another one would be judged by
         // the first and written by the second.
         if self.connection.as_ref() != Some(&browse.connection) {
-            return Err("this page and its table come from different connections".into());
+            return Err(t("this page and its table come from different connections").into());
         }
         let mut by_row: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for address in self.edits.staged.keys() {
@@ -65,7 +66,7 @@ impl Page {
                             column: column.clone(),
                             value,
                         })
-                        .ok_or_else(|| format!("key column {column} cannot be sent"))
+                        .ok_or_else(|| tr!("key column {column} cannot be sent", column))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let set = columns
@@ -157,11 +158,13 @@ impl Page {
             .and_then(|change| batch.origins.get(change));
         match (driver.map(DriverError::code), origin) {
             (Some(ErrorCode::Conflict), Some((row, _))) => {
-                self.edits.row_errors.insert(*row, CONFLICT.into());
+                self.edits
+                    .row_errors
+                    .insert(*row, translate(CONFLICT).into());
                 self.edits.failure = Some(
-                    format!(
-                        "Nothing was saved: row {} was {CONFLICT}.",
-                        self.offset + *row as u64 + 1
+                    tr!(
+                        "Nothing was saved: row {row} was changed or removed since it was read — reload the page.",
+                        row = self.offset + *row as u64 + 1
                     )
                     .into(),
                 );
@@ -185,10 +188,11 @@ impl Page {
                     staged.refused = true;
                 }
                 self.edits.failure =
-                    Some("Nothing was saved: the database rejected a value.".into());
+                    Some(t("Nothing was saved: the database rejected a value.").into());
             }
             _ => {
-                self.edits.failure = Some(format!("Could not save: {error:#}").into());
+                self.edits.failure =
+                    Some(tr!("Could not save: {error}", error = error_text(&error)).into());
             }
         }
     }
@@ -213,7 +217,10 @@ impl DatabasePanel {
         };
         let invalid = page.revalidate(&environment.dialect);
         let batch = if invalid > 0 {
-            Err(format!("Fix the {invalid} invalid values before saving."))
+            Err(tr!(
+                "Fix the {invalid} invalid values before saving.",
+                invalid
+            ))
         } else {
             page.save_batch()
         };
@@ -238,7 +245,7 @@ impl DatabasePanel {
         let name = &batch.connection.0;
         if let QueryState::Done(page) = &mut self.query {
             page.edits.failure = Some(
-                format!("{name} is set to Read Only, so nothing was saved. Discard the edits or raise its safety level.")
+                tr!("{name} is set to Read Only, so nothing was saved. Discard the edits or raise its safety level.", name)
                     .into(),
             );
         }
@@ -257,16 +264,19 @@ impl DatabasePanel {
         let count: usize = batch.changes.iter().map(|change| change.set.len()).sum();
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!(
-                "Save {} to {} on {}?",
-                saved_label(count),
-                batch.table,
-                batch.connection.0
+            &tr!(
+                "Save {changes} to {table} on {connection}?",
+                changes = saved_label(count),
+                table = batch.table,
+                connection = batch.connection.0
             ),
             Some(&detail),
             // Cancel first, so that the key that confirms a dialog -- Return --
             // is not the one that writes.
-            &["Cancel", "Save"],
+            &[
+                gpui::PromptButton::cancel(t("Cancel")),
+                gpui::PromptButton::new(t("Save")),
+            ],
             cx,
         );
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -301,7 +311,7 @@ impl DatabasePanel {
         }
         if page.save_batch().as_ref() != Ok(&batch) {
             page.edits.failure = Some(
-                "The edits changed while the question was open, so nothing was saved. Save again."
+                t("The edits changed while the question was open, so nothing was saved. Save again.")
                     .into(),
             );
             cx.notify();
@@ -317,7 +327,7 @@ impl DatabasePanel {
             Ok((_, session)) => session,
             Err(message) => {
                 if let QueryState::Done(page) = &mut self.query {
-                    page.edits.failure = Some(format!("Could not save: {message}").into());
+                    page.edits.failure = Some(tr!("Could not save: {message}", message).into());
                 }
                 cx.notify();
                 return;
@@ -371,7 +381,11 @@ impl DatabasePanel {
         let cells: usize = batch.changes.iter().map(|change| change.set.len()).sum();
         match result {
             Ok(updated) => {
-                let note = format!("Saved {} in {}", saved_label(cells), rows_label(updated));
+                let note = tr!(
+                    "Saved {changes} in {rows}",
+                    changes = saved_label(cells),
+                    rows = rows_label(updated)
+                );
                 let (sql, offset, limit, browse) = (
                     page.sql.clone(),
                     page.offset,
@@ -386,7 +400,7 @@ impl DatabasePanel {
                     self.run_page(sql, offset, limit, browse, window, cx);
                 } else {
                     page.edits = PageEdits::saved_unread(
-                        format!("{note} — reload the page to see it").into(),
+                        tr!("{note} — reload the page to see it", note).into(),
                     );
                 }
             }
@@ -412,15 +426,24 @@ impl DatabasePanel {
         };
         let (title, detail) = match page.save_batch() {
             Ok(batch) => (
-                format!("SQL for {}", changes_label(page.edits.staged.len())),
+                tr!(
+                    "SQL for {changes}",
+                    changes = changes_label(page.edits.staged.len())
+                ),
                 preview(
                     Some(&environment.dialect),
                     &page.preview_sql(&environment.dialect, &batch),
                 ),
             ),
-            Err(message) => ("These edits cannot be saved".to_string(), message),
+            Err(message) => (t("These edits cannot be saved").to_string(), message),
         };
-        let answer = window.prompt(PromptLevel::Info, &title, Some(&detail), &["Close"], cx);
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &title,
+            Some(&detail),
+            &[gpui::PromptButton::new(t("Close"))],
+            cx,
+        );
         let task = cx.spawn(async move |_this, _cx| {
             answer.await.ok();
         });
@@ -429,17 +452,11 @@ impl DatabasePanel {
 }
 
 fn saved_label(count: usize) -> String {
-    match count {
-        1 => "1 change".into(),
-        count => format!("{count} changes"),
-    }
+    tr_plural!(count, "1 change", "{count} changes")
 }
 
 fn rows_label(count: u64) -> String {
-    match count {
-        1 => "1 row".into(),
-        count => format!("{count} rows"),
-    }
+    tr_plural!(count, "1 row", "{count} rows")
 }
 
 #[cfg(test)]

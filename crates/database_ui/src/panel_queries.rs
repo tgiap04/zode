@@ -15,6 +15,7 @@ use crate::session::Session;
 use crate::statement_split::{SplitRules, statement_at};
 use editor::HighlightKey;
 use gpui::{Context, Window};
+use i18n::{t, tr};
 use multi_buffer::{MultiBufferOffset, ToOffset as _};
 use settings::Settings as _;
 use std::ops::Range;
@@ -123,9 +124,15 @@ impl DatabasePanel {
         }
         let name = &key.0;
         let reason = if index.is_some() {
-            format!("{name} is not connected, so nothing was sent. Connect to it and try again.")
+            tr!(
+                "{name} is not connected, so nothing was sent. Connect to it and try again.",
+                name
+            )
         } else {
-            format!("{name} is no longer in the connection list, so nothing was sent.")
+            tr!(
+                "{name} is no longer in the connection list, so nothing was sent.",
+                name
+            )
         };
         self.show_failure(
             QueryError {
@@ -399,7 +406,7 @@ impl DatabasePanel {
         }
         let Some((index, session)) = self.active_session() else {
             self.query = QueryState::Failed(QueryError {
-                message: "Open a connection first".into(),
+                message: t("Open a connection first").into(),
                 read_only: false,
             });
             cx.notify();

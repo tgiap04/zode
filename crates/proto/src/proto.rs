@@ -298,6 +298,14 @@ messages!(
     (GitShow, Background),
     (GitRecentCommitSubjects, Background),
     (GitRecentCommitSubjectsResponse, Background),
+    (GitStepOperation, Background),
+    (GitApplyCommit, Background),
+    (GitOperationResponse, Background),
+    (GitCreateSparseWorktree, Background),
+    (GitLoadFileBytes, Background),
+    (GitLoadFileBytesResponse, Background),
+    (GitCheckWorktreeRemoval, Background),
+    (GitCheckWorktreeRemovalResponse, Background),
     (GitCommitDetails, Background),
     (GitFileHistory, Background),
     (GitFileHistoryResponse, Background),
@@ -425,6 +433,8 @@ messages!(
     (ReadHostFile, Background),
     (ReadHostFileResponse, Background),
     (ConnectHostPort, Background),
+    (ListHostPorts, Background),
+    (ListHostPortsResponse, Background),
 );
 
 request_messages!(
@@ -584,6 +594,11 @@ request_messages!(
     (RegisterBufferWithLanguageServers, Ack),
     (GitShow, GitCommitDetails),
     (GitRecentCommitSubjects, GitRecentCommitSubjectsResponse),
+    (GitStepOperation, GitOperationResponse),
+    (GitApplyCommit, GitOperationResponse),
+    (GitCreateSparseWorktree, Ack),
+    (GitLoadFileBytes, GitLoadFileBytesResponse),
+    (GitCheckWorktreeRemoval, GitCheckWorktreeRemovalResponse),
     (GitFileHistory, GitFileHistoryResponse),
     (GitGetGraphPage, GitGetGraphPageResponse),
     (GitGetCommitData, GitGetCommitDataResponse),
@@ -661,6 +676,7 @@ request_messages!(
     (SpawnHostProcess, Ack),
     (ReadHostFile, ReadHostFileResponse),
     (ConnectHostPort, Ack),
+    (ListHostPorts, ListHostPortsResponse),
 );
 
 lsp_messages!(
@@ -804,6 +820,11 @@ entity_messages!(
     RegisterBufferWithLanguageServers,
     GitShow,
     GitRecentCommitSubjects,
+    GitStepOperation,
+    GitApplyCommit,
+    GitCreateSparseWorktree,
+    GitLoadFileBytes,
+    GitCheckWorktreeRemoval,
     GitFileHistory,
     GitGetGraphPage,
     GitGetCommitData,
@@ -890,7 +911,8 @@ entity_messages!(
     HostProcessExited,
     KillHostProcess,
     ReadHostFile,
-    ConnectHostPort
+    ConnectHostPort,
+    ListHostPorts
 );
 
 entity_messages!(

@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle,
     Focusable, IntoElement, Render, Task, Window,
 };
+use i18n::tr;
 use language::{self, Buffer, OffsetRangeExt, Point};
 use project::Project;
 use settings::Settings;
@@ -227,8 +228,12 @@ impl TextDiffView {
 
         Self {
             diff_editor,
-            title: format!("Clipboard ↔ {selection_location_title}").into(),
-            path: Some(format!("Clipboard ↔ {selection_location_path}").into()),
+            title: tr!(
+                "Clipboard ↔ {location}",
+                location = selection_location_title
+            )
+            .into(),
+            path: Some(tr!("Clipboard ↔ {location}", location = selection_location_path).into()),
             buffer_changes_tx,
             _recalculate_diff_task: cx.spawn(async move |_, cx| {
                 while buffer_changes_rx.recv().await.is_ok() {

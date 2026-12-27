@@ -1,6 +1,7 @@
 //! The line under the table: how much there is of it, and what splits it into columns.
 
 use gpui::{Context, Window};
+use i18n::{t, tr};
 use ui::{ContextMenu, IconPosition, PopoverMenu, div, prelude::*};
 use util::ResultExt as _;
 
@@ -17,7 +18,7 @@ impl CsvPreviewView {
         let mut rows = counted(self.engine.contents.rows.len(), "row");
         if self.engine.is_filtered() {
             let shown = self.engine.d2d_mapping().visible_row_count();
-            rows = format!("{shown} of {rows}");
+            rows = tr!("{shown} of {rows}", shown, rows);
         }
         let columns = counted(self.engine.contents.number_of_cols, "column");
         format!("{rows} · {columns}")
@@ -39,8 +40,11 @@ impl CsvPreviewView {
         let chosen = self.chosen_delimiter;
         let automatic = match chosen {
             // What the file would be split by is not known while another one is in use.
-            Some(_) => "Auto".to_string(),
-            None => format!("Auto ({})", self.engine.contents.delimiter.label()),
+            Some(_) => t("Auto").to_string(),
+            None => tr!(
+                "Auto ({label})",
+                label = self.engine.contents.delimiter.label()
+            ),
         };
         let label = chosen.map_or_else(|| automatic.clone(), |chosen| chosen.label().to_string());
         let view = cx.entity().downgrade();
@@ -48,7 +52,7 @@ impl CsvPreviewView {
         div().debug_selector(|| "csv-delimiter".into()).child(
             PopoverMenu::new("csv-delimiter")
                 .trigger(
-                    Button::new("csv-delimiter-trigger", format!("Delimiter: {label}"))
+                    Button::new("csv-delimiter-trigger", tr!("Delimiter: {label}", label))
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact),
                 )

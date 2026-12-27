@@ -1,4 +1,5 @@
 use gpui::{Context, IntoElement, Render, Window};
+use i18n::{mark, t, tr, translate};
 use ui::{Callout, ContextMenu, DropdownMenu, IconPosition, prelude::*};
 use workspace::notifications::DetachAndPromptErr as _;
 
@@ -9,11 +10,15 @@ use crate::projects::projects_section::{
 };
 use crate::untrusted_text::reveal_hidden_characters;
 
-pub const MISSING_SCOPE_GUIDANCE: &str = "Projects need the `read:project` scope, which this token lacks. With the GitHub CLI, run `gh auth refresh -s project`, then check again; or sign in with GitHub, which asks for it.";
+pub const MISSING_SCOPE_GUIDANCE: &str = mark(
+    "Projects need the `read:project` scope, which this token lacks. With the GitHub CLI, run `gh auth refresh -s project`, then check again; or sign in with GitHub, which asks for it.",
+);
 
 /// Said instead when the token is the GitHub CLI's: the account is signed in,
 /// it only lacks a permission, and the CLI is where that is granted.
-pub const CLI_SCOPE_GUIDANCE: &str = "You are signed in through the GitHub CLI, but its token lacks the `read:project` permission Projects need. Grant it with the GitHub CLI, finish in the browser, then check again.";
+pub const CLI_SCOPE_GUIDANCE: &str = mark(
+    "You are signed in through the GitHub CLI, but its token lacks the `read:project` permission Projects need. Grant it with the GitHub CLI, finish in the browser, then check again.",
+);
 
 /// What "Grant with GitHub CLI" runs. `project` covers reading and changing
 /// projects, so changing one later asks for nothing more.
@@ -24,17 +29,17 @@ impl Render for ProjectsSection {
         if self.missing_scope() {
             return self.render_scope_guidance(
                 "github-projects-guidance",
-                "Projects need another permission",
+                t("Projects need another permission"),
                 if self.grant_with_cli {
-                    CLI_SCOPE_GUIDANCE
+                    translate(CLI_SCOPE_GUIDANCE)
                 } else {
-                    MISSING_SCOPE_GUIDANCE
+                    translate(MISSING_SCOPE_GUIDANCE)
                 },
                 cx,
             );
         }
         let failed = match self.load_state() {
-            ProjectsLoad::Failed(error) => Some(error.to_string()),
+            ProjectsLoad::Failed(error) => Some(format!("{error:#}")),
             _ => None,
         };
         let filter = self.render_filter_note();
@@ -66,8 +71,8 @@ impl Render for ProjectsSection {
             .when(self.write_scope_missing(), |column| {
                 column.child(self.render_scope_guidance(
                     "github-projects-write-guidance",
-                    "Changing this project needs another permission",
-                    WRITE_SCOPE_GUIDANCE,
+                    t("Changing this project needs another permission"),
+                    translate(WRITE_SCOPE_GUIDANCE),
                     cx,
                 ))
             })
@@ -114,9 +119,9 @@ impl Render for ProjectsSection {
                         .debug_selector(|| "github-project-cap-notice".to_string())
                         .gap_2()
                         .child(
-                            Label::new(format!(
-                                "Showing the first {} items; the project has more.",
-                                self.items().len()
+                            Label::new(tr!(
+                                "Showing the first {count} items; the project has more.",
+                                count = self.items().len()
                             ))
                             .size(LabelSize::Small)
                             .color(Color::Warning),
@@ -124,7 +129,7 @@ impl Render for ProjectsSection {
                         .child(
                             Button::new(
                                 "github-project-load-more",
-                                format!("Load {PROJECT_ITEM_CAP} more"),
+                                tr!("Load {count} more", count = PROJECT_ITEM_CAP),
                             )
                             .label_size(LabelSize::Small)
                             .on_click(cx.listener(|this, _, _window, cx| this.load_more(cx))),
@@ -181,20 +186,33 @@ impl ProjectsSection {
             v_flex()
                 .debug_selector(|| "github-project-filter".to_string())
                 .child(
-                    Label::new(format!(
-                        "Filtered by {} · {shown} of {} {}items",
-                        reveal_hidden_characters(&filter),
-                        self.items().len(),
-                        if self.has_more_items() { "loaded " } else { "" }
-                    ))
+                    Label::new({
+                        let filter = reveal_hidden_characters(&filter);
+                        let count = self.items().len();
+                        if self.has_more_items() {
+                            tr!(
+                                "Filtered by {filter} · {shown} of {count} loaded items",
+                                filter,
+                                shown,
+                                count
+                            )
+                        } else {
+                            tr!(
+                                "Filtered by {filter} · {shown} of {count} items",
+                                filter,
+                                shown,
+                                count
+                            )
+                        }
+                    })
                     .size(LabelSize::Small)
                     .color(Color::Muted),
                 )
                 .when(!ignored.is_empty(), |note| {
                     note.child(
-                        Label::new(format!(
-                            "Not applied here: {}",
-                            reveal_hidden_characters(&ignored.join(" "))
+                        Label::new(tr!(
+                            "Not applied here: {terms}",
+                            terms = reveal_hidden_characters(&ignored.join(" "))
                         ))
                         .size(LabelSize::Small)
                         .color(Color::Warning),
@@ -214,13 +232,18 @@ impl ProjectsSection {
         let mut granted = granted.clone();
         granted.sort();
         let listed = if granted.is_empty() {
-            "no scopes".to_string()
+            t("no scopes").to_string()
         } else {
             granted.join(", ")
         };
-        let mut text = format!("@{}'s token has: {listed}.", self.context.login);
+        let mut text = tr!(
+            "@{login}'s token has: {listed}.",
+            login = self.context.login,
+            listed
+        );
         if self.rechecked {
-            text.insert_str(0, "Checked again — still no `read:project`. ");
+            text.insert(0, ' ');
+            text.insert_str(0, t("Checked again — still no `read:project`."));
         }
         Some(
             div()
@@ -263,7 +286,7 @@ impl ProjectsSection {
                                 .child(
                                     Button::new(
                                         "github-projects-grant-cli",
-                                        "Grant with GitHub CLI",
+                                        t("Grant with GitHub CLI"),
                                     )
                                     .style(ButtonStyle::Filled)
                                     .start_icon(Icon::new(IconName::Terminal).size(IconSize::Small))
@@ -273,7 +296,7 @@ impl ProjectsSection {
                     })
                     .when(can_sign_in, |row| {
                         row.child(
-                            Button::new("github-projects-sign-in", "Sign in with GitHub")
+                            Button::new("github-projects-sign-in", t("Sign in with GitHub"))
                                 // Second to the CLI grant when the token is
                                 // the CLI's: signing in again is the longer
                                 // way to the same permission.
@@ -284,7 +307,7 @@ impl ProjectsSection {
                         )
                     })
                     .child(
-                        Button::new("github-projects-check-again", "Check again").on_click(
+                        Button::new("github-projects-check-again", t("Check again")).on_click(
                             cx.listener(|_, _, _window, cx| {
                                 cx.emit(ProjectsSectionEvent::CheckAgain)
                             }),
@@ -304,19 +327,19 @@ impl ProjectsSection {
         let project_label = self
             .selected_project()
             .map(|project| shortened(&reveal_hidden_characters(&project.title)))
-            .unwrap_or_else(|| "No project".to_string());
+            .unwrap_or_else(|| t("No project").to_string());
         let project_menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
             for (position, project) in projects.into_iter().enumerate() {
                 if position == linked {
                     if position > 0 {
                         menu = menu.separator();
                     }
-                    menu = menu.header("Other projects you can edit");
+                    menu = menu.header(t("Other projects you can edit"));
                 }
                 let this = this.clone();
                 let mut shown = reveal_hidden_characters(&project.title).into_owned();
                 if project.closed {
-                    shown.push_str(" (closed)");
+                    shown = tr!("{title} (closed)", title = shown);
                 }
                 let toggled = selected.as_deref() == Some(project.id.as_str());
                 menu = menu.toggleable_entry(
@@ -355,7 +378,7 @@ impl ProjectsSection {
                 div()
                     .debug_selector(|| "github-project-new".to_string())
                     .child(
-                        Button::new("github-project-new", "New project")
+                        Button::new("github-project-new", t("New project"))
                             .label_size(LabelSize::Small)
                             .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -376,7 +399,7 @@ impl ProjectsSection {
             .child(div().flex_1())
             .when(self.selected_project().is_some(), |row| {
                 row.child(
-                    Button::new("github-project-add-item-open", "Add item")
+                    Button::new("github-project-add-item-open", t("Add item"))
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
                         .on_click(cx.listener(|this, _, _window, cx| this.open_add_item(cx))),
@@ -384,7 +407,7 @@ impl ProjectsSection {
             })
             .when(*self.load_state() == ProjectsLoad::Loading, |row| {
                 row.child(
-                    Label::new(format!("Loading… {} items", self.items().len()))
+                    Label::new(tr!("Loading… {count} items", count = self.items().len()))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -392,23 +415,23 @@ impl ProjectsSection {
             .child(
                 IconButton::new("github-projects-reload", IconName::RotateCw)
                     .loading(matches!(self.load_state(), ProjectsLoad::Loading))
-                    .tooltip(ui::Tooltip::text("Reload projects"))
+                    .tooltip(ui::Tooltip::text(t("Reload projects")))
                     .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
             )
     }
 
     fn render_placeholder(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.load_state() {
-            ProjectsLoad::Loading => Label::new("Reading projects…")
+            ProjectsLoad::Loading => Label::new(t("Reading projects…"))
                 .color(Color::Muted)
                 .into_any_element(),
             _ if self.projects().is_empty() => v_flex()
                 .debug_selector(|| "github-projects-empty".to_string())
                 .items_start()
                 .gap_2()
-                .child(Label::new("This repository has no projects yet.").color(Color::Muted))
+                .child(Label::new(t("This repository has no projects yet.")).color(Color::Muted))
                 .child(
-                    Button::new("github-projects-create-first", "Create project")
+                    Button::new("github-projects-create-first", t("Create project"))
                         .style(ButtonStyle::Filled)
                         .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
                         .on_click(
@@ -454,7 +477,7 @@ fn open_grant_terminal(window: &mut Window, cx: &mut App) {
             })?;
             anyhow::Ok(())
         })
-        .detach_and_prompt_err("Failed to open a terminal", window, cx, |_, _, _| None);
+        .detach_and_prompt_err(t("Failed to open a terminal"), window, cx, |_, _, _| None);
     });
 }
 

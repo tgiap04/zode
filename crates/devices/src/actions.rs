@@ -1,3 +1,4 @@
+use i18n::{Message, mark, tr_message};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -51,10 +52,11 @@ async fn change_simulator_state(
     if output.success() || current_state.is_some_and(|state| accepted_states.contains(&state)) {
         Ok(())
     } else {
-        Err(anyhow!(
-            "simctl {verb} failed: {}",
-            output.failure_message()
-        ))
+        Err(anyhow!(tr_message!(
+            "simctl {verb} failed: {message}",
+            verb,
+            message = output.failure_message()
+        )))
     }
 }
 
@@ -68,7 +70,7 @@ pub async fn delete_simulator(runner: &dyn ToolRunner, udid: &str) -> anyhow::Re
         ToolInvocation::new(XCRUN, ["simctl", "delete", udid]),
     )
     .await?;
-    ensure_success(&output, "could not delete the simulator")
+    ensure_success(&output, mark("could not delete the simulator"))
 }
 
 /// Lock files a running emulator keeps in its AVD folder.
@@ -84,44 +86,53 @@ pub fn delete_avd(host: &dyn HostSystem, avd_home: &Path, avd_name: &str) -> any
     let folder = avd_home.join(format!("{avd_name}.avd"));
     let ini = avd_home.join(format!("{avd_name}.ini"));
     if host.is_symlink(&folder) || host.is_symlink(&ini) {
-        bail!(
-            "{avd_name} is a link, so Zode leaves it alone. Delete it from Android Studio's Device Manager."
-        );
+        bail!(tr_message!(
+            "{avd_name} is a link, so Zode leaves it alone. Delete it from Android Studio's Device Manager.",
+            avd_name
+        ));
     }
     if AVD_LOCK_FILES.iter().any(|lock| {
         let lock = folder.join(lock);
         host.is_file(&lock) || host.is_dir(&lock)
     }) {
-        bail!("{avd_name} is still running. Stop its emulator, then delete it.");
+        bail!(tr_message!(
+            "{avd_name} is still running. Stop its emulator, then delete it.",
+            avd_name
+        ));
     }
     if host.is_file(&ini) {
         let contents = host
             .read_to_string_at_most(&ini, AVD_INI_MAX_BYTES)
-            .with_context(|| format!("could not read {}", ini.display()))?;
+            .with_context(|| tr_message!("could not read {path}", path = ini.display()))?;
         let placed = contents
             .lines()
             .find_map(|line| line.trim().strip_prefix("path="))
             .map(|path| PathBuf::from(path.trim()));
         if let Some(placed) = placed.filter(|placed| *placed != folder) {
-            bail!(
-                "{avd_name} keeps its files in {}, outside {}. Delete it from Android Studio's Device Manager.",
-                placed.display(),
-                avd_home.display()
-            );
+            bail!(tr_message!(
+                "{avd_name} keeps its files in {folder}, outside {avd_home}. Delete it from Android Studio's Device Manager.",
+                avd_name,
+                folder = placed.display(),
+                avd_home = avd_home.display()
+            ));
         }
     }
     let has_folder = host.is_dir(&folder);
     let has_ini = host.is_file(&ini);
     if !has_folder && !has_ini {
-        bail!("{avd_name} was not found in {}.", avd_home.display());
+        bail!(tr_message!(
+            "{avd_name} was not found in {folder}.",
+            avd_name,
+            folder = avd_home.display()
+        ));
     }
     if has_folder {
         host.remove_dir_all(&folder)
-            .with_context(|| format!("could not delete {}", folder.display()))?;
+            .with_context(|| tr_message!("could not delete {path}", path = folder.display()))?;
     }
     if has_ini {
         host.remove_file(&ini)
-            .with_context(|| format!("could not delete {}", ini.display()))?;
+            .with_context(|| tr_message!("could not delete {path}", path = ini.display()))?;
     }
     Ok(())
 }
@@ -136,7 +147,7 @@ pub async fn open_simulator_window(runner: &dyn ToolRunner, udid: &str) -> anyho
             ["-a", "Simulator", "--args", "-CurrentDeviceUDID", udid],
         ))
         .await?;
-    ensure_success(&output, "could not open Simulator")
+    ensure_success(&output, mark("could not open Simulator"))
 }
 
 #[derive(Debug)]
@@ -160,9 +171,9 @@ pub fn start_emulator(
     started_at: SystemTime,
 ) -> anyhow::Result<StartedEmulator> {
     validate_avd_name(avd_name)?;
-    let emulator = sdk.emulator.as_ref().context(
+    let emulator = sdk.emulator.as_ref().context(mark(
         "the Android Emulator is not installed; install \"Android Emulator\" from the SDK Manager",
-    )?;
+    ))?;
     prune_stale_emulator_logs(host, log_dir, started_at);
     // One slot is left for the log this start creates.
     prune_emulator_logs(host, log_dir, avd_name, EMULATOR_LOGS_KEPT - 1);
@@ -210,7 +221,7 @@ pub async fn stop_detached_emulator(
                     ],
                 ))
                 .await?;
-            ensure_success(&output, "could not stop the emulator process")
+            ensure_success(&output, mark("could not stop the emulator process"))
         }
     }
 }
@@ -224,7 +235,7 @@ pub async fn stop_emulator(
     let output = runner
         .run(ToolInvocation::new(&sdk.adb, ["-s", serial, "emu", "kill"]))
         .await?;
-    ensure_success(&output, "could not stop the emulator")
+    ensure_success(&output, mark("could not stop the emulator"))
 }
 
 /// Pausing stops the emulator's CPU while its window is out of sight; the
@@ -236,7 +247,11 @@ pub async fn set_emulator_paused(
     paused: bool,
 ) -> anyhow::Result<()> {
     validate_serial(serial)?;
-    let command = if paused { "pause" } else { "resume" };
+    let (command, context) = if paused {
+        ("pause", mark("could not pause the emulator"))
+    } else {
+        ("resume", mark("could not resume the emulator"))
+    };
     let output = runner
         .run(ToolInvocation::new(
             &sdk.adb,
@@ -245,9 +260,9 @@ pub async fn set_emulator_paused(
         .await?;
     // The console reports a refused command as "KO" while adb exits 0.
     if output.stdout.trim_start().starts_with("KO") {
-        anyhow::bail!("could not {command} the emulator: {}", output.stdout.trim());
+        return Err(failed(context, output.stdout.trim().into()));
     }
-    ensure_success(&output, &format!("could not {command} the emulator"))
+    ensure_success(&output, context)
 }
 
 const PAIRING_PROMPT: &str = "Enter pairing code:";
@@ -281,7 +296,11 @@ pub async fn adb_pair(
         return Ok(());
     }
     let message = output.failure_message().replace(code.as_str(), "******");
-    bail!("pairing with {address} failed: {message}")
+    bail!(tr_message!(
+        "pairing with {address} failed: {message}",
+        address,
+        message
+    ))
 }
 
 pub async fn adb_connect(
@@ -301,10 +320,11 @@ pub async fn adb_connect(
     {
         Ok(())
     } else {
-        Err(anyhow!(
-            "could not connect to {address}: {}",
-            output.failure_message()
-        ))
+        Err(anyhow!(tr_message!(
+            "could not connect to {address}: {message}",
+            address,
+            message = output.failure_message()
+        )))
     }
 }
 
@@ -322,17 +342,26 @@ pub async fn adb_disconnect(
     if output.success() && output.stdout.trim_start().starts_with("disconnected") {
         Ok(())
     } else {
-        Err(anyhow!(
-            "could not disconnect {address}: {}",
-            output.failure_message()
-        ))
+        Err(anyhow!(tr_message!(
+            "could not disconnect {address}: {message}",
+            address,
+            message = output.failure_message()
+        )))
     }
 }
 
-fn ensure_success(output: &ToolOutput, context: &str) -> anyhow::Result<()> {
+fn ensure_success(output: &ToolOutput, context: &'static str) -> anyhow::Result<()> {
     if output.success() {
         Ok(())
     } else {
-        Err(anyhow!("{context}: {}", output.failure_message()))
+        Err(failed(context, output.failure_message()))
     }
+}
+
+fn failed(context: &'static str, message: Message) -> anyhow::Error {
+    anyhow!(tr_message!(
+        "{context}: {message}",
+        context = Message::from(context),
+        message
+    ))
 }

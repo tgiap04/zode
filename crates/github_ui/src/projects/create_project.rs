@@ -8,6 +8,7 @@ use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     SharedString, Subscription, Task, WeakEntity, Window,
 };
+use i18n::{t, tr};
 use workspace::{DismissDecision, ModalView, Workspace};
 
 use crate::github_view::GithubContext;
@@ -96,7 +97,7 @@ impl CreateProjectDialog {
     ) -> Self {
         let title = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Project title", window, cx);
+            editor.set_placeholder_text(t("Project title"), window, cx);
             editor
         });
         let title_subscription = cx.subscribe(&title, |_, _, event: &EditorEvent, cx| {
@@ -122,7 +123,8 @@ impl CreateProjectDialog {
                         Err(error) => {
                             report_if_revoked(&error, &this.context.session, cx);
                             OwnersLoad::Failed(
-                                format!("Could not read who may own the project: {error}").into(),
+                                tr!("Could not read who may own the project: {error}", error)
+                                    .into(),
                             )
                         }
                     };
@@ -204,10 +206,11 @@ impl CreateProjectDialog {
     pub fn title_problem(&self, cx: &App) -> Option<String> {
         let title = self.title_text(cx);
         if title.is_empty() {
-            Some("A title is required.".to_string())
+            Some(t("A title is required.").to_string())
         } else if title.chars().count() > MAX_PROJECT_TITLE_CHARS {
-            Some(format!(
-                "A title is at most {MAX_PROJECT_TITLE_CHARS} characters."
+            Some(tr!(
+                "A title is at most {count} characters.",
+                count = MAX_PROJECT_TITLE_CHARS
             ))
         } else {
             None
@@ -282,7 +285,7 @@ impl CreateProjectDialog {
                     .update(cx, |section, _| section.note_write_error(&error))
                     .ok();
             }
-            _ => self.error = Some(error.to_string().into()),
+            _ => self.error = Some(format!("{error:#}").into()),
         }
     }
 

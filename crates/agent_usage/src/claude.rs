@@ -17,6 +17,7 @@
 //! that host, read through the project's [`CommandHost`]: the agents there
 //! spend that account, so this machine's would be the wrong one to show.
 
+use i18n::mark;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -280,12 +281,17 @@ pub fn parse_windows(body: &str) -> Result<Vec<UsageWindow>, Unavailable> {
 
 /// [`parse_windows`] with the money the reply states beside them.
 pub(crate) fn parse_reading(body: &str) -> Result<Reading, Unavailable> {
-    let unreadable = |_| request_failed(FailureKind::Parse, "the usage response could not be read");
+    let unreadable = |_| {
+        request_failed(
+            FailureKind::Parse,
+            mark("the usage response could not be read"),
+        )
+    };
     let reply: serde_json::Value = serde_json::from_str(body).map_err(unreadable)?;
     if !reply.is_object() {
         return Err(request_failed(
             FailureKind::Parse,
-            "the usage response could not be read",
+            mark("the usage response could not be read"),
         ));
     }
 
@@ -302,7 +308,7 @@ pub(crate) fn parse_reading(body: &str) -> Result<Reading, Unavailable> {
 
 /// Said for a keychain that is locked where there is no file to read instead.
 /// Short: it shares a panel row with the agent's name.
-const KEYCHAIN_LOCKED: &str = "the keychain is locked";
+const KEYCHAIN_LOCKED: &str = mark("the keychain is locked");
 
 /// What the keychain gave for Claude Code's item.
 enum Keychain {
@@ -570,7 +576,7 @@ where
 }
 
 fn timed_out() -> Unavailable {
-    request_failed(FailureKind::Network, "the usage read timed out")
+    request_failed(FailureKind::Network, mark("the usage read timed out"))
 }
 
 /// [`fetch`] for the account Claude Code is signed into on `host`, reached
@@ -740,7 +746,7 @@ pub(crate) async fn fetch_with_token(
     let Ok(mut authorization) = http_client::http::HeaderValue::from_str(&authorization) else {
         return Err(request_failed(
             FailureKind::Unknown,
-            "the access token is not a valid header",
+            mark("the access token is not a valid header"),
         ));
     };
     // Keeps the token out of any header dump the HTTP layer logs.
@@ -754,13 +760,16 @@ pub(crate) async fn fetch_with_token(
         .follow_redirects(RedirectPolicy::NoFollow)
         .body(AsyncBody::default())
         .map_err(|_| {
-            request_failed(FailureKind::Unknown, "the usage request could not be built")
+            request_failed(
+                FailureKind::Unknown,
+                mark("the usage request could not be built"),
+            )
         })?;
 
     let mut response = http_client.send(request).await.map_err(|_| {
         request_failed(
             FailureKind::Network,
-            "the usage endpoint could not be reached",
+            mark("the usage endpoint could not be reached"),
         )
     })?;
 
@@ -792,7 +801,7 @@ pub(crate) async fn fetch_with_token(
                 NoReply::TooLarge => FailureKind::Parse,
                 NoReply::TimedOut | NoReply::Unreachable => FailureKind::Network,
             };
-            request_failed(kind, "the usage response could not be read")
+            request_failed(kind, mark("the usage response could not be read"))
         })?;
     parse_reading(&String::from_utf8_lossy(&body))
 }

@@ -12,6 +12,7 @@ use gpui::{
     App, ClipboardItem, Context, DismissEvent, Focusable as _, Modifiers, Pixels, Point,
     WeakEntity, Window,
 };
+use i18n::{t, tr, translate};
 use ui::{ContextMenu, ContextMenuEntry, DocumentationSide, prelude::*};
 
 use crate::compose_actions::{ComposeCommand, ComposeEntry, is_service_row};
@@ -89,25 +90,25 @@ pub(crate) enum MenuItem {
 impl MenuItem {
     fn label(&self, count: usize) -> String {
         match self {
-            MenuItem::Act(action) => action.label().to_string(),
-            MenuItem::FollowLogs => "Follow Logs".to_string(),
-            MenuItem::OpenShell => "Open Shell".to_string(),
-            MenuItem::OpenDetail => "Open Details".to_string(),
-            MenuItem::OpenPorts(_) => "Open Port".to_string(),
-            MenuItem::CopyAddress(_) => "Copy Address".to_string(),
-            MenuItem::CopyId => "Copy ID".to_string(),
-            MenuItem::CopyName if count > 1 => "Copy Names".to_string(),
-            MenuItem::CopyName => "Copy Name".to_string(),
-            MenuItem::CopyImage => "Copy Image".to_string(),
-            MenuItem::CopyReference => "Copy Reference".to_string(),
-            MenuItem::Remove if count > 1 => format!("Remove {count}\u{2026}"),
-            MenuItem::Remove => "Remove\u{2026}".to_string(),
-            MenuItem::RunImage => "Run Container\u{2026}".to_string(),
-            MenuItem::TagImage => "Tag\u{2026}".to_string(),
-            MenuItem::ImageHistory => "History".to_string(),
-            MenuItem::ConnectContainer => "Connect Container\u{2026}".to_string(),
-            MenuItem::DisconnectContainer => "Disconnect Container\u{2026}".to_string(),
-            MenuItem::Compose(entry) => entry.command.label().to_string(),
+            MenuItem::Act(action) => translate(action.label()).to_string(),
+            MenuItem::FollowLogs => t("Follow Logs").to_string(),
+            MenuItem::OpenShell => t("Open Shell").to_string(),
+            MenuItem::OpenDetail => t("Open Details").to_string(),
+            MenuItem::OpenPorts(_) => t("Open Port").to_string(),
+            MenuItem::CopyAddress(_) => t("Copy Address").to_string(),
+            MenuItem::CopyId => t("Copy ID").to_string(),
+            MenuItem::CopyName if count > 1 => t("Copy Names").to_string(),
+            MenuItem::CopyName => t("Copy Name").to_string(),
+            MenuItem::CopyImage => t("Copy Image").to_string(),
+            MenuItem::CopyReference => t("Copy Reference").to_string(),
+            MenuItem::Remove if count > 1 => tr!("Remove {count}\u{2026}", count),
+            MenuItem::Remove => t("Remove\u{2026}").to_string(),
+            MenuItem::RunImage => t("Run Container\u{2026}").to_string(),
+            MenuItem::TagImage => t("Tag\u{2026}").to_string(),
+            MenuItem::ImageHistory => t("History").to_string(),
+            MenuItem::ConnectContainer => t("Connect Container\u{2026}").to_string(),
+            MenuItem::DisconnectContainer => t("Disconnect Container\u{2026}").to_string(),
+            MenuItem::Compose(entry) => translate(entry.command.label()).to_string(),
             MenuItem::Separator => String::new(),
         }
     }
@@ -313,7 +314,7 @@ pub(crate) fn render_items(
                 let url = links[0].url.clone();
                 menu = icon_entry(
                     menu,
-                    format!("Open {}", links[0].label),
+                    tr!("Open {label}", label = links[0].label),
                     item.icon(),
                     move |window, cx| {
                         workspace::open_link(&url, workspace::OpenLinkTarget::Default, window, cx)
@@ -509,9 +510,14 @@ impl ContainerPanel {
         let panel = cx.weak_entity();
         self.open_context_menu(position, window, cx, move |menu, _window, _cx| {
             let refresh = panel.clone();
-            let mut menu = icon_entry(menu, "Refresh", IconName::RotateCw, move |_window, cx| {
-                refresh.update(cx, |panel, cx| panel.reload(cx)).ok();
-            });
+            let mut menu = icon_entry(
+                menu,
+                t("Refresh"),
+                IconName::RotateCw,
+                move |_window, cx| {
+                    refresh.update(cx, |panel, cx| panel.reload(cx)).ok();
+                },
+            );
             if let Some(label) = creation {
                 let create = panel.clone();
                 menu = icon_entry(menu, label, IconName::Plus, move |window, cx| {
@@ -525,7 +531,7 @@ impl ContainerPanel {
             }
             icon_entry(
                 menu,
-                "Select All",
+                t("Select All"),
                 IconName::ListTree,
                 move |_window, cx| {
                     panel.update(cx, |panel, cx| panel.select_all_rows(cx)).ok();

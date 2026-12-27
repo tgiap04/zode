@@ -102,6 +102,13 @@ pub(crate) struct AgentSessionWatch {
 }
 
 impl AgentSessionWatch {
+    /// Takes up a tab whose terminal went on without it: the session may have
+    /// been left in the meantime, which is then to be noticed.
+    pub(crate) fn found_running(&mut self, session: Option<AgentSession>) {
+        self.seen_running = session.is_some();
+        self.current = session;
+    }
+
     /// Takes in what one look found, and says whether what the tab should
     /// write down changed.
     ///

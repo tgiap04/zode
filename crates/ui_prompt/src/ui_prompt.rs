@@ -41,6 +41,7 @@ fn zed_prompt_renderer(
             _level: level,
             message: cx.new(|cx| Markdown::new(SharedString::new(message), None, None, cx)),
             actions: actions.iter().map(|a| a.label().to_string()).collect(),
+            cancel_action_id: actions.iter().position(PromptButton::is_cancel),
             focus: cx.focus_handle(),
             active_action_id: 0,
             detail: detail
@@ -56,6 +57,7 @@ pub struct ZodePromptRenderer {
     _level: PromptLevel,
     message: Entity<Markdown>,
     actions: Vec<String>,
+    cancel_action_id: Option<usize>,
     focus: FocusHandle,
     active_action_id: usize,
     detail: Option<Entity<Markdown>>,
@@ -67,7 +69,7 @@ impl ZodePromptRenderer {
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.actions.iter().position(|a| a == "Cancel") {
+        if let Some(ix) = self.cancel_action_id {
             cx.emit(PromptResponse(ix));
         }
     }
@@ -202,5 +204,37 @@ impl EventEmitter<PromptResponse> for ZodePromptRenderer {}
 impl Focusable for ZodePromptRenderer {
     fn focus_handle(&self, _: &crate::App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Empty, TestAppContext};
+
+    #[gpui::test]
+    async fn escape_answers_the_cancel_button_in_any_language(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            settings::init(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.set_prompt_builder(zed_prompt_renderer);
+        });
+        let (_view, cx) = cx.add_window_view(|_, _| Empty);
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Info,
+                "Xoá?",
+                None,
+                &[
+                    PromptButton::new("Xoá"),
+                    PromptButton::cancel("Huỷ"),
+                    PromptButton::new("Chỉ gỡ"),
+                ],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Cancel);
+        assert_eq!(answer.await.expect("an answer"), 1);
     }
 }

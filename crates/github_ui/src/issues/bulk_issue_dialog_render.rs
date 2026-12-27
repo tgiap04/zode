@@ -1,4 +1,5 @@
 use gpui::{IntoElement, Render, Window, relative};
+use i18n::{t, tr};
 use ui::{Modal, ModalFooter, ModalHeader, ProgressBar, Section, prelude::*};
 
 use crate::detail_ui::dialog_width;
@@ -9,18 +10,18 @@ use crate::untrusted_text::reveal_hidden_characters;
 
 fn status_text(status: &BulkItemStatus) -> (String, Color) {
     match status {
-        BulkItemStatus::Waiting => ("waiting".to_string(), Color::Muted),
+        BulkItemStatus::Waiting => (t("waiting").to_string(), Color::Muted),
         BulkItemStatus::Running => ("sending…".to_string(), Color::Accent),
-        BulkItemStatus::Done => ("done".to_string(), Color::Success),
+        BulkItemStatus::Done => (t("done").to_string(), Color::Success),
         BulkItemStatus::NotApplied => (
-            "not applied: GitHub ignored it (no permission?)".to_string(),
+            t("not applied: GitHub ignored it (no permission?)").to_string(),
             Color::Warning,
         ),
-        BulkItemStatus::Failed(error) => (format!("failed: {error}"), Color::Error),
-        BulkItemStatus::Cancelled => ("cancelled, not sent".to_string(), Color::Muted),
-        BulkItemStatus::SignedOut => ("not sent: signed out".to_string(), Color::Muted),
+        BulkItemStatus::Failed(error) => (tr!("failed: {error}", error), Color::Error),
+        BulkItemStatus::Cancelled => (t("cancelled, not sent").to_string(), Color::Muted),
+        BulkItemStatus::SignedOut => (t("not sent: signed out").to_string(), Color::Muted),
         BulkItemStatus::Interrupted => (
-            "stopped while sending; reload to see whether it was applied".to_string(),
+            t("stopped while sending; reload to see whether it was applied").to_string(),
             Color::Warning,
         ),
     }
@@ -59,11 +60,16 @@ impl BulkIssueDialog {
         let count = self.items.len();
         match &self.action {
             BulkIssueAction::Close(reason) => {
-                format!("{} — {count} issue(s)", close_reason_label(*reason))
+                tr!(
+                    "{reason} — {count} issue(s)",
+                    reason = close_reason_label(*reason),
+                    count
+                )
             }
-            BulkIssueAction::AddLabel(name) => format!(
-                "Add label “{}” to {count} issue(s)",
-                reveal_hidden_characters(name)
+            BulkIssueAction::AddLabel(name) => tr!(
+                "Add label “{name}” to {count} issue(s)",
+                name = reveal_hidden_characters(name),
+                count
             ),
         }
     }
@@ -74,9 +80,9 @@ impl Render for BulkIssueDialog {
         let (settled, total) = self.progress();
         let phase = self.phase;
         let (cancel_text, confirm) = match phase {
-            BulkPhase::Confirming => ("Cancel", Some(format!("Apply to {total} issue(s)"))),
-            BulkPhase::Running => ("Stop", None),
-            BulkPhase::Finished => ("Close", None),
+            BulkPhase::Confirming => (t("Cancel"), Some(tr!("Apply to {total} issue(s)", total))),
+            BulkPhase::Running => (t("Stop"), None),
+            BulkPhase::Finished => (t("Close"), None),
         };
         v_flex()
             .key_context("GithubBulkIssues")
@@ -98,7 +104,7 @@ impl Render for BulkIssueDialog {
                                 .when(self.visibility_error.is_some(), |column| {
                                     column.child(
                                         h_flex().child(
-                                            Button::new("github-bulk-retry-visibility", "Retry")
+                                            Button::new("github-bulk-retry-visibility", t("Retry"))
                                                 .label_size(LabelSize::Small)
                                                 .on_click(cx.listener(|this, _, _window, cx| {
                                                     this.retry_visibility(cx)
@@ -123,7 +129,7 @@ impl Render for BulkIssueDialog {
                                             cx,
                                         ))
                                         .child(
-                                            Label::new(format!("{settled} of {total}"))
+                                            Label::new(tr!("{settled} of {total}", settled, total))
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted),
                                         )

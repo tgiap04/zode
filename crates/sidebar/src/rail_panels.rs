@@ -1,6 +1,7 @@
 use crate::Sidebar;
 use crate::rail::rail_button;
 use gpui::{AnyElement, App, Context, Entity, Window};
+use i18n::t;
 use std::sync::Arc;
 use ui::{Tooltip, prelude::*};
 use workspace::dock::{Dock, PanelHandle};
@@ -98,7 +99,7 @@ impl Sidebar {
             let Some(name) = panel.icon_tooltip(window, cx) else {
                 continue;
             };
-            let tooltip = if is_showing { "Hide Panel" } else { name };
+            let tooltip = if is_showing { t("Hide Panel") } else { name };
 
             let button = rail_button(panel.persistent_name(), icon).toggle_state(is_showing);
 

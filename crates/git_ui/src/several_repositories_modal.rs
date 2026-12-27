@@ -20,6 +20,7 @@ use gpui::{
     App, AsyncApp, AsyncWindowContext, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, Global, Subscription, Task, WeakEntity, Window,
 };
+use i18n::{Message, mark, t, tr_message};
 use itertools::Itertools as _;
 use project::Project;
 use project::git_store::Repository;
@@ -27,7 +28,7 @@ use ui::prelude::*;
 use workspace::{DismissDecision, ModalView, Workspace};
 
 use crate::askpass_modal::{AskPassModal, askpass_delegate_for_view};
-use crate::git_panel::{GitPanel, format_git_error_toast_message};
+use crate::git_panel::{GitPanel, git_error_shown};
 use crate::pull_request_host::{
     OpenedPullRequest, PullRequestText, pull_request_host, push_branch, remote_head,
 };
@@ -247,7 +248,7 @@ impl SeveralRepositoriesModal {
         let message = cx.new(|cx| {
             let mut editor = Editor::auto_height(3, 12, window, cx);
             editor.set_soft_wrap();
-            editor.set_placeholder_text("One message for every repository", window, cx);
+            editor.set_placeholder_text(t("One message for every repository"), window, cx);
             editor.set_text(text, window, cx);
             editor
         });
@@ -359,9 +360,9 @@ impl SeveralRepositoriesModal {
                 // Its commit would name one of the inner repository's that
                 // nobody else has.
                 let result = if failed.iter().any(|inner| inner.starts_with(&root)) {
-                    Err(anyhow!(
+                    Err(anyhow!(mark(
                         "A repository inside it failed, so nothing was done in it"
-                    ))
+                    )))
                 } else {
                     carry_out(&this, job, cx).await
                 };
@@ -372,9 +373,7 @@ impl SeveralRepositoriesModal {
                     this.askpass = None;
                     this.rows[index].progress = match result {
                         Ok(outcome) => Progress::Done(outcome),
-                        Err(error) => {
-                            Progress::Failed(clean_text(&format_git_error_toast_message(&error)))
-                        }
+                        Err(error) => Progress::Failed(clean_text(&git_error_shown(&error))),
                     };
                     cx.notify();
                 })
@@ -430,7 +429,12 @@ fn branch_name(repository: &Repository) -> Option<String> {
 }
 
 fn branch_label(repository: &Repository) -> String {
-    branch_name(repository).unwrap_or_else(|| "no branch".to_string())
+    branch_name(repository).unwrap_or_else(|| t("no branch").to_string())
+}
+
+/// `branch` as an error names it.
+fn named(branch: Option<&str>) -> Message {
+    branch.map_or_else(|| mark("no branch").into(), Message::as_is)
 }
 
 /// What a run does in one repository.
@@ -447,11 +451,11 @@ impl Job {
     fn ensure_same_branch(&self, repository: &Entity<Repository>, cx: &AsyncApp) -> Result<()> {
         repository.read_with(cx, |repository, _| {
             if branch_name(repository) != self.branch {
-                bail!(
-                    "The checkout is on {} now, not on {}",
-                    branch_label(repository),
-                    self.branch.as_deref().unwrap_or("no branch")
-                );
+                bail!(tr_message!(
+                    "The checkout is on {current} now, not on {branch}",
+                    current = named(branch_name(repository).as_deref()),
+                    branch = named(self.branch.as_deref())
+                ));
             }
             Ok(())
         })
@@ -533,10 +537,12 @@ async fn carry_out(
     };
 
     if changes.conflicts > 0 {
-        bail!("It has files in conflict. Resolve them first");
+        bail!(mark("It has files in conflict. Resolve them first"));
     }
     if !already_committed && changes.any() && job.take.count(changes) == 0 {
-        bail!("None of its changes are among those to commit, so nothing was done in it");
+        bail!(mark(
+            "None of its changes are among those to commit, so nothing was done in it"
+        ));
     }
     if after == After::PullRequest {
         // Before anything is committed or pushed: finding out later that the
@@ -547,7 +553,9 @@ async fn carry_out(
             Some(host.check(workspace, repository.clone(), window, cx))
         })?;
         let Some(ready) = ready else {
-            bail!("Its remote is not on GitHub, where Zode opens pull requests");
+            bail!(mark(
+                "Its remote is not on GitHub, where Zode opens pull requests"
+            ));
         };
         ready.await?;
     }
@@ -574,7 +582,7 @@ async fn carry_out(
         outcome.committed = true;
         this.update(cx, |this, _| this.rows[index].committed = true)?;
     } else if after == After::Nothing && !already_committed {
-        bail!("It has nothing to commit");
+        bail!(mark("It has nothing to commit"));
     }
 
     if after != After::Nothing {
@@ -602,7 +610,9 @@ async fn carry_out(
             Some(host.create(workspace, repository.clone(), text, askpass, window, cx))
         })?;
         let Some(created) = created else {
-            bail!("It was pushed, but Zode opens pull requests on GitHub only");
+            bail!(mark(
+                "It was pushed, but Zode opens pull requests on GitHub only"
+            ));
         };
         outcome.pull_request = Some(created.await?);
     }

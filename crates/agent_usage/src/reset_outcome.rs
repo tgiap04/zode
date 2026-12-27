@@ -3,6 +3,7 @@
 
 /// Ported from the outcomes of Orca's `claude-reset-grant-client.ts` and
 /// `codex-reset-credit-client.ts` (MIT), with those of a request never sent.
+use i18n::t;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResetOutcome {
     /// The limit is lifted.
@@ -88,35 +89,35 @@ impl ResetOutcome {
     pub(crate) fn message(self) -> Option<&'static str> {
         Some(match self {
             Self::Reset => return None,
-            Self::AlreadyUsed => "This reset was already used.",
-            Self::NotLimited => "Nothing was used: the limit is not reached.",
-            Self::Cooldown => "Nothing was used: another reset is not possible yet.",
-            Self::Ineligible => "Nothing was used: this account cannot use a reset.",
-            Self::NotNext => "Nothing was used: another reset has to be used first.",
-            Self::Expired => "Nothing was used: the reset has expired.",
-            Self::Unavailable => "Nothing was used: the reset is not available now.",
-            Self::NoCredit => "Nothing was used: no reset is left.",
-            Self::RateLimited => "The reset was refused for too many requests. Try again later.",
-            Self::SignInRefused => "The reset was refused: this sign-in was not accepted.",
-            Self::Failed => "The reset did not go through. Retry won't use a second one.",
-            Self::Unconfirmed => {
+            Self::AlreadyUsed => t("This reset was already used."),
+            Self::NotLimited => t("Nothing was used: the limit is not reached."),
+            Self::Cooldown => t("Nothing was used: another reset is not possible yet."),
+            Self::Ineligible => t("Nothing was used: this account cannot use a reset."),
+            Self::NotNext => t("Nothing was used: another reset has to be used first."),
+            Self::Expired => t("Nothing was used: the reset has expired."),
+            Self::Unavailable => t("Nothing was used: the reset is not available now."),
+            Self::NoCredit => t("Nothing was used: no reset is left."),
+            Self::RateLimited => t("The reset was refused for too many requests. Try again later."),
+            Self::SignInRefused => t("The reset was refused: this sign-in was not accepted."),
+            Self::Failed => t("The reset did not go through. Retry won't use a second one."),
+            Self::Unconfirmed => t(
                 "The reset could not be confirmed. It may have been used; Retry won't use a \
-                 second one."
-            }
-            Self::StaleOffer => "No reset was used: what the account holds has changed.",
+                 second one.",
+            ),
+            Self::StaleOffer => t("No reset was used: what the account holds has changed."),
             Self::AnotherIsOpen => {
-                "No reset was used: an earlier one is not confirmed yet. Choose that one again."
+                t("No reset was used: an earlier one is not confirmed yet. Choose that one again.")
             }
-            Self::AccountChanged => "No reset was used: another account is in use now.",
+            Self::AccountChanged => t("No reset was used: another account is in use now."),
             Self::TooSoon => {
-                "No reset was used: one was asked for moments ago. Try again in a minute or two."
+                t("No reset was used: one was asked for moments ago. Try again in a minute or two.")
             }
-            Self::Busy => "No reset was used: another Zode window is using one.",
-            Self::NotRecorded => {
+            Self::Busy => t("No reset was used: another Zode window is using one."),
+            Self::NotRecorded => t(
                 "No reset was used: Zode cannot go by agent_usage_resets.json, the note that \
-                 keeps a retry from using a second one."
-            }
-            Self::SwitchedOff => "No reset was used: checking Claude usage is switched off.",
+                 keeps a retry from using a second one.",
+            ),
+            Self::SwitchedOff => t("No reset was used: checking Claude usage is switched off."),
         })
     }
 }

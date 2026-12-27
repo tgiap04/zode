@@ -25,3 +25,21 @@ impl Settings for DevicesPanelSettings {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, RegisterSetting)]
+pub struct DevicesSettings {
+    pub agent_tools: bool,
+}
+
+impl Settings for DevicesSettings {
+    fn from_settings(content: &SettingsContent) -> Self {
+        Self {
+            // Off unless the user turned it on.
+            agent_tools: content
+                .devices
+                .as_ref()
+                .and_then(|devices| devices.agent_tools)
+                .unwrap_or(false),
+        }
+    }
+}

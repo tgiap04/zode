@@ -9,10 +9,12 @@ use devices::{
     AndroidSdk, Device, DeviceKey, DeviceKind, DeviceState, HostSystem, PairingCode,
     WirelessAddress,
 };
-use gpui::{AppContext as _, Context, PromptLevel, Task, Window};
+use gpui::{AppContext as _, Context, PromptButton, PromptLevel, Task, Window};
+use i18n::{error_text, mark, t, tr};
 use util::ResultExt as _;
 use workspace::OpenOptions;
 
+use crate::agent_access::AgentDeviceAccess;
 use crate::device_follow::{Executed, OperationContext, execute};
 use crate::device_operations::{DeviceError, OperationKind, Settled, plan_for, shorten_home};
 use crate::devices_panel::{DevicesPanel, Operation};
@@ -48,9 +50,9 @@ pub(crate) fn offers_delete(device: &Device) -> bool {
 }
 
 fn locate_sdk(host: &dyn HostSystem) -> anyhow::Result<AndroidSdk> {
-    devices::locate_android_sdk(host).context(
+    devices::locate_android_sdk(host).context(mark(
         "The Android SDK was not found. Install Android Studio or set ANDROID_HOME to your SDK.",
-    )
+    ))
 }
 
 impl DevicesPanel {
@@ -112,17 +114,22 @@ impl DevicesPanel {
         let Some(device) = self.find_device(key).filter(|device| offers_delete(device)) else {
             return;
         };
-        let what = match device.kind {
-            DeviceKind::IosSimulator => "simulator",
-            _ => "emulator",
+        let detail = match device.kind {
+            DeviceKind::IosSimulator => t(
+                "This removes the simulator with every app and all the data on it. It cannot be undone.",
+            ),
+            _ => t(
+                "This removes the emulator with every app and all the data on it. It cannot be undone.",
+            ),
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Delete {}?", device.name),
-            Some(&format!(
-                "This removes the {what} with every app and all the data on it. It cannot be undone."
-            )),
-            &["Delete", "Cancel"],
+            &tr!("Delete {name}?", name = device.name),
+            Some(detail),
+            &[
+                PromptButton::new(t("Delete")),
+                PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         let key = key.clone();
@@ -166,7 +173,7 @@ impl DevicesPanel {
                         let home = this.host.home_dir();
                         this.device_errors.insert(
                             key.clone(),
-                            DeviceError::new(shorten_home(&format!("{error:#}"), home.as_deref())),
+                            DeviceError::new(shorten_home(&error_text(&error), home.as_deref())),
                         );
                     }
                 }
@@ -279,6 +286,9 @@ impl DevicesPanel {
             .is_some_and(|device| device.state == DeviceState::Running);
         if ready {
             self.claim_device(key, cx);
+            if *kind == OperationKind::Boot {
+                self.record_boot_for_agents(key, cx);
+            }
         } else {
             self.forget_stopped_devices(cx);
         }
@@ -296,6 +306,17 @@ impl DevicesPanel {
             );
         }
         cx.notify();
+    }
+
+    /// Agents of this project may use what it booted without asking.
+    fn record_boot_for_agents(&self, key: &DeviceKey, cx: &mut Context<Self>) {
+        let (Some(access), Some(project)) = (AgentDeviceAccess::global(cx), self.project.upgrade())
+        else {
+            return;
+        };
+        access.update(cx, |access, _| {
+            access.record_boot(key.clone(), project.entity_id())
+        });
     }
 
     /// Only a file inside Zode's own device log folder is opened.
@@ -324,11 +345,13 @@ async fn delete(
             let avd_home = locate_sdk(host)
                 .ok()
                 .and_then(|sdk| sdk.avd_home)
-                .context("The folder of the Android virtual devices was not found.")?;
+                .context(mark(
+                    "The folder of the Android virtual devices was not found.",
+                ))?;
             devices::delete_avd(host, &avd_home, avd_name)
         }
         DeviceKey::AndroidSerial(_) | DeviceKey::IosDevice(_) => {
-            anyhow::bail!("Only simulators and emulators can be deleted.")
+            anyhow::bail!(mark("Only simulators and emulators can be deleted."))
         }
     }
 }

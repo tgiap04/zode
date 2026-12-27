@@ -4,6 +4,7 @@ use crate::{
     rail_visibility::{FOOTER_BUTTONS, rail_button_shown},
 };
 use gpui::{AnyElement, App, Context, Window, px};
+use i18n::t;
 use ui::{Tooltip, prelude::*};
 use workspace::pane_group::SURFACE_ROUNDING;
 
@@ -301,6 +302,12 @@ impl Sidebar {
         if Self::shows_github_button(cx) && rail_button_shown("github", cx) {
             buttons.push(self.render_rail_github(window, cx));
         }
+        if self.shows_issues_button(cx) && rail_button_shown("issues", cx) {
+            buttons.push(self.render_rail_issues(cx));
+        }
+        if self.shows_reviews_button(cx) && rail_button_shown("reviews", cx) {
+            buttons.push(self.render_rail_reviews(cx));
+        }
         buttons
     }
 
@@ -340,7 +347,7 @@ impl Sidebar {
                         rail_button("project-rail-open-settings", IconName::Settings)
                             .tooltip(move |_window, cx| {
                                 Tooltip::for_action(
-                                    "Open Settings",
+                                    t("Open Settings"),
                                     &zode_actions::OpenSettings,
                                     cx,
                                 )
@@ -377,7 +384,7 @@ impl Sidebar {
             .child(
                 rail_button("project-rail-open-project", IconName::Plus)
                     .tooltip(move |_window, cx| {
-                        Tooltip::for_action("Open Project", &workspace::Open::DEFAULT, cx)
+                        Tooltip::for_action(t("Open Project"), &workspace::Open::DEFAULT, cx)
                     })
                     // Dispatched, as the buttons beside it are: opening a project
                     // reaches back into the workspace.

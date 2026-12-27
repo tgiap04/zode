@@ -1399,3 +1399,118 @@ fn set_ui_font_size(cx: &mut TestAppContext) {
         });
     });
 }
+
+/// Keeping the computer awake while the display turns off.
+mod system_only {
+    use super::*;
+
+    /// The display switch off and the computer one on: the case the setting is
+    /// for.
+    fn configure(cx: &mut TestAppContext, display: bool, system: bool) {
+        init_settings(cx);
+        cx.update(|cx| KeepSystemAwakeSetting::register(cx));
+        set_switches(cx, display, system);
+    }
+
+    fn set_switches(cx: &mut TestAppContext, display: bool, system: bool) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.keep_display_awake = Some(display);
+                    content.keep_system_awake = Some(system);
+                });
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_working_agent_keeps_only_the_computer_awake(cx: &mut TestAppContext) {
+        configure(cx, false, true);
+        let claude = tab(cx);
+        let mut holds = Holds::default();
+
+        cx.update(|cx| assert!(holds.set(claude, "Claude Code".into(), cx)));
+        assert_eq!(cx.system_wake_reasons(), vec!["Claude Code is working"]);
+        assert!(cx.display_wake_reasons().is_empty());
+        cx.update(|cx| assert_eq!(holds.status(cx), Status::HoldingSystem));
+
+        cx.update(|cx| assert!(holds.clear(claude, cx)));
+        assert!(cx.system_wake_reasons().is_empty());
+    }
+
+    #[gpui::test]
+    fn dropping_the_bookkeeping_releases_it(cx: &mut TestAppContext) {
+        configure(cx, false, true);
+        let claude = tab(cx);
+        let mut holds = Holds::default();
+        cx.update(|cx| holds.set(claude, "Claude Code".into(), cx));
+        assert_eq!(cx.system_wake_reasons().len(), 1);
+
+        drop(holds);
+        assert!(cx.system_wake_reasons().is_empty());
+    }
+
+    #[gpui::test]
+    fn with_both_switches_on_the_display_lock_alone_is_held(cx: &mut TestAppContext) {
+        configure(cx, true, true);
+        let claude = tab(cx);
+        let mut holds = Holds::default();
+        cx.update(|cx| holds.set(claude, "Claude Code".into(), cx));
+        assert_eq!(cx.display_wake_reasons().len(), 1);
+        assert!(cx.system_wake_reasons().is_empty());
+
+        set_switches(cx, false, true);
+        cx.update(|cx| assert!(holds.sync(cx)));
+        assert!(cx.display_wake_reasons().is_empty());
+        assert_eq!(cx.system_wake_reasons().len(), 1);
+
+        set_switches(cx, true, true);
+        cx.update(|cx| assert!(holds.sync(cx)));
+        assert_eq!(cx.display_wake_reasons().len(), 1);
+        assert!(cx.system_wake_reasons().is_empty());
+
+        set_switches(cx, false, false);
+        cx.update(|cx| assert!(holds.sync(cx)));
+        assert!(cx.display_wake_reasons().is_empty());
+        assert!(cx.system_wake_reasons().is_empty());
+        cx.update(|cx| assert_eq!(holds.status(cx), Status::Disabled));
+    }
+
+    #[gpui::test]
+    fn a_terminal_is_not_an_agent_working(cx: &mut TestAppContext) {
+        configure(cx, false, true);
+        let shell = tab(cx);
+        let mut holds = Holds::default();
+        cx.update(|cx| holds.set_terminal(shell, "zsh".into(), cx));
+        assert!(cx.system_wake_reasons().is_empty());
+        cx.update(|cx| assert_eq!(holds.status(cx), Status::NoAgentWorking));
+    }
+
+    #[gpui::test]
+    fn battery_releases_it(cx: &mut TestAppContext) {
+        configure(cx, false, true);
+        let claude = tab(cx);
+        let mut holds = Holds::default();
+        cx.update(|cx| holds.set(claude, "Claude Code".into(), cx));
+
+        cx.set_on_battery(Some(true));
+        cx.update(|cx| {
+            assert!(holds.sync(cx));
+            assert_eq!(holds.status(cx), Status::OnBattery);
+        });
+        assert!(cx.system_wake_reasons().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_refusal_is_reported_and_an_unable_platform_holds_nothing(cx: &mut TestAppContext) {
+        configure(cx, false, true);
+        cx.set_system_wake_supported(false);
+        let claude = tab(cx);
+        let mut holds = Holds::default();
+        cx.update(|cx| {
+            assert!(!holds.set(claude, "Claude Code".into(), cx));
+            assert_eq!(holds.status(cx), Status::Disabled);
+        });
+        assert!(cx.system_wake_reasons().is_empty());
+    }
+}

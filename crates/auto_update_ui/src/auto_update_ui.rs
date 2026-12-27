@@ -1,6 +1,7 @@
 use auto_update::{AutoUpdateStatus, AutoUpdater, VersionCheckType, release_notes_url};
 use editor::{Editor, MultiBuffer};
 use gpui::{App, DismissEvent, Entity, Window, actions, prelude::*};
+use i18n::{t, tr};
 use markdown_preview::markdown_preview_view::{MarkdownPreviewMode, MarkdownPreviewView};
 use release_channel::{AppVersion, ReleaseChannel};
 use util::{ResultExt as _, maybe};
@@ -53,9 +54,9 @@ fn notify_release_notes_failed_to_show(
         |cx| {
             cx.new(move |cx| {
                 let url = release_notes_url(cx);
-                let mut prompt = ErrorMessagePrompt::new("Couldn't load release notes", cx);
+                let mut prompt = ErrorMessagePrompt::new(t("Couldn't load release notes"), cx);
                 if let Some(url) = url {
-                    prompt = prompt.with_link_button("View in Browser".to_string(), url);
+                    prompt = prompt.with_link_button(t("View in Browser").to_string(), url);
                 }
                 prompt
             })
@@ -123,7 +124,8 @@ fn view_release_notes_locally(
             buffer.update(cx, |buffer, cx| buffer.edit([(0..0, notes)], None, cx));
 
             let buffer = cx.new(|cx| {
-                MultiBuffer::singleton(buffer, cx).with_title(format!("Release Notes: v{version}"))
+                MultiBuffer::singleton(buffer, cx)
+                    .with_title(tr!("Release Notes: v{version}", version))
             });
 
             let ws_handle = workspace.clone();
@@ -224,17 +226,21 @@ fn notify_when_update_is_available(cx: &mut App) {
                 move |cx| {
                     cx.new(|cx| {
                         MessageNotification::new(
-                            format!("{app_name} {version} is available. Update now?"),
+                            tr!(
+                                "{app_name} {version} is available. Update now?",
+                                app_name,
+                                version
+                            ),
                             cx,
                         )
-                        .primary_message("Update")
+                        .primary_message(t("Update"))
                         .primary_on_click(|_, cx| {
                             if let Some(updater) = AutoUpdater::get(cx) {
                                 updater.update(cx, |updater, cx| updater.download_update(cx));
                             }
                             cx.emit(DismissEvent);
                         })
-                        .secondary_message("Not Now")
+                        .secondary_message(t("Not Now"))
                         .secondary_on_click(|_, cx| cx.emit(DismissEvent))
                         .show_suppress_button(false)
                     })
@@ -246,12 +252,16 @@ fn notify_when_update_is_available(cx: &mut App) {
                 move |cx| {
                     cx.new(|cx| {
                         MessageNotification::new(
-                            format!("{app_name} {version} is installed. Restart to use it?"),
+                            tr!(
+                                "{app_name} {version} is installed. Restart to use it?",
+                                app_name,
+                                version
+                            ),
                             cx,
                         )
-                        .primary_message("Restart Now")
+                        .primary_message(t("Restart Now"))
                         .primary_on_click(|_, cx| cx.restart())
-                        .secondary_message("Later")
+                        .secondary_message(t("Later"))
                         .secondary_on_click(|_, cx| cx.emit(DismissEvent))
                         .show_suppress_button(false)
                     })
@@ -280,17 +290,20 @@ fn show_update_notification(cx: &mut App) {
         move |cx| {
             let workspace_handle = cx.entity().downgrade();
             cx.new(|cx| {
-                MessageNotification::new(format!("Updated to {app_name} {}", version), cx)
-                    .primary_message("View Release Notes")
-                    .primary_on_click(move |window, cx| {
-                        if let Some(workspace) = workspace_handle.upgrade() {
-                            workspace.update(cx, |workspace, cx| {
-                                crate::view_release_notes_locally(workspace, window, cx);
-                            })
-                        }
-                        cx.emit(DismissEvent);
-                    })
-                    .show_suppress_button(false)
+                MessageNotification::new(
+                    tr!("Updated to {app_name} {version}", app_name, version),
+                    cx,
+                )
+                .primary_message(t("View Release Notes"))
+                .primary_on_click(move |window, cx| {
+                    if let Some(workspace) = workspace_handle.upgrade() {
+                        workspace.update(cx, |workspace, cx| {
+                            crate::view_release_notes_locally(workspace, window, cx);
+                        })
+                    }
+                    cx.emit(DismissEvent);
+                })
+                .show_suppress_button(false)
             })
         },
     );

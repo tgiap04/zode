@@ -1,11 +1,18 @@
-use crate::{AgentView, agent_view::SessionIntent, session_history::panel::AgentHistoryPanel};
+use crate::{
+    AgentView,
+    agent_view::SessionIntent,
+    session_history::{panel::AgentHistoryPanel, session_folder::in_folder_of},
+};
 use agent_sessions::{
     AgentCommand, AgentKind, Deletion, Fork, SessionProvider, SessionSummary,
     wire::WireDeleteOutcome,
 };
 use anyhow::Context as _;
 use gpui::{App, AppContext as _, ClipboardItem, Context, Entity, SharedString, Task, Window};
-use project::agent_session_host::{AgentSessionHost, CommandDeleteOutcome, run_command_delete};
+use i18n::{error_text, mark, t, tr, tr_message, tr_plural, translate};
+use project::agent_session_host::{
+    AgentSessionHost, CommandDeleteOutcome, race_command_delete, run_command_delete,
+};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -83,11 +90,27 @@ pub fn resume_refusal_on(
         return Task::ready(Ok(Some(ResumeRefusal::Unsupported)));
     }
     let checked = host.directories_exist(vec![session.cwd.clone()], cx);
+    let agent = project::AgentId::new(session.agent.builtin_agent_id());
+    // These sessions go with the account they ran under, and the row stays
+    // until the next look at the stores.
+    let held = (matches!(host, AgentSessionHost::Local(_))
+        && crate::account_launch::separate::cli(&agent).is_some())
+    .then(|| host.find(session.agent, &session.id, cx));
+    let agent_label = session.agent.label();
     cx.background_spawn(async move {
         let exists = checked
             .await
-            .context("could not check the session's folder on its host")?;
-        Ok((exists.first() != Some(&true)).then_some(ResumeRefusal::CwdGone))
+            .context(mark("could not check the session's folder on its host"))?;
+        if exists.first() != Some(&true) {
+            return Ok(Some(ResumeRefusal::CwdGone));
+        }
+        if let Some(held) = held {
+            anyhow::ensure!(
+                held.await?.is_some(),
+                tr_message!("This {agent_label} session is no longer on this machine. It was deleted, or the \
+                 account it ran under was removed.", agent_label));
+        }
+        Ok(None)
     })
 }
 
@@ -181,7 +204,7 @@ pub fn resume_session_with_prompts(
                                 workspace,
                                 (
                                     NotificationId::unique::<ResumeCheckFailed>(),
-                                    format!("{error:#}").into(),
+                                    error_text(&error).into(),
                                 ),
                                 cx,
                             )
@@ -208,7 +231,7 @@ pub(crate) struct ResumeCheckFailed;
 /// What refusing a resume in a collaboration guest's project tells the
 /// reader: its sessions are on the collaborator's machine.
 pub(crate) const SHARED_RESUME_REFUSAL: &str =
-    "Resuming a session of a shared project is not supported";
+    mark("Resuming a session of a shared project is not supported");
 
 fn refuse_shared_resume(workspace: &Entity<workspace::Workspace>, cx: &mut App) {
     workspace.update(cx, |workspace, cx| {
@@ -219,8 +242,10 @@ fn refuse_shared_resume(workspace: &Entity<workspace::Workspace>, cx: &mut App) 
 /// A message whose notification is named by its own text, so the same message
 /// raised twice refreshes one toast rather than stacking a second.
 fn named_message(text: &'static str) -> (NotificationId, SharedString) {
-    let text = SharedString::new_static(text);
-    (NotificationId::named(text.clone()), text)
+    (
+        NotificationId::named(SharedString::new_static(text)),
+        SharedString::new_static(translate(text)),
+    )
 }
 
 fn show_message(
@@ -243,15 +268,18 @@ fn show_message(
 /// Said because the delete closes those tabs: a tab left open would go on
 /// writing to a transcript that has been moved, and the row would come back.
 pub(crate) fn running_in_tabs_note(running: usize, total: usize) -> Option<String> {
-    let which = match (running, total) {
+    Some(match (running, total) {
         (0, _) => return None,
-        (_, 1) => "An open tab is running this session.".to_string(),
-        (1, _) => "1 of these sessions is running in an open tab.".to_string(),
-        (running, _) => format!("{running} of these sessions are running in open tabs."),
-    };
-    Some(format!(
-        "{which} It will be closed before the session is deleted."
-    ))
+        (_, 1) => t(
+            "An open tab is running this session. It will be closed before the session is deleted.",
+        )
+        .to_string(),
+        (running, _) => tr_plural!(
+            running,
+            "{count} of these sessions is running in an open tab. It will be closed before the session is deleted.",
+            "{count} of these sessions are running in open tabs. It will be closed before the session is deleted."
+        ),
+    })
 }
 
 /// How many of `sessions` a tab whose agent is alive is running.
@@ -344,8 +372,10 @@ fn notify_agent_still_running(
             workspace.show_notification(NotificationId::unique::<AgentStillRunning>(), cx, |cx| {
                 cx.new(|cx| {
                     workspace::notifications::simple_message_notification::MessageNotification::new(
-                        "An agent running a session you are deleting is still running, \
+                        t(
+                            "An agent running a session you are deleting is still running, \
                              so nothing was deleted. Close it and try again.",
+                        ),
                         cx,
                     )
                 })
@@ -419,10 +449,12 @@ fn notify_untracked_tab_running(workspace: &Entity<workspace::Workspace>, cx: &m
             workspace,
             (
                 NotificationId::unique::<UntrackedTabRunning>(),
-                "An agent tab Zode cannot match to a session is running here and may be \
+                t(
+                    "An agent tab Zode cannot match to a session is running here and may be \
                  writing what this delete would take, so nothing was deleted. Close that \
-                 tab first, then delete."
-                    .into(),
+                 tab first, then delete.",
+                )
+                .into(),
             ),
             cx,
         )
@@ -442,9 +474,11 @@ pub fn notify_checkout_sessions_kept(workspace: &Entity<workspace::Workspace>, c
             workspace,
             (
                 NotificationId::unique::<CheckoutSessionsKept>(),
-                "The checkout was removed, but an agent running in it has not exited yet, \
-                 so its sessions were kept. Delete them from the history once it has."
-                    .into(),
+                t(
+                    "The checkout was removed, but an agent running in it has not exited yet, \
+                 so its sessions were kept. Delete them from the history once it has.",
+                )
+                .into(),
             ),
             cx,
         )
@@ -550,19 +584,23 @@ fn delete_via_store(
     let agent = session.agent;
     let agent_label = agent.label();
     let detail = with_running_note(
-        format!(
-            "{}\n\n{agent_label} keeps this session in its own store and has no command \
+        tr!(
+            "{title}\n\n{agent} keeps this session in its own store and has no command \
              that deletes it, so Zode removes it there: its entry in the list and its \
              own files, with the subagent conversations it ran. This cannot be undone.",
-            session.title
+            title = session.title,
+            agent = agent_label
         ),
         running_in_tabs_note(running_in_tabs([(session.agent, &session.id)], cx), 1),
     );
     let prompt = window.prompt(
         gpui::PromptLevel::Warning,
-        "Delete this session?",
+        t("Delete this session?"),
         Some(&detail),
-        &["Delete", "Cancel"],
+        &[
+            gpui::PromptButton::new(t("Delete")),
+            gpui::PromptButton::cancel(t("Cancel")),
+        ],
         cx,
     );
 
@@ -588,7 +626,7 @@ fn delete_via_store(
             Ok(()) => store.update(cx, |store, cx| store.forget(&id, cx)),
             Err(error) => {
                 log::warn!("deleting {agent_label} session {id} failed: {error:#}");
-                notify_delete_failed(&workspace_weak, agent_label, &id, &format!("{error:#}"), cx);
+                notify_delete_failed(&workspace_weak, agent_label, &id, &error_text(&error), cx);
             }
         }
     })
@@ -614,23 +652,26 @@ fn delete_via_trash(
     let fs = workspace.read(cx).project().read(cx).fs().clone();
 
     let detail = with_running_note(
-        format!(
-            "{}\n\n{} will move to the trash ({}).",
-            session.title,
-            paths
+        tr!(
+            "{title}\n\n{paths} will move to the trash ({size}).",
+            title = session.title,
+            paths = paths
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
                 .join("\n"),
-            format_bytes(session.log_bytes)
+            size = format_bytes(session.log_bytes)
         ),
         running_in_tabs_note(running_in_tabs([(session.agent, &session.id)], cx), 1),
     );
     let prompt = window.prompt(
         gpui::PromptLevel::Warning,
-        "Delete this session?",
+        t("Delete this session?"),
         Some(&detail),
-        &["Move to Trash", "Cancel"],
+        &[
+            gpui::PromptButton::new(t("Move to Trash")),
+            gpui::PromptButton::cancel(t("Cancel")),
+        ],
         cx,
     );
 
@@ -663,7 +704,7 @@ fn delete_via_trash(
                 .await;
             if let Err(error) = trashed {
                 log::warn!("trashing {} failed: {error:#}", path.display());
-                failures.push(format!("{}: {error:#}", path.display()));
+                failures.push(format!("{}: {}", path.display(), error_text(&error)));
             }
         }
         // Drop the entry rather than re-sweeping: the delete already knows
@@ -675,7 +716,10 @@ fn delete_via_trash(
         if failures.is_empty() {
             store.update(cx, |store, cx| store.forget(&id, cx));
         } else {
-            let message = format!("could not move to the trash: {}", failures.join("; "));
+            let message = tr!(
+                "could not move to the trash: {errors}",
+                errors = failures.join("; ")
+            );
             notify_delete_failed(&workspace_weak, agent.label(), &id, &message, cx);
         }
     })
@@ -696,19 +740,23 @@ fn delete_via_command(
     let agent = session.agent;
     let agent_label = agent.label();
     let detail = with_running_note(
-        format!(
-            "{}\n\n{agent_label}'s own store holds this session, not a file this editor \
-             can move to the trash. Deleting it asks {agent_label} to remove it there. \
+        tr!(
+            "{title}\n\n{agent}'s own store holds this session, not a file this editor \
+             can move to the trash. Deleting it asks {agent} to remove it there. \
              This cannot be undone.",
-            session.title
+            title = session.title,
+            agent = agent_label
         ),
         running_in_tabs_note(running_in_tabs([(session.agent, &session.id)], cx), 1),
     );
     let prompt = window.prompt(
         gpui::PromptLevel::Warning,
-        "Delete this session?",
+        t("Delete this session?"),
         Some(&detail),
-        &["Delete", "Cancel"],
+        &[
+            gpui::PromptButton::new(t("Delete")),
+            gpui::PromptButton::cancel(t("Cancel")),
+        ],
         cx,
     );
 
@@ -736,27 +784,33 @@ fn delete_via_command(
         }
         let executor = cx.background_executor().clone();
         let outcome =
-            run_command_delete(&provider, &agent_store, &executor, agent, &id, &command, cx).await;
+            delete_through_cli(&provider, &agent_store, &executor, agent, &id, &command, cx).await;
         match outcome {
             CommandDeleteOutcome::Gone => {
                 store.update(cx, |store, cx| store.forget(&id, cx));
             }
             CommandDeleteOutcome::BinaryMissing(missing) => {
                 let binary = missing.binary;
-                let detail = format!(
+                let detail = tr!(
                     "{title}\n\n`{binary}` was not found on this machine, so \
-                         {agent_label} cannot be asked to remove this session from its \
+                         {agent} cannot be asked to remove this session from its \
                          own store. Zode cannot delete it without {binary}.\n\nRemoving \
                          it here only takes it off this list. It does not touch \
-                         {agent_label}'s own store, so the row comes back if \
-                         {agent_label} still lists the session.",
+                         {agent}'s own store, so the row comes back if \
+                         {agent} still lists the session.",
+                    title,
+                    binary,
+                    agent = agent_label
                 );
-                let title_text = format!("{binary} is not installed");
+                let title_text = tr!("{binary} is not installed", binary);
                 let follow_up = cx.prompt(
                     gpui::PromptLevel::Warning,
                     &title_text,
                     Some(&detail),
-                    &["Remove From List", "Cancel"],
+                    &[
+                        gpui::PromptButton::new(t("Remove From List")),
+                        gpui::PromptButton::cancel(t("Cancel")),
+                    ],
                 );
                 if follow_up.await.ok() != Some(0) {
                     return;
@@ -764,10 +818,72 @@ fn delete_via_command(
                 store.update(cx, |store, cx| store.forget(&id, cx));
             }
             CommandDeleteOutcome::Failed(message) => {
-                notify_delete_failed(&workspace_weak, agent_label, &id, &message, cx);
+                notify_delete_failed(&workspace_weak, agent_label, &id, message.shown(), cx);
             }
         }
     })
+}
+
+/// [`run_command_delete`], under the account that holds the session when it is
+/// not the CLI's own.
+async fn delete_through_cli<C: gpui::AppContext>(
+    provider: &Arc<dyn SessionProvider>,
+    agent_store: &Entity<project::AgentServerStore>,
+    executor: &gpui::BackgroundExecutor,
+    agent: AgentKind,
+    id: &Arc<str>,
+    command: &AgentCommand,
+    cx: &mut C,
+) -> CommandDeleteOutcome {
+    let agent_id = project::AgentId::new(agent.builtin_agent_id());
+    let account = executor
+        .spawn({
+            let (provider, agent_id, id) = (provider.clone(), agent_id.clone(), id.clone());
+            async move {
+                // One that is already in no store is what a delete is for.
+                if provider.find(&id)?.is_none() {
+                    return Ok(None);
+                }
+                crate::account_launch::account_of_session(&agent_id, &id)
+            }
+        })
+        .await;
+    let account = match account {
+        Ok(Some(account)) => account,
+        Ok(None) => {
+            return run_command_delete(provider, agent_store, executor, agent, id, command, cx)
+                .await;
+        }
+        Err(error) => return CommandDeleteOutcome::Failed(i18n::Message::of(&error)),
+    };
+    let resolved = agent_store.update(cx, |store, cx| store.resolve_agent_binary(&agent_id, cx));
+    let binary = match resolved.await {
+        Ok(project::AgentBinary::Found(binary)) => binary,
+        Ok(project::AgentBinary::Missing(missing)) => {
+            return CommandDeleteOutcome::BinaryMissing(missing);
+        }
+        Err(error) => return CommandDeleteOutcome::Failed(i18n::Message::of(&error)),
+    };
+    let cwd = command.cwd.clone();
+    let cwd = executor
+        .spawn(async move { directory_exists(&cwd).then_some(cwd) })
+        .await;
+    let mut process = delete_process(&binary, command, account, cwd.as_deref());
+    race_command_delete(provider, executor, id, process.output(), cx).await
+}
+
+fn delete_process(
+    binary: &Path,
+    command: &AgentCommand,
+    account: crate::account_launch::AccountLaunch,
+    cwd: Option<&Path>,
+) -> util::command::Command {
+    let mut process = util::command::Command::new(binary);
+    process.args(command.args.iter()).envs(account.env);
+    if let Some(cwd) = cwd {
+        process.current_dir(cwd);
+    }
+    process
 }
 
 /// Where `workspace`'s project keeps its sessions; `None` for a collaboration
@@ -801,40 +917,59 @@ fn deletes_for_good(agent: AgentKind) -> bool {
 pub(crate) fn remote_delete_prompt(session: &SessionSummary) -> (String, &'static str) {
     let agent_label = session.agent.label();
     if deletes_for_good(session.agent) {
-        let how = if matches!(session.agent, AgentKind::OpenCode) {
-            format!("asks {agent_label} there to remove it")
+        let body = if matches!(session.agent, AgentKind::OpenCode) {
+            tr!(
+                "{agent}'s own store on the remote host holds this session. Deleting it asks \
+                 {agent} there to remove it. This cannot be undone.",
+                agent = agent_label
+            )
         } else {
-            "removes it there".to_string()
+            tr!(
+                "{agent}'s own store on the remote host holds this session. Deleting it removes \
+                 it there. This cannot be undone.",
+                agent = agent_label
+            )
         };
-        return (
-            format!(
-                "{agent_label}'s own store on the remote host holds this session. Deleting \
-                 it {how}. This cannot be undone."
-            ),
-            "Delete",
-        );
+        return (body, t("Delete"));
     }
     let log = session
         .log_path
         .as_ref()
         .map(|path| path.display().to_string());
-    let what = match (session.agent, log) {
-        (AgentKind::Claude, Some(log)) => format!("{log} and its subagent folder"),
-        (AgentKind::Copilot, Some(_)) => match session.log_path.as_deref().and_then(Path::parent) {
-            Some(folder) => format!("The session folder {}", folder.display()),
-            None => "The session folder".to_string(),
-        },
-        (AgentKind::Copilot, None) => "The session folder".to_string(),
-        (_, Some(log)) => log,
-        (_, None) => "Its files".to_string(),
-    };
-    (
-        format!(
-            "{what} will move to the trash on the remote host ({}).",
-            format_bytes(session.log_bytes)
+    let size = format_bytes(session.log_bytes);
+    let body = match (session.agent, log) {
+        (AgentKind::Claude, Some(log)) => tr!(
+            "{log} and its subagent folder will move to the trash on the remote host ({size}).",
+            log,
+            size
         ),
-        "Move to Trash",
-    )
+        (AgentKind::Copilot, log) => match session
+            .log_path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|_| log.is_some())
+        {
+            Some(folder) => tr!(
+                "The session folder {folder} will move to the trash on the remote host ({size}).",
+                folder = folder.display(),
+                size
+            ),
+            None => tr!(
+                "The session folder will move to the trash on the remote host ({size}).",
+                size
+            ),
+        },
+        (_, Some(log)) => tr!(
+            "{log} will move to the trash on the remote host ({size}).",
+            log,
+            size
+        ),
+        (_, None) => tr!(
+            "Its files will move to the trash on the remote host ({size}).",
+            size
+        ),
+    };
+    (body, t("Move to Trash"))
 }
 
 /// The remote half of [`delete_session`]: asks, then has the host delete the
@@ -860,9 +995,12 @@ pub(crate) fn delete_on_remote_host(
     );
     let prompt = window.prompt(
         gpui::PromptLevel::Warning,
-        "Delete this session?",
+        t("Delete this session?"),
         Some(&detail),
-        &[confirm, "Cancel"],
+        &[
+            gpui::PromptButton::new(confirm),
+            gpui::PromptButton::cancel(t("Cancel")),
+        ],
         cx,
     );
 
@@ -890,21 +1028,26 @@ pub(crate) fn delete_on_remote_host(
                 store.update(cx, |store, cx| store.forget(&id, cx));
             }
             Ok(WireDeleteOutcome::NothingToDelete) => {
-                let detail = nothing_left_detail(&title, agent_label, "on the remote host");
+                let detail = nothing_left_detail(&title, agent_label, true);
                 let follow_up = cx.prompt(
                     gpui::PromptLevel::Info,
-                    NOTHING_LEFT_TITLE,
+                    translate(NOTHING_LEFT_TITLE),
                     Some(&detail),
-                    &["Remove From List", "Cancel"],
+                    &[
+                        gpui::PromptButton::new(t("Remove From List")),
+                        gpui::PromptButton::cancel(t("Cancel")),
+                    ],
                 );
                 if follow_up.await.ok() == Some(0) {
                     store.update(cx, |store, cx| store.forget(&id, cx));
                 }
             }
             Ok(WireDeleteOutcome::BinaryMissing { binary }) => {
-                let message = format!(
-                    "`{binary}` is not installed on the remote host, so {agent_label} \
-                         cannot be asked to remove it"
+                let message = tr!(
+                    "`{binary}` is not installed on the remote host, so {agent} \
+                         cannot be asked to remove it",
+                    binary,
+                    agent = agent_label
                 );
                 notify_delete_failed(&workspace_weak, agent_label, &id, &message, cx);
             }
@@ -912,7 +1055,7 @@ pub(crate) fn delete_on_remote_host(
                 notify_delete_failed(&workspace_weak, agent_label, &id, &message, cx);
             }
             Err(error) => {
-                notify_delete_failed(&workspace_weak, agent_label, &id, &format!("{error:#}"), cx);
+                notify_delete_failed(&workspace_weak, agent_label, &id, &error_text(&error), cx);
             }
         }
     })
@@ -935,7 +1078,11 @@ fn notify_delete_failed(
     message: &str,
     cx: &mut impl gpui::AppContext,
 ) {
-    let text = format!("Deleting the {agent_label} session failed: {message}");
+    let text = tr!(
+        "Deleting the {agent} session failed: {message}",
+        agent = agent_label,
+        message
+    );
     workspace
         .update(cx, |workspace, cx| {
             workspace.show_notification(
@@ -1157,7 +1304,7 @@ impl DeleteAll {
 /// caller with a different scope (a single checkout's sessions, say) passes
 /// its own sentence instead of this one.
 pub const PROJECT_SCOPE: &str =
-    "Every session for this project goes, not just the ones the search shows.";
+    mark("Every session for this project goes, not just the ones the search shows.");
 
 /// The body of the confirmation.
 ///
@@ -1178,63 +1325,42 @@ pub fn delete_all_detail(
     total_bytes: u64,
     scope: &str,
 ) -> String {
-    // `concat!` rather than one wrapped literal in every branch below: a
-    // trailing-backslash continuation only strips the next line's indentation
-    // while it survives the formatter, and when it does not the spaces land
-    // *inside* the string. Four of them after a blank line is an indented code
-    // block in CommonMark, which would render a safety sentence as monospaced
-    // output -- the irreversibility sentence is the worst one to lose to it.
+    let bytes = format_bytes(total_bytes);
+    let to_trash = || {
+        tr_plural!(
+            trashed,
+            "{count} session will move to the trash ({bytes}).",
+            "{count} sessions will move to the trash ({bytes}).",
+            bytes
+        )
+    };
+    let for_good = || {
+        tr_plural!(
+            commanded,
+            "{count} session will be deleted from their agents' own stores. This cannot be undone.",
+            "{count} sessions will be deleted from their agents' own stores. This cannot be undone."
+        )
+    };
     match (trashed > 0, commanded > 0) {
         (true, false) => {
-            let plural = if trashed == 1 { "" } else { "s" };
-            format!(
-                concat!(
-                    "{count} session{plural} will move to the trash ({bytes}).\n\n",
-                    "{scope} They move to the OS trash and can be recovered from there.",
-                ),
-                count = trashed,
-                plural = plural,
-                bytes = format_bytes(total_bytes),
-                scope = scope,
-            )
+            let recoverable = t("They move to the OS trash and can be recovered from there.");
+            format!("{}\n\n{scope} {recoverable}", to_trash())
         }
-        (false, true) => {
-            let plural = if commanded == 1 { "" } else { "s" };
-            format!(
-                concat!(
-                    "{count} session{plural} will be deleted from their agents' own ",
-                    "stores. This cannot be undone.\n\n",
-                    "{scope}",
-                ),
-                count = commanded,
-                plural = plural,
-                scope = scope,
-            )
-        }
+        (false, true) => format!("{}\n\n{scope}", for_good()),
         (true, true) => {
-            let trash_plural = if trashed == 1 { "" } else { "s" };
-            let command_plural = if commanded == 1 { "" } else { "s" };
-            format!(
-                concat!(
-                    "{trashed} session{trash_plural} will move to the trash ({bytes}) and ",
-                    "can be recovered from there.\n\n",
-                    "{commanded} session{command_plural} will be deleted from their ",
-                    "agents' own stores. This cannot be undone.\n\n",
-                    "{scope}",
-                ),
-                trashed = trashed,
-                trash_plural = trash_plural,
-                bytes = format_bytes(total_bytes),
-                commanded = commanded,
-                command_plural = command_plural,
-                scope = scope,
-            )
+            let recoverable = tr_plural!(
+                trashed,
+                "{count} session will move to the trash ({bytes}) and can be recovered from there.",
+                "{count} sessions will move to the trash ({bytes}) and can be recovered from there.",
+                bytes
+            );
+            format!("{recoverable}\n\n{}\n\n{scope}", for_good())
         }
         // `plan.is_empty()` is checked before this is ever called, so this arm
         // is unreachable in practice. Kept as a real sentence rather than a
         // panic or an `unreachable!()`: a caller that skips the empty check
         // some day gets a truthful string, not a crash.
-        (false, false) => "Nothing is left to delete.".to_string(),
+        (false, false) => t("Nothing is left to delete.").to_string(),
     }
 }
 
@@ -1256,12 +1382,15 @@ fn offer_to_drop_the_row(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let detail = nothing_left_detail(&session.title, session.agent.label(), "on disk");
+    let detail = nothing_left_detail(&session.title, session.agent.label(), false);
     let prompt = window.prompt(
         gpui::PromptLevel::Info,
-        NOTHING_LEFT_TITLE,
+        translate(NOTHING_LEFT_TITLE),
         Some(&detail),
-        &["Remove From List", "Cancel"],
+        &[
+            gpui::PromptButton::new(t("Remove From List")),
+            gpui::PromptButton::cancel(t("Cancel")),
+        ],
         cx,
     );
 
@@ -1275,17 +1404,28 @@ fn offer_to_drop_the_row(
     .detach();
 }
 
-const NOTHING_LEFT_TITLE: &str = "Nothing left to delete";
+const NOTHING_LEFT_TITLE: &str = mark("Nothing left to delete");
 
-/// The body of [`offer_to_drop_the_row`]'s prompt. `place` says where nothing
-/// is left: this machine's disk, or the remote host.
-fn nothing_left_detail(title: &str, agent: &str, place: &str) -> String {
-    format!(
-        "{title}\n\nNothing this session owns is still {place}, so there is nothing to \
-         move to the trash.\n\nRemoving it here only takes it off this list. It does \
-         not touch {agent}'s own store, so the row comes back if {agent} still lists \
-         the session."
-    )
+/// The body of [`offer_to_drop_the_row`]'s prompt, for what is left on this
+/// machine's disk or on the remote host.
+fn nothing_left_detail(title: &str, agent: &str, on_remote_host: bool) -> String {
+    if on_remote_host {
+        tr!(
+            "{title}\n\nNothing this session owns is still on the remote host, so there is nothing \
+             to move to the trash.\n\nRemoving it here only takes it off this list. It does not \
+             touch {agent}'s own store, so the row comes back if {agent} still lists the session.",
+            title,
+            agent
+        )
+    } else {
+        tr!(
+            "{title}\n\nNothing this session owns is still on disk, so there is nothing to move to \
+             the trash.\n\nRemoving it here only takes it off this list. It does not touch \
+             {agent}'s own store, so the row comes back if {agent} still lists the session.",
+            title,
+            agent
+        )
+    }
 }
 
 /// Runs a plan already agreed to: takes every `target`, then forgets the ones
@@ -1354,7 +1494,7 @@ pub fn execute_session_deletion(
 /// What refusing a delete in a collaboration guest's project tells the
 /// reader: its sessions are on the collaborator's machine.
 pub(crate) const SHARED_DELETE_REFUSAL: &str =
-    "Deleting sessions of a shared project is not supported";
+    mark("Deleting sessions of a shared project is not supported");
 
 fn notify_shared_delete_refused(workspace: &Entity<workspace::Workspace>, cx: &mut App) {
     workspace.update(cx, |workspace, cx| {
@@ -1380,9 +1520,11 @@ impl RemoteSweepReport {
     /// The one message a sweep the host stopped answering ends on.
     pub(crate) fn stopped_message(&self) -> Option<String> {
         let error = self.stopped.as_ref()?;
-        Some(format!(
-            "Deleted {} of {} sessions; the remote host stopped answering: {error}",
-            self.deleted, self.planned
+        Some(tr!(
+            "Deleted {deleted} of {planned} sessions; the remote host stopped answering: {error}",
+            deleted = self.deleted,
+            planned = self.planned,
+            error
         ))
     }
 }
@@ -1439,7 +1581,7 @@ pub(crate) fn sweep_on_remote_host(
                         "bulk delete: the remote host did not answer for session {}: {error:#}",
                         target.id
                     );
-                    report.stopped = Some(format!("{error:#}"));
+                    report.stopped = Some(error_text(&error));
                     break;
                 }
             }
@@ -1537,7 +1679,7 @@ pub(crate) fn sweep_session_deletion(
                 }
                 TargetDeletion::Here(Deletion::Command(command)) => {
                     let provider = provider_for(target.agent);
-                    let outcome = run_command_delete(
+                    let outcome = delete_through_cli(
                         &provider,
                         &agent_store,
                         &executor,
@@ -1588,7 +1730,34 @@ impl AgentHistoryPanel {
         let Some(workspace) = self.workspace().upgrade() else {
             return;
         };
-        resume_session(&workspace, session, fork, window, cx);
+        let resumed = session.clone();
+        self.where_it_ran(
+            &workspace,
+            session,
+            window,
+            cx,
+            move |workspace, window, cx| {
+                resume_session(workspace, &resumed, fork, window, cx);
+            },
+        );
+    }
+
+    /// Runs `then` where `session` belongs. With every project listed that may
+    /// mean opening its folder first; a list of one project holds only sessions
+    /// of the folders already open.
+    fn where_it_ran(
+        &self,
+        workspace: &Entity<workspace::Workspace>,
+        session: &SessionSummary,
+        window: &mut Window,
+        cx: &mut App,
+        then: impl FnOnce(&Entity<workspace::Workspace>, &mut Window, &mut App) + 'static,
+    ) {
+        if self.lists_every_project(cx) {
+            in_folder_of(workspace, session, window, cx, then);
+        } else {
+            then(workspace, window, cx);
+        }
     }
 
     /// Carries `session` on in a new tab of `agent`, which reads the old
@@ -1603,7 +1772,19 @@ impl AgentHistoryPanel {
         let Some(workspace) = self.workspace().upgrade() else {
             return;
         };
-        crate::session_handoff::continue_in_agent(&workspace, session, agent, window, cx);
+        let continued = session.clone();
+        let agent = agent.to_string();
+        self.where_it_ran(
+            &workspace,
+            session,
+            window,
+            cx,
+            move |workspace, window, cx| {
+                crate::session_handoff::continue_in_agent(
+                    workspace, &continued, &agent, window, cx,
+                );
+            },
+        );
     }
 
     /// Continue a session with its agent running without permission prompts,
@@ -1617,13 +1798,22 @@ impl AgentHistoryPanel {
         let Some(workspace) = self.workspace().upgrade() else {
             return;
         };
-        resume_session_with_prompts(
+        let resumed = session.clone();
+        self.where_it_ran(
             &workspace,
             session,
-            Fork::Continue,
-            PermissionPrompts::SkipOnce,
             window,
             cx,
+            move |workspace, window, cx| {
+                resume_session_with_prompts(
+                    workspace,
+                    &resumed,
+                    Fork::Continue,
+                    PermissionPrompts::SkipOnce,
+                    window,
+                    cx,
+                );
+            },
         );
     }
 
@@ -1634,7 +1824,8 @@ impl AgentHistoryPanel {
         // The line a person would type, quoted for a shell, because pasting it
         // into one is exactly what it is for.
         if let Some(command) = provider.resume_command(session, Fork::Continue) {
-            cx.write_to_clipboard(ClipboardItem::new_string(command.to_shell_string()));
+            let line = crate::account_launch::separate::shell_line(session, &command);
+            cx.write_to_clipboard(ClipboardItem::new_string(line));
         }
     }
 
@@ -1778,12 +1969,12 @@ impl AgentHistoryPanel {
         if plan.is_empty() {
             let answer = window.prompt(
                 gpui::PromptLevel::Info,
-                "Nothing left to delete",
-                Some(
+                translate(NOTHING_LEFT_TITLE),
+                Some(t(
                     "None of this project's sessions still has anything on disk, so \
                      there is nothing to move to the trash.",
-                ),
-                &["OK"],
+                )),
+                &[gpui::PromptButton::ok(t("Ok"))],
                 cx,
             );
             cx.spawn(async move |_, _| {
@@ -1804,17 +1995,17 @@ impl AgentHistoryPanel {
         // fully recovered, so both the label and the detail text below derive
         // from the same test rather than one being updated and the other not.
         let irreversible = plan.commanded() > 0;
-        let buttons: &[&str] = if irreversible {
-            &["Delete", "Cancel"]
+        let confirm = if irreversible {
+            t("Delete")
         } else {
-            &["Move to Trash", "Cancel"]
+            t("Move to Trash")
         };
         let detail = with_running_note(
             delete_all_detail(
                 plan.trashed(),
                 plan.commanded(),
                 plan.total_bytes,
-                PROJECT_SCOPE,
+                translate(PROJECT_SCOPE),
             ),
             running_in_tabs_note(
                 running_in_tabs(
@@ -1826,9 +2017,12 @@ impl AgentHistoryPanel {
         );
         let prompt = window.prompt(
             gpui::PromptLevel::Warning,
-            "Delete all history for this project?",
+            t("Delete all history for this project?"),
             Some(&detail),
-            buttons,
+            &[
+                gpui::PromptButton::new(confirm),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
 
@@ -2070,6 +2264,85 @@ mod tests {
             selected(&sessions, &[PathBuf::from("/root")]),
             vec!["hidden", "visible"],
             "selection is by project alone; the filter has no say in it"
+        );
+    }
+
+    /// A store of OpenCode's that has one session, or none.
+    struct OpenCodeStore(Option<SessionSummary>);
+
+    impl SessionProvider for OpenCodeStore {
+        fn agent(&self) -> AgentKind {
+            AgentKind::OpenCode
+        }
+        fn availability(&self) -> agent_sessions::Availability {
+            agent_sessions::Availability::Ready
+        }
+        fn list(&self) -> anyhow::Result<Vec<SessionSummary>> {
+            Ok(self.0.iter().cloned().collect())
+        }
+        fn find(&self, id: &str) -> anyhow::Result<Option<SessionSummary>> {
+            Ok(self.0.clone().filter(|session| &*session.id == id))
+        }
+        fn new_session_command(&self, _: &str, _: &Path) -> Option<AgentCommand> {
+            None
+        }
+        fn counts(&self, _: &SessionSummary) -> anyhow::Result<agent_sessions::SessionCounts> {
+            Ok(agent_sessions::SessionCounts::default())
+        }
+        fn resume_command(&self, _: &SessionSummary, _: Fork) -> Option<AgentCommand> {
+            None
+        }
+        fn deletion(&self, _: &SessionSummary) -> Deletion {
+            Deletion::Nothing
+        }
+    }
+
+    /// Its row can still be there: the list is as old as the last sweep.
+    #[gpui::test]
+    async fn a_session_that_went_with_its_account_is_refused_and_says_why(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = tempfile::tempdir().unwrap();
+        let session = SessionSummary {
+            agent: AgentKind::OpenCode,
+            ..session("ses_1", &folder.path().to_string_lossy(), 0)
+        };
+        let check = |store: OpenCodeStore, cx: &mut gpui::TestAppContext| {
+            let host = AgentSessionHost::Local(vec![Arc::new(store)]);
+            cx.update(|cx| resume_refusal_on(&host, &session, Fork::Continue, cx))
+        };
+        let held = check(OpenCodeStore(Some(session.clone())), cx).await;
+        assert_eq!(held.unwrap(), None);
+        let refused = check(OpenCodeStore(None), cx).await.unwrap_err();
+        assert!(refused.to_string().contains("removed"), "{refused:#}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_delete_runs_under_the_account_that_holds_the_session() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("opencode");
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\necho \"$* [$XDG_DATA_HOME] [$OPENCODE_AUTH_CONTENT] $(pwd -P)\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cwd = directory.path().canonicalize().unwrap();
+        let account = crate::account_launch::AccountLaunch {
+            home: "/accounts/work".into(),
+            env: vec![
+                ("OPENCODE_AUTH_CONTENT".into(), String::new()),
+                ("XDG_DATA_HOME".into(), "/accounts/work/data".into()),
+            ],
+        };
+        let mut process = delete_process(&binary, &command("opencode"), account, Some(&cwd));
+        let output = smol::block_on(process.output()).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("session delete [/accounts/work/data] [] {}", cwd.display())
         );
     }
 

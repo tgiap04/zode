@@ -6,7 +6,8 @@
 
 use remote_relay_client::web_push_crypto::PushSubscriptionKeys;
 use remote_relay_protocol::{
-    Control, RELAY_PROTOCOL_VERSION, RPC_PROTOCOL_VERSION, error_code, reject_unknown_version,
+    Control, RELAY_PROTOCOL_VERSION, RPC_PROTOCOL_VERSION, WORKSPACE_CAPABILITY,
+    WORKSPACE_CHANNEL_ID, error_code, reject_unknown_version,
 };
 
 use crate::{
@@ -21,8 +22,8 @@ use crate::{
 /// only invite requests that have to be refused. They are added by
 /// [`HostFacts::files_available`], [`HostFacts::ide_available`] and
 /// [`HostFacts::sessions_available`], and followed by [`UPLOAD_CAPABILITY`],
-/// [`OPEN_CAPABILITY`] and [`PUSH_CAPABILITY`] in that order, which the
-/// protocol documents.
+/// [`OPEN_CAPABILITY`], [`WORKSPACE_CAPABILITY`] and [`PUSH_CAPABILITY`] in that
+/// order, which the protocol documents.
 pub const HOST_CAPABILITIES: [&str; 1] = ["terminal"];
 
 /// The capability that says this host lists, reads and diffs the folders open
@@ -110,6 +111,12 @@ pub enum RouterAction {
     Detach {
         terminal_id: String,
     },
+    /// Open the channel about the work in the open folders on `stream_id`.
+    OpenWorkspace {
+        stream_id: u32,
+    },
+    /// The device is done with that channel.
+    CloseWorkspace,
     /// Tell the device the terminal's current size. The host's size wins, so a
     /// device asking for another one is answered with the real one.
     ReportSize {
@@ -206,6 +213,10 @@ pub fn hello_ack(facts: &HostFacts<'_>) -> Control {
     capabilities.push(UPLOAD_CAPABILITY.to_string());
     if facts.sessions_available {
         capabilities.push(OPEN_CAPABILITY.to_string());
+    }
+    // It is about the same folders, found the same way.
+    if facts.files_available {
+        capabilities.push(WORKSPACE_CAPABILITY.to_string());
     }
     capabilities.push(PUSH_CAPABILITY.to_string());
     Control::HelloAck {
@@ -400,10 +411,20 @@ pub fn route_control(
             if let Some(problem) = client_stream_problem(stream_id) {
                 return vec![RouterAction::Reply(error(error_code::MALFORMED, problem))];
             }
+            if terminal_id == WORKSPACE_CHANNEL_ID {
+                return vec![if facts.files_available {
+                    RouterAction::OpenWorkspace { stream_id }
+                } else {
+                    RouterAction::Reply(error(UNSUPPORTED, "this Zode does not serve that request"))
+                }];
+            }
             vec![RouterAction::Attach {
                 terminal_id,
                 stream_id,
             }]
+        }
+        Control::TerminalDetach { terminal_id } if terminal_id == WORKSPACE_CHANNEL_ID => {
+            vec![RouterAction::CloseWorkspace]
         }
         Control::TerminalDetach { terminal_id } => vec![RouterAction::Detach { terminal_id }],
         Control::TerminalResized { terminal_id, .. } => {
@@ -985,7 +1006,7 @@ mod tests {
         assert!(matches!(
             &actions[0],
             RouterAction::Reply(Control::HelloAck { capabilities, .. })
-                if capabilities == &["terminal".to_string(), "files".to_string(), "upload".to_string(), "push".to_string()]
+                if capabilities == &["terminal".to_string(), "files".to_string(), "upload".to_string(), "workspace".to_string(), "push".to_string()]
         ));
         let mut without = RouterState::default();
         let actions = route_control(&mut without, hello(1), &facts(false));
@@ -994,6 +1015,43 @@ mod tests {
             RouterAction::Reply(Control::HelloAck { capabilities, .. })
                 if capabilities == &["terminal".to_string(), "upload".to_string(), "push".to_string()]
         ));
+    }
+
+    #[test]
+    fn the_workspace_channel_is_opened_and_closed_only_where_it_is_served() {
+        let attach = |stream_id| Control::TerminalAttach {
+            terminal_id: WORKSPACE_CHANNEL_ID.into(),
+            stream_id,
+        };
+        let mut state = greeted();
+        assert_eq!(
+            route_control(&mut state, attach(3), &files_facts()),
+            vec![RouterAction::OpenWorkspace { stream_id: 3 }]
+        );
+        let detach = Control::TerminalDetach {
+            terminal_id: WORKSPACE_CHANNEL_ID.into(),
+        };
+        assert_eq!(
+            route_control(&mut state, detach, &files_facts()),
+            vec![RouterAction::CloseWorkspace]
+        );
+        let refused = |actions: Vec<RouterAction>, expected: &str| {
+            assert!(
+                matches!(
+                    actions.as_slice(),
+                    [RouterAction::Reply(Control::Error { code, .. })] if code == expected
+                ),
+                "{actions:?}"
+            );
+        };
+        refused(
+            route_control(&mut state, attach(3), &facts(false)),
+            UNSUPPORTED,
+        );
+        refused(
+            route_control(&mut state, attach(0), &files_facts()),
+            error_code::MALFORMED,
+        );
     }
 
     #[test]
@@ -1075,7 +1133,14 @@ mod tests {
         assert_eq!(
             advertised(&everything),
             [
-                "terminal", "files", "ide", "sessions", "upload", "open", "push"
+                "terminal",
+                "files",
+                "ide",
+                "sessions",
+                "upload",
+                "open",
+                "workspace",
+                "push"
             ]
         );
     }

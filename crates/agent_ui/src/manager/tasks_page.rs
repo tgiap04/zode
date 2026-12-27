@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use agent_toolkit::orchestration::{Decision, Outcome, TabId, WorkerTask};
 use collections::HashMap;
 use gpui::{Context, Entity, Render, SharedString, Window};
+use i18n::{t, tr};
 use ui::{Chip, prelude::*};
 use ui_input::InputField;
 
@@ -63,14 +64,17 @@ impl TasksPage {
         let field = self
             .answers
             .entry(id)
-            .or_insert_with(|| cx.new(|cx| InputField::new(window, cx, "Another answer")))
+            .or_insert_with(|| cx.new(|cx| InputField::new(window, cx, t("Another answer"))))
             .clone();
         let written = field.clone();
         form()
             .child(
                 v_flex()
                     .gap_0p5()
-                    .child(muted(format!("{} asks", name_of(decision.asker, cx))))
+                    .child(muted(tr!(
+                        "{agent} asks",
+                        agent = name_of(decision.asker, cx)
+                    )))
                     .child(Label::new(decision.question.clone())),
             )
             .when(!decision.options.is_empty(), |form| {
@@ -91,7 +95,7 @@ impl TasksPage {
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(field))
                     .child(
-                        Button::new(SharedString::from(format!("send-{id}")), "Send").on_click(
+                        Button::new(SharedString::from(format!("send-{id}")), t("Send")).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 let answer = written.read(cx).text(cx);
                                 this.answer(id, &answer, cx)
@@ -104,13 +108,17 @@ impl TasksPage {
     fn render_task(&self, task: &WorkerTask, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = task.id;
         let (icon, color, state) = match &task.outcome {
-            Outcome::Waiting => (IconName::Clock, Color::Muted, "Waiting"),
-            Outcome::Running => (IconName::TodoProgress, Color::Accent, "Running"),
-            Outcome::Succeeded { .. } => (IconName::CircleCheck, Color::Success, "Done"),
-            Outcome::Failed { .. } => (IconName::Warning, Color::Error, "Failed"),
-            Outcome::Ended => (IconName::Warning, Color::Warning, "Ended without a report"),
-            Outcome::Stopped => (IconName::Close, Color::Muted, "Stopped"),
-            Outcome::Skipped { .. } => (IconName::Close, Color::Warning, "Skipped"),
+            Outcome::Waiting => (IconName::Clock, Color::Muted, t("Waiting")),
+            Outcome::Running => (IconName::TodoProgress, Color::Accent, t("Running")),
+            Outcome::Succeeded { .. } => (IconName::CircleCheck, Color::Success, t("Done")),
+            Outcome::Failed { .. } => (IconName::Warning, Color::Error, t("Failed")),
+            Outcome::Ended => (
+                IconName::Warning,
+                Color::Warning,
+                t("Ended without a report"),
+            ),
+            Outcome::Stopped => (IconName::Close, Color::Muted, t("Stopped")),
+            Outcome::Skipped { .. } => (IconName::Close, Color::Warning, t("Skipped")),
         };
         let tab = task
             .worker
@@ -121,6 +129,9 @@ impl TasksPage {
                 .gap_2()
                 .child(Label::new(format!("{id}. {}", task.title)).truncate())
                 .child(Chip::new(state).label_color(color))
+                .when_some(orchestration::model_of(id, cx), |title, model| {
+                    title.child(Chip::new(model))
+                })
                 .when_some(task.worktree.as_ref(), |title, worktree| {
                     title.child(Chip::new(worktree.branch.clone()).icon(IconName::GitBranch))
                 }),
@@ -129,18 +140,17 @@ impl TasksPage {
                 .gap_1()
                 .when(task.outcome == Outcome::Waiting, |actions| {
                     actions.child(
-                        Button::new(SharedString::from(format!("drop-{id}")), "Drop")
+                        Button::new(SharedString::from(format!("drop-{id}")), t("Drop"))
                             .on_click(move |_, _, cx| orchestration::cancel_waiting(id, cx)),
                     )
                 })
                 .when_some(tab, |actions, tab| {
                     actions.child(
-                        Button::new(SharedString::from(format!("show-{id}")), "Show Tab").on_click(
-                            move |_, window, cx| {
+                        Button::new(SharedString::from(format!("show-{id}")), t("Show Tab"))
+                            .on_click(move |_, window, cx| {
                                 window.dispatch_action(Box::new(menu::Cancel), cx);
                                 crate::go_to_tab(&tab, window, cx);
-                            },
-                        ),
+                            }),
                     )
                 }),
         )
@@ -149,7 +159,7 @@ impl TasksPage {
 
 fn name_of(tab: TabId, cx: &App) -> SharedString {
     orchestration::tab(tab, cx).map_or_else(
-        || "An agent whose tab is closed".into(),
+        || t("An agent whose tab is closed").into(),
         |view| view.read(cx).tab_label(),
     )
 }
@@ -160,20 +170,24 @@ fn detail(task: &WorkerTask, cx: &App) -> String {
         project::builtin_agent(&task.agent).map_or(task.agent.as_str(), |agent| agent.display_name);
     let what = match &task.outcome {
         Outcome::Waiting => {
-            let mut waits: Vec<String> = task.after.iter().map(|id| format!("task {id}")).collect();
+            let mut waits: Vec<String> = task
+                .after
+                .iter()
+                .map(|id| tr!("task {number}", number = id))
+                .collect();
             if task.only_if.is_some() {
-                waits.push("your answer".to_string());
+                waits.push(t("your answer").to_string());
             }
             if waits.is_empty() {
-                "waits for room".to_string()
+                t("waits for room").to_string()
             } else {
-                format!("waits for {}", waits.join(", "))
+                tr!("waits for {tasks}", tasks = waits.join(", "))
             }
         }
         Outcome::Running => match orchestration::activity(task, cx) {
             // Said to the agent waiting for it, with what that one can do.
             activity if activity.contains("read_screen") => {
-                "at its prompt, has not reported yet".to_string()
+                t("at its prompt, has not reported yet").to_string()
             }
             activity => activity,
         },
@@ -185,11 +199,15 @@ fn detail(task: &WorkerTask, cx: &App) -> String {
         Outcome::Skipped { reason } => reason.clone(),
         Outcome::Ended | Outcome::Stopped => String::new(),
     };
-    if what.is_empty() {
-        agent.to_string()
-    } else {
-        format!("{agent} · {what}")
+    let mut detail = agent.to_string();
+    if let Some(next) = orchestration::retried_as(task.id, cx) {
+        detail.push_str(&tr!(" · tried again as {number}", number = next));
     }
+    if !what.is_empty() {
+        detail.push_str(" · ");
+        detail.push_str(&what);
+    }
+    detail
 }
 
 impl Render for TasksPage {
@@ -214,14 +232,17 @@ impl Render for TasksPage {
         }
         let nothing = groups.is_empty() && asked.is_empty();
         let mut body = page(
-            "Team Work",
-            "Agents that start other agents: who does what, what waits for what, and what they \
+            t("Team Work"),
+            t(
+                "Agents that start other agents: who does what, what waits for what, and what they \
              need you to decide.",
+            ),
             self.problem.as_ref(),
         )
         .when(!asked.is_empty(), |page| {
             page.child(
-                section(format!("For you to decide ({})", asked.len())).child(card(asked, cx)),
+                section(tr!("For you to decide ({count})", count = asked.len()))
+                    .child(card(asked, cx)),
             )
         });
         for (coordinator, tasks) in groups.into_values() {
@@ -230,33 +251,43 @@ impl Render for TasksPage {
                 .map(|task| self.render_task(task, cx))
                 .collect();
             body = body.child(
-                section(format!("Given out by {}", name_of(coordinator, cx))).child(card(rows, cx)),
+                section(tr!(
+                    "Given out by {agent}",
+                    agent = name_of(coordinator, cx)
+                ))
+                .child(card(rows, cx)),
             );
         }
         body.when(nothing, |page| {
             page.child(empty(
                 IconName::ListTree,
-                "No tasks yet",
-                "With the first switch below on, tell an agent in a new tab, for example: have \
+                t("No tasks yet"),
+                t(
+                    "With the first switch below on, tell an agent in a new tab, for example: have \
                  Codex review my last commit, then have another agent fix what it found",
+                ),
                 cx,
             ))
         })
-        .child(section("Settings").child(card(
+        .child(section(t("Settings")).child(card(
             [
                 form().child(setting_switch(
                     "orchestration",
-                    "Agents can start agents",
-                    "Each one spends tokens of its own and asks for permission as usual. \
+                    t("Agents can start agents"),
+                    t(
+                        "Each one spends tokens of its own and asks for permission as usual. \
                          Applies to agents started afterwards.",
+                    ),
                     settings.orchestration,
                     |agents, on| agents.orchestration = Some(on),
                 )),
                 form().child(setting_switch(
                     "own-worktree",
-                    "A worktree for each started agent",
-                    "A new branch in a folder of its own, so that agents do not edit the \
+                    t("A worktree for each started agent"),
+                    t(
+                        "A new branch in a folder of its own, so that agents do not edit the \
                          same files. The agent starting it can say otherwise.",
+                    ),
                     settings.own_worktree,
                     |agents, on| agents.own_worktree = Some(on),
                 )),

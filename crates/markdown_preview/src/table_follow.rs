@@ -8,6 +8,7 @@ use gpui::{Context, Window};
 use crate::markdown_preview_view::MarkdownPreviewView;
 use crate::table_cell_editor::CellSelection;
 use crate::table_model::{CellPosition, Table};
+use i18n::t;
 
 impl MarkdownPreviewView {
     /// Brings the grid up to date with a change to its source that it did not make. The cell being
@@ -54,8 +55,10 @@ impl MarkdownPreviewView {
             _ => {
                 if too_large {
                     self.refuse(
-                        "This table is now too large to edit as a grid (over 2,000 cells or \
+                        t(
+                            "This table is now too large to edit as a grid (over 2,000 cells or \
                          64 KB), so it was closed. What you typed is in the file.",
+                        ),
                         cx,
                     );
                 }

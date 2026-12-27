@@ -1,3 +1,4 @@
+use i18n::mark;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize as _, Zeroizing};
 
@@ -21,14 +22,14 @@ impl ConnectionEntry {
     pub fn to_json(&self) -> Result<Zeroizing<Vec<u8>>, TeamCryptoError> {
         serde_json::to_vec(self)
             .map(Zeroizing::new)
-            .map_err(|error| TeamCryptoError::Malformed(error.to_string()))
+            .map_err(|error| TeamCryptoError::Malformed(error.to_string().into()))
     }
 
     pub fn from_json(bytes: &[u8]) -> Result<Self, TeamCryptoError> {
         // The serde error is not forwarded: it can quote the input, and the
         // input is a connection string.
         serde_json::from_slice(bytes)
-            .map_err(|_| TeamCryptoError::Malformed("not a shared connection".into()))
+            .map_err(|_| TeamCryptoError::Malformed(mark("not a shared connection").into()))
     }
 }
 

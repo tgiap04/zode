@@ -752,6 +752,52 @@ async fn test_amend(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_open_diff_of_an_image_shows_both_versions(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        path!("/project"),
+        json!({ ".git": {}, "logo.ppm": "P3\n1 1\n255\n0 0 0\n" }),
+    )
+    .await;
+    fs.set_head_and_index_for_repo(
+        path!("/project/.git").as_ref(),
+        &[("logo.ppm", "P3\n2 1\n255\n0 0 0 0 0 0\n".into())],
+    );
+
+    let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+    let window_handle =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window_handle
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+    let panel = workspace.update_in(cx, GitPanel::new);
+    cx.run_until_parked();
+    cx.update_window_entity(&panel, |panel, _, _| {
+        std::mem::replace(&mut panel.update_visible_entries_task, Task::ready(()))
+    })
+    .await;
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.selected_entry = Some(index_of(&panel.entries, Section::Changes, "logo.ppm"));
+        panel.open_diff(&menu::Confirm, window, cx);
+    });
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(
+            workspace
+                .active_item_as::<crate::image_diff_view::ImageDiffView>(cx)
+                .is_some(),
+            "the image opens as pictures, not as text"
+        );
+        assert!(workspace.item_of_type::<ProjectDiff>(cx).is_none());
+    });
+}
+
+#[gpui::test]
 async fn test_open_diff(cx: &mut TestAppContext) {
     init_test(cx);
 
@@ -4742,4 +4788,160 @@ async fn test_a_drag_leaves_a_folded_sections_height_alone(cx: &mut TestAppConte
         panel.read_with(cx, |panel, _| panel.commits_section_height),
         COMMITS_SECTION_MAX_HEIGHT
     );
+}
+
+/// A panel on `fix`, which tracks `upstream` on `origin`.
+async fn init_panel_on_tracking_branch(
+    cx: &mut TestAppContext,
+    upstream: Option<&str>,
+    push_ref: Option<&str>,
+) -> (Arc<FakeFs>, Entity<GitPanel>, VisualTestContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/project"), json!({ ".git": {}, "a.txt": "a" }))
+        .await;
+    fs.with_git_state(path!("/project/.git").as_ref(), true, |state| {
+        state.current_branch_name = Some("fix".into());
+        state.branches.insert("fix".into());
+        state
+            .remotes
+            .insert("origin".into(), "git@example.com:zode.git".into());
+        if let Some(upstream) = upstream {
+            state.upstreams.insert(
+                "fix".into(),
+                (
+                    format!("refs/remotes/origin/{upstream}"),
+                    UpstreamTrackingStatus {
+                        ahead: 1,
+                        behind: 0,
+                    },
+                ),
+            );
+        }
+        state.push_settings.push_ref = push_ref.map(str::to_string);
+    })
+    .expect("the repository exists");
+    let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window is open");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let panel = workspace.update_in(&mut cx, GitPanel::new);
+    cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
+    cx.run_until_parked();
+    (fs, panel, cx)
+}
+
+fn push_from(panel: &Entity<GitPanel>, force: bool, cx: &mut VisualTestContext) {
+    panel.update_in(cx, |panel, window, cx| panel.push(force, false, window, cx));
+    cx.run_until_parked();
+}
+
+fn pushed_branches(fs: &FakeFs) -> Vec<String> {
+    let mut names = fs
+        .with_git_state(path!("/project/.git").as_ref(), false, |state| {
+            state
+                .remote_refs
+                .get("origin")
+                .map(|refs| refs.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+        .expect("the repository exists");
+    names.sort();
+    names
+}
+
+#[gpui::test]
+async fn test_a_push_to_a_branch_of_another_name_asks_first(cx: &mut TestAppContext) {
+    let (fs, panel, mut cx) = init_panel_on_tracking_branch(cx, Some("main"), None).await;
+    let cx = &mut cx;
+
+    push_from(&panel, false, cx);
+    let (question, _) = cx.pending_prompt().expect("it asks first");
+    assert_eq!(question, "Push fix to origin/main?");
+    assert!(pushed_branches(&fs).is_empty(), "nothing goes meanwhile");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(pushed_branches(&fs).is_empty());
+
+    push_from(&panel, true, cx);
+    let (question, _) = cx.pending_prompt().expect("it asks first");
+    assert_eq!(question, "Force push fix to origin/main?");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(pushed_branches(&fs).is_empty());
+
+    push_from(&panel, false, cx);
+    cx.simulate_prompt_answer("Push to origin/main");
+    cx.run_until_parked();
+    assert_eq!(pushed_branches(&fs), ["refs/heads/main"]);
+}
+
+#[gpui::test]
+async fn test_a_push_can_take_the_branch_to_its_own_name(cx: &mut TestAppContext) {
+    let (fs, panel, mut cx) = init_panel_on_tracking_branch(cx, Some("main"), None).await;
+    let cx = &mut cx;
+
+    push_from(&panel, false, cx);
+    cx.simulate_prompt_answer("Push to origin/fix");
+    cx.run_until_parked();
+
+    assert_eq!(pushed_branches(&fs), ["refs/heads/fix"]);
+    let upstream = fs
+        .with_git_state(path!("/project/.git").as_ref(), false, |state| {
+            state.upstreams.get("fix").map(|(name, _)| name.clone())
+        })
+        .expect("the repository exists");
+    assert_eq!(upstream.as_deref(), Some("refs/remotes/origin/fix"));
+
+    push_from(&panel, false, cx);
+    assert!(!cx.has_pending_prompt(), "it tracks its own name by now");
+}
+
+#[gpui::test]
+async fn test_a_checked_out_pull_request_is_pushed_back_to_its_branch(cx: &mut TestAppContext) {
+    let (fs, panel, mut cx) = init_panel_on_tracking_branch(cx, None, None).await;
+    let cx = &mut cx;
+    fs.with_git_state(path!("/project/.git").as_ref(), true, |state| {
+        state
+            .refs
+            .insert("refs/remotes/origin/login".into(), "f1x".into());
+    })
+    .expect("the repository exists");
+    let repository = panel
+        .read_with(cx, |panel, _| panel.active_repository.clone())
+        .expect("a repository");
+    let made = repository.update(cx, |repository, _| {
+        repository.create_tracking_branch("pr-12-login".into(), "refs/remotes/origin/login".into())
+    });
+    cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
+    cx.run_until_parked();
+    made.await.expect("it is run").expect("it is made");
+
+    push_from(&panel, false, cx);
+    let (question, _) = cx.pending_prompt().expect("it asks first");
+    assert_eq!(question, "Push pr-12-login to origin/login?");
+    cx.simulate_prompt_answer("Push to origin/login");
+    cx.run_until_parked();
+    assert_eq!(pushed_branches(&fs), ["refs/heads/login"]);
+}
+
+#[gpui::test]
+async fn test_a_push_with_nothing_to_doubt_does_not_ask(cx: &mut TestAppContext) {
+    for (upstream, push_ref, pushed) in [
+        (Some("fix"), None, "refs/heads/fix"),
+        (None, None, "refs/heads/fix"),
+        (
+            Some("main"),
+            Some("refs/remotes/origin/main"),
+            "refs/heads/main",
+        ),
+    ] {
+        let (fs, panel, mut cx) = init_panel_on_tracking_branch(cx, upstream, push_ref).await;
+        push_from(&panel, false, &mut cx);
+        assert!(!cx.has_pending_prompt(), "{upstream:?} {push_ref:?}");
+        assert_eq!(pushed_branches(&fs), [pushed]);
+    }
 }

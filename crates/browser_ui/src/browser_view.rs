@@ -1,3 +1,4 @@
+use crate::address_suggestions::AddressSuggestions;
 use crate::browser_passwords::{self, SaveOffer};
 use crate::browser_profiles::{self, BrowserProfiles};
 use crate::browser_settings::BrowserSettings;
@@ -15,12 +16,13 @@ use crate::page_view::{
 use crate::painted_page::Painting;
 use anyhow::Context as _;
 use browser_data::{Extension, profiles::ProfileId};
-use editor::Editor;
+use editor::{Editor, EditorEvent};
 use futures::StreamExt as _;
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     NativeViewId, NativeViewListener, NativeViewState, Pixels, SharedString, Task, Window,
 };
+use i18n::{mark, t, tr, tr_message, translate};
 use settings::Settings as _;
 use std::{
     collections::{HashMap, HashSet},
@@ -106,6 +108,7 @@ pub struct BrowserView {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) page_focus: FocusHandle,
     pub(crate) address_bar: Entity<Editor>,
+    pub(crate) suggestions: AddressSuggestions,
     pub(crate) url: String,
     pub(crate) title: Option<String>,
     pub(crate) loading: bool,
@@ -123,6 +126,8 @@ pub struct BrowserView {
     downloads_running: HashSet<PathBuf>,
     /// What the page's capture script has reported, for the devtools panels.
     pub(crate) devtools: Entity<DevtoolsStore>,
+    /// Whether the page made last was given that script.
+    pub(crate) page_is_recorded: bool,
     pub(crate) devtools_panels: DevtoolsPanels,
     /// The page area's own bounds as last laid out, which panels are placed
     /// in and dragged against. Not the page's: a preview size makes it smaller.
@@ -165,6 +170,8 @@ pub struct BrowserView {
     /// Set for the browser in a window of its own, which floats above the
     /// editor's windows and so hides developer tools opened at the usual level.
     pub(crate) in_floating_window: bool,
+    /// Set for a tab an agent opened, whose pages are kept in no history.
+    pub(crate) opened_by_agent: bool,
 }
 
 impl EventEmitter<BrowserViewEvent> for BrowserView {}
@@ -183,12 +190,22 @@ impl BrowserView {
     pub fn new(url: String, zoom: f64, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address_bar = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search or enter an address", window, cx);
+            editor.set_translated_placeholder_text(mark("Search or enter an address"), window, cx);
             if url != BLANK_URL {
                 editor.set_text(url.as_str(), window, cx);
             }
             editor
         });
+        cx.subscribe_in(&address_bar, window, |this, _, event, window, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                this.address_edited(window, cx);
+            }
+        })
+        .detach();
+        cx.on_blur(&address_bar.focus_handle(cx), window, |this, _, cx| {
+            this.dismiss_suggestions(cx);
+        })
+        .detach();
         let page_focus = cx.focus_handle();
         cx.on_focus(&page_focus, window, |this, _window, cx| {
             if let Some(page) = &this.page {
@@ -246,6 +263,7 @@ impl BrowserView {
             focus_handle: cx.focus_handle(),
             page_focus,
             address_bar,
+            suggestions: AddressSuggestions::default(),
             url,
             title: None,
             loading: false,
@@ -258,6 +276,7 @@ impl BrowserView {
             download: None,
             downloads_running: HashSet::default(),
             devtools: cx.new(|_| DevtoolsStore::default()),
+            page_is_recorded: false,
             devtools_panels: DevtoolsPanels::default(),
             page_area: Rc::default(),
             devtools_panel_views: HashMap::default(),
@@ -282,6 +301,7 @@ impl BrowserView {
             devtools_watch: None,
             watching_for_menu: false,
             in_floating_window: false,
+            opened_by_agent: false,
         }
     }
 
@@ -471,7 +491,7 @@ impl BrowserView {
             return;
         }
         let Some(factory) = page_view_factory(cx) else {
-            self.error = Some("The in-IDE browser is not available on this system.".into());
+            self.error = Some(t("The in-IDE browser is not available on this system.").into());
             cx.notify();
             return;
         };
@@ -521,7 +541,7 @@ impl BrowserView {
             let Some(extensions) = extensions else {
                 this.update(cx, |this, cx| {
                     this.create_page_task = None;
-                    this.error = Some(browser_profiles::REMOVED.into());
+                    this.error = Some(translate(browser_profiles::REMOVED).into());
                     cx.notify();
                 })
                 .ok();
@@ -565,7 +585,11 @@ impl BrowserView {
     }
 
     /// What a page made now needs, or `None` when the tab no longer wants one.
-    fn page_request(&self, extensions: Option<Vec<Extension>>, cx: &App) -> Option<PageOptions> {
+    fn page_request(
+        &mut self,
+        extensions: Option<Vec<Extension>>,
+        cx: &App,
+    ) -> Option<PageOptions> {
         if self.page.is_some() || self.error.is_some() {
             return None;
         }
@@ -574,6 +598,7 @@ impl BrowserView {
             self.events.set_tab_file(file.read(cx).url());
         }
         self.events.new_page_asked_for(&self.url);
+        self.page_is_recorded = BrowserSettings::get_global(cx).devtools_capture;
         Some(PageOptions {
             url: self.url.clone(),
             bounds: self.page_bounds(state),
@@ -581,7 +606,7 @@ impl BrowserView {
             profile: self.profile.clone(),
             extensions,
             events: self.events.clone(),
-            devtools_capture: BrowserSettings::get_global(cx).devtools_capture,
+            devtools_capture: self.page_is_recorded,
             sign_in_capture: BrowserSettings::get_global(cx).password_manager,
         })
     }
@@ -593,7 +618,12 @@ impl BrowserView {
         if !cfg!(target_os = "linux") || error.is::<BrowserMissing>() {
             crate::mark_available(false, cx);
         }
-        self.error = Some(format!("Could not start the browser: {error}").into());
+        let reason = if error.is::<BrowserMissing>() {
+            translate(BrowserMissing::REASON).to_string()
+        } else {
+            error.to_string()
+        };
+        self.error = Some(tr!("Could not start the browser: {error}", error = reason).into());
         cx.notify();
     }
 
@@ -698,7 +728,7 @@ impl BrowserView {
     /// The page went away by itself: it crashed, or its browser ended.
     pub(crate) fn page_gone(&mut self, cx: &mut Context<Self>) {
         if self.drop_page(cx) {
-            self.error = Some("The page stopped working. Reload to open it again.".into());
+            self.error = Some(t("The page stopped working. Reload to open it again.").into());
         }
     }
 
@@ -707,7 +737,7 @@ impl BrowserView {
             return;
         }
         if self.design_notes.read(cx).count() > 0 {
-            self.error = Some("The page closed itself. Reload to open it again.".into());
+            self.error = Some(t("The page closed itself. Reload to open it again.").into());
         } else {
             cx.emit(BrowserViewEvent::Closed);
         }
@@ -745,6 +775,7 @@ impl BrowserView {
                 }
             }
             PageEvent::LoadStarted => {
+                self.page_load_started();
                 // WebKit ends the load of audio and video in a failure nothing
                 // reports, so it would seem to load for ever.
                 self.loading = !media_file::is_audio_or_video(&self.url);
@@ -756,6 +787,7 @@ impl BrowserView {
             }
             PageEvent::LoadFinished => {
                 self.loading = false;
+                self.address_reached(cx);
                 self.start_picker(cx);
                 if browser_passwords::is_on(cx) {
                     browser_passwords::of(&self.profile, cx)
@@ -773,8 +805,10 @@ impl BrowserView {
             }
             PageEvent::FileNotShown(file) => self.file_not_shown(&file, window, cx),
             PageEvent::FileNotOpened(name) => {
-                let message =
-                    format!("{name} was not opened: a tab showing a file goes to no other file");
+                let message = tr!(
+                    "{name} was not opened: a tab showing a file goes to no other file",
+                    name
+                );
                 self.notice = Some(message.into());
             }
             PageEvent::DownloadStarted(path) => {
@@ -844,11 +878,11 @@ impl BrowserView {
         }
         // Dropping the page would cancel the downloads it still runs.
         if !self.downloads_running.is_empty() {
-            self.notice = Some(media_file::CANNOT_SHOW_FILE.into());
+            self.notice = Some(translate(media_file::CANNOT_SHOW_FILE).into());
             return;
         }
         self.drop_page(cx);
-        self.error = Some(media_file::CANNOT_SHOW_FILE.into());
+        self.error = Some(translate(media_file::CANNOT_SHOW_FILE).into());
         // The page may have reported being somewhere else as it gave up.
         if asked != self.url {
             self.set_url(asked, cx);
@@ -892,6 +926,11 @@ impl BrowserView {
         if !self.address_bar.focus_handle(cx).is_focused(window) {
             self.show_url_in_address_bar(window, cx);
         }
+        // A page that changes its address without loading; one that loads is
+        // counted when it has.
+        if !self.loading {
+            self.address_reached(cx);
+        }
         cx.emit(BrowserViewEvent::TabChanged);
     }
 
@@ -915,10 +954,12 @@ impl BrowserView {
         // Deferred: opening the tab changes the active item, which tells this
         // view, and it is being updated now.
         let profile = self.profile.clone();
+        let opened_by_agent = self.opened_by_agent;
         window.defer(cx, move |window, cx| {
             if let Some(workspace) = Workspace::for_window(window, cx) {
                 workspace.update(cx, |workspace, cx| {
-                    crate::open_tab_in(profile, workspace, url, window, cx)
+                    let tab = crate::open_tab_in(profile, workspace, url, window, cx);
+                    tab.update(cx, |tab, _| tab.opened_by_agent = opened_by_agent);
                 });
             }
         });
@@ -1083,7 +1124,7 @@ impl BrowserView {
         cx: &App,
     ) -> Task<anyhow::Result<Option<String>>> {
         let Some(page) = self.page.clone() else {
-            return Task::ready(Err(anyhow::anyhow!("The page is not open")));
+            return Task::ready(Err(anyhow::anyhow!(mark("The page is not open"))));
         };
         let script = format!(
             "(() => {{ let result; try {{ result = ({expression}); }} catch (_) {{ return null; }} \
@@ -1094,17 +1135,21 @@ impl BrowserView {
             let answer = page
                 .evaluate_script(&script)
                 .await
-                .map_err(|_| anyhow::anyhow!("The page did not answer"))?;
+                .map_err(|_| anyhow::anyhow!(mark("The page did not answer")))?;
             // WebKit answers an empty string where it has no value at all.
             if answer.is_empty() {
                 return Ok(None);
             }
             anyhow::ensure!(
                 answer.len() <= max_answer_bytes,
-                "The page's answer of {} bytes is over the {max_answer_bytes}-byte limit",
-                answer.len()
+                tr_message!(
+                    "The page's answer of {count} bytes is over the {max_answer_bytes}-byte limit",
+                    count = answer.len(),
+                    max_answer_bytes
+                )
             );
-            serde_json::from_str::<Option<String>>(&answer).context("The page's answer is not JSON")
+            serde_json::from_str::<Option<String>>(&answer)
+                .context(mark("The page's answer is not JSON"))
         })
     }
 
@@ -1116,12 +1161,12 @@ impl BrowserView {
         cx: &App,
     ) -> Task<anyhow::Result<Vec<u8>>> {
         let Some(page) = self.page.clone().filter(|_| self.shows_page()) else {
-            return Task::ready(Err(anyhow::anyhow!("The page is not on screen")));
+            return Task::ready(Err(anyhow::anyhow!(mark("The page is not on screen"))));
         };
         cx.foreground_executor().spawn(async move {
             page.screenshot(area.bounded())
                 .await
-                .context("The page closed before its picture was taken")?
+                .context(mark("The page closed before its picture was taken"))?
         })
     }
 
@@ -1173,14 +1218,14 @@ impl BrowserView {
         cx: &App,
     ) -> Task<anyhow::Result<()>> {
         let Some(page) = self.page.clone() else {
-            return Task::ready(Err(anyhow::anyhow!("the page is not open")));
+            return Task::ready(Err(anyhow::anyhow!(mark("the page is not open"))));
         };
         cx.foreground_executor().spawn(async move {
             if delete {
                 return page.delete_cookie(cookie).await;
             }
             let taken = page.set_cookies(vec![cookie]).await?;
-            anyhow::ensure!(taken == 1, "The browser refused this cookie");
+            anyhow::ensure!(taken == 1, mark("The browser refused this cookie"));
             Ok(())
         })
     }
@@ -1270,6 +1315,7 @@ impl BrowserView {
             return;
         }
         self.profile = profile;
+        self.forget_counted_address();
         self.save_offer = None;
         self.error = None;
         self.drop_page(cx);
@@ -1295,7 +1341,7 @@ impl BrowserView {
             .get_or_insert_with(|| {
                 cx.new(|cx| {
                     let mut editor = Editor::single_line(window, cx);
-                    editor.set_placeholder_text("Find in page", window, cx);
+                    editor.set_translated_placeholder_text(mark("Find in page"), window, cx);
                     editor
                 })
             })
@@ -1334,7 +1380,7 @@ impl BrowserView {
             return title.clone().into();
         }
         if self.url == BLANK_URL {
-            return "New Tab".into();
+            return t("New Tab").into();
         }
         self.url
             .split_once("://")

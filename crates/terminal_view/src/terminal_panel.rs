@@ -15,6 +15,7 @@ use gpui::{
     FocusHandle, Focusable, IntoElement, ParentElement, Pixels, Render, Styled, Task, WeakEntity,
     Window, actions,
 };
+use i18n::{t, tr};
 use itertools::Itertools;
 use project::{Fs, Project};
 
@@ -22,8 +23,8 @@ use settings::{Settings, TerminalDockPosition};
 use task::{RevealStrategy, RevealTarget, Shell, ShellBuilder, SpawnInTerminal, TaskId};
 use terminal::{Terminal, terminal_settings::TerminalSettings};
 use ui::{
-    ButtonLike, Clickable, ContextMenu, ContextMenuEntry, DocumentationSide, FluentBuilder,
-    PopoverMenu, SplitButton, Toggleable, Tooltip, prelude::*,
+    ButtonLike, Clickable, ContextMenu, FluentBuilder, PopoverMenu, SplitButton, Toggleable,
+    Tooltip, prelude::*,
 };
 use util::{ResultExt, TryFutureExt};
 use workspace::{
@@ -103,14 +104,14 @@ fn new_menu(menu: ContextMenu, host_names: Vec<String>) -> ContextMenu {
         // We want the focus to go back to terminal panel once task modal is dismissed,
         // hence we focus that first. Otherwise, we'd end up without a focused element, as
         // context menu will be gone the moment we spawn the modal.
-        .action("Spawn Task", zode_actions::Spawn::modal().boxed_clone())
+        .action(t("Spawn Task"), zode_actions::Spawn::modal().boxed_clone())
 }
 
 /// A "New Terminal on" entry for each paired Zode.
 pub(crate) fn host_terminal_entries(menu: ContextMenu, host_names: Vec<String>) -> ContextMenu {
     host_names.into_iter().fold(menu, |menu, host| {
         menu.action(
-            format!("New Terminal on {host}"),
+            tr!("New Terminal on {host}", host),
             zode_actions::execution_host::NewTerminalOnHost { host }.boxed_clone(),
         )
     })
@@ -196,6 +197,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         let assistant_tab_bar_button = self.assistant_tab_bar_button.clone();
+        let workspace = self.workspace.clone();
         terminal_pane.update(cx, |pane, cx| {
             pane.set_render_tab_bar_buttons(cx, move |pane, window, cx| {
                 let split_context = pane
@@ -212,16 +214,11 @@ impl TerminalPanel {
                 {
                     return (None, None);
                 }
-                let quick_commands = pane
+                let quick_commands_terminal = pane
                     .active_item()
                     .and_then(|item| item.downcast::<TerminalView>())
-                    .map(|view| {
-                        (
-                            crate::quick_commands::quick_commands(cx),
-                            view.read(cx).terminal().clone(),
-                        )
-                    })
-                    .filter(|(commands, _)| !commands.is_empty());
+                    .map(|view| view.read(cx).terminal().clone());
+                let workspace = workspace.clone();
                 let focus_handle = pane.focus_handle(cx);
                 let right_children = h_flex()
                     .gap(DynamicSpacing::Base02.rems(cx))
@@ -231,7 +228,7 @@ impl TerminalPanel {
                                 IconButton::new("plus", IconName::Plus)
                                     .icon_size(IconSize::Small)
                                     .icon_color(Color::Muted),
-                                Tooltip::text("New…"),
+                                Tooltip::text(t("New…")),
                             )
                             .anchor(Anchor::TopRight)
                             .with_handle(pane.new_item_context_menu_handle.clone())
@@ -247,43 +244,23 @@ impl TerminalPanel {
                             }),
                     )
                     .children(assistant_tab_bar_button.clone())
-                    .when_some(quick_commands, |this, (commands, terminal)| {
+                    .when_some(quick_commands_terminal, |this, terminal| {
                         this.child(
                             PopoverMenu::new("terminal-quick-commands")
                                 .trigger_with_tooltip(
                                     IconButton::new("terminal-quick-commands", IconName::Command)
                                         .icon_size(IconSize::Small)
                                         .icon_color(Color::Muted),
-                                    Tooltip::text("Quick Commands"),
+                                    Tooltip::text(t("Quick Commands")),
                                 )
                                 .anchor(Anchor::TopRight)
                                 .menu(move |window, cx| {
-                                    let commands = commands.clone();
-                                    let terminal = terminal.clone();
-                                    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                                        for command in commands {
-                                            let terminal = terminal.clone();
-                                            let typed_text: SharedString =
-                                                command.command.clone().into();
-                                            let entry =
-                                                ContextMenuEntry::new(command.label.clone())
-                                                    .documentation_aside(
-                                                        DocumentationSide::Left,
-                                                        move |cx| {
-                                                            Label::new(typed_text.clone())
-                                                                .buffer_font(cx)
-                                                                .into_any_element()
-                                                        },
-                                                    )
-                                                    .handler(move |_, cx| {
-                                                        crate::quick_commands::run_quick_command(
-                                                            &terminal, &command, cx,
-                                                        );
-                                                    });
-                                            menu = menu.item(entry);
-                                        }
-                                        menu
-                                    }))
+                                    Some(crate::quick_commands::quick_commands_menu(
+                                        workspace.clone(),
+                                        terminal.clone(),
+                                        window,
+                                        cx,
+                                    ))
                                 }),
                         )
                     })
@@ -293,7 +270,7 @@ impl TerminalPanel {
                                 IconButton::new("terminal-pane-split", IconName::Split)
                                     .icon_size(IconSize::Small)
                                     .icon_color(Color::Muted),
-                                Tooltip::text("Split Pane"),
+                                Tooltip::text(t("Split Pane")),
                             )
                             .anchor(Anchor::TopRight)
                             .with_handle(pane.split_item_context_menu_handle.clone())
@@ -304,10 +281,13 @@ impl TerminalPanel {
                                             split_context.clone(),
                                             |menu, split_context| menu.context(split_context),
                                         )
-                                        .action("Split Right", SplitRight::default().boxed_clone())
-                                        .action("Split Left", SplitLeft::default().boxed_clone())
-                                        .action("Split Up", SplitUp::default().boxed_clone())
-                                        .action("Split Down", SplitDown::default().boxed_clone())
+                                        .action(
+                                            t("Split Right"),
+                                            SplitRight::default().boxed_clone(),
+                                        )
+                                        .action(t("Split Left"), SplitLeft::default().boxed_clone())
+                                        .action(t("Split Up"), SplitUp::default().boxed_clone())
+                                        .action(t("Split Down"), SplitDown::default().boxed_clone())
                                     })
                                     .into()
                                 }
@@ -325,7 +305,7 @@ impl TerminalPanel {
                             }))
                             .tooltip(move |_window, cx| {
                                 Tooltip::for_action(
-                                    if zoomed { "Zoom Out" } else { "Zoom In" },
+                                    if zoomed { t("Zoom Out") } else { t("Zoom In") },
                                     &ToggleZoom,
                                     cx,
                                 )
@@ -619,7 +599,7 @@ impl TerminalPanel {
                         cx,
                         working_directory,
                     ),
-                    None => project.create_terminal_shell(working_directory, cx),
+                    None => project.create_tab_terminal(working_directory, cx),
                 })
                 .await
                 .log_err()?;
@@ -861,7 +841,7 @@ impl TerminalPanel {
                 if local {
                     project.create_local_terminal(cx)
                 } else {
-                    project.create_terminal_shell(working_directory, cx)
+                    project.create_tab_terminal(working_directory, cx)
                 }
             })
             .detach_and_log_err(cx);
@@ -1108,7 +1088,11 @@ impl TerminalPanel {
                 workspace
                     .update(cx, |workspace, cx| {
                         workspace.show_error(
-                            &format!("Couldn't open a terminal on {host}: {error:#}"),
+                            &tr!(
+                                "Couldn't open a terminal on {host}: {error}",
+                                host,
+                                error = format!("{:#}", error)
+                            ),
                             cx,
                         )
                     })
@@ -1164,7 +1148,7 @@ impl TerminalPanel {
                     .await
             } else {
                 project
-                    .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
+                    .update(cx, |project, cx| project.create_tab_terminal(cwd, cx))
                     .await
             };
 
@@ -1469,7 +1453,12 @@ fn show_host_failure(
     error: &anyhow::Error,
     cx: &mut Context<Workspace>,
 ) {
-    let message = format!("Couldn't run \"{}\" on {host}: {error:#}", task.label);
+    let message = tr!(
+        "Couldn't run \"{label}\" on {host}: {error}",
+        label = task.label,
+        host,
+        error = format!("{:#}", error)
+    );
     let id = workspace::notifications::NotificationId::composite::<HostFailure>(
         SharedString::from(task.full_label.clone()),
     );
@@ -1483,7 +1472,7 @@ fn show_host_failure(
             workspace::notifications::simple_message_notification::MessageNotification::new(
                 message, cx,
             )
-            .primary_message("Run on This Machine")
+            .primary_message(t("Run on This Machine"))
             .primary_on_click(move |window, cx| {
                 let local_task = local_task.clone();
                 weak_workspace
@@ -1638,9 +1627,9 @@ impl Render for FailedToSpawnTerminal {
             .menu(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |context_menu, _, _| {
                     context_menu
-                        .action("Open Settings", zode_actions::OpenSettings.boxed_clone())
+                        .action(t("Open Settings"), zode_actions::OpenSettings.boxed_clone())
                         .action(
-                            "Edit settings.json",
+                            t("Edit settings.json"),
                             zode_actions::OpenSettingsFile.boxed_clone(),
                         )
                 }))
@@ -1664,7 +1653,7 @@ impl Render for FailedToSpawnTerminal {
                     .items_center()
                     .justify_center()
                     .text_center()
-                    .child(Label::new("Failed to spawn terminal"))
+                    .child(Label::new(t("Failed to spawn terminal")))
                     .child(
                         Label::new(self.error.to_string())
                             .size(LabelSize::Small)
@@ -1673,7 +1662,7 @@ impl Render for FailedToSpawnTerminal {
                     )
                     .child(SplitButton::new(
                         ButtonLike::new("open-settings-ui")
-                            .child(Label::new("Edit Settings").size(LabelSize::Small))
+                            .child(Label::new(t("Edit Settings")).size(LabelSize::Small))
                             .on_click(|_, window, cx| {
                                 window
                                     .dispatch_action(zode_actions::OpenSettings.boxed_clone(), cx);
@@ -1690,7 +1679,7 @@ impl workspace::Item for FailedToSpawnTerminal {
     type Event = ();
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        SharedString::new_static("Failed to spawn terminal")
+        SharedString::new_static(t("Failed to spawn terminal"))
     }
 }
 
@@ -2000,7 +1989,7 @@ impl Panel for TerminalPanel {
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Terminal Panel")
+        Some(t("Terminal Panel"))
     }
 
     fn toggle_action(&self) -> Box<dyn gpui::Action> {
@@ -2061,7 +2050,12 @@ impl Render for InlineAssistTabBarButton {
                 window.dispatch_action(InlineAssist::default().boxed_clone(), cx);
             }))
             .tooltip(move |_window, cx| {
-                Tooltip::for_action_in("Inline Assist", &InlineAssist::default(), &focus_handle, cx)
+                Tooltip::for_action_in(
+                    t("Inline Assist"),
+                    &InlineAssist::default(),
+                    &focus_handle,
+                    cx,
+                )
             })
     }
 }

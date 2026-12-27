@@ -120,6 +120,10 @@ pub struct ExtensionManifest {
     pub database_drivers: BTreeMap<Arc<str>, DatabaseDriverManifestEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub language_model_providers: BTreeMap<Arc<str>, LanguageModelProviderManifestEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub panels: BTreeMap<Arc<str>, PanelManifestEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub file_views: BTreeMap<Arc<str>, FileViewManifestEntry>,
 }
 
 impl ExtensionManifest {
@@ -184,6 +188,11 @@ impl ExtensionManifest {
         }
 
         Ok(())
+    }
+
+    /// Whether the extension draws anything itself: a panel or a file view.
+    pub fn has_panels(&self) -> bool {
+        !self.panels.is_empty() || !self.file_views.is_empty()
     }
 
     pub fn allow_remote_load(&self) -> bool {
@@ -351,6 +360,35 @@ pub struct LanguageModelProviderManifestEntry {
     pub icon: Option<String>,
 }
 
+/// The side of the window a panel is docked on.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelSide {
+    Left,
+    #[default]
+    Right,
+    Bottom,
+}
+
+/// A panel the extension draws.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+pub struct PanelManifestEntry {
+    pub name: String,
+    /// The name of one of Zode's own icons, such as `list_todo`.
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub side: PanelSide,
+}
+
+/// A view the extension draws in place of the text of some files.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+pub struct FileViewManifestEntry {
+    pub name: String,
+    /// The ends of the file names it is for, without the dot: `csv`.
+    pub suffixes: Vec<String>,
+}
+
 impl ExtensionManifest {
     pub async fn load(fs: Arc<dyn Fs>, extension_dir: &Path) -> Result<Self> {
         let extension_name = extension_dir
@@ -422,6 +460,8 @@ fn manifest_from_old_manifest(
         debug_locators: Default::default(),
         database_drivers: Default::default(),
         language_model_providers: Default::default(),
+        panels: Default::default(),
+        file_views: Default::default(),
     }
 }
 
@@ -458,6 +498,8 @@ mod tests {
             debug_locators: Default::default(),
             database_drivers: Default::default(),
             language_model_providers: BTreeMap::default(),
+            panels: BTreeMap::default(),
+            file_views: BTreeMap::default(),
         }
     }
 
@@ -658,5 +700,59 @@ mod tests {
         assert_eq!(manifest.id.as_ref(), "example.agent-server-ext");
         // The rest of the extension survives the ignored stanza.
         assert!(manifest.provides().contains(&ExtensionProvides::Grammars));
+    }
+
+    #[test]
+    fn parse_manifest_with_panels_and_file_views() {
+        let toml_src = indoc! {r#"
+            id = "example.notes"
+            name = "Notes"
+            version = "1.0.0"
+            schema_version = 1
+
+            [panels.notes]
+            name = "Notes"
+            icon = "list_todo"
+            side = "bottom"
+
+            [panels.plain]
+            name = "Plain"
+
+            [file_views.table]
+            name = "Table"
+            suffixes = ["csv", "tsv"]
+        "#};
+
+        let manifest: ExtensionManifest = toml::from_str(toml_src).expect("manifest should parse");
+        assert_eq!(
+            manifest.panels.get("notes"),
+            Some(&PanelManifestEntry {
+                name: "Notes".to_string(),
+                icon: Some("list_todo".to_string()),
+                side: PanelSide::Bottom,
+            })
+        );
+        assert_eq!(
+            manifest.panels.get("plain"),
+            Some(&PanelManifestEntry {
+                name: "Plain".to_string(),
+                icon: None,
+                side: PanelSide::Right,
+            })
+        );
+        assert_eq!(
+            manifest
+                .file_views
+                .get("table")
+                .map(|view| view.suffixes.as_slice()),
+            Some(["csv".to_string(), "tsv".to_string()].as_slice())
+        );
+    }
+
+    #[test]
+    fn a_manifest_without_panels_is_written_without_them() {
+        let written = serde_json::to_value(extension_manifest()).expect("manifest is written");
+        assert!(written.get("panels").is_none());
+        assert!(written.get("file_views").is_none());
     }
 }

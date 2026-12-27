@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::{Disclosure, prelude::*};
 use component::{Component, ComponentScope, example_group_with_title, single_example};
 use gpui::{AnyElement, ClickEvent};
+use i18n::t;
 use theme::UiDensity;
 
 #[derive(IntoElement, RegisterComponent)]
@@ -172,17 +173,17 @@ impl Component for ListHeader {
                         vec![
                             single_example(
                                 "Simple",
-                                ListHeader::new("Section Header").into_any_element(),
+                                ListHeader::new(t("Section Header")).into_any_element(),
                             ),
                             single_example(
                                 "With Icon",
-                                ListHeader::new("Files")
+                                ListHeader::new(t("Files"))
                                     .start_slot(Icon::new(IconName::File))
                                     .into_any_element(),
                             ),
                             single_example(
                                 "With End Slot",
-                                ListHeader::new("Recent")
+                                ListHeader::new(t("Recent"))
                                     .end_slot(Label::new("5").color(Color::Muted))
                                     .into_any_element(),
                             ),
@@ -193,13 +194,13 @@ impl Component for ListHeader {
                         vec![
                             single_example(
                                 "Expanded",
-                                ListHeader::new("Expanded Section")
+                                ListHeader::new(t("Expanded Section"))
                                     .toggle(Some(true))
                                     .into_any_element(),
                             ),
                             single_example(
                                 "Collapsed",
-                                ListHeader::new("Collapsed Section")
+                                ListHeader::new(t("Collapsed Section"))
                                     .toggle(Some(false))
                                     .into_any_element(),
                             ),
@@ -210,13 +211,13 @@ impl Component for ListHeader {
                         vec![
                             single_example(
                                 "Selected",
-                                ListHeader::new("Selected Header")
+                                ListHeader::new(t("Selected Header"))
                                     .toggle_state(true)
                                     .into_any_element(),
                             ),
                             single_example(
                                 "Inset",
-                                ListHeader::new("Inset Header")
+                                ListHeader::new(t("Inset Header"))
                                     .inset(true)
                                     .into_any_element(),
                             ),

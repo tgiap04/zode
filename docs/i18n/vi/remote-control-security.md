@@ -193,6 +193,43 @@ một toast trên màn hình này nêu tên thiết bị và phiên.
 | Mỗi lúc chỉ mở một phiên cho một thiết bị, dù có nhiều kết nối                          | `one_device_has_one_session_opened_at_a_time_however_many_connections_it_has` (`crates/remote_control`)       |
 | Phiên vừa mở chặn phiên kế tiếp cho tới khi hết thời gian chờ                           | `a_session_opened_a_moment_ago_cannot_be_opened_again_until_the_cooldown_passes` (`crates/remote_control`)    |
 
+### Điện thoại thay đổi được gì trong dự án
+
+App Zode trên điện thoại có thể stage, bỏ thay đổi, commit, push, lưu file, và bình
+luận, review, merge pull request của nhánh. Nó vốn đã có shell nên không được thêm
+quyền gì; những kiểm tra dưới đây để một lần bấm nhầm hay một lần rớt mạng không gây
+hại. Máy này tự kiểm tra, bất kể điện thoại nói gì.
+
+- Thư mục ở Restricted Mode, hoặc chưa được xét tin cậy, chỉ được xem, không sửa.
+- Chỉ nhận đường dẫn nằm trong thư mục đang mở. File riêng tư, file bị loại và
+  symlink không được hiện cũng không được ghi.
+- File, phần đã stage hay pull request không còn như điện thoại đã hiện thì được để
+  nguyên. File đang có phần sửa chưa lưu trên máy này cũng vậy.
+- Push chỉ đi tới đúng remote và nhánh điện thoại đã hiện, không bao giờ vào nhánh mà
+  nhánh mới tách ra từ đó.
+- Thay đổi nào chạy quá 10 phút thì bị dừng, và khi bạn quên thiết bị cũng vậy.
+- Một thay đổi chỉ được làm một lần, kể cả khi nó đến hai lần.
+- Passphrase và đăng nhập không bao giờ được hỏi trên điện thoại, và không token nào
+  được gửi tới đó. Việc trên GitHub dùng tài khoản đã đăng nhập ở Zode này, đứng tên
+  bạn.
+- Mỗi thay đổi hiện một toast nêu tên thiết bị.
+
+Không có thiết lập nào cho một thiết bị đã ghép đôi chỉ được xem. Muốn một thiết bị
+không sửa được dự án thì đừng ghép đôi nó, hoặc để dự án ở Restricted Mode.
+
+| Khẳng định                                                                 | Test                                                                                            |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Thư mục chỉ được xem thì không bao giờ bị sửa                              | `a_folder_that_may_only_be_looked_at_is_shown_and_never_changed` (`crates/remote_control`)      |
+| Không đọc cũng không ghi qua symlink trỏ ra ngoài thư mục                  | `a_link_out_of_the_folder_is_neither_read_nor_saved_through` (`crates/remote_control`)          |
+| Không lưu đè lên file vừa đổi trên máy này                                 | `a_file_changed_on_the_computer_meanwhile_is_not_saved_over` (`crates/remote_control`)          |
+| Không bỏ thay đổi nào mà thiết bị chưa thấy                                | `nothing_is_discarded_that_the_device_did_not_see` (`crates/remote_control`)                    |
+| Không commit thứ gì mà thiết bị chưa thấy                                  | `nothing_is_committed_that_the_device_did_not_see` (`crates/remote_control`)                    |
+| Push không vào nhánh mà nhánh mới tách ra từ đó                            | `a_push_never_goes_to_the_branch_a_new_one_was_made_from` (`crates/remote_control`)             |
+| Quên một thiết bị thì thay đổi nó đang chạy cũng dừng                      | `forgetting_a_device_ends_the_change_it_has_running` (`crates/remote_control`)                  |
+| Thay đổi mất câu trả lời vẫn được làm xong, được báo, và không làm hai lần | `a_change_whose_answer_is_lost_is_finished_told_and_never_made_twice` (`crates/remote_control`) |
+| Không review hay merge thứ mà thiết bị chưa thấy                           | `nothing_is_said_or_merged_about_what_the_device_did_not_see` (`crates/remote_control`)         |
+| Những gì git hỏi đều bị từ chối, phải trả lời trên máy tính                | `what_git_asks_for_is_refused_and_told_to_be_done_on_the_computer` (`crates/remote_control`)    |
+
 ### Nếu mất thiết bị
 
 1. Trên A, mở **Manage Trusted Devices…** (menu tài khoản, chỉ báo thanh trạng thái,

@@ -1,4 +1,5 @@
 use gpui::{App, Context, IntoElement, Render, SharedString, Window};
+use i18n::tr;
 use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
 use ui::{Tooltip, prelude::*};
 use workspace::{ItemHandle, StatusItemView, status_bar_button};
@@ -41,7 +42,7 @@ impl Render for AppVersionIndicator {
                 Some(commit) => Tooltip::with_meta(
                     title.clone(),
                     Some(&zode_actions::About),
-                    format!("Commit {commit}"),
+                    tr!("Commit {commit}", commit),
                     cx,
                 ),
                 None => Tooltip::for_action(title.clone(), &zode_actions::About, cx),

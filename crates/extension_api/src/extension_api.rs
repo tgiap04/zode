@@ -1,6 +1,7 @@
 //! The Zed Rust Extension API allows you write extensions for [Zed](https://zed.dev/) in Rust.
 
 pub mod http_client;
+pub mod panels;
 pub mod process;
 pub mod settings;
 
@@ -16,8 +17,8 @@ pub use serde_json;
 // that we may want to shadow to provide a cleaner Rust API.
 pub use wit::{
     CodeLabel, CodeLabelSpan, CodeLabelSpanLiteral, Command, DownloadedFileType, EnvVars,
-    KeyValueStore, LanguageServerInstallationStatus, Project, Range, Worktree, download_file,
-    make_file_executable,
+    KeyValueStore, LanguageServerInstallationStatus, Project, ProjectStorage, Range, Worktree,
+    download_file, make_file_executable,
     zed::extension::context_server::ContextServerConfiguration,
     zed::extension::dap::{
         AttachRequest, BuildTaskDefinition, BuildTaskDefinitionTemplatePayload, BuildTaskTemplate,
@@ -281,6 +282,36 @@ pub trait Extension: Send + Sync {
     ) -> Result<DebugRequest, String> {
         Err("`run_dap_locator` not implemented".to_string())
     }
+
+    /// Returns what to draw in the panel the manifest lists under `panel_id`.
+    ///
+    /// `event` is what the user did in the panel, or `None` when it is first
+    /// shown, reloaded, or drawn again after [`panels::request_redraw`]. Zode
+    /// gives up on a call that takes more than ten seconds, and then starts the
+    /// extension anew: keep what must last in `storage`.
+    fn draw_panel(
+        &mut self,
+        _panel_id: String,
+        _event: Option<panels::Event>,
+        _storage: &ProjectStorage,
+    ) -> Result<panels::Element> {
+        Err("`draw_panel` not implemented".to_string())
+    }
+
+    /// Returns what to draw for a file opened in the file view the manifest
+    /// lists under `view_id`.
+    ///
+    /// `text` is what the file holds now. Everything said of
+    /// [`Extension::draw_panel`] holds here too.
+    fn draw_file_view(
+        &mut self,
+        _view_id: String,
+        _text: String,
+        _event: Option<panels::Event>,
+        _storage: &ProjectStorage,
+    ) -> Result<panels::Element> {
+        Err("`draw_file_view` not implemented".to_string())
+    }
 }
 
 /// Registers the provided type as a Zed extension.
@@ -355,7 +386,7 @@ pub static ZED_API_VERSION: [u8; 6] = *include_bytes!(concat!(env!("OUT_DIR"), "
 mod wit {
     wit_bindgen::generate!({
         skip: ["init-extension"],
-        path: "./wit/since_v0.8.0",
+        path: "./wit/since_v0.9.0",
     });
 }
 
@@ -558,6 +589,27 @@ impl wit::Guest for Component {
         build_task: TaskTemplate,
     ) -> Result<DebugRequest, String> {
         extension().run_dap_locator(locator_name, build_task)
+    }
+
+    fn draw_panel(
+        panel_id: String,
+        event: Option<panels::Event>,
+        storage: &ProjectStorage,
+    ) -> Result<panels::Tree, String> {
+        Ok(extension()
+            .draw_panel(panel_id, event, storage)?
+            .into_tree())
+    }
+
+    fn draw_file_view(
+        view_id: String,
+        text: String,
+        event: Option<panels::Event>,
+        storage: &ProjectStorage,
+    ) -> Result<panels::Tree, String> {
+        Ok(extension()
+            .draw_file_view(view_id, text, event, storage)?
+            .into_tree())
     }
 }
 

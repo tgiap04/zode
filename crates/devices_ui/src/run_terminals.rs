@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use anyhow::anyhow;
 use gpui::{App, Entity, Task, WeakEntity, Window};
+use i18n::mark;
 use task::{ShellKind, SpawnInTerminal};
 use terminal::{TaskStatus, Terminal};
 use terminal_view::TerminalView;
@@ -50,10 +51,10 @@ impl RunTerminals for WorkspaceTerminals {
         cx: &mut App,
     ) -> Task<anyhow::Result<Rc<dyn RunTerminal>>> {
         let Some(workspace) = self.workspace.upgrade() else {
-            return Task::ready(Err(anyhow!("The workspace is closed.")));
+            return Task::ready(Err(anyhow!(mark("The workspace is closed."))));
         };
         let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
-            return Task::ready(Err(anyhow!("The terminal panel is not available.")));
+            return Task::ready(Err(anyhow!(mark("The terminal panel is not available."))));
         };
         let spawned = terminal_panel.update(cx, |terminal_panel, cx| {
             terminal_panel.spawn_task(&task, window, cx)

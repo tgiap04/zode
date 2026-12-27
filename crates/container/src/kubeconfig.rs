@@ -20,6 +20,7 @@
 //! in kubectl config get-contexts"). `config view` is the one that answers in
 //! JSON.
 
+use i18n::tr_message;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -119,7 +120,10 @@ struct RawContextBody {
 
 pub(crate) fn parse(stdout: &str) -> Result<Kubeconfig, ContainerError> {
     let raw: RawConfig = serde_json::from_str(stdout).map_err(|error| ContainerError::Parse {
-        detail: format!("could not read `kubectl config view` output: {error}"),
+        detail: tr_message!(
+            "could not read `kubectl config view` output: {error}",
+            error
+        ),
     })?;
     Ok(Kubeconfig {
         contexts: raw

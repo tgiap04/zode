@@ -1,12 +1,13 @@
 use crate::{
     AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
-    swap_rgba_pa_to_bgra,
+    platform::MAX_ANIMATION_BYTES, swap_rgba_pa_to_bgra,
 };
 use image::Frame;
 use resvg::tiny_skia::Pixmap;
 use smallvec::SmallVec;
 use std::{
     hash::Hash,
+    io::Cursor,
     sync::{Arc, LazyLock, OnceLock},
 };
 
@@ -31,6 +32,36 @@ const EMOJI_FONT_FAMILIES: &[&str] = &[
     target_os = "freebsd",
 )))]
 const EMOJI_FONT_FAMILIES: &[&str] = &[];
+
+/// Takes the pictures an SVG holds in itself, unless one says it is larger than
+/// an animation may be, and none it names: an SVG comes with a repository or a
+/// page, and is not to have files of this machine read.
+pub(crate) fn image_href_resolver() -> usvg::ImageHrefResolver<'static> {
+    let resolve_data = usvg::ImageHrefResolver::default_data_resolver();
+    usvg::ImageHrefResolver {
+        resolve_data: Box::new(move |mime, data, options| {
+            let kind = resolve_data(mime, data, options)?;
+            let (bytes, format) = match &kind {
+                usvg::ImageKind::JPEG(bytes) => (bytes, image::ImageFormat::Jpeg),
+                usvg::ImageKind::PNG(bytes) => (bytes, image::ImageFormat::Png),
+                usvg::ImageKind::GIF(bytes) => (bytes, image::ImageFormat::Gif),
+                usvg::ImageKind::WEBP(bytes) => (bytes, image::ImageFormat::WebP),
+                // Its own pictures went through here.
+                usvg::ImageKind::SVG(_) => return Some(kind),
+            };
+            let (width, height) = image::ImageReader::with_format(Cursor::new(&**bytes), format)
+                .into_dimensions()
+                .ok()?;
+            let decoded_bytes = u64::from(width) * u64::from(height) * 4;
+            if decoded_bytes > MAX_ANIMATION_BYTES {
+                log::warn!("Leaving out a picture of {width} \u{d7} {height} px in an SVG");
+                return None;
+            }
+            Some(kind)
+        }),
+        resolve_string: Box::new(|_, _| None),
+    }
+}
 
 fn is_emoji_presentation(c: char) -> bool {
     static EMOJI_PRESENTATION_REGEX: LazyLock<regex::Regex> =
@@ -163,6 +194,7 @@ impl SvgRenderer {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
             },
+            image_href_resolver: image_href_resolver(),
             ..Default::default()
         };
         Self {
@@ -322,6 +354,51 @@ mod tests {
         db.load_font_data(IBM_PLEX_REGULAR.to_vec());
         db.load_font_data(LILEX_REGULAR.to_vec());
         db
+    }
+
+    /// The start of a PNG, which is as far as its size is.
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        image::RgbaImage::new(1, 1)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("written");
+        png[16..20].copy_from_slice(&width.to_be_bytes());
+        png[20..24].copy_from_slice(&height.to_be_bytes());
+        let checksum = png[12..29].iter().fold(!0u32, |checksum, byte| {
+            (0..8).fold(checksum ^ u32::from(*byte), |checksum, _| {
+                (checksum >> 1) ^ (0xedb8_8320 & (checksum & 1).wrapping_neg())
+            })
+        });
+        png[29..33].copy_from_slice(&(!checksum).to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn a_huge_picture_in_an_svg_is_left_out() {
+        let options = usvg::Options::default();
+        let resolver = image_href_resolver();
+        let resolve = |width, height| {
+            (resolver.resolve_data)("image/png", Arc::new(png_header(width, height)), &options)
+        };
+        assert!(resolve(1, 1).is_some());
+        assert!(resolve(60_000, 60_000).is_none());
+    }
+
+    #[test]
+    fn an_svg_has_no_file_read() {
+        let picture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/image/app-icon.png");
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><image width="9" height="9" href="{}"/></svg>"#,
+            picture.display()
+        );
+        let has_picture = |options: &usvg::Options| {
+            let tree = usvg::Tree::from_str(&svg, options).expect("an SVG");
+            tree.root().has_children()
+        };
+        assert!(has_picture(&usvg::Options::default()), "it can be read");
+        let renderer = SvgRenderer::new(Arc::new(()));
+        assert!(!has_picture(&renderer.usvg_options));
     }
 
     const RED_SQUARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect width="24" height="24" fill="#FF0000"/></svg>"##;

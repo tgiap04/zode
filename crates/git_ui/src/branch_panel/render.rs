@@ -1,15 +1,21 @@
 use gpui::{AnyElement, IntoElement, Render, Window, list};
+use i18n::t;
 use ui::{Tab, Tooltip, prelude::*};
 
 use crate::branch_panel::panel::BranchPanel;
 use project::git_store::RepositoryId;
 
 impl Render for BranchPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_session_store(cx);
         // Rebuilding here rather than on each git event means a burst of events
         // costs one rebuild, and a panel nobody is looking at costs none.
+        let rebuilding = self.stale;
         self.refresh_if_stale(cx);
+        if rebuilding {
+            // A branch may have appeared that nothing is known about yet.
+            cx.defer_in(window, Self::ask_pull_requests);
+        }
         // After the rebuild: it reads the rows the rebuild just produced.
         self.track_agent_activity(cx);
 
@@ -94,7 +100,7 @@ impl BranchPanel {
             .justify_between()
             .border_b_1()
             .border_color(cx.theme().colors().border)
-            .child(Label::panel_title("Worktrees"))
+            .child(Label::panel_title(t("Worktrees")))
             .children(repo_id.map(|id| {
                 h_flex()
                     .gap_0p5()
@@ -105,9 +111,9 @@ impl BranchPanel {
                             .tooltip(move |_, cx| {
                                 Tooltip::simple(
                                     if reloading {
-                                        "Reloading Worktrees…"
+                                        t("Reloading Worktrees…")
                                     } else {
-                                        "Reload Worktrees"
+                                        t("Reload Worktrees")
                                     },
                                     cx,
                                 )
@@ -122,7 +128,7 @@ impl BranchPanel {
                         IconButton::new("create-worktree", IconName::Plus)
                             .style(ButtonStyle::Filled)
                             .icon_size(IconSize::Small)
-                            .tooltip(|_, cx| Tooltip::simple("Create Worktree", cx))
+                            .tooltip(|_, cx| Tooltip::simple(t("Create Worktree"), cx))
                             .on_click(cx.listener(move |panel, _, window, cx| {
                                 panel.open_create_worktree_modal(id, window, cx);
                             })),
@@ -160,7 +166,7 @@ impl BranchPanel {
                             .color(Color::Muted),
                     )
                     .child(
-                        Label::new("Create worktree for a branch")
+                        Label::new(t("Create worktree for a branch"))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
@@ -184,7 +190,7 @@ impl BranchPanel {
             .child(
                 div()
                     .debug_selector(|| "worktrees-empty-message".into())
-                    .child(Label::new("No git repository in this project").color(Color::Muted)),
+                    .child(Label::new(t("No git repository in this project")).color(Color::Muted)),
             )
             .into_any_element()
     }

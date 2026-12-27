@@ -1,11 +1,13 @@
 use gpui::{Bounds, Pixels, Size, point, px, size};
+use i18n::mark;
 
 const IPHONE_USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const IPAD_USER_AGENT: &str = "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
 /// A screen size to preview the page at. Mobile presets also send a mobile user
 /// agent, so sites that sniff it serve their mobile markup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ViewportPreset {
     Responsive,
     IphoneSe,
@@ -31,7 +33,7 @@ impl ViewportPreset {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            ViewportPreset::Responsive => "Responsive",
+            ViewportPreset::Responsive => mark("Responsive"),
             ViewportPreset::IphoneSe => "iPhone SE",
             ViewportPreset::Iphone15 => "iPhone 15",
             ViewportPreset::Iphone15ProMax => "iPhone 15 Pro Max",

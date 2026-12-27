@@ -16,6 +16,7 @@ Extensions can provide:
 - [Themes](./themes.md) (not loaded by Zode)
 - [Icon Themes](./icon-themes.md) (not loaded by Zode)
 - [Snippets](./snippets.md)
+- [Panels and file views](./developing-panels.md)
 
 ## Developing an Extension Locally
 

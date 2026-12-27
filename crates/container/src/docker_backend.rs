@@ -8,6 +8,7 @@
 
 use async_trait::async_trait;
 use futures::stream::{BoxStream, StreamExt as _};
+use i18n::{mark, tr_message};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use util::command::{Command, CommandHost};
@@ -336,9 +337,10 @@ pub(crate) fn parse_json_lines_strict<T: serde::de::DeserializeOwned>(
         .enumerate()
         .map(|(index, row)| {
             row.map_err(|error| ContainerError::Parse {
-                detail: format!(
-                    "row {} of the engine's list could not be read: {error}",
-                    index + 1
+                detail: tr_message!(
+                    "row {row} of the engine's list could not be read: {error}",
+                    row = index + 1,
+                    error
                 ),
             })
         })
@@ -413,7 +415,10 @@ impl ContainerBackend for DockerBackend {
                 // An array, like `docker compose ls`, not one object per line.
                 let pods: Vec<PodmanPod> =
                     serde_json::from_str(stdout.trim()).map_err(|error| ContainerError::Parse {
-                        detail: format!("could not read `podman pod ps` output: {error}"),
+                        detail: tr_message!(
+                            "could not read `podman pod ps` output: {error}",
+                            error
+                        ),
                     })?;
                 Ok(pods.into_iter().map(PodmanPod::into_resource).collect())
             }
@@ -425,7 +430,10 @@ impl ContainerBackend for DockerBackend {
                 let stdout = self.stdout(&["compose", "ls", "--format", "json"]).await?;
                 let projects: Vec<ComposeProject> =
                     serde_json::from_str(stdout.trim()).map_err(|error| ContainerError::Parse {
-                        detail: format!("could not read `docker compose ls` output: {error}"),
+                        detail: tr_message!(
+                            "could not read `docker compose ls` output: {error}",
+                            error
+                        ),
                     })?;
                 Ok(projects
                     .into_iter()
@@ -514,7 +522,7 @@ impl ContainerBackend for DockerBackend {
             crate::Intent::ComposeDown { with_volumes } => {
                 let Some(target) = plan.compose_target() else {
                     return Err(ContainerError::Invalid {
-                        detail: "a compose down plan without a project".into(),
+                        detail: mark("a compose down plan without a project").into(),
                     });
                 };
                 self.compose_down(target, with_volumes).await
@@ -589,27 +597,27 @@ impl ContainerBackend for DockerBackend {
     fn force_effect(&self, kind: ResourceKind) -> Option<String> {
         let podman = self.kind == BackendKind::Podman;
         let effect = match kind {
-            ResourceKind::Container => {
-                "Forced: a running container is killed outright, not stopped gracefully, and then removed."
-            }
-            ResourceKind::Image if podman => {
-                "Forced: all containers using this image, running or not, are stopped and removed with it."
-            }
-            ResourceKind::Image => {
+            ResourceKind::Container => mark(
+                "Forced: a running container is killed outright, not stopped gracefully, and then removed.",
+            ),
+            ResourceKind::Image if podman => mark(
+                "Forced: all containers using this image, running or not, are stopped and removed with it.",
+            ),
+            ResourceKind::Image => mark(
                 "Forced: the image is removed even where stopped containers were created from it; \
-                 they stay, without their image. An image a running container uses is still refused."
-            }
-            ResourceKind::Volume if podman => {
+                 they stay, without their image. An image a running container uses is still refused.",
+            ),
+            ResourceKind::Volume if podman => mark(
                 "Forced: every container using this volume is stopped and removed with it, \
-                 and the volume's data is deleted."
-            }
-            ResourceKind::Network if podman => {
-                "Forced: every container attached to this network is stopped and removed with it."
-            }
-            ResourceKind::Pod if podman => {
+                 and the volume's data is deleted.",
+            ),
+            ResourceKind::Network if podman => mark(
+                "Forced: every container attached to this network is stopped and removed with it.",
+            ),
+            ResourceKind::Pod if podman => mark(
                 "Forced: the pod's running containers are stopped and all of its containers are \
-                 removed with it."
-            }
+                 removed with it.",
+            ),
             _ => return None,
         };
         Some(effect.to_string())

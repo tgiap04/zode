@@ -6,6 +6,7 @@ use gpui::Entity;
 use gpui::Task;
 use gpui::WeakEntity;
 use http_client::anyhow;
+use i18n::t;
 use picker::Picker;
 use picker::PickerDelegate;
 use project::ProjectEnvironment;
@@ -419,7 +420,7 @@ impl PickerDelegate for TemplatePickerDelegate {
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
                 .child(
-                    Button::new("run-action", "Continue")
+                    Button::new("run-action", t("Continue"))
                         .key_binding(
                             KeyBinding::for_action(&menu::Confirm, cx)
                                 .map(|kb| kb.size(rems_from_px(12.))),
@@ -612,7 +613,7 @@ impl PickerDelegate for FeaturePickerDelegate {
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
                 .child(
-                    Button::new("run-action", "Select Feature")
+                    Button::new("run-action", t("Select Feature"))
                         .key_binding(
                             KeyBinding::for_action(&menu::Confirm, cx)
                                 .map(|kb| kb.size(rems_from_px(12.))),
@@ -622,7 +623,7 @@ impl PickerDelegate for FeaturePickerDelegate {
                         }),
                 )
                 .child(
-                    Button::new("run-action-secondary", "Confirm Selections")
+                    Button::new("run-action-secondary", t("Confirm Selections"))
                         .key_binding(
                             KeyBinding::for_action(&menu::SecondaryConfirm, cx)
                                 .map(|kb| kb.size(rems_from_px(12.))),
@@ -654,11 +655,11 @@ impl DevContainerModal {
             div()
                 .p_1()
                 .child(
-                    div().track_focus(&self.focus_handle).child(
-                        ModalHeader::new().child(
-                            Headline::new("Create Dev Container").size(HeadlineSize::XSmall),
-                        ),
-                    ),
+                    div()
+                        .track_focus(&self.focus_handle)
+                        .child(ModalHeader::new().child(
+                            Headline::new(t("Create Dev Container")).size(HeadlineSize::XSmall),
+                        )),
                 )
                 .child(ListSeparator)
                 .child(
@@ -685,7 +686,7 @@ impl DevContainerModal {
                                     );
                                     cx.notify();
                                 }))
-                                .child(Label::new("Search for Dev Container Templates")),
+                                .child(Label::new(t("Search for Dev Container Templates"))),
                         ),
                 )
                 .into_any_element(),
@@ -709,7 +710,7 @@ impl DevContainerModal {
             .child(ListSeparator)
             .child(
                 v_flex()
-                    .child(Label::new(format!("{}", error)))
+                    .child(Label::new(format!("{error:#}")))
                     .whitespace_normal(),
             )
             .into_any_element()
@@ -751,7 +752,8 @@ impl DevContainerModal {
                         .child(
                             ModalHeader::new()
                                 .child(
-                                    Headline::new("Template Option: ").size(HeadlineSize::XSmall),
+                                    Headline::new(format!("{} ", t("Template Option:")))
+                                        .size(HeadlineSize::XSmall),
                                 )
                                 .child(
                                     Headline::new(&next_option_entries.option_name)
@@ -831,7 +833,7 @@ impl DevContainerModal {
                                     this.accept_message(DevContainerMessage::GoBack, window, cx);
                                     cx.notify();
                                 }))
-                                .child(Label::new("Go Back")),
+                                .child(Label::new(t("Go Back"))),
                         ),
                 )
                 .into_any_element(),
@@ -873,7 +875,7 @@ impl DevContainerModal {
                         ModalHeader::new()
                             .icon(Icon::new(IconName::Warning).color(Color::Warning))
                             .child(
-                                Headline::new("Overwrite Existing Configuration?")
+                                Headline::new(t("Overwrite Existing Configuration?"))
                                     .size(HeadlineSize::XSmall),
                             ),
                     ),
@@ -909,7 +911,7 @@ impl DevContainerModal {
                                     );
                                     cx.notify();
                                 }))
-                                .child(Label::new("Overwrite")),
+                                .child(Label::new(t("Overwrite"))),
                         ),
                 )
                 .child(
@@ -930,7 +932,7 @@ impl DevContainerModal {
                                     this.dismiss(&menu::Cancel, window, cx);
                                     cx.notify();
                                 }))
-                                .child(Label::new("Cancel")),
+                                .child(Label::new(t("Cancel"))),
                         ),
                 )
                 .into_any_element(),
@@ -945,11 +947,11 @@ impl DevContainerModal {
         Navigable::new(
             div()
                 .child(
-                    div().track_focus(&self.focus_handle).child(
-                        ModalHeader::new().child(
-                            Headline::new("Create Dev Container").size(HeadlineSize::XSmall),
-                        ),
-                    ),
+                    div()
+                        .track_focus(&self.focus_handle)
+                        .child(ModalHeader::new().child(
+                            Headline::new(t("Create Dev Container")).size(HeadlineSize::XSmall),
+                        )),
                 )
                 .child(ListSeparator)
                 .child(
@@ -962,7 +964,7 @@ impl DevContainerModal {
                                     .color(Color::Muted)
                                     .with_rotate_animation(2),
                             )
-                            .child(Label::new("Querying template registry...")),
+                            .child(Label::new(t("Querying template registry..."))),
                     ),
                 )
                 .child(ListSeparator)
@@ -984,7 +986,7 @@ impl DevContainerModal {
                                     this.accept_message(DevContainerMessage::GoBack, window, cx);
                                     cx.notify();
                                 }))
-                                .child(Label::new("Go Back")),
+                                .child(Label::new(t("Go Back"))),
                         ),
                 )
                 .into_any_element(),
@@ -997,11 +999,11 @@ impl DevContainerModal {
         Navigable::new(
             div()
                 .child(
-                    div().track_focus(&self.focus_handle).child(
-                        ModalHeader::new().child(
-                            Headline::new("Create Dev Container").size(HeadlineSize::XSmall),
-                        ),
-                    ),
+                    div()
+                        .track_focus(&self.focus_handle)
+                        .child(ModalHeader::new().child(
+                            Headline::new(t("Create Dev Container")).size(HeadlineSize::XSmall),
+                        )),
                 )
                 .child(ListSeparator)
                 .child(
@@ -1014,7 +1016,7 @@ impl DevContainerModal {
                                     .color(Color::Muted)
                                     .with_rotate_animation(2),
                             )
-                            .child(Label::new("Querying features...")),
+                            .child(Label::new(t("Querying features..."))),
                     ),
                 )
                 .child(ListSeparator)
@@ -1036,7 +1038,7 @@ impl DevContainerModal {
                                     this.accept_message(DevContainerMessage::GoBack, window, cx);
                                     cx.notify();
                                 }))
-                                .child(Label::new("Go Back")),
+                                .child(Label::new(t("Go Back"))),
                         ),
                 )
                 .into_any_element(),
@@ -1078,13 +1080,13 @@ impl StatefulModal for DevContainerModal {
                 self.render_confirming_write_dev_container(template_entry, window, cx)
             }
             DevContainerState::TemplateWriteFailed(dev_container_error) => self.render_error(
-                "Error Creating Dev Container Definition".to_string(),
+                t("Error Creating Dev Container Definition").to_string(),
                 dev_container_error,
                 window,
                 cx,
             ),
             DevContainerState::TemplateQueryReturned(Err(e)) => {
-                self.render_error("Error Retrieving Templates".to_string(), e, window, cx)
+                self.render_error(t("Error Retrieving Templates").to_string(), e, window, cx)
             }
         }
     }
@@ -1158,7 +1160,7 @@ impl StatefulModal for DevContainerModal {
                     .collect::<Vec<TemplateEntry>>();
                 if self.state == DevContainerState::QueryingTemplates {
                     let delegate = TemplatePickerDelegate::new(
-                        "Select a template".to_string(),
+                        t("Select a template").to_string(),
                         cx.weak_entity(),
                         items.clone(),
                         Box::new(|entry, this, window, cx| {
@@ -1289,7 +1291,7 @@ impl StatefulModal for DevContainerModal {
                         })
                         .collect::<Vec<FeatureEntry>>();
                     let delegate = FeaturePickerDelegate::new(
-                        "Select features to add".to_string(),
+                        t("Select features to add").to_string(),
                         cx.weak_entity(),
                         features,
                         template_entry.clone(),

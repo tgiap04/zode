@@ -1,6 +1,6 @@
 use crate::{
     AgentCommand, Availability, Deletion, Fork, SessionCounts, SessionSummary, SubagentSummary,
-    TranscriptHit, TranscriptProgress, TranscriptSearch,
+    TranscriptHit, TranscriptProgress, TranscriptSearch, Utterance,
 };
 use anyhow::Result;
 use std::{
@@ -105,6 +105,42 @@ pub trait SessionProvider: Send + Sync {
     /// reports its subagents only to hooks, writing no start or stop of its own.
     fn subagents(&self, _session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
         Ok(Vec::new())
+    }
+
+    /// The subagents this session spawned, finished ones too, newest first: for
+    /// reading what one said and did after it is over.
+    fn all_subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
+        self.subagents(session)
+    }
+
+    /// Whether the store shows that the turn of session `id` which began at
+    /// `latest_turn` is written to it, and that no subagent started since
+    /// `first_turn` is still at work. The caller ends a CLI on this answer, so
+    /// it is `false` whenever the store cannot say.
+    fn work_is_settled(
+        &self,
+        _id: &str,
+        _first_turn: SystemTime,
+        _latest_turn: SystemTime,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// The last things the person and the agent said, oldest first, for a look
+    /// at a session without starting it. Blocking, read only and bounded.
+    /// Empty for a store with no readable transcript.
+    fn recent(&self, _session: &SessionSummary) -> Result<Vec<Utterance>> {
+        Ok(Vec::new())
+    }
+
+    /// What the subagent `subagent` of `session` said and did, oldest first.
+    /// `None` for an agent whose store does not keep that.
+    fn subagent_transcript(
+        &self,
+        _session: &SessionSummary,
+        _subagent: &str,
+    ) -> Result<Option<Vec<Utterance>>> {
+        Ok(None)
     }
 
     /// The first place this session's conversation mentions `search`'s query,

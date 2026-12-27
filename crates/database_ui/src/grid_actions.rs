@@ -10,6 +10,7 @@ use crate::sql_dialect::Dialect;
 use crate::tree_menus::icon_entry;
 use database::protocol::Cell;
 use gpui::{ClipboardItem, Context, Modifiers, Pixels, Point, ScrollStrategy, WeakEntity, Window};
+use i18n::t;
 use ui::{ContextMenu, ContextMenuEntry, IconPosition, prelude::*};
 
 /// An entry that calls back into the panel, for the page that was on screen
@@ -53,7 +54,7 @@ fn edit_entries(
             .disabled(!enabled)
     };
     let menu = menu.item(
-        entry("Edit Value", IconName::Pencil, edit.editable).handler({
+        entry(t("Edit Value"), IconName::Pencil, edit.editable).handler({
             let panel = panel.clone();
             move |window, cx| {
                 panel
@@ -68,7 +69,7 @@ fn edit_entries(
     );
     let menu = if edit.nullable {
         menu.item(
-            entry("Set to NULL", IconName::Eraser, edit.editable).handler({
+            entry(t("Set to NULL"), IconName::Eraser, edit.editable).handler({
                 let panel = panel.clone();
                 move |_window, cx| {
                     panel
@@ -86,15 +87,20 @@ fn edit_entries(
     };
     let menu = if edit.staged {
         let panel = panel.clone();
-        icon_entry(menu, "Revert Change", IconName::Undo, move |_window, cx| {
-            panel
-                .update(cx, |panel, cx| {
-                    if panel.is_page_read(read) {
-                        panel.revert_cell_edit(row, column, cx)
-                    }
-                })
-                .ok();
-        })
+        icon_entry(
+            menu,
+            t("Revert Change"),
+            IconName::Undo,
+            move |_window, cx| {
+                panel
+                    .update(cx, |panel, cx| {
+                        if panel.is_page_read(read) {
+                            panel.revert_cell_edit(row, column, cx)
+                        }
+                    })
+                    .ok();
+            },
+        )
     } else {
         menu
     };
@@ -279,9 +285,9 @@ impl DatabasePanel {
             page.selection.select_only(row);
         }
         let label = if page.selection.rows().len() == 1 {
-            "Copy Row as"
+            t("Copy Row as")
         } else {
-            "Copy Rows as"
+            t("Copy Rows as")
         };
         cx.notify();
 
@@ -295,7 +301,7 @@ impl DatabasePanel {
             let menu = if has_value {
                 panel_entry(
                     menu,
-                    "Copy Value",
+                    t("Copy Value"),
                     IconName::Copy,
                     &panel,
                     read,
@@ -308,7 +314,7 @@ impl DatabasePanel {
                 let panel = panel.clone();
                 icon_entry(
                     menu,
-                    "Filter by This Value",
+                    t("Filter by This Value"),
                     IconName::Filter,
                     move |window, cx| {
                         panel
@@ -342,7 +348,7 @@ impl DatabasePanel {
             });
             panel_entry(
                 menu,
-                "Copy Column Name",
+                t("Copy Column Name"),
                 IconName::TextSnippet,
                 &panel,
                 read,

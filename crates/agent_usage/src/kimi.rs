@@ -1,6 +1,7 @@
 //! Kimi Code's quota, asked with the token the Kimi CLI keeps. The CLI alone
 //! renews it: its file is read and never written.
 
+use i18n::{Message, mark, tr_message};
 use std::{io::ErrorKind, path::Path, path::PathBuf, time::Duration};
 
 use chrono::Utc;
@@ -24,7 +25,7 @@ const FILE_LIMIT: usize = 1024 * 1024;
 /// How long a token must have left to be sent.
 const SKEW_SECONDS: f64 = 5.0;
 const LAPSED: &str =
-    "Kimi session expired — run kimi on the computer running Zode, then retry usage.";
+    mark("Kimi session expired — run kimi on the computer running Zode, then retry usage.");
 
 pub(crate) fn fetch(reach: Reach, handed: Handed) -> BoxFuture<'static, Outcome> {
     async move {
@@ -57,12 +58,12 @@ fn home(machine: &Machine) -> PathBuf {
         .unwrap_or_else(|| Path::join(&machine.home, ".kimi-code"))
 }
 
-fn unknown(message: impl Into<gpui::SharedString>) -> Failure {
+fn unknown(message: impl Into<Message>) -> Failure {
     Failure::new(FailureKind::Unknown, message)
 }
 
 fn invalid_file() -> Failure {
-    Failure::new(FailureKind::Parse, "Kimi credentials file is invalid").of_unread_sign_in()
+    Failure::new(FailureKind::Parse, mark("Kimi credentials file is invalid")).of_unread_sign_in()
 }
 
 async fn read(reach: &Reach, machine: &Machine) -> Result<Outcome, Failure> {
@@ -81,7 +82,7 @@ async fn read(reach: &Reach, machine: &Machine) -> Result<Outcome, Failure> {
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             return Ok(Outcome::Absent);
         }
-        Err(_) => return Err(unknown("Unable to read Kimi credentials").of_unread_sign_in()),
+        Err(_) => return Err(unknown(mark("Unable to read Kimi credentials")).of_unread_sign_in()),
     };
     let credentials: Value = serde_json::from_slice(&content).map_err(|_| invalid_file())?;
     if !credentials.is_object() {
@@ -91,7 +92,7 @@ async fn read(reach: &Reach, machine: &Machine) -> Result<Outcome, Failure> {
         .get("access_token")
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty())
-        .ok_or_else(|| unknown("Kimi credentials file is missing an access token"))?;
+        .ok_or_else(|| unknown(mark("Kimi credentials file is missing an access token")))?;
     let account = {
         let text = |name: &str| credentials.get(name).and_then(Value::as_str);
         let subject = subject_of(token);
@@ -105,7 +106,7 @@ async fn read(reach: &Reach, machine: &Machine) -> Result<Outcome, Failure> {
         return Err(Failure::new(FailureKind::DelegatedRefresh, LAPSED).of_account(account));
     }
     if !config.usage_url.starts_with("https://") {
-        return Err(unknown("Kimi base URL must use HTTPS").of_account(account));
+        return Err(unknown(mark("Kimi base URL must use HTTPS")).of_account(account));
     }
     usage(reach, &config.usage_url, token)
         .await
@@ -114,11 +115,11 @@ async fn read(reach: &Reach, machine: &Machine) -> Result<Outcome, Failure> {
 }
 
 async fn usage(reach: &Reach, url: &str, token: &str) -> Result<Outcome, Failure> {
-    let unsent = || Failure::new(FailureKind::Network, "Kimi usage request failed");
+    let unsent = || Failure::new(FailureKind::Network, mark("Kimi usage request failed"));
     let unparsed = || {
         Failure::new(
             FailureKind::Parse,
-            "Kimi usage response could not be parsed",
+            mark("Kimi usage response could not be parsed"),
         )
     };
     let bearer = Zeroizing::new(format!("Bearer {token}"));
@@ -142,7 +143,9 @@ async fn usage(reach: &Reach, url: &str, token: &str) -> Result<Outcome, Failure
     )
     .await
     .map_err(|no_reply| match no_reply {
-        NoReply::TimedOut => Failure::new(FailureKind::Network, "Kimi usage request timed out"),
+        NoReply::TimedOut => {
+            Failure::new(FailureKind::Network, mark("Kimi usage request timed out"))
+        }
         NoReply::Unreachable => unsent(),
         NoReply::TooLarge => unparsed(),
     })?;
@@ -150,20 +153,24 @@ async fn usage(reach: &Reach, url: &str, token: &str) -> Result<Outcome, Failure
     match status {
         200..=299 => {}
         401 | 403 => {
-            return Err(unknown(format!(
-                "Kimi usage request unauthorized (HTTP {status})"
+            return Err(unknown(tr_message!(
+                "Kimi usage request unauthorized (HTTP {status})",
+                status
             )));
         }
         _ => {
-            return Err(unknown(format!(
-                "Kimi usage request failed (HTTP {status})"
+            return Err(unknown(tr_message!(
+                "Kimi usage request failed (HTTP {status})",
+                status
             )));
         }
     }
     let data: Value = serde_json::from_slice(&reply.body).map_err(|_| unparsed())?;
     let windows = kimi_reply::windows(&data);
     if windows.is_empty() {
-        return Err(unknown("Kimi usage response did not include quota windows"));
+        return Err(unknown(mark(
+            "Kimi usage response did not include quota windows",
+        )));
     }
     Ok(Outcome::Windows(Reading::from(windows)))
 }

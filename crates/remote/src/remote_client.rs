@@ -28,6 +28,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, BorrowAppContext, Context, Entity,
     EventEmitter, FutureExt, Global, Task, WeakEntity,
 };
+use i18n::{mark, t, tr_message};
 use parking_lot::Mutex;
 
 use release_channel::ReleaseChannel;
@@ -466,33 +467,34 @@ impl RemoteClient {
                 match ready {
                     Ok(Some(_)) => {}
                     Ok(None) => {
-                        let mut error = "remote client exited before becoming ready".to_owned();
-                        if let Some(status) = io_task.now_or_never() {
-                            match status {
-                                Ok(exit_code) => {
-                                    error.push_str(&format!(", exit_code={exit_code:?}"))
-                                }
-                                Err(e) => error.push_str(&format!(", error={e:?}")),
-                            }
-                        }
-                        let error = anyhow::anyhow!("{error}");
+                        let error = match io_task.now_or_never() {
+                            Some(Ok(exit_code)) => tr_message!(
+                                "remote client exited before becoming ready, exit_code={exit_code}",
+                                exit_code = format_args!("{exit_code:?}")
+                            ),
+                            Some(Err(e)) => tr_message!(
+                                "remote client exited before becoming ready, error={error}",
+                                error = format_args!("{e:?}")
+                            ),
+                            None => mark("remote client exited before becoming ready").into(),
+                        };
+                        let error = anyhow::anyhow!(error);
                         log::error!("failed to establish connection: {}", error);
                         return Err(error);
                     }
                     Err(_) => {
-                        let mut error = String::new();
-                        if let Some(status) = io_task.now_or_never() {
-                            error.push_str("Client exited with ");
-                            match status {
-                                Ok(exit_code) => {
-                                    error.push_str(&format!("exit_code {exit_code:?}"))
-                                }
-                                Err(e) => error.push_str(&format!("error {e:?}")),
-                            }
-                        } else {
-                            error.push_str("client did not become ready within the timeout");
-                        }
-                        let error = anyhow::anyhow!("{error}");
+                        let error = match io_task.now_or_never() {
+                            Some(Ok(exit_code)) => tr_message!(
+                                "Client exited with exit_code {exit_code}",
+                                exit_code = format_args!("{exit_code:?}")
+                            ),
+                            Some(Err(e)) => tr_message!(
+                                "Client exited with error {error}",
+                                error = format_args!("{e:?}")
+                            ),
+                            None => mark("client did not become ready within the timeout").into(),
+                        };
+                        let error = anyhow::anyhow!(error);
                         log::error!("failed to establish connection: {error}");
                         return Err(error);
                     }
@@ -1261,7 +1263,7 @@ impl ConnectionPool {
                 if let Some(task) = task.upgrade() {
                     log::debug!("Connecting task is still alive");
                     cx.spawn(async move |cx| {
-                        delegate.set_status(Some("Waiting for existing connection attempt"), cx)
+                        delegate.set_status(Some(t("Waiting for existing connection attempt")), cx)
                     })
                     .detach();
                     return task;

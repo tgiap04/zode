@@ -2,6 +2,7 @@
 //! type, each on its own icon-labelled row.
 
 use gpui::{AnyElement, Window, px};
+use i18n::{t, tr};
 use ui::{ContextMenu, DropdownMenu, DropdownStyle, IconPosition, Tooltip, prelude::*};
 
 use crate::issues::assignee_picker_render::render_person_chip;
@@ -52,7 +53,7 @@ pub(crate) fn removable(
         .child(
             IconButton::new(id, IconName::Close)
                 .icon_size(IconSize::XSmall)
-                .tooltip(Tooltip::text(format!("Remove {what}")))
+                .tooltip(Tooltip::text(tr!("Remove {what}", what)))
                 .disabled(disabled)
                 .on_click(on_remove),
         )
@@ -66,7 +67,7 @@ impl CreateIssueDialog {
         let chosen = self.chosen_labels.clone();
         let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
             if labels.is_empty() {
-                return menu.label("This repository has no labels");
+                return menu.label(t("This repository has no labels"));
             }
             for label in &labels {
                 let this = this.clone();
@@ -88,7 +89,10 @@ impl CreateIssueDialog {
                 removable(
                     render_label_chip(label, cx),
                     ("github-create-issue-remove-label", index),
-                    format!("the label {}", reveal_hidden_characters(&label.name)),
+                    tr!(
+                        "the label {name}",
+                        name = reveal_hidden_characters(&label.name)
+                    ),
                     false,
                     cx.listener(move |this, _, _window, cx| this.toggle_label(name.clone(), cx)),
                 )
@@ -101,7 +105,7 @@ impl CreateIssueDialog {
             .child(
                 DropdownMenu::new_with_element(
                     "github-create-issue-labels",
-                    filter_trigger(IconName::Plus, None, "Add label".to_string(), false),
+                    filter_trigger(IconName::Plus, None, t("Add label").to_string(), false),
                     menu,
                 )
                 .style(DropdownStyle::Ghost)
@@ -143,7 +147,7 @@ impl CreateIssueDialog {
         let selected = self.milestone;
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu.toggleable_entry(
-                "No milestone",
+                t("No milestone"),
                 selected.is_none(),
                 IconPosition::Start,
                 None,
@@ -176,7 +180,7 @@ impl CreateIssueDialog {
             .milestones
             .iter()
             .find(|milestone| Some(milestone.number) == self.milestone)
-            .map_or("None".to_string(), |milestone| {
+            .map_or(t("None").to_string(), |milestone| {
                 reveal_hidden_characters(&milestone.title).into_owned()
             });
         DropdownMenu::new("github-create-issue-milestone", text, menu)
@@ -193,7 +197,7 @@ impl CreateIssueDialog {
             let selected = selected.clone();
             move |menu, _, _| {
                 let mut menu = menu.toggleable_entry(
-                    "No type",
+                    t("No type"),
                     selected.is_none(),
                     IconPosition::Start,
                     None,
@@ -230,7 +234,7 @@ impl CreateIssueDialog {
             .find(|issue_type| Some(&issue_type.id) == selected.as_ref());
         let trigger = match chosen {
             Some(issue_type) => render_type_chip(&issue_type.name, &self.issue_types),
-            None => Label::new("None")
+            None => Label::new(t("None"))
                 .size(LabelSize::Small)
                 .color(Color::Muted)
                 .into_any_element(),
@@ -254,11 +258,16 @@ impl CreateIssueDialog {
             .rounded_md()
             .border_1()
             .border_color(cx.theme().colors().border_variant)
-            .child(property_row(IconName::Bookmark, "Labels", labels, cx))
-            .child(property_row(IconName::Person, "Assignees", assignees, cx))
-            .child(property_row(IconName::Pin, "Milestone", milestone, cx))
+            .child(property_row(IconName::Bookmark, t("Labels"), labels, cx))
+            .child(property_row(
+                IconName::Person,
+                t("Assignees"),
+                assignees,
+                cx,
+            ))
+            .child(property_row(IconName::Pin, t("Milestone"), milestone, cx))
             .when_some(issue_type, |column, issue_type| {
-                column.child(property_row(IconName::SquareDot, "Type", issue_type, cx))
+                column.child(property_row(IconName::SquareDot, t("Type"), issue_type, cx))
             })
             .into_any_element()
     }

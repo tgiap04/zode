@@ -13,6 +13,7 @@ use crate::github_view_session::report_if_revoked;
 use crate::projects::move_item::{FieldWriteOrigin, value_for};
 use crate::projects::project_layout::ColumnKey;
 use crate::projects::projects_section::ProjectsSection;
+use i18n::{t, tr};
 
 /// An issue or pull request of the repository that may be added.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,11 +171,13 @@ impl ProjectsSection {
                             .filter(|candidate| !in_project.contains(&candidate.number))
                             .collect();
                         picker.message = match (any_found, picker.candidates.is_empty()) {
-                            (false, _) => {
-                                Some(format!("Nothing in {repository} matches “{text}”."))
-                            }
+                            (false, _) => Some(tr!(
+                                "Nothing in {repository} matches “{text}”.",
+                                repository,
+                                text
+                            )),
                             (true, true) => {
-                                Some("What was found is already in the project.".to_string())
+                                Some(t("What was found is already in the project.").to_string())
                             }
                             (true, false) => None,
                         }
@@ -183,7 +186,7 @@ impl ProjectsSection {
                     Err(error) => {
                         report_if_revoked(&error, &this.context.session, cx);
                         picker.candidates.clear();
-                        picker.message = Some(error.to_string().into());
+                        picker.message = Some(format!("{error:#}").into());
                     }
                 }
                 cx.notify();
@@ -254,9 +257,10 @@ impl ProjectsSection {
                     if let Err(error) = result {
                         this.note_error(&error, cx);
                         this.note_write_error(&error);
-                        this.move_message = Some(SharedString::from(format!(
-                            "Could not add #{} to the project picked before: {error}.",
-                            candidate.number
+                        this.move_message = Some(SharedString::from(tr!(
+                            "Could not add #{number} to the project picked before: {error}.",
+                            number = candidate.number,
+                            error
                         )));
                     }
                     cx.notify();
@@ -269,9 +273,10 @@ impl ProjectsSection {
                         this.note_write_error(&error);
                         if let Some(picker) = &mut this.add_item {
                             picker.adding = false;
-                            picker.message = Some(SharedString::from(format!(
-                                "Could not add #{}: {error}.",
-                                candidate.number
+                            picker.message = Some(SharedString::from(tr!(
+                                "Could not add #{number}: {error}.",
+                                number = candidate.number,
+                                error
                             )));
                         }
                     }

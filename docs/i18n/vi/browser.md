@@ -43,7 +43,7 @@ Muốn link mở bằng trình duyệt mặc định thì đặt:
 
 ### Link từ project remote
 
-Trong project mở qua SSH, link tới `localhost` trỏ vào máy remote. Khi bạn mở link đó, Zode forward cổng qua kết nối SSH của project rồi mở địa chỉ đã forward, ví dụ `http://localhost:3000` thành `http://127.0.0.1:3000` trên máy bạn. Forward giữ tới khi project ngắt kết nối. Nếu server không cho forward cổng, Zode báo lỗi kèm nút **Open original URL** và không tự mở gì. Kết nối Docker và các kết nối không phải SSH thì mở link đúng như viết.
+Trong project mở qua SSH, link tới `localhost` trỏ vào máy remote. Khi bạn mở link đó, Zode forward cổng qua kết nối SSH của project rồi mở địa chỉ đã forward, ví dụ `http://localhost:3000` thành `http://127.0.0.1:3000` trên máy bạn. Cổng này hiện trong danh sách sau nút **Ports**, bạn tắt được ở đó, và giữ tới khi project ngắt kết nối. Nếu không forward được cổng, Zode báo lỗi kèm nút **Open original URL** và không tự mở gì. Kết nối Docker và các kết nối không phải SSH thì mở link đúng như viết.
 
 Muốn mở link `localhost` đúng như viết, không forward, thì tắt đi:
 
@@ -55,20 +55,35 @@ Muốn mở link `localhost` đúng như viết, không forward, thì tắt đi:
 }
 ```
 
+## Design Mode
+
+Muốn sửa chỗ nào trên trang thì chỉ thẳng vào đó, khỏi phải tả. Bật **Design Mode** trên thanh công cụ (`browser: toggle design mode`), bấm vào một phần tử rồi ghi cần đổi gì. Chọn bao nhiêu phần tử cũng được, xong bấm **Send to Agent**: các ghi chú được đặt vào ô nhập của một tab agent để bạn đọc lại rồi tự gửi. Nếu agent còn đang khởi động hoặc đang hỏi bạn điều gì, ghi chú vẫn nằm nguyên và Zode cho biết lý do; chờ agent về dấu nhắc rồi gửi lại.
+
+Muốn khoanh hay chỉ cho rõ thì bấm biểu tượng cây bút trên ghi chú rồi vẽ lên ảnh: nét tay, hình chữ nhật và mũi tên, đều màu đỏ. **Undo** (`cmd-z`, `ctrl-z`) bỏ nét vừa vẽ, **Done** giữ hình vẽ, **Cancel** bỏ những gì bạn vừa làm. Agent nhận ảnh có kèm hình bạn vẽ. Việc vẽ cần cửa sổ soạn thảo, nên trình duyệt ở cửa sổ riêng không có nút này.
+
+Mỗi ghi chú kèm HTML của phần tử, các style chính, vị trí trên trang và ảnh chụp nó. Những gì gõ trong ô mật khẩu bị bỏ ra, các phần của địa chỉ trang có thể chứa bí mật cũng vậy. Chữ lấy từ trang được đánh dấu là của trang, không phải của bạn, vì nó có thể tìm cách điều khiển agent. **Copy Notes** chép đúng nội dung đó để dùng chỗ khác, và đó cũng là cách gửi ghi chú từ trình duyệt ở cửa sổ riêng. Ảnh của những ghi chú đã gửi hoặc đã chép nằm trong thư mục tạm của Zode khoảng một tuần để agent xem; ảnh còn lại bị xoá cùng ghi chú.
+
 ## Công cụ trình duyệt cho agent
 
 Tab agent mở trong project local hoặc WSL được Zode cấp các công cụ trình duyệt qua MCP. Nhờ vậy agent mở và thao tác trang ngay trong tab trình duyệt của Zode, không cần mở một trình duyệt riêng. Trang đầu tiên mở ở một khung bên cạnh agent; các trang sau dùng lại tab đó, trừ khi agent xin tab mới.
 
-| Công cụ             | Việc nó làm                                                                                      |
-| ------------------- | ------------------------------------------------------------------------------------------------ |
-| `browser_open`      | Mở địa chỉ http hoặc https (hoặc tên máy như `localhost:3000`) và chờ trang tải xong             |
-| `browser_snapshot`  | Liệt kê tiêu đề, chữ, link, nút và ô nhập trên trang, mỗi phần tử điều khiển có một mã như `e12` |
-| `browser_click`     | Bấm vào phần tử theo mã                                                                          |
-| `browser_type`      | Gõ vào ô nhập theo mã, hoặc chọn một mục của danh sách chọn; có thể nhấn Enter sau đó            |
-| `browser_press_key` | Gửi một phím như `Escape` tới phần tử đang được chọn                                             |
-| `browser_eval`      | Chạy JavaScript trong trang và trả về kết quả; dùng được `await`                                 |
-| `browser_wait_for`  | Chờ tối đa 30 giây cho tới khi một đoạn chữ xuất hiện                                            |
-| `browser_close`     | Đóng tab hiện tại của agent                                                                      |
+| Công cụ                    | Việc nó làm                                                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `browser_open`             | Mở địa chỉ http hoặc https (hoặc tên máy như `localhost:3000`) và chờ trang tải xong                                |
+| `browser_snapshot`         | Liệt kê tiêu đề, chữ, link, nút và ô nhập trên trang, mỗi phần tử điều khiển có một mã như `e12`                    |
+| `browser_click`            | Bấm vào phần tử theo mã                                                                                             |
+| `browser_type`             | Gõ vào ô nhập theo mã, hoặc chọn một mục của danh sách chọn; có thể nhấn Enter sau đó                               |
+| `browser_press_key`        | Gửi một phím như `Escape` tới phần tử đang được chọn                                                                |
+| `browser_eval`             | Chạy JavaScript trong trang và trả về kết quả; dùng được `await`                                                    |
+| `browser_wait_for`         | Chờ tối đa 30 giây cho tới khi một đoạn chữ xuất hiện                                                               |
+| `browser_close`            | Đóng tab hiện tại của agent                                                                                         |
+| `browser_console_messages` | Liệt kê những gì trang đã ghi ra console từ lần tải gần nhất                                                        |
+| `browser_network_requests` | Liệt kê các request của trang: phương thức, mã trạng thái, loại, thời gian và địa chỉ, không có header hay nội dung |
+| `browser_tabs`             | Liệt kê các tab agent đã mở và tab nào đang được dùng                                                               |
+| `browser_switch_tab`       | Chuyển sang dùng một tab khác trong số đó                                                                           |
+| `browser_set_viewport`     | Hiển thị trang theo cỡ của một thiết bị                                                                             |
+
+Hai danh sách giữ lại những dòng mới nhất, tối đa 200 dòng, và báo khi đã bị cắt. Nếu tắt cài đặt `browser.devtools_capture`, Zode không ghi lại console lẫn request, và hai công cụ này sẽ báo như vậy.
 
 Các công cụ chỉ chạm được vào những tab agent tự mở bằng `browser_open`, không bao giờ đụng tới tab của bạn. Chúng dùng chung cookie của trình duyệt, nên trang nào bạn đã đăng nhập trong Zode thì agent cũng đang ở trạng thái đăng nhập: agent chạy ở chế độ không hỏi quyền có thể thao tác trên trang đó với tư cách của bạn. Chữ agent đọc được là của trang web, không phải của bạn, và có thể tìm cách điều khiển agent.
 
@@ -99,6 +114,10 @@ Lùi, tiến, tải lại (thành nút dừng khi đang tải), ô địa chỉ,
 | Tìm trong trang     | `cmd-f`, rồi `enter` / `shift-enter` | `ctrl-f`, `f3` / `shift-f3`  |
 | Phóng to, thu nhỏ   | `cmd-=`, `cmd--`, `cmd-0`            | `ctrl-=`, `ctrl--`, `ctrl-0` |
 | Tab trình duyệt mới | `cmd-t`                              | `ctrl-t`                     |
+
+Khi bạn gõ, ô địa chỉ gợi ý tối đa tám trang mà profile của tab đã ghé, khớp theo tiêu đề và địa chỉ, trang ghé nhiều và gần đây nhất đứng trước. Bấm `up` hoặc `down` để chọn rồi `enter` để tới đó, hoặc bấm chuột vào dòng gợi ý. `escape` đóng danh sách. Chưa chọn dòng nào thì `enter` đi theo đúng chữ bạn gõ.
+
+Một trang được tính là đã ghé khi tab dừng ở đó một giây. Sau đó nếu trang đổi địa chỉ mà không tải lại thì chỉ có thêm một mục, theo địa chỉ mới nhất. Mỗi profile giữ 2.000 trang gần nhất trong một file trên máy bạn, trong đó mỗi trang web tối đa 200. Trang trong tab do agent mở thì không được lưu. **Clear browsing data** xoá lịch sử này.
 
 In và xoá dữ liệu duyệt nằm trong command palette (`browser: print`, `browser: clear browsing data`).
 
@@ -135,7 +154,7 @@ Vài điều nên biết:
 
 ## Cookie, tải xuống và quyền
 
-Cookie và dữ liệu trang dùng chung cho mọi tab trình duyệt của mọi project, và còn giữ khi bạn thoát app. **Clear browsing data** xoá hết.
+Cookie và dữ liệu trang dùng chung cho mọi tab trình duyệt của mọi project, và còn giữ khi bạn thoát app. **Clear browsing data** xoá hết, kể cả lịch sử trang đã ghé.
 
 File tải xuống vào thư mục Downloads (tạo nếu chưa có), không bao giờ ghi đè file có sẵn. Tên mà hệ thống file từ chối, như `CON`, dấu chấm ở cuối hay `?`, được đổi đi. Thanh dưới trang hiện tiến độ và nút **Show in Folder**.
 

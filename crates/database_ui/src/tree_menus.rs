@@ -10,6 +10,7 @@ use crate::query::QueryError;
 use crate::sql_dialect::{Dialect, Feature};
 use database::protocol::ColumnDef;
 use gpui::{ClipboardItem, DismissEvent, Focusable as _, Pixels, Point, WeakEntity, Window};
+use i18n::{t, tr};
 use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 
 /// A statement to write into the editor for a table.
@@ -63,12 +64,12 @@ pub(crate) enum TableAction {
 impl TableAction {
     fn label(self) -> &'static str {
         match self {
-            TableAction::OpenData => "Open Data",
-            TableAction::CountRows => "Count Rows",
-            TableAction::CopyName => "Copy Name",
-            TableAction::CopyQualifiedName => "Copy Qualified Name",
+            TableAction::OpenData => t("Open Data"),
+            TableAction::CountRows => t("Count Rows"),
+            TableAction::CopyName => t("Copy Name"),
+            TableAction::CopyQualifiedName => t("Copy Qualified Name"),
             TableAction::Generate(kind) => kind.label(),
-            TableAction::Refresh => "Refresh",
+            TableAction::Refresh => t("Refresh"),
         }
     }
 
@@ -223,11 +224,11 @@ impl DatabasePanel {
         }
         let panel = cx.weak_entity();
         self.open_context_menu(position, window, cx, move |menu, _window, _cx| {
-            let menu = panel_entry(menu, "Refresh", IconName::RotateCw, &panel, {
+            let menu = panel_entry(menu, t("Refresh"), IconName::RotateCw, &panel, {
                 let schema = schema.clone();
                 move |panel, _window, cx| panel.refresh_schema(index, &schema, cx)
             });
-            let menu = panel_entry(menu, "Copy Name", IconName::Copy, &panel, {
+            let menu = panel_entry(menu, t("Copy Name"), IconName::Copy, &panel, {
                 let schema = schema.clone();
                 move |_panel, _window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(schema.clone()));
@@ -235,7 +236,7 @@ impl DatabasePanel {
             });
             panel_entry(
                 menu,
-                "New Query Here",
+                t("New Query Here"),
                 IconName::SquarePlus,
                 &panel,
                 move |panel, window, cx| panel.new_query(index, window, cx),
@@ -277,7 +278,7 @@ impl DatabasePanel {
                         generating.clone(),
                     );
                     menu = menu.separator().submenu_with_icon(
-                        "Generate",
+                        t("Generate"),
                         IconName::Code,
                         move |mut submenu, _window, _cx| {
                             for action in &generating {
@@ -311,7 +312,7 @@ impl DatabasePanel {
         };
         let panel = cx.weak_entity();
         self.open_context_menu(position, window, cx, move |menu, _window, _cx| {
-            let menu = panel_entry(menu, "Copy Name", IconName::Copy, &panel, {
+            let menu = panel_entry(menu, t("Copy Name"), IconName::Copy, &panel, {
                 let column = column.clone();
                 move |_panel, _window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(column.clone()));
@@ -319,7 +320,7 @@ impl DatabasePanel {
             });
             panel_entry(
                 menu,
-                "Insert Name into Editor",
+                t("Insert Name into Editor"),
                 IconName::CursorIBeam,
                 &panel,
                 move |panel, window, cx| {
@@ -429,7 +430,8 @@ impl DatabasePanel {
             None => self.fail_generating(
                 index,
                 QueryError {
-                    message: format!("`{table}` has no columns to build a statement from").into(),
+                    message: tr!("`{table}` has no columns to build a statement from", table)
+                        .into(),
                     read_only: false,
                 },
                 cx,

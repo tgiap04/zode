@@ -27,6 +27,7 @@ use crate::{
     usage_schedule::{Agent, Plan},
     usage_sign_in::SignIn,
 };
+use i18n::t;
 
 /// How often the numbers are read until a Codex reset shows in them.
 const REREADS: usize = 4;
@@ -196,7 +197,7 @@ impl AgentUsageStore {
         let progress = &self.resetting.progress[provider_index(provider)];
         if matches!(progress.stage, Stage::Sending) {
             return Some(ResetButton {
-                label: "Using reset…".into(),
+                label: t("Using reset…").into(),
                 tooltip: None,
                 busy: true,
             });
@@ -214,11 +215,11 @@ impl AgentUsageStore {
             });
         let (label, tooltip) = if is_again {
             (
-                "Retry",
-                "Reset didn't finish. Retry won't use a second reset".to_string(),
+                t("Retry"),
+                t("Reset didn't finish. Retry won't use a second reset").to_string(),
             )
         } else {
-            ("Use reset", uses_one_of(&offer.kinds))
+            (t("Use reset"), uses_one_of(&offer.kinds))
         };
         Some(ResetButton {
             label: label.into(),

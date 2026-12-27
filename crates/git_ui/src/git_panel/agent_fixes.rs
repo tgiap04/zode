@@ -4,6 +4,7 @@
 use agent_ui::agent_to_start;
 use futures::channel::oneshot;
 use github::check_log_tail::{clean_text, fence_for};
+use i18n::{t, tr, tr_plural};
 use project::git_store::RepositoryId;
 use ui::Callout;
 
@@ -196,20 +197,24 @@ impl GitPanel {
             .and_then(project::agent_server_store::builtin_agent)?
             .display_name;
         let fix = |id: &'static str| {
-            Button::new(id, "Fix with Agent")
+            Button::new(id, t("Fix with Agent"))
                 .label_size(LabelSize::Small)
                 .style(ButtonStyle::Outlined)
-                .tooltip(Tooltip::text(format!(
+                .tooltip(Tooltip::text(tr!(
                     "Puts a prompt at the input of the agent running here, or of a new {agent}. \
-                     You send it"
+                     You send it",
+                    agent
                 )))
         };
         if self.has_unstaged_conflicts() {
             let count = self.conflicted_count - self.conflicted_staged_count;
-            let files = if count == 1 { "file" } else { "files" };
             let callout = Callout::new()
                 .severity(Severity::Warning)
-                .title(format!("{count} {files} in conflict"))
+                .title(tr_plural!(
+                    count,
+                    "{count} file in conflict",
+                    "{count} files in conflict"
+                ))
                 .actions_slot(fix("fix-conflicts-with-agent").on_click(
                     cx.listener(|this, _, window, cx| this.fix_conflicts_with_agent(window, cx)),
                 ));
@@ -223,12 +228,12 @@ impl GitPanel {
         self.failed_commit(cx)?;
         let callout = Callout::new()
             .severity(Severity::Error)
-            .title("The commit was refused")
+            .title(t("The commit was refused"))
             .actions_slot(
                 h_flex()
                     .gap_1()
                     .child(
-                        Button::new("show-failed-commit", "View Log")
+                        Button::new("show-failed-commit", t("View Log"))
                             .label_size(LabelSize::Small)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_failed_commit(window, cx)
@@ -241,7 +246,7 @@ impl GitPanel {
             .dismiss_action(
                 IconButton::new("dismiss-failed-commit", IconName::Close)
                     .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Dismiss"))
+                    .tooltip(Tooltip::text(t("Dismiss")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.failed_commit = None;
                         cx.notify();

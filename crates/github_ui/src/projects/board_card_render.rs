@@ -3,6 +3,7 @@
 
 use github::{ProjectItemContent, ProjectItemState, ProjectV2Item};
 use gpui::{Context, IntoElement, MouseButton, MouseDownEvent, px};
+use i18n::t;
 use ui::{Tooltip, prelude::*};
 
 use crate::avatar::render_people;
@@ -20,29 +21,37 @@ fn state_icon(item: &ProjectV2Item) -> Option<(IconName, Color, &'static str)> {
     use ProjectItemState::*;
     Some(match (&item.content, item.state) {
         (ProjectItemContent::Issue { .. }, Some(Open)) => {
-            (IconName::TodoProgress, Color::Success, "Open issue")
+            (IconName::TodoProgress, Color::Success, t("Open issue"))
         }
         (ProjectItemContent::Issue { .. }, Some(NotPlanned)) => {
-            (IconName::XCircle, Color::Muted, "Closed as not planned")
+            (IconName::XCircle, Color::Muted, t("Closed as not planned"))
         }
         (ProjectItemContent::Issue { .. }, Some(_)) => {
-            (IconName::TodoComplete, Color::Accent, "Closed issue")
+            (IconName::TodoComplete, Color::Accent, t("Closed issue"))
         }
-        (ProjectItemContent::Issue { .. }, None) => (IconName::TodoProgress, Color::Muted, "Issue"),
-        (ProjectItemContent::PullRequest { .. }, Some(Merged)) => {
-            (IconName::PullRequest, Color::Accent, "Merged pull request")
+        (ProjectItemContent::Issue { .. }, None) => {
+            (IconName::TodoProgress, Color::Muted, t("Issue"))
         }
-        (ProjectItemContent::PullRequest { .. }, Some(Closed | NotPlanned)) => {
-            (IconName::PullRequest, Color::Error, "Closed pull request")
-        }
+        (ProjectItemContent::PullRequest { .. }, Some(Merged)) => (
+            IconName::PullRequest,
+            Color::Accent,
+            t("Merged pull request"),
+        ),
+        (ProjectItemContent::PullRequest { .. }, Some(Closed | NotPlanned)) => (
+            IconName::PullRequest,
+            Color::Error,
+            t("Closed pull request"),
+        ),
         (ProjectItemContent::PullRequest { .. }, Some(Draft)) => {
-            (IconName::PullRequest, Color::Muted, "Draft pull request")
+            (IconName::PullRequest, Color::Muted, t("Draft pull request"))
         }
-        (ProjectItemContent::PullRequest { .. }, _) => {
-            (IconName::PullRequest, Color::Success, "Open pull request")
-        }
+        (ProjectItemContent::PullRequest { .. }, _) => (
+            IconName::PullRequest,
+            Color::Success,
+            t("Open pull request"),
+        ),
         (ProjectItemContent::DraftIssue { .. }, _) => {
-            (IconName::Circle, Color::Muted, "Draft issue")
+            (IconName::Circle, Color::Muted, t("Draft issue"))
         }
         (ProjectItemContent::Redacted, _) => return None,
     })
@@ -61,7 +70,7 @@ fn reference(item: &ProjectV2Item) -> Option<String> {
             let name = repository.rsplit('/').next().unwrap_or(repository);
             Some(format!("{name} #{number}"))
         }
-        ProjectItemContent::DraftIssue { .. } => Some("Draft".to_string()),
+        ProjectItemContent::DraftIssue { .. } => Some(t("Draft").to_string()),
         ProjectItemContent::Redacted => None,
     }
 }

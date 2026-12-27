@@ -1,5 +1,6 @@
 use github::{GithubUser, Issue, IssueState, StateReason};
 use gpui::{AnyElement, Window, px};
+use i18n::{t, tr};
 use ui::{
     Callout, ContextMenu, DropdownMenu, DropdownStyle, IconPosition,
     design_metrics::github as metrics, prelude::*,
@@ -47,7 +48,7 @@ impl IssueDetailView {
                     }
                     menu
                 });
-                DropdownMenu::new("github-issue-close", "Close…", menu)
+                DropdownMenu::new("github-issue-close", t("Close…"), menu)
                     .disabled(self.is_busy())
                     .into_any_element()
             }
@@ -56,7 +57,7 @@ impl IssueDetailView {
         h_flex()
             .gap_1()
             .child(
-                Button::new("github-issue-edit", "Edit")
+                Button::new("github-issue-edit", t("Edit"))
                     .label_size(LabelSize::Small)
                     .disabled(self.edit.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx))),
@@ -74,8 +75,8 @@ impl IssueDetailView {
                     cx.listener(|this, _: &menu::SecondaryConfirm, _window, cx| this.save_edit(cx)),
                 )
                 .gap_1()
-                .child(editor_field("Title", &edit.title, cx))
-                .child(composer_field("Description", edit.description.clone()))
+                .child(editor_field(t("Title"), &edit.title, cx))
+                .child(composer_field(t("Description"), edit.description.clone()))
                 .when_some(edit.error.clone(), |column, error| {
                     column.child(callout(Severity::Warning, error))
                 })
@@ -85,14 +86,18 @@ impl IssueDetailView {
                         .child(
                             Button::new(
                                 "github-issue-save",
-                                if edit.saving { "Saving…" } else { "Save" },
+                                if edit.saving {
+                                    t("Saving…")
+                                } else {
+                                    t("Save")
+                                },
                             )
                             .style(ButtonStyle::Filled)
                             .disabled(edit.saving)
                             .on_click(cx.listener(|this, _, _window, cx| this.save_edit(cx))),
                         )
                         .child(
-                            Button::new("github-issue-cancel-edit", "Cancel")
+                            Button::new("github-issue-cancel-edit", t("Cancel"))
                                 .disabled(edit.saving)
                                 .on_click(
                                     cx.listener(|this, _, _window, cx| this.cancel_editing(cx)),
@@ -130,7 +135,7 @@ impl IssueDetailView {
             let note = note.clone();
             move |mut menu, _, _| {
                 if addable.is_empty() {
-                    return menu.label("No other labels");
+                    return menu.label(t("No other labels"));
                 }
                 for label in &addable {
                     let this = this.clone();
@@ -151,7 +156,7 @@ impl IssueDetailView {
         let current = issue.milestone.as_ref().map(|milestone| milestone.number);
         let milestone_menu = ContextMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu.toggleable_entry(
-                "No milestone",
+                t("No milestone"),
                 current.is_none(),
                 IconPosition::Start,
                 None,
@@ -186,7 +191,7 @@ impl IssueDetailView {
         let milestone_text = issue
             .milestone
             .as_ref()
-            .map_or("None".to_string(), |milestone| {
+            .map_or(t("None").to_string(), |milestone| {
                 reveal_hidden_characters(&milestone.title).into_owned()
             });
         let labels = issue.labels.iter().enumerate().map(|(index, label)| {
@@ -194,7 +199,10 @@ impl IssueDetailView {
             removable(
                 render_label_chip(label, cx),
                 ("github-issue-remove-label", index),
-                format!("the label {}", reveal_hidden_characters(&label.name)),
+                tr!(
+                    "the label {name}",
+                    name = reveal_hidden_characters(&label.name)
+                ),
                 busy,
                 cx.listener(move |this, _, window, cx| this.remove_label(name.clone(), window, cx)),
             )
@@ -223,7 +231,7 @@ impl IssueDetailView {
         let label_row = h_flex().gap_1().flex_wrap().children(labels).child(
             DropdownMenu::new_with_element(
                 "github-issue-add-label",
-                filter_trigger(IconName::Plus, None, "Add label".to_string(), false),
+                filter_trigger(IconName::Plus, None, t("Add label").to_string(), false),
                 label_menu,
             )
             .style(DropdownStyle::Ghost)
@@ -239,7 +247,7 @@ impl IssueDetailView {
                     .children(assignees)
                     .when_some(me, |row, me| {
                         row.child(
-                            Button::new("github-issue-assign-me", "Assign me")
+                            Button::new("github-issue-assign-me", t("Assign me"))
                                 .label_size(LabelSize::Small)
                                 .style(ButtonStyle::Subtle)
                                 .disabled(busy)
@@ -258,14 +266,14 @@ impl IssueDetailView {
             .rounded_md()
             .border_1()
             .border_color(cx.theme().colors().border_variant)
-            .child(property_row(IconName::Bookmark, "Labels", label_row, cx))
+            .child(property_row(IconName::Bookmark, t("Labels"), label_row, cx))
             .child(property_row(
                 IconName::Person,
-                "Assignees",
+                t("Assignees"),
                 assignee_column,
                 cx,
             ))
-            .child(property_row(IconName::Pin, "Milestone", milestone, cx))
+            .child(property_row(IconName::Pin, t("Milestone"), milestone, cx))
             .into_any_element()
     }
 
@@ -284,27 +292,31 @@ impl IssueDetailView {
         let secondary = state.map(|state| match state {
             IssueState::Open => footer_secondary_button(
                 "github-issue-close-footer",
-                "Close issue",
+                t("Close issue"),
                 busy,
                 cx.listener(|this, _, window, cx| this.close(StateReason::Completed, window, cx)),
             ),
             IssueState::Closed => footer_secondary_button(
                 "github-issue-reopen-footer",
-                "Reopen issue",
+                t("Reopen issue"),
                 busy,
                 cx.listener(|this, _, window, cx| this.reopen(window, cx)),
             ),
         });
         let primary = footer_primary_button(
             "github-issue-send-comment",
-            if sending { "Sending…" } else { "Comment" },
+            if sending {
+                t("Sending…")
+            } else {
+                t("Comment")
+            },
             sending,
             cx.listener(|this, _, window, cx| this.send_comment(window, cx)),
         );
         let card = composer.map(|composer| {
             render_composer_card(
                 composer,
-                render_composer_footer("Markdown supported", secondary, primary, cx),
+                render_composer_footer(t("Markdown supported"), secondary, primary, cx),
                 focused,
                 cx,
             )

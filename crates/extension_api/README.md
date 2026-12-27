@@ -75,3 +75,6 @@ Here is the compatibility of the `zed_extension_api` with versions of Zed:
 | `0.130.x`   | `0.0.1` - `0.0.5`           |
 | `0.129.x`   | `0.0.1` - `0.0.4`           |
 | `0.128.x`   | `0.0.1`                     |
+
+Version `0.9.0`, which adds panels and file views, exists only in Zode's
+repository. No version of Zed loads it, and neither does an older Zode.

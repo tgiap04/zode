@@ -70,6 +70,9 @@ reqwest_client.workspace = true
 theme = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
 theme_extension.workspace = true
+wasm-encoder = "0.227.1"
+wit-component = "0.227.1"
+wit-parser = "0.227.1"
 zlog.workspace = true
 
 [[bench]]

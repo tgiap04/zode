@@ -8,6 +8,7 @@ use crate::password_prompt::PasswordPrompt;
 use crate::safe_mode::SafetyLevel;
 use crate::tree_menus::icon_entry;
 use gpui::{Pixels, Point, Window};
+use i18n::t;
 use ui::{IconPosition, prelude::*};
 
 impl DatabasePanel {
@@ -38,12 +39,12 @@ impl DatabasePanel {
 
         self.open_context_menu(position, window, cx, move |menu, _window, _cx| {
             let (pin_label, pin_icon) = if pinned {
-                ("Unpin from This Project", IconName::Unpin)
+                (t("Unpin from This Project"), IconName::Unpin)
             } else {
-                ("Pin to This Project", IconName::Pin)
+                (t("Pin to This Project"), IconName::Pin)
             };
             menu.when(connected, |menu| {
-                let menu = icon_entry(menu, "Refresh", IconName::RotateCw, {
+                let menu = icon_entry(menu, t("Refresh"), IconName::RotateCw, {
                     let panel = panel.clone();
                     move |_window, cx| {
                         panel
@@ -51,7 +52,7 @@ impl DatabasePanel {
                             .ok();
                     }
                 });
-                icon_entry(menu, "New Query", IconName::SquarePlus, {
+                icon_entry(menu, t("New Query"), IconName::SquarePlus, {
                     let panel = panel.clone();
                     move |window, cx| {
                         panel
@@ -74,7 +75,7 @@ impl DatabasePanel {
                 .separator()
             })
             .when(connected, |menu| {
-                icon_entry(menu, "Disconnect", IconName::Disconnected, {
+                icon_entry(menu, t("Disconnect"), IconName::Disconnected, {
                     let panel = panel.clone();
                     move |_window, cx| {
                         panel
@@ -84,7 +85,7 @@ impl DatabasePanel {
                 })
             })
             .when(!connected, |menu| {
-                icon_entry(menu, "Connect Again", IconName::Power, {
+                icon_entry(menu, t("Connect Again"), IconName::Power, {
                     let panel = panel.clone();
                     move |window, cx| {
                         panel
@@ -95,7 +96,7 @@ impl DatabasePanel {
             })
             .separator()
             .map(|menu| {
-                icon_entry(menu, "Set Password…", IconName::LockOutlined, {
+                icon_entry(menu, t("Set Password…"), IconName::LockOutlined, {
                     let panel = panel.clone();
                     move |window, cx| {
                         panel
@@ -104,7 +105,7 @@ impl DatabasePanel {
                     }
                 })
             })
-            .submenu_with_icon("Safety", IconName::Warning, {
+            .submenu_with_icon(t("Safety"), IconName::Warning, {
                 let panel = panel.clone();
                 move |mut submenu, _window, _cx| {
                     for level in SafetyLevel::ALL {
@@ -125,26 +126,36 @@ impl DatabasePanel {
                 }
             })
             .when(shareable, |menu| {
-                icon_entry(menu.separator(), "Share with Team…", IconName::Public, {
-                    let panel = panel.clone();
-                    move |window, cx| {
-                        panel
-                            .update(cx, |panel, cx| panel.share_with_team(index, window, cx))
-                            .ok();
-                    }
-                })
+                icon_entry(
+                    menu.separator(),
+                    t("Share with Team…"),
+                    IconName::Public,
+                    {
+                        let panel = panel.clone();
+                        move |window, cx| {
+                            panel
+                                .update(cx, |panel, cx| panel.share_with_team(index, window, cx))
+                                .ok();
+                        }
+                    },
+                )
             })
             .when(personal, |menu| {
-                icon_entry(menu.separator(), "Remove Connection…", IconName::Trash, {
-                    let panel = panel.clone();
-                    move |window, cx| {
-                        panel
-                            .update(cx, |panel, cx| {
-                                panel.confirm_remove_connection(index, window, cx)
-                            })
-                            .ok();
-                    }
-                })
+                icon_entry(
+                    menu.separator(),
+                    t("Remove Connection…"),
+                    IconName::Trash,
+                    {
+                        let panel = panel.clone();
+                        move |window, cx| {
+                            panel
+                                .update(cx, |panel, cx| {
+                                    panel.confirm_remove_connection(index, window, cx)
+                                })
+                                .ok();
+                        }
+                    },
+                )
             })
         });
     }

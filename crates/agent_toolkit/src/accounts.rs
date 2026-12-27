@@ -17,6 +17,7 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use i18n::{mark, tr_message};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -133,7 +134,7 @@ impl Accounts {
             Some(id) => {
                 ensure!(
                     self.of(provider).any(|account| account.id == id),
-                    "That account is no longer here"
+                    mark("That account is no longer here")
                 );
                 self.selected.insert(provider, id.to_string());
             }
@@ -169,8 +170,10 @@ impl Accounts {
 pub fn home(root: &Path, account: &Account) -> Result<PathBuf> {
     ensure!(
         uuid::Uuid::parse_str(&account.id).is_ok(),
-        "{:?} is not an account id",
-        account.id
+        tr_message!(
+            "{id} is not an account id",
+            id = format_args!("{:?}", account.id)
+        )
     );
     Ok(root.join(&account.id).join("home"))
 }
@@ -251,7 +254,7 @@ pub fn prepare_home(provider: Provider, source: &Path, home: &Path) -> Result<()
     }
     ensure!(
         source.canonicalize().ok() != home.canonicalize().ok(),
-        "The account's home is the CLI's own"
+        mark("The account's home is the CLI's own")
     );
     for name in provider.shared_directories() {
         // Made in the user's own home when absent: the CLI would otherwise
@@ -276,7 +279,7 @@ pub fn prepare_home(provider: Provider, source: &Path, home: &Path) -> Result<()
                 }
                 continue;
             }
-            Err(error) => return Err(error).with_context(|| format!("reading {name}")),
+            Err(error) => return Err(error).with_context(|| tr_message!("reading {name}", name)),
         };
         let hash = format!("{:x}", Sha256::digest(&contents));
         let target = home.join(name);
@@ -308,7 +311,7 @@ fn set_aside(path: &Path) -> Result<()> {
     aside.push(".set-aside");
     match std::fs::rename(path, &aside) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error).with_context(|| format!("moving {} aside", path.display()))
+            Err(error).with_context(|| tr_message!("moving {path} aside", path = path.display()))
         }
         _ => Ok(()),
     }
@@ -322,7 +325,7 @@ fn without_mark(contents: &[u8]) -> &[u8] {
 
 fn without_sign_in(settings: &[u8]) -> Result<Vec<u8>> {
     let mut settings: Value = serde_json::from_slice(without_mark(settings))
-        .context("Claude's settings.json is not valid JSON")?;
+        .context(mark("Claude's settings.json is not valid JSON"))?;
     if let Some(settings) = settings.as_object_mut() {
         settings.retain(|key, _| !CLAUDE_SIGN_IN_SETTINGS.contains(&key.as_str()));
         if let Some(env) = settings.get_mut("env").and_then(Value::as_object_mut) {
@@ -362,9 +365,9 @@ fn without_codex_sign_in(config: &[u8]) -> Result<Vec<u8>> {
 
 fn codex_config(config: &[u8]) -> Result<toml_edit::DocumentMut> {
     std::str::from_utf8(without_mark(config))
-        .context("Codex's config.toml is not text")?
+        .context(mark("Codex's config.toml is not text"))?
         .parse()
-        .context("Codex's config.toml is not valid TOML")
+        .context(mark("Codex's config.toml is not valid TOML"))
 }
 
 /// `openai_base_url`, `chatgpt_base_url` and their like: where the account's
@@ -403,7 +406,7 @@ fn seed_claude_state(source: &Path, home: &Path, moved: Option<&OsStr>) -> Resul
         return Ok(());
     };
     let state: Value = serde_json::from_slice(without_mark(&contents))
-        .context("Claude's .claude.json is not valid JSON")?;
+        .context(mark("Claude's .claude.json is not valid JSON"))?;
     let kept: serde_json::Map<String, Value> = state
         .as_object()
         .into_iter()
@@ -433,15 +436,26 @@ fn link_directory(source: &Path, link: &Path) -> Result<()> {
             // `remove_dir` refuses one with anything in it, so what a CLI
             // already put there is kept and reported.
             if std::fs::remove_dir(link).is_err() {
-                bail!("{} holds files of its own", link.display());
+                bail!(tr_message!(
+                    "{link} holds files of its own",
+                    link = link.display()
+                ));
             }
         }
-        Ok(_) => bail!("{} is not a directory", link.display()),
+        Ok(_) => bail!(tr_message!(
+            "{link} is not a directory",
+            link = link.display()
+        )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    create_link(source, link)
-        .with_context(|| format!("linking {} to {}", link.display(), source.display()))
+    create_link(source, link).with_context(|| {
+        tr_message!(
+            "linking {link} to {source}",
+            link = link.display(),
+            source = source.display()
+        )
+    })
 }
 
 #[cfg(unix)]
@@ -497,14 +511,15 @@ pub fn delete_home(root: &Path, account: &Account) -> Result<()> {
     for entry in entries {
         let path = entry.path();
         if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            remove_link(&path).with_context(|| format!("unlinking {}", path.display()))?;
+            remove_link(&path)
+                .with_context(|| tr_message!("unlinking {path}", path = path.display()))?;
         }
     }
     for name in account.provider.shared_directories() {
         ensure!(
             std::fs::symlink_metadata(home.join(name)).is_ok_and(|metadata| metadata.is_dir())
                 || !home.join(name).exists(),
-            "{name} is still linked to your own"
+            tr_message!("{name} is still linked to your own", name)
         );
     }
     if cfg!(target_os = "macos") && account.provider == Provider::Claude {
@@ -554,17 +569,23 @@ pub fn sign_out_of_keyring(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("starting {}", codex.display()))?;
+        .with_context(|| tr_message!("starting {codex}", codex = codex.display()))?;
     let started = Instant::now();
     loop {
         if let Some(status) = logout.try_wait()? {
-            ensure!(status.success(), "`codex logout` ended with {status}");
+            ensure!(
+                status.success(),
+                tr_message!("`codex logout` ended with {status}", status)
+            );
             return Ok(());
         }
         if started.elapsed() > limit {
             logout.kill()?;
             logout.wait()?;
-            bail!("`codex logout` took over {} seconds", limit.as_secs());
+            bail!(tr_message!(
+                "`codex logout` took over {seconds} seconds",
+                seconds = limit.as_secs()
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -603,8 +624,10 @@ fn delete_from_keychain(service: &str) -> Result<()> {
         .output()?;
     ensure!(
         output.status.success() || output.status.code() == Some(NOT_FOUND),
-        "the sign-in is still in the keychain: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        tr_message!(
+            "the sign-in is still in the keychain: {stderr}",
+            stderr = String::from_utf8_lossy(&output.stderr).trim()
+        )
     );
     Ok(())
 }

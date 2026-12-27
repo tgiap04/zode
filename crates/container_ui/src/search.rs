@@ -13,6 +13,7 @@ use std::{
 
 use container::{Resource, ResourceKind, RunState};
 use gpui::{Context, Entity, Subscription, Window};
+use i18n::{t, tr, translate};
 use ui::prelude::*;
 use ui_input::{ErasedEditorEvent, InputField};
 
@@ -157,8 +158,9 @@ impl ContainerPanel {
         if let Some(search) = &self.search {
             return search.input.clone();
         }
-        let input = cx
-            .new(|cx| InputField::new(window, cx, "Search").start_icon(IconName::MagnifyingGlass));
+        let input = cx.new(|cx| {
+            InputField::new(window, cx, t("Search")).start_icon(IconName::MagnifyingGlass)
+        });
         let this = cx.entity().downgrade();
         let editor = input.read(cx).editor().clone();
         let edited = editor.subscribe(
@@ -224,7 +226,10 @@ impl ContainerPanel {
             search.placeholder_for = Some(kind);
             let editor = input.read(cx).editor().clone();
             editor.set_placeholder_text(
-                &format!("Search {}\u{2026}", kind.label().to_lowercase()),
+                &tr!(
+                    "Search {kind}\u{2026}",
+                    kind = translate(kind.label()).to_lowercase()
+                ),
                 window,
                 cx,
             );

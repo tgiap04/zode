@@ -1,4 +1,5 @@
 use super::*;
+use i18n::{t, tr};
 
 impl GitPanel {
     pub(crate) fn render_remote_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -111,7 +112,7 @@ impl GitPanel {
                                                     .icon_size(IconSize::Small)
                                                     .tooltip(move |_window, cx| {
                                                         Tooltip::for_action_in(
-                                                            "Open Commit Modal",
+                                                            t("Open Commit Modal"),
                                                             &git::ExpandCommitEditor,
                                                             &expand_tooltip_focus_handle,
                                                             cx,
@@ -168,7 +169,7 @@ impl GitPanel {
                     .line_clamp(1)
                     .hover(|s| s.bg(cx.theme().colors().element_hover))
                     .child(
-                        Label::new(format!("Last: {}", commit.subject))
+                        Label::new(tr!("Last: {subject}", subject = commit.subject))
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .truncate(),
@@ -317,13 +318,13 @@ impl GitPanel {
                     .overflow_hidden()
                     .max_w(relative(0.85))
                     .child(
-                        Label::new("This will update your most recent commit.")
+                        Label::new(t("This will update your most recent commit."))
                             .size(LabelSize::Small)
                             .truncate(),
                     ),
             )
             .child(
-                panel_button("Cancel")
+                panel_button(t("Cancel"))
                     .size(ButtonSize::Default)
                     .on_click(cx.listener(|this, _, _, cx| this.set_amend_pending(false, cx))),
             )

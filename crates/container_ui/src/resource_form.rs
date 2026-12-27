@@ -7,6 +7,7 @@
 //! own, written once here so a dialog cannot invent a looser one.
 
 use gpui::{App, Entity, Window};
+use i18n::{mark, t, translate};
 use ui::prelude::*;
 use ui_input::InputField;
 
@@ -38,7 +39,7 @@ impl Rule {
     pub(crate) fn problem(&self, text: &str, attempted: bool) -> Option<String> {
         let text = text.trim();
         if text.is_empty() {
-            return (self.required && attempted).then(|| "Required".to_string());
+            return (self.required && attempted).then(|| t("Required").to_string());
         }
         (self.check)(text).err()
     }
@@ -128,8 +129,8 @@ pub(crate) fn field_view(
         .children(problem.map(error_line))
 }
 
-fn refuse(field: &str, reason: &str) -> Result<(), String> {
-    Err(format!("{field} {reason}"))
+fn refuse(reason: &'static str) -> Result<(), String> {
+    Err(translate(reason).to_string())
 }
 
 /// `[a-zA-Z0-9][a-zA-Z0-9_.-]*`: a container, volume, network or driver name.
@@ -142,20 +143,19 @@ pub(crate) fn check_name(value: &str) -> Result<(), String> {
     if starts_well && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')) {
         Ok(())
     } else {
-        refuse(
-            "Names are",
-            "letters, digits, `_`, `.` and `-`, starting with a letter or digit",
-        )
+        refuse(mark(
+            "Names are letters, digits, `_`, `.` and `-`, starting with a letter or digit",
+        ))
     }
 }
 
 /// An image reference (`repo/name:tag@sha256:..`): no whitespace, no dash first.
 pub(crate) fn check_reference(value: &str) -> Result<(), String> {
     if value.starts_with('-') {
-        return refuse("A reference", "must not start with `-`");
+        return refuse(mark("A reference must not start with `-`"));
     }
     if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return refuse("A reference", "must not contain whitespace");
+        return refuse(mark("A reference must not contain whitespace"));
     }
     Ok(())
 }
@@ -165,7 +165,7 @@ pub(crate) fn check_reference(value: &str) -> Result<(), String> {
 pub(crate) fn check_port(value: &str) -> Result<(), String> {
     match value.parse::<u32>() {
         Ok(port) if (1..=65_535).contains(&port) => Ok(()),
-        _ => refuse("A port is", "a number from 1 to 65535"),
+        _ => refuse(mark("A port is a number from 1 to 65535")),
     }
 }
 
@@ -182,10 +182,9 @@ pub(crate) fn check_env_key(value: &str) -> Result<(), String> {
     if starts_well && chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
         Ok(())
     } else {
-        refuse(
-            "A variable name is",
-            "letters, digits and `_`, not starting with a digit",
-        )
+        refuse(mark(
+            "A variable name is letters, digits and `_`, not starting with a digit",
+        ))
     }
 }
 
@@ -195,10 +194,10 @@ pub(crate) fn check_env_key(value: &str) -> Result<(), String> {
 /// drive letter, which is how a host path there starts.
 pub(crate) fn check_mount_path(value: &str) -> Result<(), String> {
     if value.starts_with('-') {
-        return refuse("A path", "must not start with `-`");
+        return refuse(mark("A path must not start with `-`"));
     }
     if value.chars().any(char::is_control) {
-        return refuse("A path", "must not contain control characters");
+        return refuse(mark("A path must not contain control characters"));
     }
     let drive = matches!(
         value.as_bytes(),
@@ -210,7 +209,7 @@ pub(crate) fn check_mount_path(value: &str) -> Result<(), String> {
         value
     };
     if rest.contains(':') {
-        return refuse("A path", "must not contain `:`");
+        return refuse(mark("A path must not contain `:`"));
     }
     Ok(())
 }
@@ -224,7 +223,7 @@ pub(crate) fn check_subnet(value: &str) -> Result<(), String> {
     if valid {
         Ok(())
     } else {
-        refuse("A subnet", "looks like `10.5.0.0/16`")
+        refuse(mark("A subnet looks like `10.5.0.0/16`"))
     }
 }
 
@@ -258,7 +257,7 @@ pub(crate) fn split_command(text: &str) -> Result<Vec<String>, String> {
         }
     }
     if quote.is_some() {
-        return Err("A quote is never closed".to_string());
+        return Err(t("A quote is never closed").to_string());
     }
     if in_word {
         words.push(current);

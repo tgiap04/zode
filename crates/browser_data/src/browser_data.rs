@@ -12,6 +12,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
+use i18n::mark;
 use ring::rand::{SecureRandom as _, SystemRandom};
 
 pub use cookies::{
@@ -69,7 +70,7 @@ fn random_bytes<const LENGTH: usize>() -> Result<[u8; LENGTH]> {
     let mut bytes = [0; LENGTH];
     SystemRandom::new()
         .fill(&mut bytes)
-        .map_err(|_| anyhow!("The system could not provide random numbers."))?;
+        .map_err(|_| anyhow!(mark("The system could not provide random numbers.")))?;
     Ok(bytes)
 }
 

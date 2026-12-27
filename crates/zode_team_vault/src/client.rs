@@ -6,6 +6,7 @@
 //! Keys and envelopes cross this boundary as bytes the server cannot open.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use i18n::mark;
 use remote_relay_protocol::KEY_LEN;
 use serde::{Deserialize, Serialize};
 use zode_env_sync::EntryId;
@@ -221,7 +222,7 @@ pub async fn fetch_team_key(
             Ok(SealedEnvelope {
                 key_version: envelope.key_version,
                 wrapped_key: BASE64.decode(&envelope.wrapped_key).map_err(|_| {
-                    TeamCryptoError::Malformed("a wrapped key is not base64".into())
+                    TeamCryptoError::Malformed(mark("a wrapped key is not base64").into())
                 })?,
                 wrapped_by_user_id: envelope.wrapped_by_user_id,
             })
@@ -277,7 +278,7 @@ pub async fn fetch_member_keys(
                 (None, None) => None,
                 _ => {
                     return Err(TeamCryptoError::Malformed(
-                        "a member key without its fingerprint".into(),
+                        mark("a member key without its fingerprint").into(),
                     ));
                 }
             };
@@ -517,7 +518,7 @@ fn registered_key(public_key: &str, fingerprint: &str) -> Result<RegisteredKey, 
     // this answer can be trusted.
     if Fingerprint::from_hex(fingerprint) != Some(computed) {
         return Err(TeamCryptoError::Malformed(
-            "a key whose fingerprint does not match it".into(),
+            mark("a key whose fingerprint does not match it").into(),
         ));
     }
     Ok(RegisteredKey {
@@ -545,13 +546,13 @@ fn parse_document(body: &str) -> Result<VaultDocument, TeamCryptoError> {
 fn parse<T: for<'de> Deserialize<'de>>(body: &str) -> Result<T, TeamCryptoError> {
     // Never the body itself in the error: it may echo something sensitive.
     serde_json::from_str(body).map_err(|_| {
-        TeamCryptoError::Malformed("the team service answered with unusable JSON".into())
+        TeamCryptoError::Malformed(mark("the team service answered with unusable JSON").into())
     })
 }
 
 fn to_json(value: &serde_json::Value) -> Result<String, TeamVaultError> {
     serde_json::to_string(value)
-        .map_err(|_| ClientError::Unreachable("the request could not be built".into()).into())
+        .map_err(|_| ClientError::Unreachable(mark("the request could not be built").into()).into())
 }
 
 fn error_field(body: &str, field: &str) -> Option<String> {

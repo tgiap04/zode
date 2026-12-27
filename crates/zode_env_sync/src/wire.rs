@@ -33,7 +33,7 @@ pub fn wire_bytes(
 ) -> Result<WireBytes, EnvCryptoError> {
     let envelope = seal::seal(env_dek, user_id, resource, seq, payload)?;
     let envelope_json = serde_json::to_string_pretty(&envelope)
-        .map_err(|error| EnvCryptoError::Malformed(error.to_string()))?;
+        .map_err(|error| EnvCryptoError::Malformed(error.to_string().into()))?;
     Ok(WireBytes {
         envelope_json,
         blob_base64: to_blob(&envelope)?,

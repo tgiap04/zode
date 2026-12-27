@@ -6,6 +6,7 @@
 //! [`Hosting`] and turning it off drops it, which is the whole of switching
 //! off -- there is no second place to forget to clean up.
 
+use i18n::{Message, mark, tr_message};
 use std::{sync::Arc, time::Duration};
 
 use agent_notify::{AgentAttention, AgentNotifier};
@@ -19,7 +20,7 @@ use remote_relay_client::{
     ConnectionState, PinnedDevice, PushKeyStore, PushOutcome, RelayClient, RelayEvent,
     RelayTransport, StopReason, TrustError, TrustStore, delete_keypair, load_or_create_keypair,
 };
-use remote_relay_protocol::Control;
+use remote_relay_protocol::{Control, WorkspaceReply};
 use settings::{Settings as _, SettingsStore};
 use zode_account::{Account, AccountStatusChanged};
 
@@ -55,7 +56,7 @@ pub enum HostState {
     /// account changes.
     Halted(StopReason),
     /// Could not start: the device key could not be read or saved.
-    Failed(String),
+    Failed(Message),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,41 +70,41 @@ pub enum RemoteHostEvent {
     DevicePaired { device_name: String },
     /// Remote control stopped or could not do something, and the person at
     /// this screen should hear about it. `retry` says trying again may help.
-    Problem { message: String, retry: bool },
+    Problem { message: Message, retry: bool },
 }
 
 /// What to tell the person when the host ends up in `state`, if it is a state
 /// they did not ask for.
-pub(crate) fn problem_message(state: &HostState) -> Option<String> {
+pub(crate) fn problem_message(state: &HostState) -> Option<Message> {
     let message = match state {
-        HostState::SignedOut => {
-            "Remote control is on, but no one is signed in to a Zode account. Sign in to use it."
-        }
-        HostState::Halted(StopReason::Revoked) => {
+        HostState::SignedOut => mark(
+            "Remote control is on, but no one is signed in to a Zode account. Sign in to use it.",
+        ),
+        HostState::Halted(StopReason::Revoked) => mark(
             "This device was removed from your Zode account, so remote control stopped and the \
-             devices it trusted were forgotten."
-        }
+             devices it trusted were forgotten.",
+        ),
         HostState::Halted(StopReason::SessionEnded) => {
-            "Your Zode sign-in ended, so remote control stopped. Sign in again to use it."
+            mark("Your Zode sign-in ended, so remote control stopped. Sign in again to use it.")
         }
-        HostState::Halted(StopReason::QuotaExceeded) => {
+        HostState::Halted(StopReason::QuotaExceeded) => mark(
             "Remote control paused: today's relay allowance is used up (resets 00:00 UTC). \
-             Pro has no daily limit."
-        }
+             Pro has no daily limit.",
+        ),
         HostState::Halted(StopReason::Replaced) => {
-            "Remote control stopped: another Zode is connected to the relay as this device."
+            mark("Remote control stopped: another Zode is connected to the relay as this device.")
         }
-        HostState::Halted(StopReason::IncompatibleRelay) => {
+        HostState::Halted(StopReason::IncompatibleRelay) => mark(
             "Remote control stopped: the relay does not speak a version this Zode understands. \
-             Update Zode."
-        }
+             Update Zode.",
+        ),
         HostState::Disabled
         | HostState::Starting
         | HostState::Online
         | HostState::Reconnecting
         | HostState::Failed(_) => return None,
     };
-    Some(message.to_string())
+    Some(message.into())
 }
 
 /// The QR code to show: its text and how long it stays good.
@@ -161,7 +162,7 @@ impl RestingTrust {
 /// What stopping trust in a device came to.
 struct Forgotten {
     /// What to call it in a message.
-    what: String,
+    what: Message,
     /// `Err` if nothing was changed because the saved devices cannot be
     /// written to. Otherwise the write that saves the change, if there was one.
     result: Result<Option<LocalBoxFuture<'static, Result<(), TrustError>>>, TrustError>,
@@ -171,9 +172,10 @@ struct Forgotten {
 /// is worse than one that says so, so both ways it can fail are reported by
 /// [`RemoteHost::finish_forgetting`].
 fn forget_pin(store: &mut TrustStore, device_id: &str, cx: &App) -> Forgotten {
-    let what = store
-        .get(device_id)
-        .map_or_else(|| "the device".to_string(), |pinned| pinned.name.clone());
+    let what = store.get(device_id).map_or_else(
+        || mark("the device").into(),
+        |pinned| pinned.name.as_str().into(),
+    );
     let result = store
         .try_forget(device_id, cx)
         .map(|removed| removed.then(|| store.flush_checked().boxed_local()));
@@ -185,7 +187,7 @@ fn forget_all_pins(store: &mut TrustStore, cx: &App) -> Forgotten {
         .try_forget_all(cx)
         .map(|()| Some(store.flush_checked().boxed_local()));
     Forgotten {
-        what: "the devices this Zode trusted".to_string(),
+        what: mark("the devices this Zode trusted").into(),
         result,
     }
 }
@@ -230,6 +232,9 @@ pub struct RemoteHost {
     /// failed settings write or a setting overridden elsewhere looks like. The
     /// host stays down until the setting is seen off.
     switched_off_by_hand: bool,
+    /// On whatever the setting says, for as long as this Zode runs: it was
+    /// started to be controlled.
+    on_for_this_run: bool,
     display_lock: Option<DisplayWakeLock>,
     _subscriptions: Vec<Subscription>,
 }
@@ -304,6 +309,7 @@ impl RemoteHost {
             was_enabled: RemoteControlSettings::is_enabled(cx),
             seen_user: None,
             switched_off_by_hand: false,
+            on_for_this_run: false,
             display_lock: None,
             _subscriptions: subscriptions,
         };
@@ -544,6 +550,7 @@ impl RemoteHost {
     pub fn forget_device(&mut self, device_id: &str, cx: &mut Context<Self>) {
         let forgotten = if let Some(running) = self.running.as_mut() {
             running.end_sessions_of(device_id, cx);
+            running.forget_workspace_writes(|device| device == device_id);
             let forgotten = forget_pin(&mut running.trust, device_id, cx);
             // A device that is still trusted keeps its keys.
             if forgotten.result.is_ok() {
@@ -567,16 +574,21 @@ impl RemoteHost {
     fn finish_forgetting(&mut self, forgotten: Forgotten, cx: &mut Context<Self>) {
         let Forgotten { what, result } = forgotten;
         match result {
-            Err(error) => self.report_problem(format!("Could not forget {what}: {error}."), cx),
+            Err(error) => self.report_problem(
+                tr_message!("Could not forget {what}: {error}.", what, error),
+                cx,
+            ),
             Ok(None) => {}
             Ok(Some(write)) => {
                 cx.spawn(async move |this, cx| {
                     if let Err(error) = write.await {
                         this.update(cx, |this, cx| {
                             this.report_problem(
-                                format!(
+                                tr_message!(
                                     "Forgetting {what} did not reach storage ({error}), so it \
-                                     may be trusted again after Zode restarts."
+                                     may be trusted again after Zode restarts.",
+                                    what,
+                                    error
                                 ),
                                 cx,
                             );
@@ -597,6 +609,15 @@ impl RemoteHost {
         self.stop(HostState::Disabled, cx);
     }
 
+    /// Switches the host on without touching the setting, which is the person's
+    /// choice for the Zode they open themselves.
+    pub(crate) fn turn_on_for_this_run(&mut self, cx: &mut Context<Self>) {
+        self.on_for_this_run = true;
+        // Not news to the person, and the saved sign-in is still being read.
+        self.was_enabled = true;
+        self.sync(cx);
+    }
+
     /// Lets the host start again after [`Self::turn_off`], whatever the setting
     /// read in the meantime: a person who turns remote control on has asked
     /// for it, even if the write that turned it off did not go through.
@@ -608,7 +629,7 @@ impl RemoteHost {
     }
 
     /// Tells the person about something that went wrong outside the host.
-    pub fn report_problem(&mut self, message: String, cx: &mut Context<Self>) {
+    pub fn report_problem(&mut self, message: Message, cx: &mut Context<Self>) {
         log::error!("{message}");
         cx.emit(RemoteHostEvent::Problem {
             message,
@@ -681,7 +702,7 @@ impl RemoteHost {
             cx.notify();
         }
 
-        let enabled = RemoteControlSettings::is_enabled(cx);
+        let enabled = self.on_for_this_run || RemoteControlSettings::is_enabled(cx);
         let just_enabled = enabled && !self.was_enabled;
         self.was_enabled = enabled;
         if !enabled {
@@ -744,9 +765,12 @@ impl RemoteHost {
                         if let Some(store) = resting_pins {
                             this.rest_pins(user_id.clone(), store, cx);
                         }
-                        this.state = HostState::Failed(format!("{error:#}"));
+                        this.state = HostState::Failed(Message::of(&error));
                         cx.emit(RemoteHostEvent::Problem {
-                            message: format!("Remote control could not start: {error:#}"),
+                            message: tr_message!(
+                                "Remote control could not start: {reason}",
+                                reason = Message::of(&error)
+                            ),
                             retry: true,
                         });
                         cx.emit(RemoteHostEvent::Changed);
@@ -942,6 +966,7 @@ impl RemoteHost {
                         } => running.on_frame(session_id, payload, cx),
                         RelayEvent::DeviceRevoked { device_id } => {
                             running.end_sessions_of(&device_id, cx);
+                            running.forget_workspace_writes(|device| device == device_id);
                             running.forget_push_keys(&device_id, cx);
                             forgotten = Some(forget_pin(&mut running.trust, &device_id, cx));
                         }
@@ -1059,6 +1084,20 @@ impl RemoteHost {
         }
     }
 
+    pub(crate) fn finish_workspace_request(
+        &mut self,
+        session_id: u32,
+        ticket: u64,
+        stream_id: u32,
+        id: u32,
+        replies: Vec<WorkspaceReply>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(running) = self.running.as_mut() {
+            running.finish_workspace_request(session_id, ticket, stream_id, id, replies, cx);
+        }
+    }
+
     pub(crate) fn finish_session_request(
         &mut self,
         session_id: u32,
@@ -1087,6 +1126,7 @@ impl RemoteHost {
                 // further use.
                 wiped = Some(forget_all_pins(&mut running.trust, cx));
                 running.push_keys.retain(|_| false, cx);
+                running.forget_workspace_writes(|_| true);
             }
         }
         if wipe && let Some((user_id, _client)) = identity {

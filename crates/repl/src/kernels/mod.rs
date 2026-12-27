@@ -1,4 +1,5 @@
 mod native_kernel;
+use i18n::{Message, mark, t, tr_message, translate};
 use std::{
     cell::RefCell, collections::VecDeque, fmt::Debug, future::Future, panic::AssertUnwindSafe,
     path::PathBuf, process::ExitStatus, rc::Rc, sync::Arc, time::Duration,
@@ -113,10 +114,10 @@ pub(crate) async fn connect_unless_exited<T>(
     futures::select_biased! {
         connected = connect => connected,
         status = exit => match status {
-            Ok(status) => anyhow::bail!("the kernel exited before it was ready ({status})"),
-            Err(error) => anyhow::bail!("the kernel exited before it was ready: {error}"),
+            Ok(status) => anyhow::bail!(tr_message!("the kernel exited before it was ready ({status})", status)),
+            Err(error) => anyhow::bail!(tr_message!("the kernel exited before it was ready: {error}", error)),
         },
-        () = timeout => anyhow::bail!("the kernel did not answer in time"),
+        () = timeout => anyhow::bail!(mark("the kernel did not answer in time")),
     }
 }
 
@@ -209,12 +210,12 @@ impl Drop for ConnectionFile {
 /// What to tell the user when a kernel reports a state in which the process they
 /// were talking to is gone. A Jupyter server reports it over a connection that stays
 /// open, and may already have put an empty kernel in the old one's place.
-pub(crate) fn kernel_stopped_message(state: &ExecutionState) -> Option<String> {
+pub(crate) fn kernel_stopped_message(state: &ExecutionState) -> Option<Message> {
     match state {
         ExecutionState::Dead | ExecutionState::Restarting | ExecutionState::AutoRestarting => {
-            Some(format!(
-                "the kernel stopped ({}), and its variables are lost",
-                state.as_str()
+            Some(tr_message!(
+                "the kernel stopped ({state}), and its variables are lost",
+                state = state.as_str()
             ))
         }
         ExecutionState::Unknown
@@ -300,12 +301,16 @@ impl KernelOutputTail {
         if lines.is_empty() {
             return error;
         }
-        let mut message = format!("{error:#}");
+        let error = Message::of(&error);
+        let mut output = String::new();
         for line in lines.iter() {
-            message.push('\n');
-            message.push_str(line);
+            output.push('\n');
+            output.push_str(line);
         }
-        anyhow::anyhow!(message)
+        anyhow::anyhow!(Message::new(
+            format!("{error}{output}"),
+            format!("{error:#}{output}")
+        ))
     }
 
     /// Like `explain`, for a process that has just ended: its last lines may still
@@ -334,7 +339,7 @@ pub(crate) fn watch_kernel_exit<S: KernelSession + 'static>(
     session: WeakEntity<S>,
     cx: &mut AsyncWindowContext,
 ) -> Task<()> {
-    watch_process_exit("kernel process", exit, session, cx)
+    watch_process_exit(mark("kernel process"), exit, session, cx)
 }
 
 /// `watch_kernel_exit` for any process the kernel cannot do without.
@@ -345,9 +350,10 @@ pub(crate) fn watch_process_exit<S: KernelSession + 'static>(
     cx: &mut AsyncWindowContext,
 ) -> Task<()> {
     cx.spawn(async move |cx| {
+        let process = Message::from(process_name);
         let error_message = match exit.await {
-            Ok(status) => format!("{process_name} exited ({status})"),
-            Err(error) => format!("{process_name} exited with error: {error}"),
+            Ok(status) => tr_message!("{process} exited ({status})", process, status),
+            Err(error) => tr_message!("{process} exited with error: {error}", process, error),
         };
         log::error!("{error_message}");
 
@@ -408,7 +414,10 @@ pub(crate) async fn contain_panic<T>(activity: &str, work: impl Future<Output = 
     AssertUnwindSafe(work).catch_unwind().await.map_err(|_| {
         // Without the panic's own words, which can quote what was read.
         log::error!("kernel: a panic was caught while {activity}");
-        anyhow::anyhow!("an unexpected failure while {activity}")
+        anyhow::anyhow!(tr_message!(
+            "an unexpected failure while {activity}",
+            activity
+        ))
     })
 }
 
@@ -437,7 +446,7 @@ impl KernelSockets {
     async fn connect_each(connection_info: &ConnectionInfo, session_id: &str) -> Result<Self> {
         let iopub = runtimelib::create_client_iopub_connection(connection_info, "", session_id)
             .await
-            .context("failed to create iopub connection")?;
+            .context(mark("failed to create iopub connection"))?;
         // A kernel answers a request for input only to the identity that ran the code.
         let peer_identity = runtimelib::peer_identity_for_session(session_id)?;
         let shell = runtimelib::create_client_shell_connection_with_identity(
@@ -446,17 +455,17 @@ impl KernelSockets {
             peer_identity.clone(),
         )
         .await
-        .context("failed to create shell connection")?;
+        .context(mark("failed to create shell connection"))?;
         let control = runtimelib::create_client_control_connection(connection_info, session_id)
             .await
-            .context("failed to create control connection")?;
+            .context(mark("failed to create control connection"))?;
         let stdin = runtimelib::create_client_stdin_connection_with_identity(
             connection_info,
             session_id,
             peer_identity,
         )
         .await
-        .context("failed to create stdin connection")?;
+        .context(mark("failed to create stdin connection"))?;
         Ok(Self {
             iopub,
             shell,
@@ -523,7 +532,7 @@ pub(crate) fn start_kernel_tasks<S: KernelSession + 'static>(
                     }
                     Err(err) => {
                         log::warn!("kernel: error reading from {channel}: {err:?}");
-                        anyhow::bail!("{channel} recv: {err}");
+                        anyhow::bail!(tr_message!("{channel} recv: {err}", channel, err));
                     }
                 }
             }
@@ -571,8 +580,14 @@ pub(crate) fn start_kernel_tasks<S: KernelSession + 'static>(
                 if let Err(err) = result {
                     session
                         .update(cx, |session, cx| {
-                            session
-                                .kernel_errored(format!("handling failed for {name}: {err:#}"), cx);
+                            session.kernel_errored(
+                                tr_message!(
+                                    "handling failed for {name}: {error}",
+                                    name,
+                                    error = Message::of(&err)
+                                ),
+                                cx,
+                            );
                             cx.notify();
                         })
                         .ok();
@@ -586,7 +601,7 @@ pub(crate) fn start_kernel_tasks<S: KernelSession + 'static>(
 
 pub trait KernelSession: Sized {
     fn route(&mut self, message: &JupyterMessage, window: &mut Window, cx: &mut Context<Self>);
-    fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>);
+    fn kernel_errored(&mut self, error_message: Message, cx: &mut Context<Self>);
 }
 
 #[derive(Debug, Clone)]
@@ -694,11 +709,11 @@ impl KernelSpecification {
             Self::PythonEnv(spec) => SharedString::from(
                 spec.environment_kind
                     .clone()
-                    .unwrap_or_else(|| "Python Environment".to_string()),
+                    .unwrap_or_else(|| t("Python Environment").to_string()),
             ),
-            Self::JupyterServer(_) => "Jupyter Server".into(),
-            Self::SshRemote(_) => "SSH Remote".into(),
-            Self::WslRemote(_) => "WSL Remote".into(),
+            Self::JupyterServer(_) => t("Jupyter Server").into(),
+            Self::SshRemote(_) => t("SSH Remote").into(),
+            Self::WslRemote(_) => t("WSL Remote").into(),
         }
     }
 
@@ -738,9 +753,9 @@ impl KernelSpecification {
                 .as_ref()
                 .map(|kind| SharedString::from(kind.clone())),
             Self::Jupyter(_) => Some("Jupyter".into()),
-            Self::JupyterServer(_) => Some("Jupyter Server".into()),
-            Self::SshRemote(_) => Some("SSH Remote".into()),
-            Self::WslRemote(_) => Some("WSL Remote".into()),
+            Self::JupyterServer(_) => Some(t("Jupyter Server").into()),
+            Self::SshRemote(_) => Some(t("SSH Remote").into()),
+            Self::WslRemote(_) => Some(t("WSL Remote").into()),
         }
     }
 
@@ -1076,17 +1091,28 @@ impl KernelStatus {
     }
 }
 
+impl KernelStatus {
+    /// The name in English, which is also what telemetry is told.
+    fn name(&self) -> &'static str {
+        match self {
+            KernelStatus::Idle => mark("Idle"),
+            KernelStatus::Busy => mark("Busy"),
+            KernelStatus::Starting => mark("Starting"),
+            KernelStatus::Error => mark("Error"),
+            KernelStatus::ShuttingDown => mark("Shutting Down"),
+            KernelStatus::Shutdown => mark("Shutdown"),
+            KernelStatus::Restarting => mark("Restarting"),
+        }
+    }
+
+    pub fn shown(&self) -> &'static str {
+        translate(self.name())
+    }
+}
+
 impl ToString for KernelStatus {
     fn to_string(&self) -> String {
-        match self {
-            KernelStatus::Idle => "Idle".to_string(),
-            KernelStatus::Busy => "Busy".to_string(),
-            KernelStatus::Starting => "Starting".to_string(),
-            KernelStatus::Error => "Error".to_string(),
-            KernelStatus::ShuttingDown => "Shutting Down".to_string(),
-            KernelStatus::Shutdown => "Shutdown".to_string(),
-            KernelStatus::Restarting => "Restarting".to_string(),
-        }
+        self.name().to_string()
     }
 }
 
@@ -1094,7 +1120,7 @@ impl ToString for KernelStatus {
 pub enum Kernel {
     RunningKernel(Box<dyn RunningKernel>),
     StartingKernel(Shared<Task<()>>),
-    ErroredLaunch(String),
+    ErroredLaunch(Message),
     ShuttingDown,
     Shutdown,
     Restarting,
@@ -1351,8 +1377,8 @@ pub(crate) mod test_support {
             cx.notify();
         }
 
-        fn kernel_errored(&mut self, error_message: String, _: &mut Context<Self>) {
-            self.errors.push(error_message);
+        fn kernel_errored(&mut self, error_message: Message, _: &mut Context<Self>) {
+            self.errors.push(error_message.to_string());
         }
     }
 }

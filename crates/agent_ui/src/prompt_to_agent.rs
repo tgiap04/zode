@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use github::check_log_tail::clean_text;
 use gpui::{App, AppContext as _, Entity, Task, Window};
+use i18n::t;
 use project::Project;
 use util::ResultExt as _;
 use workspace::{Toast, Workspace, notifications::NotificationId};
@@ -80,7 +81,7 @@ fn running_agent_or_toast(
     if tab.is_none() {
         show_toast::<NoAgentToTakeIt>(
             workspace,
-            "Start an agent in this project to send it this",
+            t("Start an agent in this project to send it this"),
             cx,
         );
     }
@@ -112,13 +113,19 @@ pub fn send_prompt_to_agent(
 /// lets go of what it sent once it is there, so it must not be lost on the way:
 /// a CLI that is still starting drops it, and one that asks something takes it
 /// for the answer.
-fn not_at_its_prompt(tab: &AgentView, cx: &App) -> Option<&'static str> {
+pub(crate) fn not_at_its_prompt(tab: &AgentView, cx: &App) -> Option<&'static str> {
     if tab.awaiting_approval() {
-        Some("The agent is asking for your permission; answer it, then send this again")
+        Some(t(
+            "The agent is asking for your permission; answer it, then send this again",
+        ))
     } else if tab.shows_menu(cx) {
-        Some("The agent is asking something; answer it, then send this again")
+        Some(t(
+            "The agent is asking something; answer it, then send this again",
+        ))
     } else if !tab.ready_for_prompt(cx) {
-        Some("The agent is not at its prompt yet; send this again when it is")
+        Some(t(
+            "The agent is not at its prompt yet; send this again when it is",
+        ))
     } else {
         None
     }
@@ -139,7 +146,7 @@ fn paste_into(
     if !tab.update(cx, |tab, cx| tab.paste_prompt(prompt, cx)) {
         show_toast::<PromptNotPasted>(
             workspace,
-            "The agent's input could not take the prompt; it was not sent",
+            t("The agent's input could not take the prompt; it was not sent"),
             cx,
         );
         return false;

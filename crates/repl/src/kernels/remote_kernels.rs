@@ -6,6 +6,7 @@ use gpui::{
 use http_client::{
     AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request, Response, StatusCode, Url,
 };
+use i18n::{Message, mark, tr_message};
 use jupyter_protocol::{
     ExecutionState, JupyterError, JupyterKernelspec, JupyterMessage, KernelInfoReply,
 };
@@ -89,7 +90,11 @@ pub async fn launch_remote_kernel(
                 error.kind()
             );
         }
-        anyhow::bail!("Failed to launch kernel: {status}: {}", quoted(&answer));
+        anyhow::bail!(tr_message!(
+            "Failed to launch kernel: {status}: {answer}",
+            status,
+            answer = quoted(&answer)
+        ));
     }
 
     let mut body = String::new();
@@ -99,7 +104,9 @@ pub async fn launch_remote_kernel(
         serde_json::from_str(&body).map_err(|error| unreadable_answer(&error))?;
     anyhow::ensure!(
         is_usable_kernel_id(&response.id),
-        "the Jupyter server answered with a kernel id that is not made of letters, digits, `-` and `_`. Its kernel was not taken, and may still run there."
+        mark(
+            "the Jupyter server answered with a kernel id that is not made of letters, digits, `-` and `_`. Its kernel was not taken, and may still run there."
+        )
     );
 
     Ok(response.id)
@@ -133,7 +140,7 @@ async fn delete_remote_kernel(
         StatusCode::NO_CONTENT => Ok(()),
         // Gone already, which is what was asked for.
         StatusCode::NOT_FOUND => Ok(()),
-        status => anyhow::bail!("Failed to shutdown kernel: {status}"),
+        status => anyhow::bail!(tr_message!("Failed to shutdown kernel: {status}", status)),
     }
 }
 
@@ -150,8 +157,11 @@ async fn send(
             .find_map(|cause| cause.downcast_ref::<std::io::Error>())
             .map(std::io::Error::kind);
         match kind {
-            Some(kind) => anyhow::anyhow!("the Jupyter server could not be reached ({kind})"),
-            None => anyhow::anyhow!("the Jupyter server could not be reached"),
+            Some(kind) => anyhow::anyhow!(tr_message!(
+                "the Jupyter server could not be reached ({kind})",
+                kind
+            )),
+            None => anyhow::anyhow!(mark("the Jupyter server could not be reached")),
         }
     })
 }
@@ -159,10 +169,10 @@ async fn send(
 /// What is wrong with an answer that is no JSON of the expected kind, without what
 /// it said: the parser quotes the values it stumbles over, at any length.
 fn unreadable_answer(error: &serde_json::Error) -> anyhow::Error {
-    anyhow::anyhow!(
-        "the Jupyter server's answer could not be read: {}",
-        describe_json_error(error)
-    )
+    anyhow::anyhow!(tr_message!(
+        "the Jupyter server's answer could not be read: {error}",
+        error = describe_json_error(error)
+    ))
 }
 
 /// A redirect is not what was asked for, and is not followed either: the request
@@ -171,8 +181,10 @@ fn unreadable_answer(error: &serde_json::Error) -> anyhow::Error {
 fn ensure_not_redirected(response: &Response<AsyncBody>) -> Result<()> {
     anyhow::ensure!(
         !response.status().is_redirection(),
-        "the Jupyter server answered with a redirect ({}) instead of doing what was asked",
-        response.status()
+        tr_message!(
+            "the Jupyter server answered with a redirect ({status}) instead of doing what was asked",
+            status = response.status()
+        )
     );
     Ok(())
 }
@@ -219,7 +231,7 @@ impl ServerKernel {
             deleted
                 .with_timeout(KERNEL_STOP_TIMEOUT, &executor)
                 .await
-                .context("the Jupyter server did not answer")?
+                .context(mark("the Jupyter server did not answer"))?
         })
     }
 
@@ -228,7 +240,7 @@ impl ServerKernel {
         self.executor.spawn(async move {
             deleted
                 .await
-                .context("deleting the kernel on the Jupyter server")
+                .context(mark("deleting the kernel on the Jupyter server"))
                 .log_err();
         })
     }
@@ -258,8 +270,10 @@ pub async fn list_remote_kernelspecs(
 
     anyhow::ensure!(
         response.status().is_success(),
-        "Failed to fetch kernel specs: {}",
-        response.status()
+        tr_message!(
+            "Failed to fetch kernel specs: {status}",
+            status = response.status()
+        )
     );
     let mut body = response.into_body();
 
@@ -280,7 +294,10 @@ pub async fn list_remote_kernelspecs(
         })
         .collect::<Vec<RemoteKernelSpecification>>();
 
-    anyhow::ensure!(!remote_kernelspecs.is_empty(), "No kernel specs found");
+    anyhow::ensure!(
+        !remote_kernelspecs.is_empty(),
+        mark("No kernel specs found")
+    );
     Ok(remote_kernelspecs)
 }
 
@@ -366,7 +383,7 @@ impl RemoteRunningKernel {
                     while let Some(message) = request_rx.next().await {
                         w.send(message)
                             .await
-                            .context("sending to the Jupyter server")
+                            .context(mark("sending to the Jupyter server"))
                             .log_err();
                     }
                     Ok(())
@@ -408,15 +425,18 @@ async fn connect_to_launched_kernel(
 /// The address a kernel's messages are exchanged at.
 fn channels_address(remote_server: &RemoteServer, kernel_id: &str) -> Result<Url> {
     let mut address = Url::parse(&remote_server.api_url(&format!("/kernels/{kernel_id}/channels")))
-        .context("the address of the Jupyter server")?;
+        .context(mark("the address of the Jupyter server"))?;
     let scheme = match address.scheme() {
         "http" => "ws",
         "https" => "wss",
-        other => anyhow::bail!("a Jupyter server is reached over http or https, not {other}"),
+        other => anyhow::bail!(tr_message!(
+            "a Jupyter server is reached over http or https, not {other}",
+            other
+        )),
     };
     address
         .set_scheme(scheme)
-        .map_err(|()| anyhow::anyhow!("the address of the Jupyter server cannot be used"))?;
+        .map_err(|()| anyhow::anyhow!(mark("the address of the Jupyter server cannot be used")))?;
     address
         .query_pairs_mut()
         .append_pair("token", &remote_server.token);
@@ -486,7 +506,7 @@ async fn receive_messages<S: KernelSession + 'static>(
     session: WeakEntity<S>,
     cx: &mut AsyncWindowContext,
 ) {
-    let mut error_message = "the connection to the Jupyter server was closed".to_string();
+    let mut error_message = Message::from(mark("the connection to the Jupyter server was closed"));
     loop {
         let message = match contain_panic("reading from the Jupyter server", messages.next()).await
         {
@@ -494,7 +514,10 @@ async fn receive_messages<S: KernelSession + 'static>(
             Ok(None) => break,
             // A stream that panicked is in no state to be read again.
             Err(error) => {
-                error_message = format!("the kernel was given up: {error}");
+                error_message = tr_message!(
+                    "the kernel was given up: {error}",
+                    error = Message::of(&error)
+                );
                 break;
             }
         };
@@ -509,7 +532,10 @@ async fn receive_messages<S: KernelSession + 'static>(
                 }
             }
             Err(error) if error.is::<tungstenite::Error>() => {
-                error_message.push_str(&format!(": {error}"));
+                error_message = Message::new(
+                    format!("{error_message}: {error}"),
+                    format!("{error_message:#}: {error}"),
+                );
                 break;
             }
             // Only this message is lost: the connection is fine.

@@ -15,6 +15,8 @@ fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings_store = settings::SettingsStore::test(cx);
         cx.set_global(settings_store);
+        // A database of this test's own: the panel remembers what it shows.
+        cx.set_global(db::AppDatabase::test_new());
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         // Before any window exists: `crate::init` registers its actions through
         // `cx.observe_new`, which only fires for workspaces created after it.
@@ -3378,5 +3380,228 @@ async fn a_new_keystroke_cancels_the_old_scan(cx: &mut TestAppContext) {
     assert!(
         cx.debug_bounds("agent-history-snippet:2").is_some(),
         "the new query's hit is shown"
+    );
+}
+
+/// A panel listing every project over a real folder for "elsewhere": opening a
+/// folder reads the disk, so a folder that is to be found there has to exist.
+async fn panel_listing_every_project(
+    elsewhere: &std::path::Path,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<AgentHistoryPanel>,
+    Entity<workspace::Workspace>,
+    gpui::WindowHandle<MultiWorkspace>,
+    VisualTestContext,
+) {
+    init_test(cx);
+    let app_state = cx.update(workspace::AppState::test);
+    cx.update(|cx| workspace::AppState::set_global(app_state.clone(), cx));
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    fs.insert_tree(elsewhere, json!({ "b.txt": "" })).await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let panel: Entity<AgentHistoryPanel> = workspace.update_in(&mut cx, |workspace, window, cx| {
+        cx.new(|cx| AgentHistoryPanel::new(workspace, window, cx))
+    });
+    panel.update(&mut cx, |panel, _| panel.providers.clear());
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx);
+        workspace.right_dock().update(cx, |dock, cx| {
+            dock.set_open(true, window, cx);
+        });
+        workspace.toggle_panel_focus::<AgentHistoryPanel>(window, cx);
+    });
+    cx.run_until_parked();
+    (panel, workspace, window, cx)
+}
+
+fn show_every_project(panel: &Entity<AgentHistoryPanel>, cx: &mut VisualTestContext) {
+    panel.update(cx, |panel, cx| {
+        let mut scope = panel.scope;
+        scope.every_project = true;
+        panel.set_scope(scope, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn resuming_another_projects_session_opens_its_folder_first(cx: &mut TestAppContext) {
+    let elsewhere = tempfile::tempdir().expect("a folder of another project");
+    let (panel, workspace, window, mut cx) =
+        panel_listing_every_project(elsewhere.path(), cx).await;
+    let target = session("one", &elsewhere.path().to_string_lossy(), "Elsewhere", 300);
+    panel.update(&mut cx, |panel, cx| {
+        let sessions = vec![target.clone()];
+        panel
+            .store
+            .update(cx, |store, cx| store.set_index_for_test(sessions, cx));
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("agent-history-row:1").is_none(),
+        "one project's list does not hold another's session"
+    );
+    show_every_project(&panel, &mut cx);
+    assert!(
+        cx.debug_bounds("agent-history-row:1").is_some(),
+        "every project's list holds it"
+    );
+    let before = active_item_of(&workspace, &mut cx);
+
+    panel.update_in(&mut cx, |panel, window, cx| {
+        panel.resume(&target, agent_sessions::Fork::Continue, window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        active_item_of(&workspace, &mut cx),
+        before,
+        "nothing was opened in the project on screen"
+    );
+    let opened = window
+        .read_with(&cx, |multi_workspace, cx| {
+            multi_workspace
+                .workspaces()
+                .find(|workspace| {
+                    workspace
+                        .read(cx)
+                        .root_paths(cx)
+                        .iter()
+                        .any(|root| root.as_ref() == elsewhere.path())
+                })
+                .cloned()
+        })
+        .expect("the window is there")
+        .expect("the session's folder was opened in it");
+    assert!(
+        active_item_of(&opened, &mut cx).is_some(),
+        "the session's tab is in its own folder"
+    );
+}
+
+#[gpui::test]
+async fn a_folder_that_is_gone_is_not_opened_and_is_said_to_be_gone(cx: &mut TestAppContext) {
+    let elsewhere = tempfile::tempdir().expect("a folder of another project");
+    let (panel, workspace, window, mut cx) =
+        panel_listing_every_project(elsewhere.path(), cx).await;
+    let gone = elsewhere.path().join("removed");
+    let target = session("one", &gone.to_string_lossy(), "Gone", 300);
+    show_every_project(&panel, &mut cx);
+    let before = active_item_of(&workspace, &mut cx);
+
+    panel.update_in(&mut cx, |panel, window, cx| {
+        panel.resume(&target, agent_sessions::Fork::Continue, window, cx)
+    });
+    cx.run_until_parked();
+
+    assert!(has_message(
+        &workspace,
+        super::session_folder::FOLDER_GONE,
+        &mut cx
+    ));
+    assert_eq!(active_item_of(&workspace, &mut cx), before);
+    let count = window
+        .read_with(&cx, |multi_workspace, _| {
+            multi_workspace.workspaces().count()
+        })
+        .expect("the window is there");
+    assert_eq!(count, 1, "no workspace was made for a missing folder");
+}
+
+#[gpui::test]
+async fn the_switch_for_every_project_is_off_at_first_and_remembered(cx: &mut TestAppContext) {
+    let elsewhere = tempfile::tempdir().expect("a folder of another project");
+    let (panel, workspace, _, mut cx) = panel_listing_every_project(elsewhere.path(), cx).await;
+    assert!(!panel.read_with(&cx, |panel, _| panel.scope.every_project));
+    let switch = cx
+        .debug_bounds("agent-history-every-project")
+        .expect("the switch is under the search box");
+    cx.simulate_click(
+        switch.origin + gpui::point(px(8.), switch.size.height / 2.),
+        gpui::Modifiers::default(),
+    );
+    cx.run_until_parked();
+    assert!(panel.read_with(&cx, |panel, _| panel.scope.every_project));
+
+    let again: Entity<AgentHistoryPanel> = workspace.update_in(&mut cx, |workspace, window, cx| {
+        cx.new(|cx| AgentHistoryPanel::new(workspace, window, cx))
+    });
+    assert!(again.read_with(&cx, |panel, _| panel.scope.every_project));
+}
+
+#[gpui::test]
+async fn opening_a_row_reads_what_was_said_and_closing_it_forgets(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let directory = tempfile::tempdir().expect("a place for a transcript");
+    let log = directory.path().join("one.jsonl");
+    std::fs::write(
+        &log,
+        r#"{"type":"user","message":{"content":"where did we get to"}}"#,
+    )
+    .expect("the transcript is written");
+    let mut target = session("one", "/root", "First", 300);
+    target.log_path = Some(log);
+    let (panel, mut cx) =
+        panel_with(&["/root"], vec![target.clone()], Vec::new(), fs.clone(), cx).await;
+    panel.update(&mut cx, |panel, _| {
+        panel.providers = vec![Arc::new(agent_sessions::ClaudeProvider::new(
+            directory.path().to_path_buf(),
+        ))];
+    });
+    let workspace = panel_workspace(&panel, &mut cx);
+    let before = active_item_of(&workspace, &mut cx);
+    let row = cx
+        .debug_bounds(FIRST_SESSION_ROW)
+        .expect("the session is listed");
+
+    cx.simulate_click(
+        row.origin + gpui::point(px(40.), px(12.)),
+        gpui::Modifiers::default(),
+    );
+    cx.run_until_parked();
+
+    panel.read_with(&cx, |panel, _| {
+        let Some(super::panel::Said::Read(said)) = panel.excerpts.get(&target.id) else {
+            panic!("the open row holds what was said");
+        };
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].text, "where did we get to");
+    });
+    assert!(cx.debug_bounds("agent-history-excerpt:1").is_some());
+    assert_eq!(
+        active_item_of(&workspace, &mut cx),
+        before,
+        "nothing was started"
+    );
+
+    panel.update(&mut cx, |panel, cx| panel.toggle_row(&target, cx));
+    assert!(panel.read_with(&cx, |panel, _| panel.excerpts.is_empty()));
+}
+
+#[test]
+fn a_row_names_the_account_its_session_ran_under() {
+    use agent_sessions::{AccountStore, SessionHolder};
+
+    let account = AccountStore {
+        agent: AgentKind::OpenCode,
+        label: "Work".into(),
+        home: "/accounts/work".into(),
+        store: "/accounts/work/data/opencode".into(),
+    };
+    assert_eq!(
+        super::panel::holder_label(SessionHolder::Account(account)),
+        "Work"
+    );
+    assert_eq!(
+        super::panel::holder_label(SessionHolder::Own),
+        "Own sign-in"
     );
 }

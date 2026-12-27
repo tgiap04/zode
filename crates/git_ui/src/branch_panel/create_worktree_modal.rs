@@ -14,9 +14,10 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Render, Window,
-    prelude::*,
+    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Render, ScrollHandle,
+    Window, prelude::*,
 };
+use i18n::{t, tr};
 use project::git_store::{Repository, RepositoryId};
 use settings::Settings as _;
 use ui::{
@@ -28,9 +29,12 @@ use ui_input::{ErasedEditorEvent, InputField};
 use workspace::{ModalView, Workspace};
 use zode_actions::{NewWorktreeBranchTarget, WorktreeIssue};
 
+use crate::branch_panel::base_field::{BaseField, BaseRef};
+use crate::branch_panel::folder_choice::FolderChoice;
 use crate::branch_panel::panel::BranchPanel;
 use crate::worktree_service::{
-    ask_to_open_by_itself, classify_worktrees, is_same_repository, repositories_inside,
+    CheckoutOptions, ask_to_open_by_itself, classify_worktrees, is_same_repository,
+    repositories_inside,
 };
 
 /// Which way the new checkout is named.
@@ -47,8 +51,8 @@ impl NameMode {
 
     fn label(self) -> &'static str {
         match self {
-            NameMode::Name => "Name",
-            NameMode::Branch => "Branch",
+            NameMode::Name => t("Name"),
+            NameMode::Branch => t("Branch"),
         }
     }
 
@@ -61,8 +65,8 @@ impl NameMode {
 
     fn placeholder(self) -> &'static str {
         match self {
-            NameMode::Name => "Name the branch this worktree will work on",
-            NameMode::Branch => "Filter existing branches",
+            NameMode::Name => t("Name the branch this worktree will work on"),
+            NameMode::Branch => t("Filter existing branches"),
         }
     }
 
@@ -120,7 +124,7 @@ pub(crate) fn chosen_worktree_name(
             if name.is_empty() {
                 return Ok(None);
             }
-            crate::worktree_names::validate_worktree_name(name)?;
+            crate::worktree_names::validate_worktree_name(name).map_err(i18n::translate)?;
             Ok(Some(name.to_string()))
         }
     }
@@ -146,6 +150,11 @@ pub(crate) fn default_location(
             repo_path.to_path_buf()
         }
     }
+}
+
+fn made_up_name(taken: &[SharedString]) -> String {
+    let taken: Vec<&str> = taken.iter().map(|name| name.as_ref()).collect();
+    crate::worktree_names::generate_worktree_name(&taken, &mut rand::rng()).unwrap_or_default()
 }
 
 /// One of the project's repositories, and whether it gets a worktree.
@@ -185,6 +194,13 @@ pub(crate) struct CreateWorktreeModal {
     issue: Option<WorktreeIssue>,
     /// Empty when the project has one repository, and there is no choice.
     repositories: Vec<RepositoryChoice>,
+    /// The repository the form was opened for.
+    repository_directory: Option<PathBuf>,
+    base_field: Entity<BaseField>,
+    folders: Entity<FolderChoice>,
+    /// The name a branch gets when it is left to Zode.
+    generated_name: String,
+    body_scroll: ScrollHandle,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -216,11 +232,22 @@ impl CreateWorktreeModal {
     ) -> Self {
         let name_input = cx.new(|cx| InputField::new(window, cx, NameMode::Name.placeholder()));
         let worktree_name_input = cx.new(|cx| {
-            InputField::new(window, cx, "Name the worktree (optional)")
-                .label("Worktree name")
+            InputField::new(window, cx, t("Name the worktree (optional)"))
+                .label(t("Worktree name"))
                 .label_size(LabelSize::Small)
         });
-        let subscriptions = Self::redraw_on_edit(&name_input, &worktree_name_input, window, cx);
+        let refs = branches
+            .iter()
+            .map(|name| BaseRef {
+                label: name.clone(),
+                full_name: format!("refs/heads/{name}").into(),
+            })
+            .collect();
+        let base_field = cx.new(|cx| BaseField::new(refs, window, cx));
+        let folders = cx.new(|cx| FolderChoice::new(window, cx));
+        let mut subscriptions = Self::redraw_on_edit(&name_input, &worktree_name_input, window, cx);
+        subscriptions.extend(Self::follow_sources(&base_field, &folders, cx));
+        let generated_name = made_up_name(&branches);
 
         Self {
             focus_handle: cx.focus_handle(),
@@ -238,8 +265,112 @@ impl CreateWorktreeModal {
             create_more: false,
             issue: None,
             repositories: Vec::new(),
+            repository_directory: None,
+            base_field,
+            folders,
+            generated_name,
+            body_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The repository the form is about, for the refs a branch can start from
+    /// and the folders that can be checked out.
+    fn with_repository(
+        mut self,
+        repository: &Entity<Repository>,
+        remote_branches: Vec<BaseRef>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        self.repository_directory = Some(repository.read(cx).work_directory_abs_path.to_path_buf());
+        self.base_field.update(cx, |base_field, cx| {
+            base_field.add_branches(remote_branches, cx)
+        });
+        let tags = repository.update(cx, |repository, _| repository.tags());
+        let base_field = self.base_field.downgrade();
+        cx.spawn(async move |_, cx| {
+            let tags = tags.await??;
+            base_field.update(cx, |base_field, cx| {
+                let tags = tags.iter().map(|tag| BaseRef::tag(&tag.name)).collect();
+                base_field.set_tags(tags, cx);
+            })
+        })
+        .detach_and_log_err(cx);
+        self
+    }
+
+    /// Redraws with the base and the folders, and lists the folders again when
+    /// the revision they are read at changes.
+    fn follow_sources(
+        base_field: &Entity<BaseField>,
+        folders: &Entity<FolderChoice>,
+        cx: &mut Context<Self>,
+    ) -> [gpui::Subscription; 2] {
+        [
+            cx.observe(base_field, |modal, _, cx| {
+                modal.list_folders(cx);
+                cx.notify();
+            }),
+            cx.observe(folders, |modal, _, cx| {
+                modal.list_folders(cx);
+                cx.notify();
+            }),
+        ]
+    }
+
+    /// The repository whose folders are offered: the one a worktree is made
+    /// of. With several ticked there is no one tree to offer folders from.
+    fn folders_repository(&self) -> Option<PathBuf> {
+        match self.chosen_repositories() {
+            Some(mut chosen) if chosen.len() == 1 => chosen.pop(),
+            Some(_) => None,
+            None => self.repository_directory.clone(),
+        }
+    }
+
+    fn folders_offered(&self) -> bool {
+        self.chosen_repositories()
+            .is_none_or(|chosen| chosen.len() == 1)
+    }
+
+    fn chosen_folders(&self, cx: &App) -> Option<Vec<String>> {
+        self.folders_offered()
+            .then(|| self.folders.read(cx).chosen())
+            .flatten()
+    }
+
+    fn list_folders(&mut self, cx: &mut Context<Self>) {
+        if !self.folders.read(cx).enabled() {
+            return;
+        }
+        let Some(directory) = self.folders_repository() else {
+            return;
+        };
+        // A base typed by hand is not followed: it is half a name until the
+        // last key, and the folders of HEAD are close enough to choose from.
+        let revision = match self.mode {
+            NameMode::Name => self
+                .base_field
+                .read(cx)
+                .picked(cx)
+                .map(|base| base.full_name.to_string()),
+            NameMode::Branch => self.selected_branch.as_ref().map(|name| name.to_string()),
+        }
+        .unwrap_or_else(|| "HEAD".to_string());
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let project = workspace.read(cx).project().read(cx);
+        let Some(repository) = project
+            .repositories(cx)
+            .values()
+            .find(|repository| *repository.read(cx).work_directory_abs_path == *directory)
+            .cloned()
+        else {
+            return;
+        };
+        self.folders
+            .update(cx, |folders, cx| folders.list(&repository, revision, cx));
     }
 
     pub(crate) fn with_repositories(mut self, repositories: Vec<RepositoryChoice>) -> Self {
@@ -257,7 +388,7 @@ impl CreateWorktreeModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = crate::worktree_service::branch_name_for_issue(issue.number, &issue.title);
+        let name = crate::worktree_service::branch_name_for_issue(&issue.reference, &issue.title);
         let name = std::iter::once(name.clone())
             .chain((2..100).map(|number| format!("{name}-{number}")))
             .find(|name| !self.branches.iter().any(|branch| branch.as_ref() == name))
@@ -292,7 +423,12 @@ impl CreateWorktreeModal {
         let create_more = previous.create_more;
         let issue = previous.issue.clone();
         let repositories = previous.repositories.clone();
-        let subscriptions = Self::redraw_on_edit(&name_input, &worktree_name_input, window, cx);
+        let repository_directory = previous.repository_directory.clone();
+        let base_field = previous.base_field.clone();
+        let folders = previous.folders.clone();
+        let generated_name = previous.generated_name.clone();
+        let mut subscriptions = Self::redraw_on_edit(&name_input, &worktree_name_input, window, cx);
+        subscriptions.extend(Self::follow_sources(&base_field, &folders, cx));
 
         Self {
             focus_handle: cx.focus_handle(),
@@ -310,6 +446,11 @@ impl CreateWorktreeModal {
             create_more,
             issue,
             repositories,
+            repository_directory,
+            base_field,
+            folders,
+            generated_name,
+            body_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -350,11 +491,40 @@ impl CreateWorktreeModal {
         {
             return None;
         }
-        chosen_target(
+        if self
+            .chosen_folders(cx)
+            .is_some_and(|folders| folders.is_empty())
+        {
+            return None;
+        }
+        let typed = self.name_input.read(cx).text(cx);
+        let name = if self.name_is_generated(cx) {
+            &self.generated_name
+        } else {
+            &typed
+        };
+        let mut target = chosen_target(
             self.mode,
-            &self.name_input.read(cx).text(cx),
+            name,
             self.selected_branch.as_ref().map(|name| name.as_ref()),
-        )
+        )?;
+        if let NewWorktreeBranchTarget::NewBranch { base, .. } = &mut target {
+            let base_field = self.base_field.read(cx);
+            if base_field.problem(cx).is_some() {
+                return None;
+            }
+            *base = base_field.base(cx);
+        }
+        Some(target)
+    }
+
+    /// Whether Zode names the branch: nothing is typed, and there is an agent
+    /// whose task can give it a better name later.
+    fn name_is_generated(&self, cx: &App) -> bool {
+        self.mode == NameMode::Name
+            && self.agent.is_some()
+            && !self.generated_name.is_empty()
+            && self.name_input.read(cx).text(cx).trim().is_empty()
     }
 
     /// The repositories to make a worktree of; `None` when there is no choice.
@@ -388,7 +558,7 @@ impl CreateWorktreeModal {
             directories: true,
             multiple: false,
             show_hidden: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(t("Choose").into()),
         };
         let remote_project = self
             .workspace
@@ -476,6 +646,7 @@ impl CreateWorktreeModal {
         let editor = self.name_input.read(cx).editor().clone();
         editor.set_placeholder_text(mode.placeholder(), window, cx);
         editor.clear(window, cx);
+        self.list_folders(cx);
         cx.notify();
     }
 
@@ -519,6 +690,13 @@ impl CreateWorktreeModal {
             return;
         };
         let location = self.location.clone();
+        let options = CheckoutOptions {
+            folders: self.chosen_folders(cx),
+            name_is_generated: self.name_is_generated(cx),
+        };
+        if options.folders.is_some() {
+            self.folders.update(cx, |folders, cx| folders.remember(cx));
+        }
 
         // The agent rides on the action rather than being started here.
         // `worktree_service` runs it from the new workspace's own init hook, so
@@ -527,7 +705,7 @@ impl CreateWorktreeModal {
         // from the tab and is not.
         self.workspace
             .update(cx, |workspace, cx| {
-                crate::worktree_service::handle_create_worktree(
+                crate::worktree_service::handle_create_worktree_with(
                     workspace,
                     &zode_actions::CreateWorktree {
                         worktree_name,
@@ -538,6 +716,7 @@ impl CreateWorktreeModal {
                         issue: self.issue.clone(),
                         repositories: self.chosen_repositories(),
                     },
+                    options,
                     window,
                     None,
                     cx,
@@ -553,6 +732,9 @@ impl CreateWorktreeModal {
             self.selected_branch = None;
             // The next worktree is for something else.
             self.issue = None;
+            let used = SharedString::from(std::mem::take(&mut self.generated_name));
+            let taken: Vec<_> = self.branches.iter().cloned().chain([used]).collect();
+            self.generated_name = made_up_name(&taken);
             // The click that turned "Create more" on left focus on the modal's
             // root, where typed text goes nowhere.
             window.focus(&self.name_input.focus_handle(cx), cx);
@@ -588,12 +770,14 @@ impl Render for CreateWorktreeModal {
             // Tall enough for the agent chips' fourth row, which twelve agents
             // wrap onto at this width.
             .max_h(rems(52.))
+            .flex()
+            .flex_col()
             .child(
-                Modal::new("create-worktree", None)
+                Modal::new("create-worktree", Some(self.body_scroll.clone()))
                     .header(
                         ModalHeader::new()
                             .show_dismiss_button(true)
-                            .child(Headline::new("Create Worktree").size(HeadlineSize::Medium)),
+                            .child(Headline::new(t("Create Worktree")).size(HeadlineSize::Medium)),
                     )
                     .section(
                         Section::new().child(
@@ -601,13 +785,13 @@ impl Render for CreateWorktreeModal {
                                 .w_full()
                                 .gap_3()
                                 .child(self.render_readonly_field(
-                                    "Project",
+                                    t("Project"),
                                     &self.project_name,
                                     None,
                                     cx,
                                 ))
                                 .child(self.render_readonly_field(
-                                    "Run on",
+                                    t("Run on"),
                                     &self.run_on,
                                     Some(self.run_on_path.clone()),
                                     cx,
@@ -620,6 +804,9 @@ impl Render for CreateWorktreeModal {
                                 })
                                 .child(self.render_location_section(cx))
                                 .child(self.render_name_section(cx))
+                                .when(self.folders_offered(), |this| {
+                                    this.child(self.folders.clone())
+                                })
                                 .child(self.render_agent_section(cx)),
                         ),
                     )
@@ -629,10 +816,10 @@ impl Render for CreateWorktreeModal {
                                 div()
                                     .id("create-more")
                                     .debug_selector(|| "create-more".into())
-                                    .tooltip(Tooltip::text("Keep this open after creating"))
+                                    .tooltip(Tooltip::text(t("Keep this open after creating")))
                                     .child(SwitchField::new(
                                         "create-more-switch",
-                                        Some("Create more"),
+                                        Some(t("Create more")),
                                         None,
                                         self.create_more,
                                         cx.listener(|modal, state: &ToggleState, _, cx| {
@@ -646,12 +833,12 @@ impl Render for CreateWorktreeModal {
                                     .debug_selector(|| "create-worktree-actions".into())
                                     .gap_1()
                                     .child(
-                                        Button::new("cancel", "Cancel").on_click(
+                                        Button::new("cancel", t("Cancel")).on_click(
                                             cx.listener(|_, _, _, cx| cx.emit(DismissEvent)),
                                         ),
                                     )
                                     .child(
-                                        Button::new("create", "Create Worktree")
+                                        Button::new("create", t("Create Worktree"))
                                             .style(ButtonStyle::Brand)
                                             .disabled(!can_create)
                                             .key_binding(
@@ -747,18 +934,18 @@ impl CreateWorktreeModal {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let hint = if self.agent.is_some() {
-            "The issue is put at the agent's input for you to read over and send"
+            t("The issue is put at the agent's input for you to read over and send")
         } else {
-            "The issue is shown on the worktree's card. Choose an agent below to hand it over"
+            t("The issue is shown on the worktree's card. Choose an agent below to hand it over")
         };
         v_flex()
             .w_full()
             .gap_1p5()
-            .child(field_label("Issue"))
+            .child(field_label(t("Issue")))
             .child(
                 field_box(cx)
                     .debug_selector(|| "create-worktree-field-Issue".into())
-                    .child(Label::new(format!("#{}", issue.number)).weight(FontWeight::MEDIUM))
+                    .child(Label::new(issue.reference.to_string()).weight(FontWeight::MEDIUM))
                     .child(
                         div()
                             .flex_1()
@@ -768,7 +955,7 @@ impl CreateWorktreeModal {
                     .child(
                         IconButton::new("remove-issue", IconName::Close)
                             .icon_size(IconSize::Small)
-                            .tooltip(Tooltip::text("Not for This Issue"))
+                            .tooltip(Tooltip::text(t("Not for This Issue")))
                             .on_click(cx.listener(|modal, _, _, cx| {
                                 modal.issue = None;
                                 cx.notify();
@@ -783,7 +970,7 @@ impl CreateWorktreeModal {
         v_flex()
             .w_full()
             .gap_1p5()
-            .child(field_label("Repositories"))
+            .child(field_label(t("Repositories")))
             .child(h_flex().w_full().gap_x_4().gap_y_1().flex_wrap().children(
                 self.repositories.iter().enumerate().map(|(index, choice)| {
                     div()
@@ -799,16 +986,17 @@ impl CreateWorktreeModal {
                                     if let Some(choice) = modal.repositories.get_mut(index) {
                                         choice.chosen = *state == ToggleState::Selected;
                                     }
+                                    modal.list_folders(cx);
                                     cx.notify();
                                 },
                             )),
                         )
                 }),
             ))
-            .child(field_hint(
+            .child(field_hint(t(
                 "Each gets a worktree on a branch of the same name. The others are left out of \
                  the new window",
-            ))
+            )))
     }
 
     /// The Location field: where it goes, and a button to change it.
@@ -820,7 +1008,7 @@ impl CreateWorktreeModal {
         v_flex()
             .w_full()
             .gap_1p5()
-            .child(field_label("Location"))
+            .child(field_label(t("Location")))
             .child(
                 h_flex()
                     .w_full()
@@ -840,7 +1028,7 @@ impl CreateWorktreeModal {
                             ),
                     )
                     .child(
-                        Button::new("choose-location", "Choose\u{2026}")
+                        Button::new("choose-location", t("Choose\u{2026}"))
                             .style(ButtonStyle::Outlined)
                             .size(ButtonSize::Large)
                             .on_click(cx.listener(|modal, _, window, cx| {
@@ -848,9 +1036,9 @@ impl CreateWorktreeModal {
                             })),
                     ),
             )
-            .child(field_hint(format!(
-                "The checkout lands in a folder named after the branch, inside {}",
-                self.location.display()
+            .child(field_hint(tr!(
+                "The checkout lands in a folder named after the branch, inside {location}",
+                location = self.location.display()
             )))
     }
 
@@ -861,7 +1049,7 @@ impl CreateWorktreeModal {
         v_flex()
             .w_full()
             .gap_1p5()
-            .child(field_label("Name or 'Create From'"))
+            .child(field_label(t("Name or 'Create From'")))
             .child(
                 div().debug_selector(|| "name-mode".into()).child(
                     ToggleButtonGroup::single_row(
@@ -881,11 +1069,21 @@ impl CreateWorktreeModal {
                 ),
             )
             .child(self.name_input.clone())
+            .when(self.name_is_generated(cx), |this| {
+                this.child(field_hint(tr!(
+                    "Zode names the branch {name}, and offers a name from the task once the agent \
+                     has it",
+                    name = self.generated_name
+                )))
+            })
             .when_some(matches, |this, matches| {
                 this.child(self.render_branch_matches(matches, cx))
             })
             .when_some(self.colliding_branch(cx), |this, branch| {
                 this.child(self.render_branch_collision(branch, cx))
+            })
+            .when(mode == NameMode::Name, |this| {
+                this.child(div().pt_1().child(self.base_field.clone()))
             })
             .when(mode == NameMode::Branch, |this| {
                 let problem = match self.worktree_name(cx) {
@@ -931,9 +1129,7 @@ impl CreateWorktreeModal {
                     .color(Color::Warning),
             )
             .child(
-                Label::new(format!(
-                    "A branch named {branch} already exists. Use 'Create From' to make a worktree for it."
-                ))
+                Label::new(tr!("A branch named {branch} already exists. Use 'Create From' to make a worktree for it.", branch))
                 .size(LabelSize::Small)
                 .color(Color::Muted),
             )
@@ -990,6 +1186,7 @@ impl CreateWorktreeModal {
                     }))
                     .on_click(cx.listener(move |modal, _, _, cx| {
                         modal.selected_branch = Some(chosen.clone());
+                        modal.list_folders(cx);
                         cx.notify();
                     }))
             }))
@@ -1001,7 +1198,7 @@ impl CreateWorktreeModal {
         v_flex()
             .w_full()
             .gap_1p5()
-            .child(field_label("Agent"))
+            .child(field_label(t("Agent")))
             .child(
                 h_flex()
                     .w_full()
@@ -1112,13 +1309,20 @@ fn open_form(
     // `handle_create_worktree` reads it from the project too.
     let run_on: SharedString = project
         .remote_connection_options(cx)
-        .map_or("This machine".into(), |_| "Remote".into());
+        .map_or(t("This machine").into(), |_| t("Remote").into());
     let branches: Vec<SharedString> = snapshot
         .branch_list
         .iter()
         .filter(|branch| !branch.is_remote())
         .map(|branch| SharedString::from(branch.name().to_string()))
         .collect();
+    let remote_branches: Vec<BaseRef> = snapshot
+        .branch_list
+        .iter()
+        .filter(|branch| branch.is_remote())
+        .map(BaseRef::branch)
+        .collect();
+    let repository_to_read = repository.clone();
     let project_name = snapshot.display_name();
     let (roots, folders) = classify_worktrees(project, cx);
     let inside = repositories_inside(&folders, &roots, project, cx);
@@ -1163,6 +1367,7 @@ fn open_form(
             window,
             cx,
         )
+        .with_repository(&repository_to_read, remote_branches, cx)
         .with_repositories(repositories);
         match issue {
             Some(issue) => form.with_issue(issue, agent, window, cx),
@@ -1499,8 +1704,10 @@ mod form {
 
     fn issue() -> WorktreeIssue {
         WorktreeIssue {
-            repository: "o/zode".to_string(),
-            number: 12,
+            reference: zode_actions::IssueReference::GitHub {
+                repository: "o/zode".to_string(),
+                number: 12,
+            },
             title: "Login fails on Safari".to_string(),
             url: "https://github.com/o/zode/issues/12".to_string(),
             body: String::new(),
@@ -1744,6 +1951,210 @@ mod form {
             .debug_bounds("create-worktree-agent-Claude Code")
             .expect("the agent chip was not drawn");
         assert_eq!(chip.size.height, gpui::px(28.));
+    }
+
+    fn set_base(
+        modal: &Entity<CreateWorktreeModal>,
+        text: &str,
+        cx: &mut VisualTestContext,
+    ) -> Option<NewWorktreeBranchTarget> {
+        let editor = modal.read_with(cx, |modal, cx| {
+            modal.base_field.read(cx).input.read(cx).editor().clone()
+        });
+        cx.update(|window, cx| editor.set_text(text, window, cx));
+        cx.run_until_parked();
+        modal.read_with(cx, |modal, cx| modal.target(cx))
+    }
+
+    fn new_branch(name: &str, base: Option<&str>) -> Option<NewWorktreeBranchTarget> {
+        Some(NewWorktreeBranchTarget::NewBranch {
+            name: name.to_string(),
+            base: base.map(str::to_string),
+        })
+    }
+
+    #[gpui::test]
+    async fn a_base_typed_is_what_the_new_branch_starts_from(cx: &mut TestAppContext) {
+        let (modal, cx) = open(cx);
+        type_name(&modal, "feat", cx);
+        assert_eq!(
+            modal.read_with(cx, |modal, cx| modal.target(cx)),
+            new_branch("feat", None),
+            "nothing typed is HEAD"
+        );
+        assert_eq!(
+            set_base(&modal, " 1a2b3c ", cx),
+            new_branch("feat", Some("1a2b3c"))
+        );
+        for unusable in ["--force", "two words"] {
+            assert_eq!(set_base(&modal, unusable, cx), None, "{unusable}");
+        }
+        assert_eq!(set_base(&modal, "", cx), new_branch("feat", None));
+    }
+
+    #[gpui::test]
+    async fn a_base_picked_from_the_list_is_named_in_full(cx: &mut TestAppContext) {
+        let (modal, cx) = open(cx);
+        type_name(&modal, "feat", cx);
+        assert!(cx.debug_bounds("create-worktree-base-main").is_none());
+
+        click_along("create-worktree-base-list-toggle", 0.5, cx);
+        click_along("create-worktree-base-main", 0.5, cx);
+
+        assert_eq!(
+            modal.read_with(cx, |modal, cx| modal.target(cx)),
+            new_branch("feat", Some("refs/heads/main"))
+        );
+        assert!(cx.debug_bounds("create-worktree-base-main").is_none());
+        assert_eq!(
+            set_base(&modal, "mai", cx),
+            new_branch("feat", Some("mai")),
+            "typing over a pick drops it"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_name_left_empty_for_an_agent_is_made_up(cx: &mut TestAppContext) {
+        let (modal, cx) = open(cx);
+        assert_eq!(modal.read_with(cx, |modal, cx| modal.target(cx)), None);
+        modal.update(cx, |modal, cx| {
+            modal.agent = Some("codex-acp");
+            cx.notify();
+        });
+        let made_up = modal.read_with(cx, |modal, cx| {
+            assert!(modal.name_is_generated(cx));
+            modal.generated_name.clone()
+        });
+        assert!(made_up.contains('-'), "{made_up}");
+        assert_eq!(
+            modal.read_with(cx, |modal, cx| modal.target(cx)),
+            new_branch(&made_up, None)
+        );
+        type_name(&modal, "mine", cx);
+        modal.read_with(cx, |modal, cx| {
+            assert!(!modal.name_is_generated(cx));
+            assert_eq!(modal.target(cx), new_branch("mine", None));
+        });
+    }
+
+    #[gpui::test]
+    async fn only_some_folders_waits_for_a_folder(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let (modal, cx) = open(cx);
+        type_name(&modal, "feat", cx);
+        click_along("create-worktree-only-folders", 0.02, cx);
+        modal.read_with(cx, |modal, cx| {
+            assert!(modal.folders.read(cx).enabled());
+            assert_eq!(modal.target(cx), None, "no folder is chosen");
+        });
+        let folders = modal.read_with(cx, |modal, _| modal.folders.clone());
+        folders.update(cx, |folders, cx| {
+            folders.set_selected("src".into(), true, cx)
+        });
+        modal.read_with(cx, |modal, cx| {
+            assert_eq!(modal.target(cx), new_branch("feat", None));
+        });
+    }
+
+    #[gpui::test]
+    async fn the_folders_of_the_repository_are_offered_and_remembered(cx: &mut TestAppContext) {
+        use crate::worktree_service::folder_of_checkouts::{directory, open, repository};
+        let (fs, window, cx) = open(cx).await;
+        fs.with_git_state(&directory("web/.git"), true, |state| {
+            state
+                .head_contents
+                .insert(git::repository::repo_path("src/app/main.rs"), String::new());
+        })
+        .expect("the repository is there");
+        cx.run_until_parked();
+        let web = repository("web", &window, cx);
+        let workspace = window.read_with(cx, |window, _| window.workspace().clone());
+
+        let form = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                open_form(workspace, &web, None, window, cx)
+            });
+            cx.run_until_parked();
+            let form = workspace
+                .read_with(cx, |workspace, cx| {
+                    workspace.active_modal::<CreateWorktreeModal>(cx)
+                })
+                .expect("the form is open");
+            let folders = form.update(cx, |form, cx| {
+                for choice in &mut form.repositories {
+                    choice.chosen = choice.directory == directory("web");
+                }
+                cx.notify();
+                form.folders.clone()
+            });
+            folders.update(cx, |folders, cx| folders.set_enabled(true, cx));
+            cx.run_until_parked();
+            (form, folders)
+        };
+
+        let (first, folders) = form(cx);
+        folders.read_with(cx, |folders, _| {
+            assert_eq!(folders.listed(), ["src", "src/app"]);
+            assert!(folders.recent().is_empty());
+        });
+        for (typed, left) in [("APP", &["src/app"][..]), ("", &["src", "src/app"])] {
+            folders.update_in(cx, |folders, window, cx| {
+                let filter = folders.filter.clone();
+                filter.update(cx, |filter, cx| filter.set_text(typed, window, cx));
+            });
+            cx.run_until_parked();
+            folders.read_with(cx, |folders, _| assert_eq!(folders.listed(), left));
+        }
+        folders.update(cx, |folders, cx| {
+            folders.set_selected("src".into(), true, cx)
+        });
+        type_name(&first, "login", cx);
+        first.update_in(cx, |form, window, cx| form.confirm(window, cx));
+        cx.run_until_parked();
+
+        let made = fs
+            .with_git_state(&directory("web/.git"), false, |state| {
+                state.sparse_worktrees.clone()
+            })
+            .expect("the repository is there");
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].1, ["src"]);
+
+        let (_again, folders) = form(cx);
+        folders.read_with(cx, |folders, _| {
+            assert_eq!(folders.recent(), [vec!["src".to_string()]]);
+        });
+    }
+
+    /// The Name tab at its fullest scrolls rather than pushing the buttons out.
+    #[gpui::test]
+    async fn the_name_tab_fits_with_every_list_open(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let branches = (0..12)
+            .map(|index| SharedString::from(format!("feature-{index}")))
+            .collect();
+        let (modal, cx) = open_with(branches, cx);
+        click_along("create-worktree-base-list-toggle", 0.5, cx);
+        modal.update(cx, |modal, cx| {
+            modal
+                .folders
+                .update(cx, |folders, cx| folders.set_enabled(true, cx));
+        });
+        cx.run_until_parked();
+
+        let shell = cx
+            .debug_bounds("create-worktree-modal")
+            .expect("the form was not drawn");
+        let actions = cx
+            .debug_bounds("create-worktree-actions")
+            .expect("the footer buttons were not drawn");
+        assert!(cx.debug_bounds("create-worktree-base-matches").is_some());
+        assert!(
+            actions.bottom() <= shell.bottom(),
+            "the footer ends at {:?} but the form ends at {:?}",
+            actions.bottom(),
+            shell.bottom()
+        );
     }
 
     /// A repository on a remote host takes its folder from that host. The

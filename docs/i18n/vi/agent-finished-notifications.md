@@ -11,10 +11,19 @@ Tính năng này bật mặc định:
 {
   "agent_finished_notification": {
     "enabled": true,
-    "quiet_period_ms": 12000
+    "quiet_period_ms": 12000,
+    "finished": true,
+    "needs_you": true,
+    "cli_ended": true,
+    "sound": "default",
+    "volume": 1.0,
+    "dock_badge": true
   }
 }
 ```
+
+Các cài đặt này cũng có trong cửa sổ Settings, trang Agents, mục
+**Notifications**.
 
 ## Các điều kiện kích hoạt
 
@@ -25,7 +34,9 @@ Tính năng này bật mặc định:
 - **Tiến trình CLI của agent thoát.** Độc lập với các điều kiện khác -- gồm cả
   agent bị crash, bị kill, hoặc kết thúc hẳn phiên của nó.
 
-Mỗi điều kiện có thể kích hoạt riêng; không cái nào phụ thuộc cái nào.
+Mỗi điều kiện có thể kích hoạt riêng; không cái nào phụ thuộc cái nào. Mỗi cái
+có công tắc riêng: `finished`, `needs_you` và `cli_ended`. `"enabled": false`
+tắt cả ba, bất kể ba công tắc đó đặt thế nào.
 
 ## Tab Claude: đọc từ transcript
 
@@ -88,6 +99,40 @@ file lớn. Tăng `quiet_period_ms` là đổi sự nhanh nhạy lấy ít thôn
 hơn; không thể tăng để loại bỏ hoàn toàn, vì tín hiệu gốc không mang
 nhiều thông tin hơn thế. Nếu bạn thấy thông báo trong khi agent rõ
 ràng vẫn đang chạy, hãy tăng giá trị này thay vì coi đó là bug.
+
+## Âm thanh
+
+`sound` nhận một trong ba giá trị:
+
+- `"default"`: để hệ điều hành quyết định, giống cách Zode làm trước khi có cài
+  đặt này. Trên macOS thì banner không kêu.
+- `"none"`: yêu cầu im lặng.
+- Đường dẫn tới một file âm thanh, ví dụ `"~/Sounds/chime.wav"`. Zode phát được
+  WAV, AIFF, MP3, FLAC và Ogg Vorbis, tối đa 10 MB và không quá mười giây. Zode
+  tự phát file rồi đăng thông báo không kèm âm của hệ thống. File không tồn tại
+  hoặc không phải file âm thanh thì dùng lại `"default"`, và log chỉ cảnh báo
+  một lần.
+
+`volume` (từ `0.0` đến `1.0`) chỉ áp dụng cho file âm thanh; âm của hệ điều hành
+thì không chỉnh được từ đây. File chỉ được phát khi có đăng thông báo desktop,
+và thông báo đến trong lúc file còn đang phát sẽ không phát lại từ đầu.
+
+Trên Linux, có im được hay không tùy trình thông báo có tôn trọng hint
+`suppress-sound`.
+
+## Số trên biểu tượng Dock
+
+Trên macOS, biểu tượng Dock hiện số tab agent đang chờ bạn: tab đang có hộp
+thoại cấp quyền hoặc câu hỏi trên màn hình, và tab đã xong lượt mà bạn chưa xem.
+Xem tab đã xong thì nó được trừ khỏi số đếm; câu hỏi thì còn đó cho đến khi được
+trả lời.
+
+Chỉ tab báo được lượt của mình mới được đếm: tab Claude đang được theo dõi phiên,
+hoặc agent có hook báo lượt. Tab dùng [khoảng im
+lặng](#every-other-agent-the-quiet-period) thì không.
+
+`"dock_badge": false` bỏ con số này, `"enabled": false` cũng vậy. Nó không phụ
+thuộc vào quyền gửi thông báo. Các nền tảng khác không có.
 
 ## Không bị chặn khi Zode đang được focus
 

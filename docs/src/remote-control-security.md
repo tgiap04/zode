@@ -193,6 +193,43 @@ a toast on this screen names the device and the session.
 | One session is opened at a time for a device, across its connections     | `one_device_has_one_session_opened_at_a_time_however_many_connections_it_has` (`crates/remote_control`)       |
 | A session opened a moment ago blocks the next until the cooldown passes  | `a_session_opened_a_moment_ago_cannot_be_opened_again_until_the_cooldown_passes` (`crates/remote_control`)    |
 
+### What a phone changes in a project
+
+The Zode app on a phone can stage, discard, commit, push, save files, and comment
+on, review and merge the pull request of a branch. This adds nothing to what its
+shell can do; the checks below keep a mistake or a dropped connection from doing
+harm. They are made on this machine, whatever the phone claims.
+
+- A folder in Restricted Mode, or not yet judged trusted, is shown and not
+  changed.
+- Only paths inside the open folder are taken. Private and excluded files, and
+  symlinks, are neither shown nor written.
+- A file, the staged changes or a pull request that is no longer what the phone
+  showed is left alone, and so is a file with unsaved edits here.
+- A push goes only to the remote and branch the phone showed, and never to the
+  branch a new one was made from.
+- A change is stopped after 10 minutes, and when you forget the device.
+- A change is made once, even if it arrives twice.
+- A passphrase or a sign-in is never asked for on the phone, and no token is sent
+  to it. Its GitHub actions are made with the sign-in of this Zode, in your name.
+- Each change shows a toast that names the device.
+
+There is no setting that lets one paired device only look. To keep a device from
+changing a project, do not pair it, or leave the project in Restricted Mode.
+
+| Claim                                                                 | Test                                                                                            |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| A folder that may only be looked at is never changed                  | `a_folder_that_may_only_be_looked_at_is_shown_and_never_changed` (`crates/remote_control`)      |
+| A symlink out of the folder is neither read nor written through       | `a_link_out_of_the_folder_is_neither_read_nor_saved_through` (`crates/remote_control`)          |
+| A file changed on this machine meanwhile is not saved over            | `a_file_changed_on_the_computer_meanwhile_is_not_saved_over` (`crates/remote_control`)          |
+| Nothing is discarded that the device did not see                      | `nothing_is_discarded_that_the_device_did_not_see` (`crates/remote_control`)                    |
+| Nothing is committed that the device did not see                      | `nothing_is_committed_that_the_device_did_not_see` (`crates/remote_control`)                    |
+| A push does not go to the branch a new one was made from              | `a_push_never_goes_to_the_branch_a_new_one_was_made_from` (`crates/remote_control`)             |
+| Forgetting a device ends the change it has running                    | `forgetting_a_device_ends_the_change_it_has_running` (`crates/remote_control`)                  |
+| A change whose answer is lost is finished, told, and never made twice | `a_change_whose_answer_is_lost_is_finished_told_and_never_made_twice` (`crates/remote_control`) |
+| Nothing is merged or reviewed that the device did not see             | `nothing_is_said_or_merged_about_what_the_device_did_not_see` (`crates/remote_control`)         |
+| What git asks for is refused, and has to be answered on the computer  | `what_git_asks_for_is_refused_and_told_to_be_done_on_the_computer` (`crates/remote_control`)    |
+
 ### If a device is lost
 
 1. On A, open **Manage Trusted Devices…** (account menu, status-bar indicator,

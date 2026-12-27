@@ -1,4 +1,7 @@
-use agent_sessions::{AgentKind, SessionCounts, SessionProvider, SessionSummary, TranscriptSearch};
+use crate::session_history::view::{Filters, Group, Listing, Scope};
+use agent_sessions::{
+    SessionCounts, SessionHolder, SessionProvider, SessionSummary, TranscriptSearch, Utterance,
+};
 use anyhow::Result;
 use collections::HashMap;
 use editor::Editor;
@@ -6,7 +9,12 @@ use gpui::{
     App, AppContext as _, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Subscription, Task, WeakEntity, Window,
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use i18n::{mark, t};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 use ui::{ContextMenu, IconName, PopoverMenuHandle, prelude::*};
 use util::ResultExt as _;
 use workspace::{
@@ -21,6 +29,12 @@ pub(crate) const PANEL_GROUP: &str = "agent-history-panel";
 /// How long typing has to pause before the transcripts are read. Each keystroke
 /// inside it replaces the pending search before it has read a byte.
 const TRANSCRIPT_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// What an expanded row has of its session's conversation.
+pub(crate) enum Said {
+    Reading { _task: Task<()> },
+    Read(Vec<Utterance>),
+}
 
 /// A search through the transcripts, running or finished.
 ///
@@ -90,9 +104,15 @@ pub struct AgentHistoryPanel {
     pub(crate) transcript_run: Option<TranscriptRun>,
     /// Whether `transcript_run` still has transcripts to read.
     pub(crate) searching_transcripts: bool,
-    /// Which agent sections are closed.
-    pub(crate) collapsed_agents: collections::HashSet<AgentKind>,
+    /// Which sections are closed.
+    pub(crate) collapsed: collections::HashSet<Group>,
+    /// Whether every project's sessions are listed, and how. Remembered.
+    pub(crate) scope: Scope,
+    pub(crate) filters: Filters,
     pub(crate) expanded_rows: collections::HashSet<Arc<str>>,
+    /// The last things said in each expanded row's session, read when the row
+    /// was opened and dropped when it is closed.
+    pub(crate) excerpts: HashMap<Arc<str>, Said>,
     pub(crate) loading: bool,
     /// A bulk delete is in flight.
     ///
@@ -129,7 +149,7 @@ impl AgentHistoryPanel {
         let names = crate::SessionNames::global(cx);
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search sessions", window, cx);
+            editor.set_translated_placeholder_text(mark("Search sessions"), window, cx);
             editor
         });
         let subscriptions = vec![
@@ -180,8 +200,11 @@ impl AgentHistoryPanel {
             transcript_query: String::new(),
             transcript_run: None,
             searching_transcripts: false,
-            collapsed_agents: Default::default(),
+            collapsed: Default::default(),
+            scope: Scope::load(cx),
+            filters: Filters::default(),
             expanded_rows: Default::default(),
+            excerpts: HashMap::default(),
             loading: false,
             deleting: false,
             loaded_once: false,
@@ -277,6 +300,67 @@ impl AgentHistoryPanel {
             .collect()
     }
 
+    /// What decides which sessions are listed and under what, as of now.
+    pub(crate) fn listing(&self, cx: &App) -> Listing {
+        Listing {
+            roots: self.project_roots(cx),
+            scope: if self.offers_every_project(cx) {
+                self.scope
+            } else {
+                Scope::default()
+            },
+            filters: self.filters,
+            open: if self.filters.in_a_tab.is_some() {
+                crate::agent_tabs::open_sessions(cx)
+            } else {
+                Default::default()
+            },
+            today: super::view::day_of(SystemTime::now()),
+        }
+    }
+
+    /// Whether every project's sessions can be listed here. A remote project's
+    /// list is its host's, and a shared one's is a collaborator's: a folder
+    /// there is not one this window can open by its path.
+    pub(crate) fn offers_every_project(&self, cx: &App) -> bool {
+        !self.remote
+            && self
+                .project
+                .upgrade()
+                .is_some_and(|project| project.read(cx).is_local())
+    }
+
+    pub(crate) fn lists_every_project(&self, cx: &App) -> bool {
+        self.scope.every_project && self.offers_every_project(cx)
+    }
+
+    pub(crate) fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if self.scope == scope {
+            return;
+        }
+        self.scope = scope;
+        scope.save(cx).detach();
+        self.restart_search(cx);
+    }
+
+    pub(crate) fn set_filters(&mut self, filters: Filters, cx: &mut Context<Self>) {
+        if self.filters == filters {
+            return;
+        }
+        self.filters = filters;
+        self.restart_search(cx);
+    }
+
+    /// Searches again for the same query, over what is listed now.
+    fn restart_search(&mut self, cx: &mut Context<Self>) {
+        self.transcript_query.clear();
+        self.transcript_hits.clear();
+        self.transcript_run = None;
+        self.searching_transcripts = false;
+        self.search_transcripts(cx);
+        cx.notify();
+    }
+
     /// Asks the shared store for a fresh sweep. The result arrives through the
     /// observe registered in `new`, not through a task owned here -- two panels
     /// asking at once must still cost one sweep.
@@ -287,6 +371,8 @@ impl AgentHistoryPanel {
         self.loading = true;
         self.counts.clear();
         self.menu_handles.clear();
+        self.excerpts.clear();
+        self.expanded_rows.clear();
         self.store.update(cx, |store, cx| store.refresh(cx));
     }
 
@@ -342,7 +428,7 @@ impl AgentHistoryPanel {
         .detach();
     }
 
-    /// Starts reading the transcripts of this project's sessions for the query
+    /// Starts reading the transcripts of the listed sessions for the query
     /// in the search box, replacing any search already running.
     ///
     /// Only sessions whose row does not already match are read, newest first,
@@ -366,13 +452,13 @@ impl AgentHistoryPanel {
             return;
         };
 
-        let roots = self.project_roots(cx);
+        let listing = self.listing(cx);
         let names = crate::SessionNames::try_global(cx);
         let names = names.as_ref().map(|names| names.read(cx));
         let candidates: Vec<(SessionSummary, Arc<dyn SessionProvider>)> = self
             .sessions(cx)
             .iter()
-            .filter(|session| session.is_within(&roots))
+            .filter(|session| listing.keeps(session))
             .filter(|session| {
                 let name = names.and_then(|names| names.name(&session.id));
                 !super::list::matches(session, name, search.needle())
@@ -433,6 +519,53 @@ impl AgentHistoryPanel {
         });
     }
 
+    /// Opens or closes a row. Opening one reads the end of its transcript in
+    /// the background; nothing is started for it.
+    pub(crate) fn toggle_row(&mut self, session: &SessionSummary, cx: &mut Context<Self>) {
+        if self.expanded_rows.remove(&session.id) {
+            self.excerpts.remove(&session.id);
+        } else {
+            self.expanded_rows.insert(session.id.clone());
+            self.read_excerpt(session, cx);
+        }
+        cx.notify();
+    }
+
+    fn read_excerpt(&mut self, session: &SessionSummary, cx: &mut Context<Self>) {
+        // A remote session's transcript is on its host, which offers no
+        // excerpt.
+        if self.remote {
+            return;
+        }
+        let Some(provider) = self.provider_for(session) else {
+            return;
+        };
+        let id = session.id.clone();
+        let session = session.clone();
+        let reading = cx.spawn(async move |this, cx| {
+            let said = cx
+                .background_spawn({
+                    let session = session.clone();
+                    async move { provider.recent(&session) }
+                })
+                .await;
+            let said = said.unwrap_or_else(|error| {
+                log::warn!(
+                    "reading the {} session {} failed: {error:#}",
+                    session.agent.label(),
+                    session.id
+                );
+                Vec::new()
+            });
+            this.update(cx, |this, cx| {
+                this.excerpts.insert(session.id, Said::Read(said));
+                cx.notify();
+            })
+            .log_err();
+        });
+        self.excerpts.insert(id, Said::Reading { _task: reading });
+    }
+
     /// The handle behind one row's ellipsis menu, made on first ask.
     pub(crate) fn menu_handle(&mut self, session_id: &Arc<str>) -> PopoverMenuHandle<ContextMenu> {
         self.menu_handles
@@ -449,6 +582,15 @@ impl AgentHistoryPanel {
             .iter()
             .find(|provider| provider.agent() == session.agent)
             .cloned()
+    }
+
+    /// The account `session` ran under, when its agent has several. A remote
+    /// project's agents know none.
+    pub(crate) fn account_label(&self, session: &SessionSummary) -> Option<SharedString> {
+        if self.remote {
+            return None;
+        }
+        agent_sessions::session_holder(session.agent, &session.id).map(holder_label)
     }
 
     pub(crate) fn workspace(&self) -> &WeakEntity<Workspace> {
@@ -505,6 +647,13 @@ impl AgentHistoryPanel {
     }
 }
 
+pub(crate) fn holder_label(holder: SessionHolder) -> SharedString {
+    match holder {
+        SessionHolder::Own => t("Own sign-in").into(),
+        SessionHolder::Account(account) => account.label.into(),
+    }
+}
+
 /// [`AgentHistoryPanel::can_reveal`], given the two facts it reads.
 pub(crate) fn reveal_reaches_the_path(remote: bool, wsl_with_interop: bool) -> bool {
     !remote || wsl_with_interop
@@ -556,13 +705,13 @@ impl Panel for AgentHistoryPanel {
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Agent History")
+        Some(t("Agent History"))
     }
 
     /// Named in the dock's own header strip, beside the panel switcher, as the
     /// project panel is; the panel draws no second strip of its own.
     fn header_title(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Sessions")
+        Some(t("Sessions"))
     }
 
     fn toggle_action(&self) -> Box<dyn gpui::Action> {

@@ -1,6 +1,7 @@
 use super::list_header::section_header_text;
 use crate::prelude::*;
 use component::{Component, ComponentScope, example_group_with_title, single_example};
+use i18n::t;
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct ListSubHeader {
@@ -111,17 +112,17 @@ impl Component for ListSubHeader {
                         vec![
                             single_example(
                                 "Simple",
-                                ListSubHeader::new("Subsection").into_any_element(),
+                                ListSubHeader::new(t("Subsection")).into_any_element(),
                             ),
                             single_example(
                                 "With Icon",
-                                ListSubHeader::new("Documents")
+                                ListSubHeader::new(t("Documents"))
                                     .left_icon(Some(IconName::File))
                                     .into_any_element(),
                             ),
                             single_example(
                                 "With End Slot",
-                                ListSubHeader::new("Recent")
+                                ListSubHeader::new(t("Recent"))
                                     .end_slot(
                                         Label::new("3").color(Color::Muted).into_any_element(),
                                     )
@@ -134,13 +135,13 @@ impl Component for ListSubHeader {
                         vec![
                             single_example(
                                 "Selected",
-                                ListSubHeader::new("Selected")
+                                ListSubHeader::new(t("Selected"))
                                     .toggle_state(true)
                                     .into_any_element(),
                             ),
                             single_example(
                                 "Inset",
-                                ListSubHeader::new("Inset Sub-header")
+                                ListSubHeader::new(t("Inset Sub-header"))
                                     .inset(true)
                                     .into_any_element(),
                             ),

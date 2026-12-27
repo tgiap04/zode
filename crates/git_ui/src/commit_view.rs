@@ -3,7 +3,7 @@ use buffer_diff::BufferDiff;
 use collections::HashMap;
 use editor::display_map::{BlockPlacement, BlockProperties, BlockStyle};
 use editor::{Addon, Editor, EditorEvent, ExcerptRange, MultiBuffer, multibuffer_context_lines};
-use git::repository::{CommitDetails, CommitDiff, RepoPath, is_binary_content};
+use git::repository::{CommitDetails, CommitDiff, FileVersion, RepoPath, is_binary_content};
 use git::status::{FileStatus, StatusCode, TrackedStatus};
 use git::{
     BuildCommitPermalinkParams, GitHostingProviderRegistry, GitRemote, ParsedGitRemote,
@@ -14,11 +14,12 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
     PromptLevel, Render, Styled, Task, WeakEntity, Window, actions,
 };
+use i18n::{mark, t, tr};
 use language::{
     Anchor, Buffer, Capability, DiskState, File, LanguageRegistry, LineEnding, OffsetRangeExt as _,
     Point, ReplicaId, Rope, TextBuffer,
 };
-use multi_buffer::PathKey;
+use multi_buffer::{ExcerptBoundaryInfo, PathKey};
 use project::{Project, WorktreeId, git_store::Repository};
 use std::{
     any::{Any, TypeId},
@@ -41,6 +42,7 @@ use workspace::{
 
 use crate::commit_tooltip::CommitAvatar;
 use crate::git_panel::GitPanel;
+use crate::image_diff_view::{ImageDiffView, image_format};
 
 actions!(git, [ApplyCurrentStash, PopCurrentStash, DropCurrentStash,]);
 
@@ -76,13 +78,60 @@ struct GitBlob {
     display_name: String,
 }
 
+#[derive(Clone)]
 struct CommitDiffAddon {
     file_statuses: HashMap<language::BufferId, FileStatus>,
+    images: HashMap<language::BufferId, RepoPath>,
+    repository: Entity<Repository>,
+    sha: SharedString,
 }
 
 impl Addon for CommitDiffAddon {
     fn to_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn render_buffer_header_controls(
+        &self,
+        _: &ExcerptBoundaryInfo,
+        buffer: &language::BufferSnapshot,
+        _: &Window,
+        _: &App,
+    ) -> Option<AnyElement> {
+        let buffer_id = buffer.remote_id();
+        let path = self.images.get(&buffer_id)?.clone();
+        let repository = self.repository.clone();
+        let sha = self.sha.clone();
+        let selector = format!("view-image-{}", path.as_unix_str());
+        let button = Button::new(("view-image", buffer_id.to_proto()), t("View Image"))
+            .label_size(LabelSize::Small)
+            .on_click(move |_, window, cx| {
+                let repository = repository.clone();
+                let path = path.clone();
+                let sha = sha.clone();
+                window.defer(cx, move |window, cx| {
+                    let Some(workspace) = Workspace::for_window(window, cx) else {
+                        return;
+                    };
+                    workspace.update(cx, |workspace, cx| {
+                        ImageDiffView::open(
+                            repository,
+                            path,
+                            Some(FileVersion::Revision(format!("{sha}^"))),
+                            FileVersion::Revision(sha.to_string()),
+                            workspace,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+            });
+        Some(
+            div()
+                .debug_selector(move || selector)
+                .child(button)
+                .into_any_element(),
+        )
     }
 
     fn override_status_for_buffer_id(
@@ -255,8 +304,10 @@ impl CommitView {
         cx.spawn(async move |this, cx| {
             let mut binary_buffer_ids: HashSet<language::BufferId> = HashSet::default();
             let mut file_statuses: HashMap<language::BufferId, FileStatus> = HashMap::default();
+            let mut images: HashMap<language::BufferId, RepoPath> = HashMap::default();
 
             for file in commit_diff.files {
+                let image = image_format(&file.path).map(|_| file.path.clone());
                 let is_created = file.old_text.is_none();
                 let is_deleted = file.new_text.is_none();
                 let raw_new_text = file.new_text.unwrap_or_default();
@@ -300,6 +351,9 @@ impl CommitView {
 
                 let buffer = build_buffer(new_text, file, &language_registry, cx).await?;
                 let buffer_id = cx.update(|cx| buffer.read(cx).remote_id());
+                if let Some(path) = image {
+                    images.insert(buffer_id, path);
+                }
 
                 let status_code = if is_created {
                     StatusCode::Added
@@ -361,8 +415,14 @@ impl CommitView {
             }
 
             this.update(cx, |this, cx| {
+                let addon = CommitDiffAddon {
+                    file_statuses,
+                    images,
+                    repository: this.repository.clone(),
+                    sha: this.commit.sha.clone(),
+                };
                 this.editor.update(cx, |editor, _cx| {
-                    editor.register_addon(CommitDiffAddon { file_statuses });
+                    editor.register_addon(addon);
                 });
                 if !binary_buffer_ids.is_empty() {
                     this.editor.update(cx, |editor, cx| {
@@ -495,7 +555,7 @@ impl CommitView {
             )
             .when(self.stash.is_none(), |this| {
                 this.child(
-                    Button::new("sha", "Commit SHA")
+                    Button::new("sha", t("Commit SHA"))
                         .start_icon(
                             Icon::new(copy_icon)
                                 .size(IconSize::Small)
@@ -504,7 +564,12 @@ impl CommitView {
                         .tooltip({
                             let commit_sha = commit_sha.clone();
                             move |_, cx| {
-                                Tooltip::with_meta("Copy Commit SHA", None, commit_sha.clone(), cx)
+                                Tooltip::with_meta(
+                                    t("Copy Commit SHA"),
+                                    None,
+                                    commit_sha.clone(),
+                                    cx,
+                                )
                             }
                         })
                         .on_click(move |_, _, cx| {
@@ -520,13 +585,13 @@ impl CommitView {
     fn apply_stash(workspace: &mut Workspace, window: &mut Window, cx: &mut App) {
         Self::stash_action(
             workspace,
-            "Apply",
+            t("Apply"),
             window,
             cx,
             async move |repository, sha, stash, commit_view, workspace, cx| {
                 let result = repository.update(cx, |repo, cx| {
                     if !stash_matches_index(&sha, stash, repo) {
-                        return Err(anyhow::anyhow!("Stash has changed, not applying"));
+                        return Err(anyhow::anyhow!(mark("Stash has changed, not applying")));
                     }
                     Ok(repo.stash_apply(Some(stash), cx))
                 });
@@ -547,13 +612,13 @@ impl CommitView {
     fn pop_stash(workspace: &mut Workspace, window: &mut Window, cx: &mut App) {
         Self::stash_action(
             workspace,
-            "Pop",
+            t("Pop"),
             window,
             cx,
             async move |repository, sha, stash, commit_view, workspace, cx| {
                 let result = repository.update(cx, |repo, cx| {
                     if !stash_matches_index(&sha, stash, repo) {
-                        return Err(anyhow::anyhow!("Stash has changed, pop aborted"));
+                        return Err(anyhow::anyhow!(mark("Stash has changed, pop aborted")));
                     }
                     Ok(repo.stash_pop(Some(stash), cx))
                 });
@@ -574,13 +639,13 @@ impl CommitView {
     fn remove_stash(workspace: &mut Workspace, window: &mut Window, cx: &mut App) {
         Self::stash_action(
             workspace,
-            "Drop",
+            t("Drop"),
             window,
             cx,
             async move |repository, sha, stash, commit_view, workspace, cx| {
                 let result = repository.update(cx, |repo, cx| {
                     if !stash_matches_index(&sha, stash, repo) {
-                        return Err(anyhow::anyhow!("Stash has changed, drop aborted"));
+                        return Err(anyhow::anyhow!(mark("Stash has changed, drop aborted")));
                     }
                     Ok(repo.stash_drop(Some(stash), cx))
                 });
@@ -624,9 +689,16 @@ impl CommitView {
         let sha = commit_view.read(cx).commit.sha.clone();
         let answer = window.prompt(
             PromptLevel::Info,
-            &format!("{} stash@{{{}}}?", str_action, stash),
+            &tr!(
+                "{action} {stash}?",
+                action = str_action,
+                stash = format!("stash@{{{stash}}}")
+            ),
             None,
-            &[str_action, "Cancel"],
+            &[
+                gpui::PromptButton::new(str_action.to_string()),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
 
@@ -923,22 +995,16 @@ impl Item for CommitView {
     where
         Self: Sized,
     {
-        let file_statuses = self
-            .editor
-            .read(cx)
-            .addon::<CommitDiffAddon>()
-            .map(|addon| addon.file_statuses.clone())
-            .unwrap_or_default();
+        let addon = self.editor.read(cx).addon::<CommitDiffAddon>().cloned();
         Task::ready(Some(cx.new(|cx| {
-            let editor = cx.new({
-                let file_statuses = file_statuses.clone();
-                |cx| {
-                    let mut editor = self
-                        .editor
-                        .update(cx, |editor, cx| editor.clone(window, cx));
-                    editor.register_addon(CommitDiffAddon { file_statuses });
-                    editor
+            let editor = cx.new(|cx| {
+                let mut editor = self
+                    .editor
+                    .update(cx, |editor, cx| editor.clone(window, cx));
+                if let Some(addon) = addon {
+                    editor.register_addon(addon);
                 }
+                editor
             });
             let multibuffer = editor.read(cx).buffer().clone();
             Self {
@@ -1028,7 +1094,7 @@ impl Render for CommitViewToolbar {
                     .icon_size(IconSize::Small)
                     .tooltip(move |_, cx| {
                         Tooltip::for_action(
-                            "Buffer Search",
+                            t("Buffer Search"),
                             &zode_actions::buffer_search::Deploy::find(),
                             cx,
                         )
@@ -1044,7 +1110,7 @@ impl Render for CommitViewToolbar {
                 this.child(
                     IconButton::new("show-in-git-graph", IconName::GitGraph)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Show in Git Graph"))
+                        .tooltip(Tooltip::text(t("Show in Git Graph")))
                         .on_click(move |_, window, cx| {
                             window.dispatch_action(
                                 Box::new(crate::git_panel::OpenAtCommit {
@@ -1062,7 +1128,7 @@ impl Render for CommitViewToolbar {
 
                     IconButton::new("view_on_provider", icon)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text(format!("View on {}", provider_name)))
+                        .tooltip(Tooltip::text(tr!("View on {host}", host = provider_name)))
                         .on_click(move |_, _, cx| cx.open_url(&url))
                 }))
             })
@@ -1099,4 +1165,82 @@ fn stash_matches_index(sha: &str, stash_index: usize, repo: &Repository) -> bool
         .get(stash_index)
         .map(|entry| entry.oid.to_string() == sha)
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use fs::FakeFs;
+    use git::repository::CommitFile;
+    use gpui::TestAppContext;
+    use serde_json::json;
+    use util::path;
+    use workspace::MultiWorkspace;
+
+    #[gpui::test]
+    async fn a_commit_that_changed_an_image_offers_to_show_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            crate::init(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ ".git": {} }))
+            .await;
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        let repository = project
+            .read_with(cx, |project, cx| project.active_repository(cx))
+            .expect("the project has a repository");
+
+        let view = workspace.update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().clone();
+            let view = cx.new(|cx| {
+                CommitView::new(
+                    CommitDetails {
+                        sha: "1234567890".into(),
+                        message: "Change the logo".into(),
+                        ..Default::default()
+                    },
+                    CommitDiff {
+                        files: vec![CommitFile {
+                            path: RepoPath::new("logo.png").expect("a path"),
+                            old_text: Some("\0old".into()),
+                            new_text: Some("\0new".into()),
+                            is_binary: true,
+                        }],
+                    },
+                    repository,
+                    project,
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
+            view
+        });
+        cx.run_until_parked();
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        let button = cx
+            .debug_bounds("view-image-logo.png")
+            .expect("the file's header offers the pictures");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace
+                    .active_item_as::<crate::image_diff_view::ImageDiffView>(cx)
+                    .is_some()
+            );
+        });
+    }
 }

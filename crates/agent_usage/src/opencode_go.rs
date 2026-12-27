@@ -6,6 +6,7 @@
 //!
 //! Ported from Orca's `rate-limits/providers/opencode-go` (MIT).
 
+use i18n::{mark, tr_message};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -35,12 +36,16 @@ const DEADLINE: Duration = Duration::from_secs(15);
 const ATTEMPTS: u32 = 3;
 const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(400);
 const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-const KEY_REFUSED: &str = "The OpenCode Go API key was rejected. Run /connect in OpenCode, or \
-     replace the key in Settings.";
-const NO_SUBSCRIPTION: &str = "This OpenCode account has no OpenCode Go subscription. Subscribe \
-     at opencode.ai to see Go usage.";
-const UNREAD: &str = "Could not parse OpenCode Go usage response";
-pub(crate) const UNREACHED: &str = "OpenCode Go usage request failed (network error)";
+const KEY_REFUSED: &str = mark(
+    "The OpenCode Go API key was rejected. Run /connect in OpenCode, or \
+     replace the key in Settings.",
+);
+const NO_SUBSCRIPTION: &str = mark(
+    "This OpenCode account has no OpenCode Go subscription. Subscribe \
+     at opencode.ai to see Go usage.",
+);
+const UNREAD: &str = mark("Could not parse OpenCode Go usage response");
+pub(crate) const UNREACHED: &str = mark("OpenCode Go usage request failed (network error)");
 
 fn window(meter: Option<&Value>, kind: WindowKind) -> Option<UsageWindow> {
     let meter = meter?;
@@ -97,7 +102,12 @@ pub fn outcome_for_reply(status: u16, is_html: bool, body: &str) -> Outcome {
             .as_str()
             .map(str::to_string)
     });
-    let asked = |kind| Failure::new(kind, format!("OpenCode Go usage request failed ({status})"));
+    let asked = |kind| {
+        Failure::new(
+            kind,
+            tr_message!("OpenCode Go usage request failed ({status})", status),
+        )
+    };
     match (status, error_type.as_deref()) {
         // Signed in, but not to the Go plan.
         (_, Some("EntitlementError")) => failed(FailureKind::NoSubscription, NO_SUBSCRIPTION),
@@ -174,7 +184,7 @@ async fn key_usage(reach: &Reach, key: &str) -> Outcome {
 /// The key to ask with: the one saved in Zode, else OpenCode's own.
 fn key(handed: &Handed) -> Result<Option<Secret>, Failure> {
     Ok(handed
-        .secret(API_KEY, "OpenCode Go API key")?
+        .secret(API_KEY, mark("OpenCode Go API key"))?
         .or_else(|| opencode_go_keys::of_opencode(&handed.machine)))
 }
 
@@ -186,7 +196,7 @@ async fn read(reach: Reach, handed: Handed) -> Outcome {
     };
     // Either can answer, so numbers are of the two together.
     let account = {
-        let cookie = handed.secret(COOKIE, "OpenCode Go session cookie");
+        let cookie = handed.secret(COOKIE, mark("OpenCode Go session cookie"));
         let text =
             |secret: Option<&Secret>| secret.map_or("", |secret| secret.as_str()).to_string();
         let cookie = cookie.ok().flatten();
@@ -209,7 +219,7 @@ async fn answer(reach: &Reach, handed: &Handed, key: Option<Secret>) -> Outcome 
         return Outcome::Windows(reading);
     }
     // The console is asked only where no key answers.
-    let cookie = match handed.secret(COOKIE, "OpenCode Go session cookie") {
+    let cookie = match handed.secret(COOKIE, mark("OpenCode Go session cookie")) {
         Ok(cookie) => cookie,
         Err(failure) => return by_key.unwrap_or(Outcome::Clear(failure)),
     };

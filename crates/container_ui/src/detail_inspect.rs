@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use container::{ContainerError, InspectRow, InspectSection, Inspection, Resource};
 use editor::Editor;
 use gpui::{AnyElement, ClipboardItem, Entity, ScrollHandle, Task, Window};
+use i18n::{t, tr};
 use ui::design_metrics::container as metrics;
 use ui::{Button, ButtonStyle, Tooltip, WithScrollbar, prelude::*};
 
@@ -159,12 +160,12 @@ impl ContainerPanel {
         state.conceal();
         state.inspection = Some(match inspected {
             Ok(Some(inspection)) => Ok(inspection),
-            Ok(None) => Err("This engine has nothing to show for it.".to_string()),
-            Err(error) => Err(error.to_string()),
+            Ok(None) => Err(t("This engine has nothing to show for it.").to_string()),
+            Err(error) => Err(error.shown()),
         });
         state.used_by = match users {
             Some(Ok(Some(rows))) => Some(Ok(rows)),
-            Some(Err(error)) => Some(Err(error.to_string())),
+            Some(Err(error)) => Some(Err(error.shown())),
             Some(Ok(None)) | None => None,
         };
         self.sync_raw_editor(window, cx);
@@ -324,7 +325,7 @@ impl ContainerPanel {
         let loading = state.load.is_some();
 
         let body = match &state.inspection {
-            None => crate::render::note(None, "Asking the engine\u{2026}"),
+            None => crate::render::note(None, t("Asking the engine\u{2026}")),
             Some(Err(message)) => failure(message, cx),
             Some(Ok(inspection)) => match state.view {
                 InspectView::Sections => self.render_sections(inspection, state, window, cx),
@@ -349,7 +350,7 @@ impl ContainerPanel {
         vec![
             Segment {
                 id: "container-inspect-sections".into(),
-                label: "Sections".into(),
+                label: t("Sections").into(),
                 selected: !raw,
                 disabled: false,
                 on_click: Box::new(cx.listener(|this, _, window, cx| {
@@ -358,7 +359,7 @@ impl ContainerPanel {
             },
             Segment {
                 id: "container-inspect-raw".into(),
-                label: "Raw JSON".into(),
+                label: t("Raw JSON").into(),
                 selected: raw,
                 disabled: !ready,
                 on_click: Box::new(cx.listener(|this, _, window, cx| {
@@ -400,9 +401,9 @@ impl ContainerPanel {
                             Button::new(
                                 "container-inspect-show-secrets",
                                 if show_secrets {
-                                    "Hide secrets"
+                                    t("Hide secrets")
                                 } else {
-                                    "Show secrets"
+                                    t("Show secrets")
                                 },
                             )
                             .style(ButtonStyle::Subtle)
@@ -425,7 +426,7 @@ impl ContainerPanel {
                         element.child(
                             IconButton::new("container-inspect-copy-raw", IconName::Copy)
                                 .icon_size(IconSize::Small)
-                                .tooltip(|_window, cx| ui::Tooltip::simple("Copy JSON", cx))
+                                .tooltip(|_window, cx| ui::Tooltip::simple(t("Copy JSON"), cx))
                                 .on_click(move |_, _window, cx| copy(raw_text.clone(), cx)),
                         )
                     })
@@ -433,7 +434,7 @@ impl ContainerPanel {
                         IconButton::new("container-inspect-refresh", IconName::RotateCw)
                             .icon_size(IconSize::Small)
                             .loading(loading)
-                            .tooltip(|_window, cx| ui::Tooltip::simple("Refresh", cx))
+                            .tooltip(|_window, cx| ui::Tooltip::simple(t("Refresh"), cx))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.load_inspect(window, cx)),
                             ),
@@ -510,7 +511,7 @@ impl ContainerPanel {
                     .child(
                         IconButton::new(("container-inspect-copy-section", index), IconName::Copy)
                             .icon_size(IconSize::XSmall)
-                            .tooltip(|_window, cx| ui::Tooltip::simple("Copy section", cx))
+                            .tooltip(|_window, cx| ui::Tooltip::simple(t("Copy section"), cx))
                             .on_click(move |_, _window, cx| copy(copied.clone(), cx)),
                     ),
             )
@@ -579,7 +580,7 @@ impl ContainerPanel {
                 )
                 .icon_size(IconSize::XSmall)
                 .tooltip(move |_window, cx| {
-                    ui::Tooltip::simple(if revealed { "Hide" } else { "Reveal" }, cx)
+                    ui::Tooltip::simple(if revealed { t("Hide") } else { t("Reveal") }, cx)
                 })
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     this.toggle_row_reveal(section, row_index, cx)
@@ -589,7 +590,7 @@ impl ContainerPanel {
             .child(trailing_slot(Some(
                 IconButton::new(("container-inspect-copy-row", slot), IconName::Copy)
                     .icon_size(IconSize::XSmall)
-                    .tooltip(|_window, cx| ui::Tooltip::simple("Copy value", cx))
+                    .tooltip(|_window, cx| ui::Tooltip::simple(t("Copy value"), cx))
                     .on_click(move |_, _window, cx| copy(copied.clone(), cx))
                     .into_any_element(),
             )))
@@ -602,7 +603,7 @@ impl ContainerPanel {
         let header = |count: Option<usize>| {
             section_header(true, cx)
                 .child(
-                    Label::new("Used by")
+                    Label::new(t("Used by"))
                         .size(LabelSize::Default)
                         .weight(gpui::FontWeight::SEMIBOLD),
                 )
@@ -617,7 +618,7 @@ impl ContainerPanel {
                         .px(rems_from_px(metrics::SECTION_PADDING_X))
                         .py_1()
                         .child(
-                            Label::new(format!("Could not read who uses it: {message}"))
+                            Label::new(tr!("Could not read who uses it: {message}", message))
                                 .size(LabelSize::Small)
                                 .color(Color::Warning),
                         ),
@@ -630,7 +631,7 @@ impl ContainerPanel {
                         .px(rems_from_px(metrics::SECTION_PADDING_X))
                         .py_1()
                         .child(
-                            Label::new("Nothing uses it.")
+                            Label::new(t("Nothing uses it."))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),
@@ -753,14 +754,14 @@ fn failure(message: &str, cx: &mut Context<ContainerPanel>) -> AnyElement {
                 .size(IconSize::XLarge)
                 .color(Color::Muted),
         )
-        .child(Label::new("Could not inspect it"))
+        .child(Label::new(t("Could not inspect it")))
         .child(
             Label::new(message.to_string())
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         )
         .child(
-            Button::new("container-inspect-retry", "Try again")
+            Button::new("container-inspect-retry", t("Try again"))
                 .style(ButtonStyle::Subtle)
                 .label_size(LabelSize::Small)
                 .on_click(cx.listener(|this, _, window, cx| this.load_inspect(window, cx))),

@@ -23,6 +23,7 @@
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use i18n::{mark, tr_message};
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
 
 /// The public half of the key that signs every published driver manifest.
@@ -101,28 +102,34 @@ pub fn verify_bundle<'bundle>(bundle: &'bundle [u8], public_key: &[u8]) -> Resul
     let (Some(HEADER_TAG), Some(ALGORITHM), Some(encoded), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        anyhow::bail!(
+        anyhow::bail!(tr_message!(
             "the driver manifest is not signed: it does not start with a \
-             `{HEADER_TAG} {ALGORITHM} <signature>` line"
-        );
+             `{header_tag} {algorithm} <signature>` line",
+            header_tag = HEADER_TAG,
+            algorithm = ALGORITHM
+        ));
     };
 
-    let signature = STANDARD
-        .decode(encoded)
-        .context("the signature on the driver manifest is not valid base64")?;
+    let signature = STANDARD.decode(encoded).context(mark(
+        "the signature on the driver manifest is not valid base64",
+    ))?;
     UnparsedPublicKey::new(&ED25519, public_key)
         .verify(manifest, &signature)
         .map_err(|_| {
-            anyhow::anyhow!(
+            anyhow::anyhow!(mark(
                 "the signature on the driver manifest does not match Zode's driver signing key"
-            )
+            ))
         })?;
     Ok(manifest)
 }
 
 fn key_pair(pkcs8: &[u8]) -> Result<Ed25519KeyPair> {
-    Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8)
-        .map_err(|error| anyhow::anyhow!("the signing key is not a PKCS#8 Ed25519 key: {error}"))
+    Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8).map_err(|error| {
+        anyhow::anyhow!(tr_message!(
+            "the signing key is not a PKCS#8 Ed25519 key: {error}",
+            error
+        ))
+    })
 }
 
 /// A key pair that exists only so tests can sign something the app will accept.

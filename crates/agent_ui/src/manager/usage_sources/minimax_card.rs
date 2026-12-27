@@ -3,6 +3,7 @@
 
 use agent_usage::{AgentUsageSettings, MINIMAX_AGENT_ID};
 use gpui::Context;
+use i18n::{t, tr};
 use settings::MiniMaxEndpoint;
 use ui::{ToggleButtonGroup, ToggleButtonSimple, prelude::*};
 
@@ -28,11 +29,11 @@ impl UsageSources {
         let endpoints = ToggleButtonGroup::single_row(
             "minimax-endpoint",
             [
-                ToggleButtonSimple::new("Overseas (platform.minimax.io)", |_, _, cx| {
+                ToggleButtonSimple::new(t("Overseas (platform.minimax.io)"), |_, _, cx| {
                     write_endpoint(MiniMaxEndpoint::Overseas, cx)
                 }),
                 ToggleButtonSimple::new(
-                    "China (platform.minimax.cn / minimaxi.com)",
+                    t("China (platform.minimax.cn / minimaxi.com)"),
                     |_, _, cx| write_endpoint(MiniMaxEndpoint::Cn, cx),
                 ),
             ],
@@ -42,16 +43,18 @@ impl UsageSources {
         let setup = form()
             .child(standing(
                 if saved {
-                    "Stored locally"
+                    t("Stored locally")
                 } else {
-                    "Credentials not set"
+                    t("Credentials not set")
                 },
-                "Stored locally and sent to the selected MiniMax endpoint for usage refreshes.",
+                t("Stored locally and sent to the selected MiniMax endpoint for usage refreshes."),
             ))
             .child(standing(
-                "MiniMax endpoint",
-                "Choose your region. Both overseas (platform.minimax.io) and China accept \
+                t("MiniMax endpoint"),
+                t(
+                    "Choose your region. Both overseas (platform.minimax.io) and China accept \
                  cookies or API keys.",
+                ),
             ))
             // The group numbers its buttons from 0, which a group of its own
             // keeps in place among the rest.
@@ -59,18 +62,20 @@ impl UsageSources {
         let steps = self.cookie_steps_shown.then(|| {
             v_flex()
                 .gap_0p5()
-                .child(Label::new("How to copy the cookie").size(LabelSize::Small))
+                .child(Label::new(t("How to copy the cookie")).size(LabelSize::Small))
                 .children(
                     [
-                        format!("1. Open {console} in your browser and sign in."),
-                        "2. Open DevTools.".into(),
-                        "3. Go to the Network tab and enable Preserve log.".into(),
-                        "4. Reload the page.".into(),
-                        "5. Filter for remains and select the coding_plan/remains or \
-                         token_plan/remains_percent request."
-                            .into(),
-                        "6. Under Request Headers, copy the Cookie value.".into(),
-                        "7. Paste it here and click Save.".into(),
+                        tr!("1. Open {console} in your browser and sign in.", console),
+                        t("2. Open DevTools.").into(),
+                        t("3. Go to the Network tab and enable Preserve log.").into(),
+                        t("4. Reload the page.").into(),
+                        t(
+                            "5. Filter for remains and select the coding_plan/remains or \
+                         token_plan/remains_percent request.",
+                        )
+                        .into(),
+                        t("6. Under Request Headers, copy the Cookie value.").into(),
+                        t("7. Paste it here and click Save.").into(),
                     ]
                     .map(muted),
                 )
@@ -80,13 +85,13 @@ impl UsageSources {
                 self.facts.plain_file,
                 [self.minimax_cookie.clone()],
             ))
-            .child(muted(
+            .child(muted(t(
                 "Open the selected console, sign in, then copy the Cookie request header from \
                  DevTools (Network → any remains request → Cookie).",
-            ))
-            .child(muted("Cookie expires when you sign out in the browser."))
+            )))
+            .child(muted(t("Cookie expires when you sign out in the browser.")))
             .child(
-                Button::new("minimax-how-to-copy", "How to copy")
+                Button::new("minimax-how-to-copy", t("How to copy"))
                     .tab_index(0isize)
                     .toggle_state(self.cookie_steps_shown)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -99,14 +104,14 @@ impl UsageSources {
                 usage
                     .as_ref()
                     .and_then(|usage| usage.refreshed())
-                    .map(|at| muted(format!("Last refresh: {at}"))),
+                    .map(|at| muted(tr!("Last refresh: {time}", time = at))),
             );
         let key = form()
-            .child(muted(
+            .child(muted(t(
                 "Paste the API key from your MiniMax console → API keys. Stored locally and sent \
                  to the selected MiniMax endpoint for usage refreshes. The API key takes priority \
                  over the cookie.",
-            ))
+            )))
             .children(secrets(self.facts.plain_file, [self.minimax_key.clone()]));
         let advanced = form()
             .child(
@@ -132,30 +137,32 @@ impl UsageSources {
                         })),
                     )
                     .child(standing(
-                        "Advanced",
-                        "Change only if MiniMax reports usage for the wrong workspace or model.",
+                        t("Advanced"),
+                        t("Change only if MiniMax reports usage for the wrong workspace or model."),
                     )),
             )
             .when(self.advanced_shown, |advanced| {
                 advanced
                     .child(standing(
-                        "Group ID override",
-                        "Optional. Leave blank to use minimax_group_id_v2 from the cookie.",
+                        t("Group ID override"),
+                        t("Optional. Leave blank to use minimax_group_id_v2 from the cookie."),
                     ))
                     .child(self.group_id.clone())
                     .child(standing(
-                        "Usage model names",
-                        "Optional comma-separated model names. Leave as general unless MiniMax \
+                        t("Usage model names"),
+                        t(
+                            "Optional comma-separated model names. Leave as general unless MiniMax \
                          returns a model-specific error.",
+                        ),
                     ))
                     .child(self.models.clone())
             });
-        let actions = vec![link("minimax-console", "Open console", console)];
+        let actions = vec![link("minimax-console", t("Open console"), console)];
         let rows = [
             header(
                 IconName::AiMinimaxCode,
-                "MiniMax",
-                "Configure MiniMax usage tracking for your account.",
+                t("MiniMax"),
+                t("Configure MiniMax usage tracking for your account."),
                 actions,
             ),
             setup,

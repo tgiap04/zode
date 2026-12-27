@@ -8,6 +8,7 @@ use editor::actions::{Copy, CopyAndTrim, CopyHighlightJson, Cut, CutToEndOfLine,
 use gpui::{
     ClickEvent, Context, Entity, Focusable as _, Render, SharedString, Subscription, Task, Window,
 };
+use i18n::{t, tr};
 use ui::{Chip, prelude::*};
 use ui_input::InputField;
 use zeroize::Zeroizing;
@@ -99,7 +100,7 @@ impl SecretField {
             window.focus(&self.input.focus_handle(cx), cx);
         }
         let saving = agent_usage::save_usage_secret(self.secret, value, cx);
-        self.finish(saving, " Paste it again to retry.", cx);
+        self.finish(saving, t("Paste it again to retry."), cx);
     }
 
     pub(super) fn forget(&mut self, cx: &mut Context<Self>) {
@@ -136,9 +137,10 @@ impl SecretField {
 fn sentence(words: &str, then: &str) -> SharedString {
     let mut letters = words.chars();
     let Some(first) = letters.next() else {
-        return then.trim().to_string().into();
+        return then.to_string().into();
     };
-    format!("{}{}.{then}", first.to_uppercase(), letters.as_str()).into()
+    let space = if then.is_empty() { "" } else { " " };
+    format!("{}{}.{space}{then}", first.to_uppercase(), letters.as_str()).into()
 }
 
 impl Render for SecretField {
@@ -146,10 +148,10 @@ impl Render for SecretField {
         let secret = self.secret;
         let forget = self.words.forget;
         let (state, color) = match self.state {
-            Some(SecretState::Saved | SecretState::SavedOldKept) => ("Saved", Color::Success),
-            Some(SecretState::NotSaved) => ("Not saved", Color::Muted),
-            Some(SecretState::NotRemoved) => ("Not removed", Color::Warning),
-            None => ("Unknown", Color::Warning),
+            Some(SecretState::Saved | SecretState::SavedOldKept) => (t("Saved"), Color::Success),
+            Some(SecretState::NotSaved) => (t("Not saved"), Color::Muted),
+            Some(SecretState::NotRemoved) => (t("Not removed"), Color::Warning),
+            None => (t("Unknown"), Color::Warning),
         };
         let chip = {
             let selector = format!("usage-state-{secret:?}-{:?}", self.state);
@@ -158,19 +160,25 @@ impl Render for SecretField {
                 .child(Chip::new(state).label_color(color))
         };
         let note = match self.state {
-            Some(SecretState::NotRemoved) => Some(format!(
+            Some(SecretState::NotRemoved) => Some(tr!(
                 "Zode no longer uses it, but the system's credential store still holds it. \
-                 Unlock the store and press {forget} again."
+                 Unlock the store and press {forget} again.",
+                forget
             )),
-            Some(SecretState::SavedOldKept) => Some(format!(
+            Some(SecretState::SavedOldKept) => Some(tr!(
                 "An older value is still in the system's credential store. Saving again or \
-                 pressing {forget} deletes it."
+                 pressing {forget} deletes it.",
+                forget
             )),
             Some(SecretState::Saved | SecretState::NotSaved) | None => None,
         };
         let save = {
             let selector = format!("usage-save-{secret:?}");
-            let label = if self.is_saved() { "Replace" } else { "Save" };
+            let label = if self.is_saved() {
+                t("Replace")
+            } else {
+                t("Save")
+            };
             div().debug_selector(move || selector).child(
                 Button::new(SharedString::from(format!("save-{secret:?}")), label)
                     .style(ButtonStyle::Filled)

@@ -8,6 +8,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, ClickEvent, FontWeight, MouseButton,
     pulsating_between,
 };
+use i18n::{t, tr};
 use ui::{ButtonLike, CommonAnimationExt as _, Tooltip, design_metrics::overlay, prelude::*};
 
 use crate::{
@@ -88,9 +89,9 @@ fn refresh_control(view: &RowView, on_refresh: ClickHandler) -> Div {
     // Any read of the agent spins it, one nobody asked for included.
     let spins = view.refreshing || view.reading;
     let tooltip = if spins {
-        "Refreshing…".to_string()
+        t("Refreshing…").to_string()
     } else {
-        format!("Refresh {} usage", view.row.name)
+        tr!("Refresh {name} usage", name = view.row.name)
     };
     let icon = Icon::new(REFRESH_ICON)
         .size(IconSize::XSmall)
@@ -160,7 +161,7 @@ fn sign_in_pill(agent: &str, cx: &App) -> Div {
         .border_1()
         .border_color(colors.border)
         .bg(colors.element_background)
-        .child(Label::new("Sign in").size(LabelSize::XSmall))
+        .child(Label::new(t("Sign in")).size(LabelSize::XSmall))
 }
 
 /// The label, `--` and `Sign in` of a row without numbers, right of its name.

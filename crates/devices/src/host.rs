@@ -1,3 +1,4 @@
+use i18n::{Message, mark, tr_message};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -103,7 +104,7 @@ impl ToolOutput {
 
     /// What to show the user when the tool failed: stderr, or stdout when the
     /// tool wrote its error there, cut to a size a notification can hold.
-    pub fn failure_message(&self) -> String {
+    pub fn failure_message(&self) -> Message {
         let stderr = self.stderr.trim();
         let text = if stderr.is_empty() {
             self.stdout.trim()
@@ -112,11 +113,11 @@ impl ToolOutput {
         };
         if text.is_empty() {
             return match self.exit_code {
-                Some(code) => format!("exited with code {code}"),
-                None => "was terminated by a signal".to_string(),
+                Some(code) => tr_message!("exited with code {code}", code),
+                None => mark("was terminated by a signal").into(),
             };
         }
-        truncate_message(text)
+        truncate_message(text).into()
     }
 }
 
@@ -139,25 +140,33 @@ pub enum ToolFailure {
     Io { program: PathBuf, message: String },
 }
 
+impl ToolFailure {
+    pub fn message(&self) -> Message {
+        match self {
+            Self::RelativeProgram(program) => tr_message!(
+                "refused to run {program}: the program must be an absolute path",
+                program = program.display()
+            ),
+            Self::NotFound(program) => {
+                tr_message!("{program} was not found", program = program.display())
+            }
+            Self::TimedOut { program, timeout } => tr_message!(
+                "{program} did not finish within {seconds} s",
+                program = program.display(),
+                seconds = timeout.as_secs()
+            ),
+            Self::Io { program, message } => tr_message!(
+                "could not run {program}: {message}",
+                program = program.display(),
+                message
+            ),
+        }
+    }
+}
+
 impl fmt::Display for ToolFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RelativeProgram(program) => write!(
-                formatter,
-                "refused to run {}: the program must be an absolute path",
-                program.display()
-            ),
-            Self::NotFound(program) => write!(formatter, "{} was not found", program.display()),
-            Self::TimedOut { program, timeout } => write!(
-                formatter,
-                "{} did not finish within {} s",
-                program.display(),
-                timeout.as_secs()
-            ),
-            Self::Io { program, message } => {
-                write!(formatter, "could not run {}: {message}", program.display())
-            }
-        }
+        self.message().fmt(formatter)
     }
 }
 
@@ -227,6 +236,11 @@ pub trait HostSystem: Send + Sync {
     /// Fails with `InvalidData` instead of reading a file over `max_bytes`, so
     /// a huge file in a project cannot stall the caller.
     fn read_to_string_at_most(&self, path: &Path, max_bytes: u64) -> std::io::Result<String>;
+    /// The file's bytes, failing with `InvalidData` over `max_bytes`.
+    fn read_at_most(&self, path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>>;
+    /// The path with every link and `..` in it followed, for a path that
+    /// exists.
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf>;
     /// At most the last `max_bytes` of the file.
     fn read_file_tail(&self, path: &Path, max_bytes: u64) -> std::io::Result<String>;
     fn read_dir_names(&self, path: &Path) -> std::io::Result<Vec<String>>;

@@ -9,9 +9,11 @@
 //! signed out, and what they made writes nothing. A check that fails, or
 //! another window signing in, says nothing about this token and ends nothing.
 
+use i18n::{tr, translated};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use git_ui::pull_request_host::forget_pull_requests;
 use github::{GithubBackend, GithubError, TokenIdentity};
 use gpui::{App, Context, Entity, EntityId, Global, SharedString, Subscription, Window};
 use workspace::Workspace;
@@ -62,6 +64,8 @@ pub(crate) struct HeldSessions {
     /// Accounts ended everywhere. Only the tabs holding one move to "token
     /// refused" or signed out; an entry goes once no tab holds it.
     ended: HashMap<SessionAccount, Ended>,
+    /// The account signed in last, in any tab.
+    latest: Option<SessionAccount>,
 }
 
 impl Global for HeldSessions {}
@@ -78,7 +82,10 @@ pub fn is_live_session(stamp: &SessionStamp, cx: &App) -> bool {
 
 /// What a detail tab says once its session is over.
 pub fn session_ended_message(what: &str) -> String {
-    format!("Signed out or account changed — reopen this {what}.")
+    tr!(
+        "Signed out or account changed — reopen this {what}.",
+        what = translated(what).unwrap_or(what)
+    )
 }
 
 /// The session the GitHub tab `holder` holds, if any.
@@ -96,8 +103,13 @@ pub(crate) fn hold_session(holder: EntityId, stamp: SessionStamp, cx: &mut App) 
         return;
     }
     let sessions = cx.default_global::<HeldSessions>();
+    let previous = sessions.latest.replace(stamp.account.clone());
+    let is_another = previous.is_some_and(|previous| previous != stamp.account);
     sessions.ended.remove(&stamp.account);
     sessions.held.insert(holder, stamp);
+    if is_another {
+        forget_pull_requests(cx);
+    }
 }
 
 /// `holder` signed out, was refused, or was closed.
@@ -108,7 +120,7 @@ pub(crate) fn release_session(holder: EntityId, cx: &mut App) {
     if !holds {
         return;
     }
-    let HeldSessions { held, ended } = cx.global_mut::<HeldSessions>();
+    let HeldSessions { held, ended, .. } = cx.global_mut::<HeldSessions>();
     held.remove(&holder);
     ended.retain(|account, _| held.values().any(|stamp| &stamp.account == account));
 }
@@ -135,10 +147,11 @@ pub(crate) fn is_disconnected(stamp: &SessionStamp, cx: &App) -> bool {
 /// A tab still looking for its sign-in holds none, while a pull request being
 /// opened in the same workspace, `scope`, may.
 pub(crate) fn disconnect_everywhere(holder: EntityId, scope: EntityId, cx: &mut App) {
+    forget_pull_requests(cx);
     if cx.try_global::<HeldSessions>().is_none() {
         return;
     }
-    let HeldSessions { held, ended } = cx.global_mut::<HeldSessions>();
+    let HeldSessions { held, ended, .. } = cx.global_mut::<HeldSessions>();
     for (id, stamp) in held.iter() {
         if *id == holder || stamp.scope == scope {
             ended
@@ -167,6 +180,7 @@ pub fn report_if_revoked(error: &GithubError, stamp: &SessionStamp, cx: &mut App
         cx.global_mut::<HeldSessions>()
             .ended
             .insert(stamp.account.clone(), Ended::Refused);
+        forget_pull_requests(cx);
     }
 }
 

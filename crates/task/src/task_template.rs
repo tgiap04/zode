@@ -101,6 +101,9 @@ pub enum DebugArgsRequest {
 pub enum TaskHook {
     #[serde(alias = "create_git_worktree")]
     CreateWorktree,
+    /// Runs in a worktree before it is removed.
+    #[serde(alias = "delete_git_worktree")]
+    DeleteWorktree,
 }
 
 /// What to do with the terminal pane and tab, after the command was started.

@@ -3,6 +3,7 @@ use gpui::{
     AnyElement, App, IntoElement, ParentElement, Rems, RenderOnce, SharedString, Styled, Window,
     div, rems,
 };
+use i18n::t;
 use theme::ActiveTheme;
 
 use crate::{Color, rems_from_px};
@@ -303,29 +304,29 @@ impl Component for Headline {
                 .children(vec![
                     single_example(
                         "XLarge",
-                        Headline::new("XLarge Headline")
+                        Headline::new(t("XLarge Headline"))
                             .size(HeadlineSize::XLarge)
                             .into_any_element(),
                     ),
                     single_example(
                         "Large",
-                        Headline::new("Large Headline")
+                        Headline::new(t("Large Headline"))
                             .size(HeadlineSize::Large)
                             .into_any_element(),
                     ),
                     single_example(
                         "Medium (Default)",
-                        Headline::new("Medium Headline").into_any_element(),
+                        Headline::new(t("Medium Headline")).into_any_element(),
                     ),
                     single_example(
                         "Small",
-                        Headline::new("Small Headline")
+                        Headline::new(t("Small Headline"))
                             .size(HeadlineSize::Small)
                             .into_any_element(),
                     ),
                     single_example(
                         "XSmall",
-                        Headline::new("XSmall Headline")
+                        Headline::new(t("XSmall Headline"))
                             .size(HeadlineSize::XSmall)
                             .into_any_element(),
                     ),

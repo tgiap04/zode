@@ -5,6 +5,7 @@ use futures::{
     AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, Stream, StreamExt as _,
 };
 use gpui::AsyncApp;
+use i18n::{mark, tr_message};
 use smol::channel;
 use smol::process::Child;
 use std::collections::HashMap;
@@ -90,14 +91,26 @@ impl StdioTransport {
             command.current_dir(working_directory);
         }
 
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("failed to spawn database driver {command:?}"))?;
+        let mut child = command.spawn().with_context(|| {
+            tr_message!(
+                "failed to spawn database driver {command}",
+                command = format_args!("{:?}", command)
+            )
+        })?;
 
         let (stdin, stdout, stderr) = (
-            child.stdin.take().context("driver stdin was not piped")?,
-            child.stdout.take().context("driver stdout was not piped")?,
-            child.stderr.take().context("driver stderr was not piped")?,
+            child
+                .stdin
+                .take()
+                .context(mark("driver stdin was not piped"))?,
+            child
+                .stdout
+                .take()
+                .context(mark("driver stdout was not piped"))?,
+            child
+                .stderr
+                .take()
+                .context(mark("driver stderr was not piped"))?,
         );
         Ok(Self::speak_through(
             DriverProcess::Shell(child),
@@ -123,14 +136,26 @@ impl StdioTransport {
             // remote host, and one left running holds the database open there.
             .kill_on_drop(true);
 
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("failed to spawn database driver {command:?}"))?;
+        let mut child = command.spawn().with_context(|| {
+            tr_message!(
+                "failed to spawn database driver {command}",
+                command = format_args!("{:?}", command)
+            )
+        })?;
 
         let (stdin, stdout, stderr) = (
-            child.stdin.take().context("driver stdin was not piped")?,
-            child.stdout.take().context("driver stdout was not piped")?,
-            child.stderr.take().context("driver stderr was not piped")?,
+            child
+                .stdin
+                .take()
+                .context(mark("driver stdin was not piped"))?,
+            child
+                .stdout
+                .take()
+                .context(mark("driver stdout was not piped"))?,
+            child
+                .stderr
+                .take()
+                .context(mark("driver stderr was not piped"))?,
         );
         Ok(Self::speak_through(
             DriverProcess::Prepared(child),

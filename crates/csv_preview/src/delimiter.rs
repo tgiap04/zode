@@ -1,4 +1,5 @@
 /// How much of a file is read to guess its delimiter.
+use i18n::t;
 const SAMPLE_BYTES: usize = 64 * 1024;
 const SAMPLE_RECORDS: usize = 8;
 
@@ -33,10 +34,10 @@ impl Delimiter {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Delimiter::Comma => "Comma",
-            Delimiter::Semicolon => "Semicolon",
-            Delimiter::Tab => "Tab",
-            Delimiter::Pipe => "Pipe",
+            Delimiter::Comma => t("Comma"),
+            Delimiter::Semicolon => t("Semicolon"),
+            Delimiter::Tab => t("Tab"),
+            Delimiter::Pipe => t("Pipe"),
         }
     }
 

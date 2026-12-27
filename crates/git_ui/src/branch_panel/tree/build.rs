@@ -8,6 +8,7 @@ use std::sync::Arc;
 use gpui::SharedString;
 
 use super::{RepoData, RowKey, TreeRow, worktree_label};
+use i18n::t;
 
 /// Builds the visible row list: each repository, then its checkouts.
 ///
@@ -67,7 +68,7 @@ pub(crate) fn build_rows(
             // list means something went wrong rather than that there is nothing
             // to show. Saying so beats a blank panel.
             rows.push(TreeRow::Empty {
-                label: "No checkouts found".into(),
+                label: t("No checkouts found").into(),
             });
             continue;
         }

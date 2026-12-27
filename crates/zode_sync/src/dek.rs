@@ -1,3 +1,4 @@
+use i18n::mark;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroize as _;
@@ -32,7 +33,7 @@ impl Dek {
         let mut bytes = [0u8; DEK_LEN];
         SystemRandom::new()
             .fill(&mut bytes)
-            .map_err(|_| anyhow::anyhow!("the system random number generator refused"))?;
+            .map_err(|_| anyhow::anyhow!(mark("the system random number generator refused")))?;
         Ok(Self { bytes })
     }
 

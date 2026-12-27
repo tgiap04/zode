@@ -3,7 +3,7 @@ mod persistence;
 
 use std::{
     cmp::{self, Reverse},
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     sync::Arc,
     time::Duration,
 };
@@ -19,6 +19,7 @@ use gpui::{
     Action, App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
     ParentElement, Pixels, Render, Styled, Task, WeakEntity, Window,
 };
+use i18n::t;
 use persistence::CommandPaletteDB;
 use picker::Direction;
 use picker::{ErasedEditor, Picker, PickerDelegate, SearchInputRow, footer_bar};
@@ -119,8 +120,10 @@ impl CommandPalette {
                     return None;
                 }
 
+                let name = humanize_action_name(action.name());
                 Some(Command {
-                    name: humanize_action_name(action.name()),
+                    translated_name: i18n::translated_command(&name),
+                    name,
                     action,
                 })
             })
@@ -182,8 +185,16 @@ pub struct CommandPaletteDelegate {
 }
 
 struct Command {
+    /// The English name, which is what is counted, stored and reported.
     name: String,
+    translated_name: Option<&'static str>,
     action: Box<dyn Action>,
+}
+
+impl Command {
+    fn shown_name(&self) -> &str {
+        self.translated_name.unwrap_or(&self.name)
+    }
 }
 
 #[derive(Default)]
@@ -275,6 +286,7 @@ impl Clone for Command {
     fn clone(&self) -> Self {
         Self {
             name: self.name.clone(),
+            translated_name: self.translated_name,
             action: self.action.boxed_clone(),
         }
     }
@@ -328,6 +340,7 @@ impl CommandPaletteDelegate {
             }
             commands.push(Command {
                 name: string.clone(),
+                translated_name: None,
                 action,
             });
             new_matches.push(StringMatch {
@@ -384,7 +397,7 @@ impl PickerDelegate for CommandPaletteDelegate {
     type ListItem = Div;
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Execute a command...".into()
+        t("Execute a command...").into()
     }
 
     fn editor_row_height(&self) -> Pixels {
@@ -507,16 +520,37 @@ impl PickerDelegate for CommandPaletteDelegate {
                     .map(|(ix, command)| StringMatchCandidate::new(ix, &command.name))
                     .collect::<Vec<_>>();
 
-                let matches = fuzzy_nucleo::match_strings_async(
+                let translated_candidates = commands
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, command)| {
+                        Some(StringMatchCandidate::new(ix, command.translated_name?))
+                    })
+                    .collect::<Vec<_>>();
+
+                let mut matches = fuzzy_nucleo::match_strings_async(
                     &candidates,
                     &query,
                     fuzzy_nucleo::Case::Smart,
                     fuzzy_nucleo::LengthPenalty::On,
                     10000,
                     &Default::default(),
-                    executor,
+                    executor.clone(),
                 )
                 .await;
+                if !translated_candidates.is_empty() {
+                    let translated_matches = fuzzy_nucleo::match_strings_async(
+                        &translated_candidates,
+                        &query,
+                        fuzzy_nucleo::Case::Smart,
+                        fuzzy_nucleo::LengthPenalty::On,
+                        10000,
+                        &Default::default(),
+                        executor,
+                    )
+                    .await;
+                    matches = merge_translated_matches(&commands, matches, translated_matches);
+                }
 
                 let intercept_result = if is_zed_link {
                     CommandInterceptResult {
@@ -647,7 +681,7 @@ impl PickerDelegate for CommandPaletteDelegate {
     ) -> Option<Self::ListItem> {
         let matching_command = self.matches.get(ix)?;
         let command = self.commands.get(matching_command.candidate_id)?;
-        let parts = label_parts(&command.name, &matching_command.positions);
+        let parts = label_parts(command.shown_name(), &matching_command.positions);
         let name_color = if selected {
             Color::Default
         } else {
@@ -722,9 +756,9 @@ impl PickerDelegate for CommandPaletteDelegate {
 
         let focus_handle = &self.previous_focus_handle;
         let (keybinding_id, keybinding_label) = if keybind.has_binding(window) {
-            ("change", "Change Keybinding…")
+            ("change", t("Change Keybinding…"))
         } else {
-            ("add", "Add Keybinding…")
+            ("add", t("Add Keybinding…"))
         };
 
         Some(
@@ -752,7 +786,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                                 }),
                         )
                         .child(
-                            Button::new("run-action", "Run")
+                            Button::new("run-action", t("Run"))
                                 .style(ButtonStyle::Brand)
                                 .size(ButtonSize::Medium)
                                 .key_binding(KeyBinding::for_action_in(
@@ -768,6 +802,44 @@ impl PickerDelegate for CommandPaletteDelegate {
                 .into_any(),
         )
     }
+}
+
+/// One match for each command found by its English or its translated name, the best
+/// first. The row shows the translated name, so only a match in that is highlighted.
+fn merge_translated_matches(
+    commands: &[Command],
+    english: Vec<StringMatch>,
+    translated: Vec<StringMatch>,
+) -> Vec<StringMatch> {
+    let mut merged: HashMap<usize, StringMatch> = translated
+        .into_iter()
+        .map(|found| (found.candidate_id, found))
+        .collect();
+    for mut found in english {
+        match merged.entry(found.candidate_id) {
+            Entry::Occupied(mut entry) => {
+                let entry = entry.get_mut();
+                entry.score = entry.score.max(found.score);
+            }
+            Entry::Vacant(entry) => {
+                if let Some(name) = commands
+                    .get(found.candidate_id)
+                    .and_then(|command| command.translated_name)
+                {
+                    found.string = name.into();
+                    found.positions.clear();
+                }
+                entry.insert(found);
+            }
+        }
+    }
+    let mut merged = merged.into_values().collect::<Vec<_>>();
+    merged.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then(a.candidate_id.cmp(&b.candidate_id))
+    });
+    merged
 }
 
 pub fn humanize_action_name(name: &str) -> String {
@@ -976,6 +1048,52 @@ mod tests {
             assert!(palette.delegate.matches.is_empty())
         });
     }
+    #[gpui::test]
+    async fn test_commands_are_found_in_both_languages(cx: &mut TestAppContext) {
+        let _language = i18n::set_language_for_test("vi");
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let editor = cx.new_window_entity(|window, cx| Editor::single_line(window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            editor.update(cx, |editor, cx| window.focus(&editor.focus_handle(cx), cx))
+        });
+
+        for query in ["join lines", "nối các dòng"] {
+            cx.simulate_keystrokes("cmd-shift-p");
+            cx.simulate_input(query);
+            let palette = workspace.update(cx, |workspace, cx| {
+                let palette = workspace.active_modal::<CommandPalette>(cx).unwrap();
+                palette.read(cx).picker.clone()
+            });
+            palette.read_with(cx, |palette, _| {
+                let found = palette
+                    .delegate
+                    .matches
+                    .iter()
+                    .map(|found| &palette.delegate.commands[found.candidate_id])
+                    .filter(|command| command.name == "editor: join lines")
+                    .collect::<Vec<_>>();
+                assert_eq!(found.len(), 1, "{query:?} finds the command once");
+                assert_eq!(found[0].shown_name(), "trình soạn thảo: nối các dòng");
+                assert_eq!(
+                    palette.delegate.matches[0].candidate_id,
+                    palette
+                        .delegate
+                        .commands
+                        .iter()
+                        .position(|command| command.name == "editor: join lines")
+                        .unwrap(),
+                    "{query:?} finds it first"
+                );
+            });
+            cx.dispatch_action(menu::Cancel);
+        }
+    }
+
     #[gpui::test]
     async fn test_normalized_matches(cx: &mut TestAppContext) {
         let app_state = init_test(cx);

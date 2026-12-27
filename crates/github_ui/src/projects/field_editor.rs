@@ -12,6 +12,7 @@ use gpui::{
     AppContext as _, Context, Entity, Focusable as _, Pixels, Point, SharedString, Subscription,
     Window,
 };
+use i18n::{t, tr};
 use time::{Date, Month};
 use ui::ContextMenu;
 
@@ -93,7 +94,7 @@ pub fn parse_typed_value(
                 ProjectFieldInput::Number { number },
                 ProjectValue::Number(number),
             ))),
-            _ => Err(format!("“{text}” is not a number.")),
+            _ => Err(tr!("“{text}” is not a number.", text)),
         },
         ProjectFieldKind::Date if is_calendar_date(text) => Ok(Some((
             ProjectFieldInput::Date {
@@ -101,8 +102,8 @@ pub fn parse_typed_value(
             },
             ProjectValue::Date(text.to_string()),
         ))),
-        ProjectFieldKind::Date => Err(format!("“{text}” is not a date; write it as YYYY-MM-DD.")),
-        _ => Err(format!("{} is not typed into.", field.name)),
+        ProjectFieldKind::Date => Err(tr!("“{text}” is not a date; write it as YYYY-MM-DD.", text)),
+        _ => Err(tr!("{field} is not typed into.", field = field.name)),
     }
 }
 
@@ -143,13 +144,13 @@ impl ProjectsSection {
         }
         self.field_message = match field_editing(&field) {
             FieldEditing::Typed | FieldEditing::Choice => None,
-            FieldEditing::OnTheIssue => Some(SharedString::from(format!(
-                "{} belongs to the issue or pull request itself, not the project; edit it on the issue.",
-                field.name
+            FieldEditing::OnTheIssue => Some(SharedString::from(tr!(
+                "{field} belongs to the issue or pull request itself, not the project; edit it on the issue.",
+                field = field.name
             ))),
-            FieldEditing::NotEditable => Some(SharedString::from(format!(
-                "{} cannot be changed here.",
-                field.name
+            FieldEditing::NotEditable => Some(SharedString::from(tr!(
+                "{field} cannot be changed here.",
+                field = field.name
             ))),
         };
         self.field_message.is_none().then_some(field)
@@ -227,9 +228,11 @@ impl ProjectsSection {
         let (Some(field), true) = (field, item_present) else {
             if let Some(edit) = &mut self.field_edit {
                 edit.error = Some(
-                    "This item or field is no longer in the project, so nothing was saved; \
-                     press Escape to close."
-                        .into(),
+                    t(
+                        "This item or field is no longer in the project, so nothing was saved; \
+                     press Escape to close.",
+                    )
+                    .into(),
                 );
             }
             cx.notify();
@@ -337,16 +340,19 @@ impl ProjectsSection {
             if edit.saving == Some(write_id) {
                 edit.saving = None;
             }
-            edit.error = Some(SharedString::from(format!("Not saved: {error}.")));
+            edit.error = Some(SharedString::from(tr!("Not saved: {error}.", error)));
             return;
         }
         let field = self
             .details()
             .and_then(|details| details.field(&key.field_id))
-            .map_or_else(|| "the field".to_string(), |field| field.name.clone());
+            .map_or_else(|| t("the field").to_string(), |field| field.name.clone());
         let title = self.title_of(&key.item_id);
-        self.move_message = Some(SharedString::from(format!(
-            "Could not change {field} of “{title}”: {error}. It shows GitHub's value again."
+        self.move_message = Some(SharedString::from(tr!(
+            "Could not change {field} of “{title}”: {error}. It shows GitHub's value again.",
+            field,
+            title,
+            error
         )));
     }
 }

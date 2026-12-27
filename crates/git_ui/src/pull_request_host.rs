@@ -1,6 +1,7 @@
 //! Pull requests made inside the app. `github_ui` draws and sends them, and is
 //! built on this crate, so it is reached through what it registers here.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub use agent_ui::LinkedIssue;
@@ -8,7 +9,9 @@ use anyhow::{Context as _, Result, bail};
 use askpass::AskPassDelegate;
 use git::RemoteUrl;
 use git::repository::{PushOptions, PushSettings, UpstreamTracking};
-use gpui::{App, AsyncApp, Entity, Global, SharedString, Task, WeakEntity, Window};
+use github::BranchPullRequest;
+use gpui::{App, AsyncApp, Context, Entity, Global, SharedString, Task, WeakEntity, Window};
+use i18n::{mark, tr_message};
 use project::Project;
 use project::agent_server_store::AgentId;
 use project::commit_message_generation::{
@@ -19,6 +22,7 @@ use project::git_store::Repository;
 use settings::Settings as _;
 use workspace::Workspace;
 
+use crate::branch_panel::pull_requests::PullRequestCards;
 use crate::git_panel_settings::GitPanelSettings;
 
 /// A pull request to open for the branch a repository has checked out.
@@ -80,6 +84,29 @@ pub trait PullRequestHost {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<OpenedPullRequest>>;
+
+    /// The open or merged pull request of each of `branches` that has one.
+    /// `None`, with nothing sent, unless somebody is signed in already.
+    fn branch_pull_requests(
+        &self,
+        _workspace: &Workspace,
+        _repository: &Repository,
+        _branches: Vec<String>,
+        _cx: &App,
+    ) -> Option<Task<Result<HashMap<String, BranchPullRequest>>>> {
+        None
+    }
+
+    /// Shows one of those.
+    fn open_pull_request(
+        &self,
+        _workspace: &mut Workspace,
+        _repository: Entity<Repository>,
+        _number: u64,
+        _window: &mut Window,
+        _cx: &mut Context<Workspace>,
+    ) {
+    }
 }
 
 struct RegisteredHost(Rc<dyn PullRequestHost>);
@@ -88,6 +115,29 @@ impl Global for RegisteredHost {}
 
 pub fn register_pull_request_host(host: Rc<dyn PullRequestHost>, cx: &mut App) {
     cx.set_global(RegisteredHost(host));
+}
+
+/// Drops what the worktree cards show of pull requests: whoever was signed in
+/// no longer is.
+pub fn forget_pull_requests(cx: &mut App) {
+    PullRequestCards::forget(cx);
+}
+
+/// Puts something on the worktree cards for [`forget_pull_requests`] to drop.
+#[cfg(any(test, feature = "test-support"))]
+pub fn learn_pull_requests_for_test(cx: &mut App) {
+    PullRequestCards::learn_for_test(cx);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn knows_pull_requests(cx: &App) -> bool {
+    PullRequestCards::has_learnt(cx)
+}
+
+/// The host whether or not the branch checked out is one it can open a pull
+/// request for.
+pub(crate) fn registered_host(cx: &App) -> Option<Rc<dyn PullRequestHost>> {
+    Some(cx.try_global::<RegisteredHost>()?.0.clone())
 }
 
 pub(crate) fn pull_request_host(
@@ -128,7 +178,7 @@ pub fn remote_head(repository: &Repository) -> Result<RemoteHead> {
     let branch = repository
         .branch
         .as_ref()
-        .context("No branch is checked out")?;
+        .context(mark("No branch is checked out"))?;
     let name = branch.name();
     let tracked = branch.upstream.as_ref().and_then(|upstream| {
         let UpstreamTracking::Tracked(status) = upstream.tracking else {
@@ -142,7 +192,7 @@ pub fn remote_head(repository: &Repository) -> Result<RemoteHead> {
         Some((remote, status)) => (remote, (status.ahead > 0).then_some(Push::Commits)),
         None if origin.is_some() => ("origin", Some(Push::New)),
         None if upstream.is_some() => ("upstream", Some(Push::New)),
-        None => bail!("This repository has no remote to push to"),
+        None => bail!(mark("This repository has no remote to push to")),
     };
     let url = match remote {
         "origin" => origin.cloned(),
@@ -173,11 +223,12 @@ fn ensure_goes_to(head: &RemoteHead, settings: &PushSettings) -> Result<()> {
     if let Some(remote) = &settings.remote
         && remote.as_str() != head.remote.as_ref()
     {
-        bail!(
-            "Git is set up to push {} to {remote}, not to {}. Push it once yourself first",
-            head.branch,
-            head.remote
-        );
+        bail!(tr_message!(
+            "Git is set up to push {branch} to {remote}, not to {other}. Push it once yourself first",
+            branch = head.branch,
+            remote,
+            other = head.remote
+        ));
     }
     if let Some(fetched) = &head.url
         && settings
@@ -185,11 +236,11 @@ fn ensure_goes_to(head: &RemoteHead, settings: &PushSettings) -> Result<()> {
             .iter()
             .any(|url| place_in(url) != place_in(fetched))
     {
-        bail!(
-            "{} is pushed to another repository than it is fetched from. Push {} yourself first",
-            head.remote,
-            head.branch
-        );
+        bail!(tr_message!(
+            "{remote} is pushed to another repository than it is fetched from. Push {branch} yourself first",
+            remote = head.remote,
+            branch = head.branch
+        ));
     }
     Ok(())
 }

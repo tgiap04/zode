@@ -14,6 +14,7 @@ use gpui::{App, Context, Entity, EventEmitter, Focusable, Subscription, Task, Wi
 
 use crate::github_view_session::{SessionStamp, is_live_session, report_if_revoked};
 use crate::issues::issue_editor::single_line_editor;
+use i18n::t;
 
 /// How long typing must pause before GitHub is asked.
 pub const ASSIGNEE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -66,7 +67,7 @@ impl Focusable for AssigneePicker {
 
 impl AssigneePicker {
     pub(crate) fn new(source: AssigneeSource, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query_editor = single_line_editor("Search people by login or name", "", window, cx);
+        let query_editor = single_line_editor(t("Search people by login or name"), "", window, cx);
         let edited = cx.subscribe_in(
             &query_editor,
             window,
@@ -144,7 +145,7 @@ impl AssigneePicker {
         if !is_live_session(&self.source.session, cx) {
             self.search_task = None;
             self.results = AssigneeResults::Failed(
-                "Signed out or account changed; people cannot be searched.".to_string(),
+                t("Signed out or account changed; people cannot be searched.").to_string(),
             );
             cx.notify();
             return;
@@ -171,7 +172,7 @@ impl AssigneePicker {
                     Ok(users) => this.results = AssigneeResults::Found(users),
                     Err(error) => {
                         report_if_revoked(&error, &this.source.session, cx);
-                        this.results = AssigneeResults::Failed(error.to_string());
+                        this.results = AssigneeResults::Failed(format!("{error:#}"));
                     }
                 }
                 cx.notify();

@@ -8,7 +8,7 @@
 //! Everything in this module takes `&str` rather than a path. That keeps the
 //! parse decisions testable without a filesystem, and keeps them in one place.
 
-use crate::{Speaker, SubagentEvent, TurnMark};
+use crate::{Speaker, SubagentEvent, TurnMark, Voice, transcript_excerpt::Excerpt};
 use serde::{
     Deserialize, Deserializer,
     de::{SeqAccess, Visitor},
@@ -834,6 +834,56 @@ pub(crate) fn spoken_texts(line: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|text| spoken_by_the_user(text, is_meta))
         .collect()
+}
+
+/// [`spoken_texts`] and what was done besides, for an excerpt of a transcript.
+/// A subagent's own transcript is written as side chain, so `sidechain` says
+/// whether those lines are the ones wanted.
+pub(crate) fn excerpt_line(line: &str, sidechain: bool, excerpt: &mut Excerpt) {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    let voice = match value.get("type").and_then(Value::as_str) {
+        Some("user") => Voice::User,
+        Some("assistant") => Voice::Agent,
+        _ => return,
+    };
+    if !sidechain && value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+    let is_meta = value.get("isMeta").and_then(Value::as_bool);
+    let say = |excerpt: &mut Excerpt, text: &str| match voice {
+        Voice::User => {
+            if let Some(text) = spoken_by_the_user(text.to_string(), is_meta) {
+                excerpt.say(voice, &text);
+            }
+        }
+        _ => excerpt.say(voice, text),
+    };
+    match value
+        .get("message")
+        .and_then(|message| message.get("content"))
+    {
+        Some(Value::String(text)) => say(excerpt, text),
+        Some(Value::Array(blocks)) => {
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            say(excerpt, text);
+                        }
+                    }
+                    Some("tool_use") => {
+                        if let Some(name) = block.get("name").and_then(Value::as_str) {
+                            excerpt.did(name, block.get("input"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Tags Claude Code opens a line of its own scaffolding with. Matched at the

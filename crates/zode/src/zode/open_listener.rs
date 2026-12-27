@@ -31,6 +31,9 @@ use workspace::PathList;
 use workspace::item::ItemHandle;
 use workspace::{AppState, MultiWorkspace, OpenOptions, OpenResult, SerializedWorkspaceLocation};
 
+#[path = "cli_control.rs"]
+mod cli_control;
+
 #[derive(Default, Debug)]
 pub struct OpenRequest {
     pub kind: Option<OpenRequestKind>,
@@ -357,10 +360,23 @@ fn connect_to_cli(
         .context("error sending ipc handshake")?;
 
     let (async_request_tx, async_request_rx) = futures::channel::mpsc::unbounded::<CliRequest>();
+    let unread = response_tx.clone();
     thread::spawn(move || {
-        while let Ok(cli_request) = request_rx.recv() {
-            if async_request_tx.unbounded_send(cli_request).is_err() {
-                break;
+        loop {
+            match request_rx.recv() {
+                Ok(cli_request) => {
+                    if async_request_tx.unbounded_send(cli_request).is_err() {
+                        break;
+                    }
+                }
+                // A `zode` command newer than this app.
+                Err(ipc::IpcError::Bincode(_)) => {
+                    let message = "This Zode does not know that request; update Zode".to_string();
+                    unread.send(CliResponse::Stderr { message }).log_err();
+                    unread.send(CliResponse::Exit { status: 1 }).log_err();
+                    break;
+                }
+                Err(_) => break,
             }
         }
         anyhow::Ok(())
@@ -611,6 +627,9 @@ pub async fn handle_cli_connection(
                 // We handle this case in a situation-specific way in
                 // resolve_open_behavior
                 debug_panic!("unexpected SetOpenBehavior message");
+            }
+            CliRequest::Control { request } => {
+                cli_control::handle(&request, responses.as_ref(), cx).await;
             }
         }
     }

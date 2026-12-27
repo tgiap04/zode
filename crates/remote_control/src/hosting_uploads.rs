@@ -38,10 +38,7 @@ impl Hosting {
             return;
         };
         let stream_in_use = session.streams.contains_key(&request.stream_id)
-            || session
-                .ide
-                .as_ref()
-                .is_some_and(|ide| ide.stream_id == request.stream_id);
+            || session.stream_is_taken(request.stream_id);
         let refusal = session
             .uploads
             .begin(now, request, stream_in_use, |name, size| {

@@ -1,9 +1,11 @@
 //! The tools an agent calls, one struct each, all acting on the agent's own
 //! browser tabs through `AgentTabs`.
 
+mod inspection;
 mod interaction;
 mod navigation;
 
+pub(crate) use inspection::{ConsoleMessages, NetworkRequests, SetViewport, SwitchTab, Tabs};
 pub(crate) use interaction::{Click, Eval, PressKey, Type};
 pub(crate) use navigation::{Close, Open, Screenshot, Snapshot, WaitFor};
 

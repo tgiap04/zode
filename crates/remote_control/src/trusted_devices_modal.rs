@@ -1,12 +1,14 @@
 //! The devices allowed to control this Zode, and how to take that away.
 
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window};
+use i18n::t;
 use ui::design_metrics::dialog;
 use ui::{
     ListItem, ListItemSpacing, Modal, ModalFooter, ModalHeader, Section, icon_tile, prelude::*,
 };
 use workspace::ModalView;
 
+use crate::hosting::shown_device_name;
 use crate::remote_host::{RemoteHost, TrustedDevices};
 
 pub struct TrustedDevicesModal {
@@ -68,12 +70,10 @@ fn empty_card(cx: &App) -> impl IntoElement {
                 dialog::EMPTY_TILE_ICON,
                 cx,
             ))
-            .child(Label::new("No device is trusted").weight(gpui::FontWeight::MEDIUM))
+            .child(Label::new(t("No device is trusted")).weight(gpui::FontWeight::MEDIUM))
             .child(
                 div().text_center().child(
-                    Label::new(
-                        "Pair a phone with its QR code, or pair a browser from the Zode web app.",
-                    )
+                    Label::new(t("Pair a phone with its QR code, or pair a browser from the Zode web app."))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
                 ),
@@ -91,14 +91,14 @@ impl Render for TrustedDevicesModal {
             TrustedDevices::SignedOut => (
                 Vec::new(),
                 false,
-                Some(Notice::Line(
+                Some(Notice::Line(t(
                     "Sign in to a Zode account to see the devices it trusts.",
-                )),
+                ))),
             ),
             TrustedDevices::Loading => (
                 Vec::new(),
                 false,
-                Some(Notice::Line("Loading the trusted devices\u{2026}")),
+                Some(Notice::Line(t("Loading the trusted devices\u{2026}"))),
             ),
             TrustedDevices::Listed {
                 devices,
@@ -130,11 +130,11 @@ impl Render for TrustedDevicesModal {
                 .inset(true)
                 .spacing(ListItemSpacing::Sparse)
                 .selectable(false)
-                .child(Label::new(device.name.clone()))
+                .child(Label::new(shown_device_name(&device.name).to_string()))
                 .end_slot(
                     Button::new(
                         SharedString::from(format!("forget-{}", device.device_id)),
-                        "Forget",
+                        t("Forget"),
                     )
                     .label_size(LabelSize::Small)
                     .on_click(move |_, _window, cx| {
@@ -147,10 +147,10 @@ impl Render for TrustedDevicesModal {
             .when(unreadable, |rows| {
                 rows.child(
                     h_flex().px_2().py_1p5().child(
-                        Label::new(
+                        Label::new(t(
                             "Some saved devices could not be read, so more devices may be \
                          trusted than are listed.",
-                        )
+                        ))
                         .size(LabelSize::Small)
                         .color(Color::Warning),
                     ),
@@ -159,9 +159,9 @@ impl Render for TrustedDevicesModal {
             .when(!running && !devices.is_empty(), |rows| {
                 rows.child(
                     h_flex().px_2().py_1p5().child(
-                        Label::new(
+                        Label::new(t(
                             "Remote control is not running; devices forgotten here stay forgotten.",
-                        )
+                        ))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                     ),
@@ -190,7 +190,7 @@ impl Render for TrustedDevicesModal {
                 Modal::new("remote-devices", None)
                     .header(
                         ModalHeader::new().child(
-                            Headline::new("Devices that can control this Zode")
+                            Headline::new(t("Devices that can control this Zode"))
                                 .size(HeadlineSize::Small),
                         ),
                     )
@@ -211,17 +211,15 @@ impl Render for TrustedDevicesModal {
                                                     .color(Color::Warning),
                                             )
                                             .child(
-                                                Label::new(
-                                                    "Pairing is locked after repeated \
+                                                Label::new(t("Pairing is locked after repeated \
                                                      mismatches. It stays locked until you \
-                                                     unlock it here.",
-                                                )
+                                                     unlock it here."))
                                                 .size(LabelSize::Small)
                                                 .color(Color::Warning),
                                             ),
                                     )
                                     .child(
-                                        Button::new("remote-unlock-pairing", "Unlock Pairing")
+                                        Button::new("remote-unlock-pairing", t("Unlock Pairing"))
                                             .on_click(move |_, _window, cx| {
                                                 host.update(cx, |host, cx| host.unlock_pairing(cx));
                                             }),
@@ -233,7 +231,7 @@ impl Render for TrustedDevicesModal {
                         ModalFooter::new()
                             .start_slot::<Button>(connected.then(|| {
                                 let host = self.host.clone();
-                                Button::new("remote-disconnect-all", "Disconnect All").on_click(
+                                Button::new("remote-disconnect-all", t("Disconnect All")).on_click(
                                     move |_, _window, cx| {
                                         host.update(cx, |host, cx| host.disconnect_all(cx));
                                     },
@@ -245,7 +243,7 @@ impl Render for TrustedDevicesModal {
                                     .child(
                                         Button::new(
                                             "remote-devices-pair-phone",
-                                            "Pair a Phone\u{2026}",
+                                            t("Pair a Phone\u{2026}"),
                                         )
                                         .style(ButtonStyle::Brand)
                                         .on_click(
@@ -258,7 +256,7 @@ impl Render for TrustedDevicesModal {
                                         ),
                                     )
                                     .child(
-                                        Button::new("remote-devices-close", "Close")
+                                        Button::new("remote-devices-close", t("Close"))
                                             .style(ButtonStyle::Filled)
                                             .on_click(cx.listener(|_, _, _window, cx| {
                                                 cx.emit(DismissEvent)

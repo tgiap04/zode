@@ -6,6 +6,7 @@ use gpui::{
     AbsoluteLength, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, WeakEntity,
     Window, px,
 };
+use i18n::t;
 use ui::{
     ColumnWidthConfig, ResizableColumnsState, Table, TableResizeBehavior, Tooltip, prelude::*,
 };
@@ -46,7 +47,7 @@ impl ProjectsSection {
         };
         let fields = table_fields(self.view(), details);
         if fields.is_empty() {
-            return Label::new("This view shows no fields.")
+            return Label::new(t("This view shows no fields."))
                 .color(Color::Muted)
                 .into_any_element();
         }

@@ -13,6 +13,7 @@ use gpui::{
     ClipboardItem, Context, Entity, Image, ImageFormat, ImageSource, ObjectFit, Render, Task,
     WeakEntity, Window, img,
 };
+use i18n::{error_text, mark, t, tr, tr_message};
 use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 
@@ -52,13 +53,13 @@ impl ContentKind {
     fn describe(self) -> &'static str {
         match self {
             ContentKind::Json => "JSON",
-            ContentKind::Text => "Text",
-            ContentKind::Image(_) => "Image",
-            ContentKind::Pdf => "PDF document",
-            ContentKind::Audio(_) => "Audio",
-            ContentKind::Video(_) => "Video",
-            ContentKind::Font(_) => "Font",
-            ContentKind::Binary => "Binary file",
+            ContentKind::Text => t("Text"),
+            ContentKind::Image(_) => t("Image"),
+            ContentKind::Pdf => t("PDF document"),
+            ContentKind::Audio(_) => t("Audio"),
+            ContentKind::Video(_) => t("Video"),
+            ContentKind::Font(_) => t("Font"),
+            ContentKind::Binary => t("Binary file"),
         }
     }
 
@@ -386,10 +387,13 @@ pub(crate) async fn load_resource(
     let mut response = http
         .send(request.body(AsyncBody::empty())?)
         .await
-        .context("Loading it again failed")?;
+        .context(mark("Loading it again failed"))?;
     let status = response.status();
     if !status.is_success() {
-        anyhow::bail!("Loading it again was answered {status}");
+        anyhow::bail!(tr_message!(
+            "Loading it again was answered {status}",
+            status
+        ));
     }
     let content_type = response
         .headers()
@@ -504,21 +508,22 @@ impl ResponseView {
                 }
                 Some(BodySource::Load) => {
                     let tab = tab.read(cx);
-                    let cookie = match load_again(&url, tab.url()) {
-                        LoadAgain::Refused => {
-                            self.body = Body::Failed(
-                                "Not loaded again: a page on the web named an address on this \
-                                 machine or its network"
+                    let cookie =
+                        match load_again(&url, tab.url()) {
+                            LoadAgain::Refused => {
+                                self.body = Body::Failed(
+                                t("Not loaded again: a page on the web named an address on this \
+                                 machine or its network")
                                     .into(),
                             );
-                            return;
-                        }
-                        LoadAgain::WithCookies => tab.cookie_header(&url, cx),
-                        LoadAgain::WithoutCookies => {
-                            self.loaded_without_cookies = true;
-                            Task::ready(Ok(None))
-                        }
-                    };
+                                return;
+                            }
+                            LoadAgain::WithCookies => tab.cookie_header(&url, cx),
+                            LoadAgain::WithoutCookies => {
+                                self.loaded_without_cookies = true;
+                                Task::ready(Ok(None))
+                            }
+                        };
                     let http = cx.http_client();
                     async move {
                         let cookie = cookie.await.log_err().flatten();
@@ -538,7 +543,7 @@ impl ResponseView {
                                     Err(error) if error.is::<ResourceTooLarge>() => {
                                         (Body::TooLarge, None)
                                     }
-                                    Err(error) => (Body::Failed(format!("{error:#}").into()), None),
+                                    Err(error) => (Body::Failed(error_text(&error).into()), None),
                                 }
                             })
                             .await
@@ -644,7 +649,7 @@ impl ResponseView {
             };
             cx.background_spawn(async move { std::fs::write(&path, &bytes) })
                 .await
-                .context("saving a response")
+                .context(mark("saving a response"))
                 .log_err();
         });
     }
@@ -709,7 +714,7 @@ fn write_copy_to_open(kind: ContentKind, bytes: &[u8]) -> anyhow::Result<PathBuf
         clean_up.then_some(STALE_COPIES_AGE),
     )?;
     let name = open_file_name(NEXT_COPY.fetch_add(1, Ordering::Relaxed), kind)
-        .context("this kind is only saved")?;
+        .context(mark("this kind is only saved"))?;
     let path = directory.join(name);
     write_new_file(&path, bytes)?;
     Ok(path)
@@ -798,10 +803,10 @@ impl Render for ResponseView {
                 .into_any_element()
         };
         let content = match self.body.clone() {
-            Body::Loading => message("Loading…".into()),
+            Body::Loading => message(t("Loading…").into()),
             Body::Text { .. } => match self.editor(window, cx) {
                 Some(editor) => div().size_full().child(editor).into_any_element(),
-                None => message("Nothing to show".into()),
+                None => message(t("Nothing to show").into()),
             },
             Body::Image(image) => div()
                 .size_full()
@@ -819,25 +824,30 @@ impl Render for ResponseView {
                 .gap_1()
                 .child(Icon::new(IconName::File).color(Color::Muted))
                 .child(message(
-                    format!(
-                        "{} — the panel cannot show this; {}save it",
-                        kind.describe(),
-                        match (kind.opens_in_tab(), opens_in_app) {
-                            (true, true) => "open it in a new tab, in its app or ",
-                            (true, false) => "open it in a new tab or ",
-                            (false, true) => "open it in its app or ",
-                            (false, false) => "",
-                        }
-                    )
+                    match (kind.opens_in_tab(), opens_in_app) {
+                        (true, true) => tr!(
+                            "{kind} — the panel cannot show this; open it in a new tab, in its app or save it",
+                            kind = kind.describe()
+                        ),
+                        (true, false) => tr!(
+                            "{kind} — the panel cannot show this; open it in a new tab or save it",
+                            kind = kind.describe()
+                        ),
+                        (false, true) => tr!(
+                            "{kind} — the panel cannot show this; open it in its app or save it",
+                            kind = kind.describe()
+                        ),
+                        (false, false) => tr!(
+                            "{kind} — the panel cannot show this; save it",
+                            kind = kind.describe()
+                        ),
+                    }
                     .into(),
                 ))
                 .into_any_element(),
-            Body::Gone => message("The page no longer holds this body".into()),
+            Body::Gone => message(t("The page no longer holds this body").into()),
             Body::TooLarge => message(
-                format!(
-                    "Larger than {} — open it in a new tab instead",
-                    format_bytes(MAX_RESOURCE_BYTES)
-                )
+                tr!("Larger than {size} — open it in a new tab instead", size = format_bytes(MAX_RESOURCE_BYTES))
                 .into(),
             ),
             Body::Failed(error) => message(error),
@@ -862,7 +872,7 @@ impl Render for ResponseView {
                                 header.push_str(size);
                             }
                             if self.loaded_without_cookies {
-                                header.push_str(" · loaded without cookies");
+                                header.push_str(t(" · loaded without cookies"));
                             }
                             header
                         })
@@ -872,10 +882,10 @@ impl Render for ResponseView {
                     .child(div().flex_1())
                     .when(has_pretty, |this| {
                         this.child(
-                            Button::new("response-pretty", "Pretty")
+                            Button::new("response-pretty", t("Pretty"))
                                 .label_size(LabelSize::XSmall)
                                 .toggle_state(self.show_pretty)
-                                .tooltip(Tooltip::text("Lay the JSON out over lines"))
+                                .tooltip(Tooltip::text(t("Lay the JSON out over lines")))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_pretty = !this.show_pretty;
                                     cx.notify();
@@ -890,9 +900,9 @@ impl Render for ResponseView {
                                     "response-copy",
                                     IconName::Copy,
                                     if matches!(self.body, Body::Image(_)) {
-                                        "Copy Image"
+                                        t("Copy Image")
                                     } else {
-                                        "Copy"
+                                        t("Copy")
                                     },
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
@@ -904,7 +914,7 @@ impl Render for ResponseView {
                             button(
                                 "response-open-tab",
                                 IconName::ArrowUpRight,
-                                "Open in New Tab",
+                                t("Open in New Tab"),
                             )
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_in_new_tab(window, cx)),
@@ -918,7 +928,7 @@ impl Render for ResponseView {
                                 button(
                                     "response-open-app",
                                     IconName::FileDoc,
-                                    "Open in Default App",
+                                    t("Open in Default App"),
                                 )
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.open_in_default_app(cx)),
@@ -928,7 +938,7 @@ impl Render for ResponseView {
                     )
                     .when(loaded, |this| {
                         this.child(
-                            button("response-save", IconName::Download, "Save As…")
+                            button("response-save", IconName::Download, t("Save As…"))
                                 .on_click(cx.listener(|this, _, _, cx| this.save_as(cx))),
                         )
                     }),
@@ -1233,6 +1243,7 @@ mod tests {
             request_headers: Vec::new(),
             response_headers: Vec::new(),
             status,
+            status_assumed: false,
             status_text: "".into(),
             error: None,
             size: None,

@@ -3,6 +3,7 @@
 //! a short messaging timeout: a hung simulator answers with an error in about
 //! a quarter second instead of the default six.
 
+use i18n::{Message, mark, tr_message};
 use std::ffi::c_void;
 
 use core_foundation::array::CFArray;
@@ -91,7 +92,12 @@ impl DeviceWindows for MacDeviceWindows {
                 window.set(
                     "AXMinimized",
                     CFBoolean::true_value().as_CFType(),
-                    "minimize",
+                    |status| {
+                        tr_message!(
+                            "could not minimize the device window (error {status})",
+                            status
+                        )
+                    },
                 )?;
                 Ok(frame)
             }
@@ -116,7 +122,12 @@ impl DeviceWindows for MacDeviceWindows {
                 window.set(
                     "AXMinimized",
                     CFBoolean::false_value().as_CFType(),
-                    "restore",
+                    |status| {
+                        tr_message!(
+                            "could not restore the device window (error {status})",
+                            status
+                        )
+                    },
                 )?;
                 // No AXRaise: un-minimizing already puts the window on top of
                 // its application's windows, and raising waits out the
@@ -169,7 +180,12 @@ impl Element {
         Some(unsafe { CFType::wrap_under_create_rule(value) })
     }
 
-    fn set(&self, name: &'static str, value: CFType, verb: &str) -> Result<(), WindowError> {
+    fn set(
+        &self,
+        name: &'static str,
+        value: CFType,
+        failure: fn(i32) -> Message,
+    ) -> Result<(), WindowError> {
         let name = CFString::from_static_string(name);
         // SAFETY: all three references are live for the call.
         let status = unsafe {
@@ -182,9 +198,7 @@ impl Element {
         if status == AX_SUCCESS {
             Ok(())
         } else {
-            Err(WindowError::Failed(format!(
-                "could not {verb} the device window (error {status})"
-            )))
+            Err(WindowError::Failed(failure(status)))
         }
     }
 
@@ -246,7 +260,7 @@ impl Element {
         self.set(
             "AXPosition",
             ax_value(AX_VALUE_CG_POINT, (&position as *const CgPoint).cast())?,
-            "move",
+            |status| tr_message!("could not move the device window (error {status})", status),
         )
     }
 }
@@ -256,7 +270,7 @@ fn ax_value(value_type: u32, value: *const c_void) -> Result<CFType, WindowError
     let reference = unsafe { AXValueCreate(value_type, value) };
     if reference.is_null() {
         return Err(WindowError::Failed(
-            "could not describe the window frame".to_string(),
+            mark("could not describe the window frame").into(),
         ));
     }
     // SAFETY: non-null and owned by us under the create rule.

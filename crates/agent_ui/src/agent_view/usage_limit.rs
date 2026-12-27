@@ -9,6 +9,7 @@ use agent_toolkit::usage_limits::{self, UsageLimit};
 use anyhow::ensure;
 use chrono::{DateTime, Local, Utc};
 use gpui::{AsyncApp, Context, SharedString, Task, WeakEntity};
+use i18n::{error_text, mark, t, tr};
 use project::{CLAUDE_CODE_AGENT_ID, CODEX_AGENT_ID, agent_session_host::AgentSessionHost};
 use terminal::UnsentInput;
 use ui::{Tooltip, prelude::*};
@@ -458,7 +459,7 @@ impl AgentView {
             Due::NotYet => true,
             Due::TooLate => {
                 limit.continues = false;
-                limit.held_up = Some("The limit reset more than a day ago.".into());
+                limit.held_up = Some(t("The limit reset more than a day ago.").into());
                 cx.notify();
                 false
             }
@@ -477,7 +478,7 @@ impl AgentView {
             let sent = Self::send_continue(&this, cx).await;
             this.update(cx, |this, cx| {
                 if let (Err(error), Some(limit)) = (sent, &mut this.limit) {
-                    limit.held_up = Some(format!("{error:#}").into());
+                    limit.held_up = Some(error_text(&error).into());
                 }
                 cx.notify();
             })
@@ -494,7 +495,7 @@ impl AgentView {
                 .is_some_and(|screen| is_limit_menu(&screen));
             if menu && let Some(terminal) = this.terminal() {
                 let terminal = terminal.read(cx).terminal().clone();
-                terminal.update(cx, |terminal, _| terminal.input(b"\x1b".as_slice()));
+                terminal.update(cx, |terminal, _| terminal.send_escape());
             }
             Ok(menu)
         })??;
@@ -502,12 +503,12 @@ impl AgentView {
             cx.background_executor().timer(MENU_CLOSES).await;
         }
         let limit = this.update(cx, |this, cx| {
-            ensure!(this.limit.is_some(), "It has gone on already");
-            ensure!(this.is_working(cx), "The agent is no longer running");
+            ensure!(this.limit.is_some(), mark("It has gone on already"));
+            ensure!(this.is_working(cx), mark("The agent is no longer running"));
             this.ensure_no_draft(cx)?;
             ensure!(
                 !this.shows_menu(cx) && this.ready_for_prompt(cx),
-                "The agent is asking something. Answer it first."
+                mark("The agent is asking something. Answer it first.")
             );
             // Before the prompt, so that two ways here do not send it twice.
             Ok(this.limit.take())
@@ -526,7 +527,7 @@ impl AgentView {
     fn ensure_no_draft(&self, cx: &App) -> anyhow::Result<()> {
         ensure!(
             !self.has_unsent_input(cx),
-            "Something is typed at the prompt. Send or clear it."
+            mark("Something is typed at the prompt. Send or clear it.")
         );
         Ok(())
     }
@@ -671,18 +672,21 @@ impl AgentView {
     ) -> impl IntoElement + use<> {
         let now = Utc::now();
         let text = match (&limit.held_up, limit.resets_at) {
-            (Some(reason), _) => format!("Usage limit: not continued yet. {reason}"),
+            (Some(reason), _) => tr!("Usage limit: not continued yet. {reason}", reason),
             _ if limit.looking => {
-                "Usage limit reached. Looking for another account with room\u{2026}".to_string()
+                t("Usage limit reached. Looking for another account with room\u{2026}").to_string()
             }
             (None, Some(at)) if limit.continues => {
-                format!(
-                    "Usage limit reached. Continues by itself at {}.",
-                    clock(at + AFTER_RESET, now)
+                tr!(
+                    "Usage limit reached. Continues by itself at {time}.",
+                    time = clock(at + AFTER_RESET, now)
                 )
             }
-            (None, Some(at)) => format!("Usage limit reached. Resets at {}.", clock(at, now)),
-            (None, None) => "Usage limit reached. When it resets is not known.".to_string(),
+            (None, Some(at)) => tr!(
+                "Usage limit reached. Resets at {time}.",
+                time = clock(at, now)
+            ),
+            (None, None) => t("Usage limit reached. When it resets is not known.").to_string(),
         };
         h_flex()
             .flex_none()
@@ -710,9 +714,9 @@ impl AgentView {
                     Button::new(
                         "continue-after-reset",
                         if continues {
-                            "Don't Continue"
+                            t("Don't Continue")
                         } else {
-                            "Continue After Reset"
+                            t("Continue After Reset")
                         },
                     )
                     .label_size(LabelSize::Small)
@@ -722,7 +726,7 @@ impl AgentView {
                 )
             })
             .child(
-                Button::new("continue-now", "Continue Now")
+                Button::new("continue-now", t("Continue Now"))
                     .style(ButtonStyle::Filled)
                     .label_size(LabelSize::Small)
                     .on_click(cx.listener(|this, _, _, cx| this.go_on(cx))),
@@ -730,7 +734,7 @@ impl AgentView {
             .child(
                 IconButton::new("dismiss-limit", IconName::Close)
                     .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Dismiss"))
+                    .tooltip(Tooltip::text(t("Dismiss")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.limit = None;
                         cx.notify();

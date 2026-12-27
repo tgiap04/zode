@@ -6,6 +6,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Render,
     RenderImage, Styled, Subscription, Task, WeakEntity, Window, div, img,
 };
+use i18n::{t, tr};
 use language::{Buffer, BufferEvent};
 use multi_buffer::MultiBuffer;
 use ui::prelude::*;
@@ -295,12 +296,12 @@ impl Render for SvgPreviewView {
                             .p_4()
                             .gap_2()
                             .child(Icon::new(IconName::Warning))
-                            .child("Failed to load SVG image")
+                            .child(t("Failed to load SVG image"))
                             .into_any_element()
                     }))
                 }
                 Some(Err(e)) => this.child(div().p_4().child(e).into_any_element()),
-                None => this.child(div().p_4().child("No SVG file selected")),
+                None => this.child(div().p_4().child(t("No SVG file selected"))),
             })
     }
 }
@@ -329,8 +330,8 @@ impl Item for SvgPreviewView {
         self.buffer
             .as_ref()
             .and_then(|svg_path| svg_path.read(cx).file())
-            .map(|name| format!("Preview {}", name.file_name(cx)).into())
-            .unwrap_or_else(|| "SVG Preview".into())
+            .map(|name| tr!("Preview {file_name}", file_name = name.file_name(cx)).into())
+            .unwrap_or_else(|| t("SVG Preview").into())
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {

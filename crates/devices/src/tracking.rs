@@ -2,6 +2,7 @@
 //! periodic polling anywhere: the caller probes the one device it acted on,
 //! asks for a verdict, and stops at `Done` or `TimedOut`.
 
+use i18n::{Message, mark, tr_message};
 use std::time::{Duration, Instant};
 
 use crate::android_devices::{
@@ -47,14 +48,27 @@ impl TrackTarget {
         }
     }
 
-    fn description(&self) -> String {
+    fn timed_out(&self) -> Message {
+        let seconds = self.time_limit().as_secs();
         match self {
-            Self::SimulatorBoot { .. } => "The simulator did not finish booting".to_string(),
-            Self::SimulatorShutdown { .. } => "The simulator did not shut down".to_string(),
-            Self::EmulatorStart { avd_name, .. } => {
-                format!("The emulator {avd_name} did not finish booting")
-            }
-            Self::EmulatorStop { avd_name, .. } => format!("The emulator {avd_name} did not stop"),
+            Self::SimulatorBoot { .. } => tr_message!(
+                "The simulator did not finish booting within {seconds} s.",
+                seconds
+            ),
+            Self::SimulatorShutdown { .. } => tr_message!(
+                "The simulator did not shut down within {seconds} s.",
+                seconds
+            ),
+            Self::EmulatorStart { avd_name, .. } => tr_message!(
+                "The emulator {avd_name} did not finish booting within {seconds} s.",
+                avd_name,
+                seconds
+            ),
+            Self::EmulatorStop { avd_name, .. } => tr_message!(
+                "The emulator {avd_name} did not stop within {seconds} s.",
+                avd_name,
+                seconds
+            ),
         }
     }
 }
@@ -68,7 +82,7 @@ pub struct ProbeResult {
     pub ready: bool,
     /// Why the probe could not look. The verdict keeps waiting until the
     /// deadline, then reports it.
-    pub error: Option<String>,
+    pub error: Option<Message>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +90,7 @@ pub enum TrackingVerdict {
     Continue,
     /// `None` when a stopped device is no longer listed.
     Done(Option<Device>),
-    TimedOut(String),
+    TimedOut(Message),
 }
 
 pub async fn probe(
@@ -98,7 +112,7 @@ pub async fn probe(
     }
 }
 
-fn probe_error(message: impl Into<String>) -> ProbeResult {
+fn probe_error(message: impl Into<Message>) -> ProbeResult {
     ProbeResult {
         error: Some(message.into()),
         ..ProbeResult::default()
@@ -149,7 +163,7 @@ async fn probe_emulator_start(
     serials_before: &[String],
 ) -> ProbeResult {
     let Some(sdk) = locate_android_sdk(host) else {
-        return probe_error("The Android SDK was not found");
+        return probe_error(mark("The Android SDK was not found"));
     };
     let entries = match read_adb_devices(runner, &sdk.adb).await {
         Ok(entries) => entries,
@@ -203,7 +217,7 @@ async fn probe_emulator_stop(
     serial: &str,
 ) -> ProbeResult {
     let Some(sdk) = locate_android_sdk(host) else {
-        return probe_error("The Android SDK was not found");
+        return probe_error(mark("The Android SDK was not found"));
     };
     match read_adb_devices(runner, &sdk.adb).await {
         Ok(entries) => {
@@ -244,14 +258,10 @@ pub fn tracking_verdict(
     if now < deadline {
         return TrackingVerdict::Continue;
     }
-    let mut reason = format!(
-        "{} within {} s.",
-        target.description(),
-        target.time_limit().as_secs()
-    );
-    if let Some(error) = &probe.error {
-        reason.push(' ');
-        reason.push_str(error);
-    }
+    let reason = target.timed_out();
+    let reason = match &probe.error {
+        Some(error) => Message::sentences(&[&reason, error]),
+        None => reason,
+    };
     TrackingVerdict::TimedOut(reason)
 }

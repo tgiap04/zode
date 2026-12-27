@@ -281,7 +281,7 @@ fn merging_keeps_a_ready_list_over_a_failure_and_takes_everything_else() {
         SectionState::Ready(Vec::new()),
     );
     let failed = || SectionState::Failed {
-        message: "boom".to_string(),
+        message: "boom".into(),
     };
 
     let (merged, errors) = merge_snapshot(Some(&old), snapshot_with(failed(), failed()));
@@ -391,7 +391,7 @@ async fn two_adb_versions_are_reported_once_with_the_way_out(cx: &mut TestAppCon
 
     let message = panel.read_with(cx, |panel, _| match panel.snapshot.as_ref() {
         Some(snapshot) => match &snapshot.android_emulators {
-            SectionState::Failed { message } => message.clone(),
+            SectionState::Failed { message } => message.to_string(),
             other => format!("{other:?}"),
         },
         None => String::new(),

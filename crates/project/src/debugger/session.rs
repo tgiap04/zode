@@ -41,6 +41,7 @@ use gpui::{
     Task, WeakEntity,
 };
 use http_client::HttpClient;
+use i18n::mark;
 use node_runtime::NodeRuntime;
 use remote::RemoteClient;
 use serde::{Deserialize, Serialize};
@@ -1207,7 +1208,9 @@ impl Session {
                         })?
                         .await?;
 
-                    Err(anyhow!("Failed to parse RunInTerminalRequestArguments"))
+                    Err(anyhow!(mark(
+                        "Failed to parse RunInTerminalRequestArguments"
+                    )))
                 });
             }
         };
@@ -1224,7 +1227,7 @@ impl Session {
         cx.spawn(async move |session, cx| {
             let result = util::maybe!(async move {
                 rx.next().await.ok_or_else(|| {
-                    anyhow!("failed to receive response from spawn terminal".to_string())
+                    anyhow!(mark("failed to receive response from spawn terminal"))
                 })?
             })
             .await;
@@ -1273,9 +1276,9 @@ impl Session {
         let request = Initialize { adapter_id };
 
         let SessionState::Running(running) = &self.state else {
-            return Task::ready(Err(anyhow!(
+            return Task::ready(Err(anyhow!(mark(
                 "Cannot send initialize request, task still building"
-            )));
+            ))));
         };
         let mut response = running.request(request.clone());
 
@@ -1325,7 +1328,7 @@ impl Session {
                 local_mode.initialize_sequence(&self.capabilities, initialize_rx, dap_store, cx)
             }
             SessionState::Booting(_) => {
-                Task::ready(Err(anyhow!("cannot initialize, still building")))
+                Task::ready(Err(anyhow!(mark("cannot initialize, still building"))))
             }
         }
     }
@@ -3019,7 +3022,7 @@ impl Session {
                     .send("Browser companion failed to start".into())
                     .await
                     .ok();
-                bail!("Browser companion failed to start");
+                bail!(mark("Browser companion failed to start"));
             }
 
             let response = http_client

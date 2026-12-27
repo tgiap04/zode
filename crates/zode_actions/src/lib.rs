@@ -356,13 +356,47 @@ pub struct CreateWorktree {
     pub repositories: Option<Vec<PathBuf>>,
 }
 
-/// A GitHub issue, as much of it as a worktree made for it needs.
+/// What an issue is called where it is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum IssueReference {
+    GitHub {
+        /// `owner/name`.
+        repository: String,
+        number: u64,
+    },
+    Tracker {
+        /// Jira, Linear and the like.
+        tracker: String,
+        /// `ABC-12`.
+        key: String,
+    },
+}
+
+impl IssueReference {
+    /// The repository or the tracker that has it.
+    pub fn place(&self) -> &str {
+        match self {
+            Self::GitHub { repository, .. } => repository,
+            Self::Tracker { tracker, .. } => tracker,
+        }
+    }
+}
+
+impl std::fmt::Display for IssueReference {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GitHub { number, .. } => write!(formatter, "#{number}"),
+            Self::Tracker { key, .. } => formatter.write_str(key),
+        }
+    }
+}
+
+/// An issue, as much of it as a worktree made for it needs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorktreeIssue {
-    /// `owner/name`.
-    pub repository: String,
-    pub number: u64,
+    pub reference: IssueReference,
     pub title: String,
     pub url: String,
     #[serde(default)]
@@ -666,6 +700,9 @@ pub mod agent {
             /// Opens a terminal with the update command of every installed agent
             /// CLI typed in, for you to run.
             UpdateAgentClis,
+            /// Puts the text selected in the editor or terminal at the input of
+            /// this project's running agent, for you to add to and send.
+            SendSelectionToAgent,
             /// Shows every open agent, in every window, grouped by what it
             /// needs from you.
             OpenDashboard,

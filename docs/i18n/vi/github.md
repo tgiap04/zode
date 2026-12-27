@@ -113,24 +113,59 @@ Sửa project cần scope `project`, chỉ `read:project` là không đủ; mụ
 
 Mục Pull requests liệt kê pull request kèm trạng thái check (đạt, lỗi hay đang chạy), trạng thái review, nhánh và nhãn _Draft_. Lọc theo Open, Closed, Merged hoặc All, và theo Created by me hoặc Review requested. Hai bộ lọc sau chỉ lọc các trang đã tải; bấm **Load more** để xem xa hơn.
 
-Pull request mở trong tab riêng. Phần đầu cho biết ai muốn merge bao nhiêu commit, từ nhánh nào vào nhánh nào, và bao nhiêu check đã qua. Bên dưới có bốn tab: **Conversation** (mô tả và bình luận, bạn bình luận được ngay ở đó), **Commits**, **Checks** (kèm thời gian chạy của từng check và link tới lần chạy) và **Files changed** (số dòng thêm, bớt). Cột bên chứa thẻ merge, các check, người review, label và những issue mà pull request sẽ đóng.
+Pull request mở trong tab riêng. Phần đầu cho biết ai muốn merge bao nhiêu commit, từ nhánh nào vào nhánh nào, và bao nhiêu check đã qua. Bên dưới có bốn tab: **Conversation** (mô tả và bình luận, bạn bình luận được ngay ở đó), **Commits**, **Checks** (kèm thời gian chạy của từng check và link tới lần chạy) và **Files changed** (diff của từng file, nơi bạn [review thay đổi](#review-thay-đổi)). Cột bên chứa thẻ merge, các check, người review, label và những issue mà pull request sẽ đóng.
 
 **Close pull request** (hoặc **Reopen** với pull request đã đóng) nằm cạnh nút **Comment**. Pull request đã merge thì không đóng hay mở lại được. **New pull request** trong danh sách mở trang compare của GitHub trên trình duyệt.
+
+### Review thay đổi
+
+**Files changed** liệt kê các file kèm số dòng thêm, bớt. Bấm vào một file để đọc diff; lúc đó Zode mới hỏi GitHub. Diff quá dài (hơn 1.500 dòng), diff bị GitHub bỏ qua vì quá lớn, và file nhị phân đều được ghi rõ, kèm nút **Open on GitHub**.
+
+- **Bình luận trên một dòng**: bấm vào số dòng. Cột trái là file trước thay đổi, cột phải là file sau thay đổi. Shift-click một số khác trong cùng cột và cùng khối thay đổi để bình luận cả một đoạn. **Add to Review**, hoặc ⌘↩ (Ctrl-↩ trên Linux và Windows), giữ bình luận trong bản review đang soạn; chưa gửi gì cả. **Edit** và **Remove** để sửa hay bỏ, và bình luận vẫn còn khi bạn chuyển qua lại giữa các trang trong tab. Đang sửa một bình luận thì bấm **Save Comment** hoặc **Cancel** trước khi sang dòng khác.
+- **Gửi**: bấm **Review Changes**, viết tóm tắt nếu muốn, rồi chọn **Comment**, **Approve** hoặc **Request Changes**. Request Changes bắt buộc có tóm tắt; Comment cần tóm tắt hoặc ít nhất một bình luận theo dòng. GitHub không cho tự approve hay request changes pull request của chính mình, nên hai nút đó bị tắt.
+- **Viewed** đánh dấu đã xem một file và gập nó lại. Dấu này lưu trên GitHub nên trang web cũng thấy. **Changed since viewed** nghĩa là file đã đổi sau khi bạn đánh dấu.
+
+Review được gửi cho đúng commit mà bạn đã xem diff. Nếu trong lúc đó có commit mới được push, Zode không gửi gì mà báo cho bạn; tải lại để đọc phần mới, hoặc vẫn gửi review cho commit cũ. Bình luận đã viết gắn với commit lúc viết.
+
+Mỗi review chỉ gửi một lần. GitHub từ chối thì Zode hiện lý do và giữ nguyên mọi thứ bạn đã viết. Khi mất câu trả lời nên không biết review đã tới chưa, Zode không gửi lại cho tới khi bạn xem pull request và xác nhận nó đã có ở đó hay chưa.
 
 ### Checkout pull request
 
 **Check out** lấy nhánh của pull request từ git remote trỏ tới repo đang chọn rồi chuyển sang nó, trong một nhánh cục bộ mặc định tên `pr-<number>-<branch>`. Bạn sửa được tên; tên git không nhận, tên bắt đầu bằng `-` và tên có ký tự ẩn đều bị từ chối. Nếu nhánh đã có, Zode hỏi chuyển sang nhánh đó, giữ nguyên như cũ, hay dùng tên khác. Khi còn thay đổi chưa commit, Zode dừng và nhờ bạn commit hoặc stash trước.
 
-Pull request từ **fork** được lấy từ `refs/pull/<number>/head`. Trước đó, Zode cảnh báo ai viết và nó đến từ đâu: checkout xong, mã này chạy trong một worktree đã tin cậy, nơi settings dự án, task, build script và language server của nó có thể chạy mà không hỏi. Chỉ checkout khi bạn tin nó. Cảnh báo hiện ra mọi lần, và sau đó Zode không tự chạy gì cho bạn.
+Nhánh cục bộ theo dõi nhánh của pull request, nên pull sẽ lấy về những gì người khác đã push lên đó. Vì hai nhánh khác tên, trước khi push Zode hỏi bạn muốn đẩy [trở lại pull request](./git.md#cấu-hình-push) hay lên một nhánh mới.
+
+Pull request từ **fork** được lấy từ `refs/pull/<number>/head`. GitHub không nhận push lên đó, nên nhánh cục bộ của nó không theo dõi nhánh nào. Trước khi lấy về, Zode cảnh báo ai viết và nó đến từ đâu: checkout xong, mã này chạy trong một worktree đã tin cậy, nơi settings dự án, task, build script và language server của nó có thể chạy mà không hỏi. Chỉ checkout khi bạn tin nó. Cảnh báo hiện ra mọi lần, và sau đó Zode không tự chạy gì cho bạn.
 
 ### Merge
 
-**Merge…** mở hộp thoại hiện tài khoản của bạn, pull request, nhánh đích và chỉ những cách merge mà repo cho phép. Lệnh merge gửi kèm commit head bạn đã thấy; nếu trong lúc đó có commit mới được push, không gì được merge và pull request được tải lại.
+**Merge pull request** mở hộp thoại hiện tài khoản của bạn, pull request, nhánh đích và chỉ những cách merge mà repo cho phép. Lệnh merge gửi kèm commit head bạn đã thấy; nếu trong lúc đó có commit mới được push, không gì được merge và pull request được tải lại.
 
 - Zode không bao giờ merge vượt qua branch protection, kể cả với quản trị viên. Pull request bị chặn, tụt sau nhánh đích, có xung đột hay đang là draft đều ghi rõ lý do.
 - Khi GitHub còn đang tính xem pull request có merge được không, tab nhờ bạn tải lại sau giây lát.
-- Repo dùng merge queue thì merge trên GitHub: tab có nút **Merge on GitHub**.
 - **Delete `<branch>` after merging** chỉ hiện với nhánh cùng repo, không phải nhánh mặc định, không được bảo vệ, và vẫn đứng ở đúng commit được merge. Khi repo tự xoá nhánh đã merge, hộp thoại ghi rõ điều đó thay cho tuỳ chọn này.
+
+#### Merge khi các check đã qua
+
+Khi GitHub cho phép auto-merge một pull request (repo bật tính năng này và vẫn còn điều kiện chưa đạt), thẻ merge có nút **Merge when checks pass**, kèm các cách merge mà repo cho phép. Đủ điều kiện thì GitHub tự merge. Nếu merge ngay được mà GitHub vẫn cho auto-merge, hộp thoại có thêm ô **Merge when checks pass**. Lệnh cũng gửi kèm commit head bạn đã thấy, như khi merge. Lần merge xảy ra sau đó thì Zode không xoá nhánh.
+
+Khi auto-merge đang bật, phần đầu tab cho biết ai đã bật và sẽ merge theo cách nào, kèm nút **Turn Off** nếu bạn có quyền.
+
+#### Merge queue
+
+Nhánh đích dùng merge queue thì thẻ có nút **Add to Merge Queue**, cũng hỏi qua hộp thoại trước. Vào hàng rồi, thẻ hiện vị trí và đang chờ gì, kèm nút **Remove from Queue**. Nếu pull request chưa đủ điều kiện vào hàng mà GitHub cho auto-merge, thẻ có nút **Merge when checks pass**, đủ điều kiện thì GitHub tự đưa vào hàng. Khi GitHub từ chối, chẳng hạn vì check bắt buộc chưa qua, tab hiện lý do của GitHub.
+
+### Draft
+
+**Ready for Review** đưa pull request ra khỏi trạng thái draft, **Convert to Draft** chuyển pull request đang mở về draft. Nút nằm ở phần đầu tab, chỉ hiện khi GitHub cho biết bạn được sửa pull request đó.
+
+### Pull request xếp chồng
+
+Thẻ **Stack** ghi pull request đang mở mà pull request này dựa lên (nhánh head của nó là nhánh đích của pull request này) và những pull request dựa lên pull request này, trong cùng repo. Bấm vào để mở. Nhánh mặc định và nhánh của fork không nối các pull request với nhau. Zode chỉ hỏi vài cái mới nhất, và thẻ sẽ báo khi có thể còn nữa.
+
+### Khi không nhận được câu trả lời
+
+Mỗi thay đổi trên pull request chỉ được gửi một lần. Nếu câu trả lời của GitHub bị mất và Zode không biết thay đổi đã được thực hiện hay chưa, Zode báo cho bạn và đọc lại pull request; các nút trong tab không gửi thêm gì cho đến khi đọc lại thành công. Chưa được thì bấm **Reload**.
 
 ## An toàn
 
@@ -138,7 +173,7 @@ Nội dung issue và pull request do người khác viết, nên Zode hiển th�
 
 - Markdown hiện không kèm HTML, và ảnh không bao giờ được tải về; chỉ hiện chữ alt của ảnh. Ảnh duy nhất tab tải về là ảnh đại diện từ `https://avatars.githubusercontent.com/`; địa chỉ khác, hoặc ảnh không tải được, thì hiện chữ cái đầu tên người đó.
 - Chỉ link `http` và `https` hoạt động. Link có chữ hiển thị một địa chỉ nhưng dẫn tới địa chỉ khác sẽ nêu host thật và hỏi trước khi mở, kể cả khi chữ có khoảng trắng quanh địa chỉ. Link `http://` thường cũng được hỏi trước, và link Zode từ chối mở (như `javascript:` hay `file:`) sẽ có thông báo. Link chỉ mở bên trong Zode khi nó đúng là issue hoặc pull request trên `github.com`.
-- Ký tự ẩn, như ký tự đảo chiều phải-sang-trái hay khoảng trắng độ rộng 0, hiện thành `<U+…>` trong tiêu đề, label, tên người và tên nhánh.
+- Ký tự ẩn, như ký tự đảo chiều phải-sang-trái hay khoảng trắng độ rộng 0, hiện thành `<U+…>` trong tiêu đề, label, tên người, tên nhánh, đường dẫn file và diff.
 
 Mọi lần ghi đều đến từ một nút bạn bấm, còn merge, thao tác hàng loạt và gỡ bỏ đều hỏi trước. Các lần ghi được gửi lần lượt từng cái một.
 
@@ -149,7 +184,8 @@ Zode không dò định kỳ. Zode đọc khi bạn mở tab hoặc một mục,
 ## Giới hạn
 
 - Chỉ `github.com`; chưa hỗ trợ GitHub Enterprise Server.
-- Không review code trong editor: xem file đổi trong tab pull request và review trên GitHub.
+- Bản review đang soạn chỉ nằm trong tab của pull request đó. Đóng tab hoặc khởi động lại Zode là mất; đăng nhập lại, kể cả bằng tài khoản khác, thì bản đó vẫn còn khi bạn mở lại pull request. Nó không phải bản review đang chờ trên github.com: khi trên đó còn một bản như vậy, GitHub từ chối review gửi từ Zode.
+- **Files changed** liệt kê 100 file đầu. Diff hiện dạng unified, không tô màu cú pháp, và không chèn các review thread vào giữa. Không bình luận được cho cả file.
 - Chưa có template issue; **New issue** bắt đầu từ một form trống.
 - Created by me và Review requested của pull request chỉ lọc các trang đã tải.
 - Không có thông báo, không có GitHub Actions.

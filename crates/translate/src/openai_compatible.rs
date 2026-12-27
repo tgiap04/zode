@@ -1,3 +1,4 @@
+use i18n::{mark, tr_message};
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use crate::language::language_name;
 use crate::provider::{error_for_status, json_body, send, unexpected_response};
 use crate::{TranslateError, TranslateRequest, TranslationProvider};
 
-const NAME: &str = "OpenAI-compatible API";
+const NAME: &str = mark("OpenAI-compatible API");
 
 /// Any server that speaks `POST {base_url}/chat/completions`: OpenAI itself,
 /// or Ollama and LM Studio running on this machine.
@@ -27,27 +28,36 @@ pub struct OpenAiCompatibleProvider {
 /// endpoint is built by appending path segments, which those would corrupt
 /// or smuggle along.
 pub fn validate_base_url(base_url: &str) -> Result<Url, TranslateError> {
-    let invalid = |reason: &str| {
-        TranslateError::InvalidConfiguration(format!(
-            "The OpenAI-compatible base URL \"{base_url}\" {reason}."
+    let invalid = TranslateError::InvalidConfiguration;
+    let url = Url::parse(base_url.trim()).map_err(|_| {
+        invalid(tr_message!(
+            "The OpenAI-compatible base URL \"{base_url}\" is not a valid URL.",
+            base_url
         ))
-    };
-    let url = Url::parse(base_url.trim()).map_err(|_| invalid("is not a valid URL"))?;
+    })?;
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(invalid(
-            "must not hold a user name or password; the API key is set in Settings → Translate",
-        ));
+        return Err(invalid(tr_message!(
+            "The OpenAI-compatible base URL \"{base_url}\" must not hold a user name or password; the API key is set in Settings → Translate.",
+            base_url
+        )));
     }
     if url.query().is_some() || url.fragment().is_some() {
-        return Err(invalid("must not hold a query or a fragment"));
+        return Err(invalid(tr_message!(
+            "The OpenAI-compatible base URL \"{base_url}\" must not hold a query or a fragment.",
+            base_url
+        )));
     }
     match url.scheme() {
         "https" => Ok(url),
         "http" if is_loopback(&url) => Ok(url),
-        "http" => Err(invalid(
-            "uses plain http, which is only allowed for localhost, 127.0.0.0/8 and [::1]",
-        )),
-        _ => Err(invalid("must start with https://")),
+        "http" => Err(invalid(tr_message!(
+            "The OpenAI-compatible base URL \"{base_url}\" uses plain http, which is only allowed for localhost, 127.0.0.0/8 and [::1].",
+            base_url
+        ))),
+        _ => Err(invalid(tr_message!(
+            "The OpenAI-compatible base URL \"{base_url}\" must start with https://.",
+            base_url
+        ))),
     }
 }
 
@@ -77,7 +87,8 @@ impl OpenAiCompatibleProvider {
         let model = model.trim();
         if model.is_empty() {
             return Err(TranslateError::InvalidConfiguration(
-                "Choose a model for the OpenAI-compatible API in Settings → Translate.".into(),
+                mark("Choose a model for the OpenAI-compatible API in Settings → Translate.")
+                    .into(),
             ));
         }
         Ok(Self {
@@ -95,7 +106,7 @@ impl OpenAiCompatibleProvider {
             .path_segments_mut()
             .map_err(|()| {
                 TranslateError::InvalidConfiguration(
-                    "The OpenAI-compatible base URL cannot take a path.".into(),
+                    mark("The OpenAI-compatible base URL cannot take a path.").into(),
                 )
             })?
             .pop_if_empty()
@@ -131,7 +142,7 @@ impl OpenAiCompatibleProvider {
         }
         builder
             .body(json_body(NAME, &body)?)
-            .map_err(|error| TranslateError::InvalidConfiguration(error.to_string()))
+            .map_err(|error| TranslateError::InvalidConfiguration(error.to_string().into()))
     }
 }
 
@@ -190,13 +201,13 @@ impl TranslationProvider for OpenAiCompatibleProvider {
                 return Err(error_for_status(NAME, status, &body));
             }
             let parsed: serde_json::Value = serde_json::from_str(&body)
-                .map_err(|error| unexpected_response(NAME, &error.to_string()))?;
+                .map_err(|error| unexpected_response(NAME, error.to_string()))?;
             parsed
                 .pointer("/choices/0/message/content")
                 .and_then(|content| content.as_str())
                 .map(|content| content.trim().to_string())
                 .filter(|content| !content.is_empty())
-                .ok_or_else(|| unexpected_response(NAME, "the answer holds no translation"))
+                .ok_or_else(|| unexpected_response(NAME, mark("the answer holds no translation")))
         })
     }
 }

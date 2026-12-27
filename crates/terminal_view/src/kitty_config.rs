@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
 use fs::Fs;
+use i18n::{Message, tr_message};
 use settings::TerminalColorScheme;
 use terminal::{KittyLine, kitty_lines, set_kitty_color};
 use util::normalize_path;
@@ -19,7 +20,7 @@ const MAX_INCLUDES: usize = 64;
 pub(crate) struct KittyConfig {
     pub colors: TerminalColorScheme,
     /// The includes that had to be left out.
-    pub problems: Vec<String>,
+    pub problems: Vec<Message>,
 }
 
 /// Fails only when `path` itself cannot be read.
@@ -51,9 +52,10 @@ pub(crate) async fn read_kitty_config(
         includes += 1;
         if includes > MAX_INCLUDES {
             if includes == MAX_INCLUDES + 1 {
-                config.problems.push(format!(
-                    "{}: only the first {MAX_INCLUDES} includes are read",
-                    file.display()
+                config.problems.push(tr_message!(
+                    "{file}: only the first {limit} includes are read",
+                    file = file.display(),
+                    limit = MAX_INCLUDES
                 ));
             }
             continue;
@@ -72,9 +74,11 @@ pub(crate) async fn read_kitty_config(
         .await;
         match read {
             Ok(included) => open.push(included),
-            Err(error) => config.problems.push(format!(
-                "{}: `include {name}` was left out: {error:#}",
-                file.display()
+            Err(error) => config.problems.push(tr_message!(
+                "{file}: `include {name}` was left out: {error}",
+                file = file.display(),
+                name,
+                error = format_args!("{:#}", error)
             )),
         }
     }

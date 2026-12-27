@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{App, Entity, EntityId, SharedString, Task, WeakEntity, Window};
+use i18n::t;
 use project::{Project, ProjectGroupKey, path_suffix};
 use ui::design_metrics::footprint;
 use ui::{ContextMenu, IconName, rems_from_px};
@@ -52,11 +53,11 @@ pub(crate) fn footprint_parts(footprint: &ProjectFootprint) -> (SharedString, Sh
     let memory = footprint
         .memory_bytes
         .map(format_memory)
-        .unwrap_or_else(|| "not measured".into());
+        .unwrap_or_else(|| t("not measured").into());
     let cpu = footprint
         .cpu_percent
         .map(format_cpu)
-        .unwrap_or_else(|| "not measured".into());
+        .unwrap_or_else(|| t("not measured").into());
     (memory, cpu)
 }
 
@@ -198,7 +199,7 @@ pub(crate) fn build_popover(
     ContextMenu::build(window, cx, move |mut menu, _window, _cx| {
         menu = menu.fixed_width(rems_from_px(footprint::WIDTH).into());
         if footprints.0.is_empty() {
-            return menu.label("No tracked projects");
+            return menu.label(t("No tracked projects"));
         }
         let largest = footprints
             .0

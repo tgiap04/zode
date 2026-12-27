@@ -13,6 +13,7 @@ use collections::HashMap;
 use gpui::{
     AppContext as _, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task,
 };
+use i18n::{Message, mark, tr_message};
 use remote::RemoteClient;
 use rpc::{
     AnyProtoClient, TypedEnvelope,
@@ -384,10 +385,11 @@ fn agent_binary_from_remote(
     match path {
         None => Ok(AgentBinary::Missing(builtin.missing(path_style))),
         Some(path) if path_style.is_absolute(&path) => Ok(AgentBinary::Found(PathBuf::from(path))),
-        Some(path) => bail!(
-            "the remote server reported `{path}` for `{}`, which is not an absolute path",
-            builtin.binary
-        ),
+        Some(path) => bail!(tr_message!(
+            "the remote server reported `{path}` for `{binary}`, which is not an absolute path",
+            path,
+            binary = builtin.binary
+        )),
     }
 }
 
@@ -403,16 +405,16 @@ fn bypass_check_from_remote(
         Some(Check::Present(_)) => BypassCheck::Present,
         Some(Check::Absent(_)) => BypassCheck::Absent { flag, binary },
         Some(Check::Unprobed(unprobed)) => BypassCheck::Unprobed {
-            reason: unprobed.reason,
+            reason: unprobed.reason.into(),
         },
         None => BypassCheck::Unprobed {
-            reason: "the remote server sent no answer for the probe".to_string(),
+            reason: mark("the remote server sent no answer for the probe").into(),
         },
     }
 }
 
 const REMOTE_SERVER_OUT_OF_DATE: &str =
-    "the remote server does not support agent terminals yet; reconnect to update it";
+    mark("the remote server does not support agent terminals yet; reconnect to update it");
 
 /// How long a client waits for `LocateAgentCli`. The server may have to load a
 /// login shell before it can search that shell's `PATH`.
@@ -440,14 +442,15 @@ const MODEL_LISTING_TIMEOUT: Duration = Duration::from_secs(30);
 const REMOTE_PRINT_TIMEOUT: Duration = Duration::from_secs(PRINT_TIMEOUT.as_secs() + 30);
 
 /// What a timed-out agent terminal request adds to "did not answer".
-const REMOTE_AGENT_UNANSWERED: &str = "if it predates agent terminals, reconnect to update it";
+const REMOTE_AGENT_UNANSWERED: &str =
+    mark("if it predates agent terminals, reconnect to update it");
 
 /// A server built before a request existed answers it with "no handler
 /// registered". Said as `out_of_date` instead, in terms the user can act on,
 /// since the fix is a reconnect, which fetches the server matching this app.
 pub(crate) fn name_out_of_date_server(error: anyhow::Error, out_of_date: &str) -> anyhow::Error {
     if format!("{error:#}").contains("no handler registered") {
-        anyhow::anyhow!("{out_of_date}")
+        anyhow::anyhow!(Message::from(out_of_date))
     } else {
         error
     }
@@ -472,10 +475,11 @@ pub(crate) async fn remote_request_within<T>(
         futures::future::Either::Left((response, _)) => {
             response.map_err(|error| name_out_of_date_server(error, out_of_date))
         }
-        futures::future::Either::Right(_) => Err(anyhow::anyhow!(
-            "the remote server did not answer within {}s; {if_unanswered}",
-            timeout.as_secs()
-        )),
+        futures::future::Either::Right(_) => Err(anyhow::anyhow!(tr_message!(
+            "the remote server did not answer within {seconds}s; {if_unanswered}",
+            seconds = timeout.as_secs(),
+            if_unanswered = Message::from(if_unanswered)
+        ))),
     }
 }
 
@@ -923,7 +927,7 @@ impl AgentServerStore {
         let Some(flag) = builtin_agent(agent.as_ref()).and_then(|builtin| builtin.bypass_flag)
         else {
             return Task::ready(BypassCheck::Unprobed {
-                reason: format!("`{agent}` has no auto-approve flag recorded"),
+                reason: tr_message!("`{agent}` has no auto-approve flag recorded", agent),
             });
         };
         let environment =
@@ -948,7 +952,7 @@ impl AgentServerStore {
                         match remote_agent_request(request, timer, REMOTE_PROBE_TIMEOUT).await {
                             Ok(response) => bypass_check_from_remote(flag, binary, response.check),
                             Err(error) => BypassCheck::Unprobed {
-                                reason: format!("{error:#}"),
+                                reason: Message::of(&error),
                             },
                         }
                     });
@@ -961,7 +965,7 @@ impl AgentServerStore {
             };
         let Some(key) = CacheKey::for_binary(&binary) else {
             return Task::ready(BypassCheck::Unprobed {
-                reason: format!("could not read `{}`", binary.display()),
+                reason: tr_message!("could not read `{binary}`", binary = binary.display()),
             });
         };
         if let Some(present) = self.bypass_flags.get(&key) {
@@ -1013,10 +1017,10 @@ impl AgentServerStore {
                 // on a binary that is not answering.
                 futures::future::Either::Right(_) => {
                     return BypassCheck::Unprobed {
-                        reason: format!(
-                            "`{} --help` did not answer within {}s",
-                            binary.display(),
-                            PROBE_TIMEOUT.as_secs()
+                        reason: tr_message!(
+                            "`{binary} --help` did not answer within {seconds}s",
+                            binary = binary.display(),
+                            seconds = PROBE_TIMEOUT.as_secs()
                         ),
                     };
                 }
@@ -1028,7 +1032,11 @@ impl AgentServerStore {
                 // certainly not evidence it is there.
                 Err(error) => {
                     return BypassCheck::Unprobed {
-                        reason: format!("could not run `{} --help`: {error}", binary.display()),
+                        reason: tr_message!(
+                            "could not run `{binary} --help`: {error}",
+                            binary = binary.display(),
+                            error
+                        ),
                     };
                 }
             };
@@ -1043,10 +1051,10 @@ impl AgentServerStore {
             let printed_options = help.lines().any(|line| line.trim_start().starts_with('-'));
             if !output.status.success() && !printed_options {
                 return BypassCheck::Unprobed {
-                    reason: format!(
-                        "`{} --help` failed ({}) without printing any help",
-                        binary.display(),
-                        output.status
+                    reason: tr_message!(
+                        "`{binary} --help` failed ({status}) without printing any help",
+                        binary = binary.display(),
+                        status = output.status
                     ),
                 };
             }
@@ -1266,14 +1274,18 @@ impl AgentServerStore {
                 let output = command.output().await?;
                 anyhow::ensure!(
                     output.status.success(),
-                    "OpenCode --version exited with {}",
-                    output.status
+                    tr_message!(
+                        "OpenCode --version exited with {status}",
+                        status = output.status
+                    )
                 );
                 Ok(String::from_utf8(output.stdout)?)
             };
             let version = match futures::future::select(Box::pin(probe), Box::pin(timer)).await {
                 futures::future::Either::Left((version, _)) => version?,
-                futures::future::Either::Right(_) => anyhow::bail!("OpenCode --version timed out"),
+                futures::future::Either::Right(_) => {
+                    anyhow::bail!(mark("OpenCode --version timed out"))
+                }
             };
             if let Some(key) = key {
                 this.update(cx, |this, _| {
@@ -1347,8 +1359,10 @@ impl AgentServerStore {
                         request,
                         timer,
                         REMOTE_PRINT_TIMEOUT,
-                        "the remote server is too old to run an agent; reconnect to update it",
-                        "the agent CLI there may be waiting for a login",
+                        mark(
+                            "the remote server is too old to run an agent; reconnect to update it",
+                        ),
+                        mark("the agent CLI there may be waiting for a login"),
                     )
                     .await;
                     // A timeout leaves the host's run going: let the guard stop it.
@@ -1368,10 +1382,7 @@ impl AgentServerStore {
             let binary = match binary.await? {
                 AgentBinary::Found(path) => path,
                 AgentBinary::Missing(missing) => anyhow::bail!(
-                    "{} is not installed where this project is. Install it with: {}",
-                    builtin.display_name,
-                    missing.install_command
-                ),
+                    tr_message!("{builtin} is not installed where this project is. Install it with: {install_command}", builtin = builtin.display_name, install_command = missing.install_command)),
             };
             let mut environment = project_environment
                 .update(cx, |environment, cx| environment.default_environment(cx))?
@@ -1402,10 +1413,7 @@ impl AgentServerStore {
                 match futures::future::select(std::pin::pin!(run), std::pin::pin!(timer)).await {
                     futures::future::Either::Left((answer, _)) => answer,
                     futures::future::Either::Right(_) => Err(anyhow::anyhow!(
-                        "{} did not answer within {}s",
-                        builtin.display_name,
-                        PRINT_TIMEOUT.as_secs()
-                    )),
+                        tr_message!("{builtin} did not answer within {seconds}s", builtin = builtin.display_name, seconds = PRINT_TIMEOUT.as_secs()))),
                 };
             remove_one_off_directory(working_directory);
             answer
@@ -1429,9 +1437,9 @@ impl AgentServerStore {
             ..
         } = &self.state
         else {
-            return Task::ready(Err(anyhow::anyhow!(
+            return Task::ready(Err(anyhow::anyhow!(mark(
                 "models are only listed from a CLI on this machine"
-            )));
+            ))));
         };
         let Some(print_mode) = builtin.print_mode else {
             return Task::ready(Ok(Vec::new()));
@@ -1442,7 +1450,10 @@ impl AgentServerStore {
             let binary = match binary.await? {
                 AgentBinary::Found(path) => path,
                 AgentBinary::Missing(_) => {
-                    anyhow::bail!("{} is not installed", builtin.display_name)
+                    anyhow::bail!(tr_message!(
+                        "{builtin} is not installed",
+                        builtin = builtin.display_name
+                    ))
                 }
             };
             let environment = project_environment
@@ -1463,11 +1474,11 @@ impl AgentServerStore {
                 match futures::future::select(std::pin::pin!(listing), std::pin::pin!(timer)).await
                 {
                     futures::future::Either::Left((models, _)) => models,
-                    futures::future::Either::Right(_) => Err(anyhow::anyhow!(
-                        "{} did not list its models within {}s",
-                        builtin.display_name,
-                        MODEL_LISTING_TIMEOUT.as_secs()
-                    )),
+                    futures::future::Either::Right(_) => Err(anyhow::anyhow!(tr_message!(
+                        "{builtin} did not list its models within {seconds}s",
+                        builtin = builtin.display_name,
+                        seconds = MODEL_LISTING_TIMEOUT.as_secs()
+                    ))),
                 };
             remove_one_off_directory(working_directory);
             models
@@ -1703,23 +1714,30 @@ impl AgentServerStore {
                 .await
             }
             Ok(AgentBinary::Found(binary)) => BypassCheck::Unprobed {
-                reason: format!(
-                    "`{requested}` is not the `{agent}` CLI on this host's PATH, which is `{}`",
-                    binary.display()
+                reason: tr_message!(
+                    "`{requested}` is not the `{agent}` CLI on this host's PATH, which is `{binary}`",
+                    requested,
+                    agent,
+                    binary = binary.display()
                 ),
             },
             Ok(AgentBinary::Missing(missing)) => BypassCheck::Unprobed {
-                reason: format!("`{}` is not installed on this host", missing.binary),
+                reason: tr_message!(
+                    "`{binary}` is not installed on this host",
+                    binary = missing.binary
+                ),
             },
             Err(error) => BypassCheck::Unprobed {
-                reason: format!("{error:#}"),
+                reason: Message::of(&error),
             },
         };
         Ok(proto::ProbeAgentBypassFlagResponse {
             check: Some(match check {
                 BypassCheck::Present => Check::Present(Present {}),
                 BypassCheck::Absent { .. } => Check::Absent(Absent {}),
-                BypassCheck::Unprobed { reason } => Check::Unprobed(Unprobed { reason }),
+                BypassCheck::Unprobed { reason } => Check::Unprobed(Unprobed {
+                    reason: reason.to_string(),
+                }),
             }),
         })
     }

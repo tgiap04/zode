@@ -11,20 +11,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use container::{ComposeLabels, ComposeOp, ComposeTarget, Resource, ResourceAction, RunState};
+use i18n::{mark, tr};
 use ui::IconName;
 
 use crate::render::action_is_useful;
 use crate::row_menu::{MenuItem, grouped};
 
-const NO_FILE: &str = "No compose file is recorded for this project";
-const NO_DIRECTORY: &str = "No working directory is recorded for this project";
-const REMOTE_DIRECTORY: &str = "The working directory is on a remote host";
-const FILE_OUTSIDE: &str = "This file is on a remote host, outside the project's folders";
-const NO_SUPPORT: &str = "This engine has no compose support";
-const NO_PLUGIN: &str = "The compose plugin is not installed";
-const PROBING: &str = "Checking for the compose plugin\u{2026}";
-const NOTHING_RUNNING: &str = "No container of this service is running";
-const NO_SHELL: &str = "This engine cannot open a shell here";
+const NO_FILE: &str = mark("No compose file is recorded for this project");
+const NO_DIRECTORY: &str = mark("No working directory is recorded for this project");
+const REMOTE_DIRECTORY: &str = mark("The working directory is on a remote host");
+const FILE_OUTSIDE: &str = mark("This file is on a remote host, outside the project's folders");
+const NO_SUPPORT: &str = mark("This engine has no compose support");
+const NO_PLUGIN: &str = mark("The compose plugin is not installed");
+const PROBING: &str = mark("Checking for the compose plugin\u{2026}");
+const NOTHING_RUNNING: &str = mark("No container of this service is running");
+const NO_SHELL: &str = mark("This engine cannot open a shell here");
 
 /// Whether the compose tool answered, as far as the panel has asked.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -60,22 +61,22 @@ impl ComposeCommand {
     pub(crate) fn label(self) -> &'static str {
         match self {
             ComposeCommand::Run(op) => match op {
-                ComposeOp::Up => "Up",
-                ComposeOp::Restart => "Restart",
-                ComposeOp::Stop => "Stop",
-                ComposeOp::Start => "Start",
-                ComposeOp::Pull => "Pull Images",
-                ComposeOp::Build => "Build",
-                ComposeOp::Logs => "Logs",
+                ComposeOp::Up => mark("Up"),
+                ComposeOp::Restart => mark("Restart"),
+                ComposeOp::Stop => mark("Stop"),
+                ComposeOp::Start => mark("Start"),
+                ComposeOp::Pull => mark("Pull Images"),
+                ComposeOp::Build => mark("Build"),
+                ComposeOp::Logs => mark("Logs"),
             },
-            ComposeCommand::RunService(ComposeOp::Logs) => "Follow Logs",
+            ComposeCommand::RunService(ComposeOp::Logs) => mark("Follow Logs"),
             ComposeCommand::RunService(op) => ComposeCommand::Run(op).label(),
-            ComposeCommand::ServiceShell => "Open Shell",
-            ComposeCommand::Down => "Down\u{2026}",
-            ComposeCommand::OpenFile => "Open Compose File",
-            ComposeCommand::RevealDirectory => "Reveal Working Directory",
-            ComposeCommand::ToggleServices { expanded: false } => "Show Services",
-            ComposeCommand::ToggleServices { expanded: true } => "Hide Services",
+            ComposeCommand::ServiceShell => mark("Open Shell"),
+            ComposeCommand::Down => mark("Down\u{2026}"),
+            ComposeCommand::OpenFile => mark("Open Compose File"),
+            ComposeCommand::RevealDirectory => mark("Reveal Working Directory"),
+            ComposeCommand::ToggleServices { expanded: false } => mark("Show Services"),
+            ComposeCommand::ToggleServices { expanded: true } => mark("Hide Services"),
         }
     }
 
@@ -384,7 +385,14 @@ pub(crate) fn service_rows(project: &Resource, members: &[Resource]) -> Vec<Reso
             let working_dir = containers
                 .iter()
                 .find_map(|(_, labels)| labels.working_dir.clone());
-            let mut detail = vec![("Status", format!("{running}/{} running", containers.len()))];
+            let mut detail = vec![(
+                "Status",
+                tr!(
+                    "{running}/{count} running",
+                    running,
+                    count = containers.len()
+                ),
+            )];
             if !config.is_empty() {
                 detail.push((PROJECT_CONFIG, config.clone()));
             }

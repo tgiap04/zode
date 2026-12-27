@@ -6,6 +6,7 @@ use fs::RemoveOptions;
 use futures::{StreamExt, TryStreamExt};
 use gpui::http_client::AsyncBody;
 use gpui::{AsyncApp, SharedString};
+use i18n::{Message, mark, tr_message};
 use json_dotpath::DotPaths;
 use language::{LanguageName, Toolchain};
 use paths::debug_adapters_dir;
@@ -30,8 +31,8 @@ enum DebugpyLaunchMode<'a> {
 
 #[derive(Default)]
 pub(crate) struct PythonDebugAdapter {
-    base_venv_path: OnceCell<Result<Arc<Path>, String>>,
-    debugpy_whl_base_path: OnceCell<Result<Arc<Path>, String>>,
+    base_venv_path: OnceCell<Result<Arc<Path>, Message>>,
+    debugpy_whl_base_path: OnceCell<Result<Arc<Path>, Message>>,
 }
 
 impl PythonDebugAdapter {
@@ -133,11 +134,13 @@ impl PythonDebugAdapter {
             ])
             .output()
             .await
-            .context("spawn system python")?
+            .context(mark("spawn system python"))?
             .status
             .success();
         if !installation_succeeded {
-            bail!("debugpy installation failed (could not fetch Debugpy's wheel)");
+            bail!(mark(
+                "debugpy installation failed (could not fetch Debugpy's wheel)"
+            ));
         }
 
         let wheel_path = std::fs::read_dir(&download_dir)?
@@ -174,7 +177,7 @@ impl PythonDebugAdapter {
             .log_err();
         let response = latest_release
             .filter(|response| response.status().is_success())
-            .context("getting latest release")?;
+            .context(mark("getting latest release"))?;
 
         let download_dir = debug_adapters_dir().join(Self::ADAPTER_NAME);
         std::fs::create_dir_all(&download_dir)?;
@@ -189,7 +192,7 @@ impl PythonDebugAdapter {
                     .and_then(|version| version.as_str())
                     .map(ToOwned::to_owned)
             })
-            .context("parsing latest release information")?;
+            .context(mark("parsing latest release information"))?;
         let dist_info_dirname: OsString = format!("debugpy-{latest_version}.dist-info").into();
         let is_up_to_date = delegate
             .fs()
@@ -221,7 +224,7 @@ impl PythonDebugAdapter {
         &self,
         toolchain: Option<Toolchain>,
         delegate: &Arc<dyn DapDelegate>,
-    ) -> Result<Arc<Path>, String> {
+    ) -> Result<Arc<Path>, Message> {
         self.debugpy_whl_base_path
             .get_or_init(|| async move {
                 let adapter_path = debug_adapters_dir()
@@ -240,7 +243,7 @@ impl PythonDebugAdapter {
                             "Failed to fetch latest debugpy, using cached version: {error:#}"
                         );
                     } else {
-                        return Err(format!("{error}"));
+                        return Err(error.to_string().into());
                     }
                 }
 
@@ -261,11 +264,11 @@ impl PythonDebugAdapter {
                     toolchain.path.to_string()
                 } else {
                     Self::system_python_name(delegate).await.ok_or_else(|| {
-                        let mut message = "Could not find a Python installation".to_owned();
-                        if cfg!(windows){
-                            message.push_str(". Install Python from the Microsoft Store, or manually from https://www.python.org/downloads/windows.")
-                        }
-                        message
+                        Message::from(if cfg!(windows) {
+                            mark("Could not find a Python installation. Install Python from the Microsoft Store, or manually from https://www.python.org/downloads/windows.")
+                        } else {
+                            mark("Could not find a Python installation")
+                        })
                     })?
                 };
 
@@ -276,16 +279,16 @@ impl PythonDebugAdapter {
                         &debug_adapter_path,
                     )
                     .spawn()
-                    .map_err(|e| format!("{e:#?}"))?
+                    .map_err(|e| Message::from(format!("{e:#?}")))?
                     .output()
                     .await
-                    .map_err(|e| format!("{e:#?}"))?;
+                    .map_err(|e| Message::from(format!("{e:#?}")))?;
 
                 if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     let stdout = String::from_utf8_lossy(&output.stdout);
                     let debug_adapter_path = debug_adapter_path.display();
-                    return Err(format!("Failed to create base virtual environment with {base_python} in:\n{debug_adapter_path}\nstderr:\n{stderr}\nstdout:\n{stdout}\n"));
+                    return Err(tr_message!("Failed to create base virtual environment with {base_python} in:\n{debug_adapter_path}\nstderr:\n{stderr}\nstdout:\n{stdout}\n", base_python, debug_adapter_path, stderr, stdout));
                 }
 
                 const PYTHON_PATH: &str = if cfg!(target_os = "windows") {
@@ -305,7 +308,7 @@ impl PythonDebugAdapter {
             .clone();
         match result {
             Ok(path) => Ok(path),
-            Err(e) => Err(anyhow::anyhow!("{e}")),
+            Err(e) => Err(anyhow::anyhow!(e)),
         }
     }
     async fn system_python_name(delegate: &Arc<dyn DapDelegate>) -> Option<String> {
@@ -374,13 +377,18 @@ impl PythonDebugAdapter {
             .is_some_and(|val| val.as_str().is_some_and(|request| request == "attach"))
         {
             if tcp_connection.host.is_some() && config_host.is_some() {
-                bail!("Cannot have two different hosts in debug configuration")
+                bail!(mark(
+                    "Cannot have two different hosts in debug configuration"
+                ))
             } else if tcp_connection.port.is_some() && config_port.is_some() {
-                bail!("Cannot have two different ports in debug configuration")
+                bail!(mark(
+                    "Cannot have two different ports in debug configuration"
+                ))
             }
 
             if let Some(hostname) = config_host {
-                tcp_connection.host = Some(hostname.parse().context("hostname must be IPv4")?);
+                tcp_connection.host =
+                    Some(hostname.parse().context(mark("hostname must be IPv4"))?);
             }
             tcp_connection.port = config_port;
             DebugpyLaunchMode::AttachWithConnect { host: config_host }
@@ -396,7 +404,7 @@ impl PythonDebugAdapter {
             Self::system_python_name(delegate).await
         };
 
-        let python_command = python_path.context("failed to find binary path for Python")?;
+        let python_command = python_path.context(mark("failed to find binary path for Python"))?;
         log::debug!("Using Python executable: {}", python_command);
 
         let arguments = Self::generate_debugpy_arguments(
@@ -893,7 +901,7 @@ impl DebugAdapter for PythonDebugAdapter {
 
         self.fetch_debugpy_whl(toolchain.clone(), delegate)
             .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            .map_err(|e| anyhow::anyhow!(e))?;
         if let Some(toolchain) = &toolchain {
             return self
                 .get_installed_binary(

@@ -1,3 +1,4 @@
+use i18n::mark;
 use zeroize::{Zeroize as _, Zeroizing};
 use zode_env_sync::{EntryId, padding};
 use zode_sync::{Envelope, Resource, decrypt_at, encrypt_at};
@@ -91,7 +92,9 @@ pub fn open_entry(
     let sealed_version = inner
         .first_chunk::<KEY_VERSION_BYTES>()
         .map(|bytes| u32::from_le_bytes(*bytes))
-        .ok_or_else(|| TeamCryptoError::Malformed("the entry carries no key version".into()))?;
+        .ok_or_else(|| {
+            TeamCryptoError::Malformed(mark("the entry carries no key version").into())
+        })?;
     if sealed_version != key_version {
         return Err(TeamCryptoError::KeyVersionMismatch {
             listed: key_version,

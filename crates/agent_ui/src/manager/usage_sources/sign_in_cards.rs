@@ -4,6 +4,7 @@
 
 use agent_usage::SourceStanding;
 use gpui::{AnyElement, Context};
+use i18n::{mark, t, translate};
 use project::{ANTIGRAVITY_AGENT_ID, COPILOT_AGENT_ID, CURSOR_AGENT_ID, GEMINI_AGENT_ID};
 use ui::prelude::*;
 
@@ -31,73 +32,86 @@ const CARDS: [SignInCard; 6] = [
         agent: GEMINI_AGENT_ID,
         icon: IconName::AiGemini,
         title: "Gemini",
-        about: "Shows the quota of your Gemini CLI's Google sign-in.",
+        about: mark("Shows the quota of your Gemini CLI's Google sign-in."),
         page: None,
-        signed_in: "Zode reads the Gemini CLI session stored on this computer.",
+        signed_in: mark("Zode reads the Gemini CLI session stored on this computer."),
         signed_out: [
-            "No Gemini CLI Google sign-in found on this computer",
-            "Run gemini in a terminal and sign in with Google, then click Refresh usage here.",
+            mark("No Gemini CLI Google sign-in found on this computer"),
+            mark(
+                "Run gemini in a terminal and sign in with Google, then click Refresh usage here.",
+            ),
         ],
     },
     SignInCard {
         agent: ANTIGRAVITY_AGENT_ID,
         icon: IconName::AiAntigravity,
         title: "Antigravity",
-        about: "Shows the quota that agy reports for the account it is signed in to.",
+        about: mark("Shows the quota that agy reports for the account it is signed in to."),
         page: None,
-        signed_in: "Zode asks agy, which keeps its own sign-in.",
+        signed_in: mark("Zode asks agy, which keeps its own sign-in."),
         signed_out: [
-            "Not signed in to Antigravity",
-            "Run agy in a terminal and sign in, then click Refresh usage here.",
+            mark("Not signed in to Antigravity"),
+            mark("Run agy in a terminal and sign in, then click Refresh usage here."),
         ],
     },
     SignInCard {
         agent: "grok",
         icon: IconName::AiGrok,
         title: "Grok",
-        about: "Shows weekly credit usage from your Grok CLI sign-in.",
-        page: Some(("Grok CLI docs", "https://docs.x.ai/build/overview")),
-        signed_in: "Zode reads the Grok CLI session stored on disk.",
+        about: mark("Shows weekly credit usage from your Grok CLI sign-in."),
+        page: Some((mark("Grok CLI docs"), "https://docs.x.ai/build/overview")),
+        signed_in: mark("Zode reads the Grok CLI session stored on disk."),
         signed_out: [
-            "Not signed in to Grok CLI",
-            "In a terminal, run grok login, then click Refresh usage here.",
+            mark("Not signed in to Grok CLI"),
+            mark("In a terminal, run grok login, then click Refresh usage here."),
         ],
     },
     SignInCard {
         agent: CURSOR_AGENT_ID,
         icon: IconName::AiCursor,
         title: "Cursor",
-        about: "Zode reads plan usage from your local Cursor login without changing it.",
-        page: Some(("Cursor dashboard", "https://cursor.com/dashboard/spending")),
-        signed_in: "Zode reads the cursor-agent session stored on this computer.",
+        about: mark("Zode reads plan usage from your local Cursor login without changing it."),
+        page: Some((
+            mark("Cursor dashboard"),
+            "https://cursor.com/dashboard/spending",
+        )),
+        signed_in: mark("Zode reads the cursor-agent session stored on this computer."),
         signed_out: [
-            "No Cursor sign-in found on this computer",
-            "Run cursor-agent login in a terminal, then click Refresh usage here.",
+            mark("No Cursor sign-in found on this computer"),
+            mark("Run cursor-agent login in a terminal, then click Refresh usage here."),
         ],
     },
     SignInCard {
         agent: COPILOT_AGENT_ID,
         icon: IconName::AiCopilot,
         title: "GitHub Copilot",
-        about: "Read credits from your local Copilot CLI login. Zode never uses or stores your \
+        about: mark(
+            "Read credits from your local Copilot CLI login. Zode never uses or stores your \
                 GitHub token.",
-        page: Some(("Copilot settings", "https://github.com/settings/copilot")),
-        signed_in: "Zode asks through the GitHub CLI, or reads the Copilot CLI's own copy.",
+        ),
+        page: Some((
+            mark("Copilot settings"),
+            "https://github.com/settings/copilot",
+        )),
+        signed_in: mark("Zode asks through the GitHub CLI, or reads the Copilot CLI's own copy."),
         signed_out: [
-            "No GitHub Copilot CLI sign-in found on this computer",
-            "Run copilot login in a terminal, then click Refresh usage here.",
+            mark("No GitHub Copilot CLI sign-in found on this computer"),
+            mark("Run copilot login in a terminal, then click Refresh usage here."),
         ],
     },
     SignInCard {
         agent: "mistral-vibe",
         icon: IconName::AiMistralVibe,
         title: "Mistral Vibe",
-        about: "Shows your monthly Vibe Code budget using the same sign-in as the vibe CLI.",
-        page: Some(("Vibe CLI docs", "https://github.com/mistralai/mistral-vibe")),
-        signed_in: "Zode uses the vibe CLI's own sign-in.",
+        about: mark("Shows your monthly Vibe Code budget using the same sign-in as the vibe CLI."),
+        page: Some((
+            mark("Vibe CLI docs"),
+            "https://github.com/mistralai/mistral-vibe",
+        )),
+        signed_in: mark("Zode uses the vibe CLI's own sign-in."),
         signed_out: [
-            "Not signed in to Mistral Vibe",
-            "Run vibe and sign in or set MISTRAL_API_KEY, then refresh usage.",
+            mark("Not signed in to Mistral Vibe"),
+            mark("Run vibe and sign in or set MISTRAL_API_KEY, then refresh usage."),
         ],
     },
 ];
@@ -108,8 +122,8 @@ impl SignInCard {
     fn words(&self, standing: SourceStanding) -> Option<[&'static str; 2]> {
         match standing {
             SourceStanding::Unknown => None,
-            SourceStanding::SignedOut => Some(self.signed_out),
-            SourceStanding::SignedIn => Some(["Signed in", self.signed_in]),
+            SourceStanding::SignedOut => Some(self.signed_out.map(translate)),
+            SourceStanding::SignedIn => Some([t("Signed in"), translate(self.signed_in)]),
         }
     }
 
@@ -118,18 +132,23 @@ impl SignInCard {
         let usage = agent_usage::usage_source(agent, cx);
         let actions = self
             .page
-            .map(|(label, url)| link(agent, label, url))
+            .map(|(label, url)| link(agent, translate(label), url))
             .into_iter()
-            .chain([refresh(agent, "Refresh usage", usage.as_ref())])
+            .chain([refresh(agent, t("Refresh usage"), usage.as_ref())])
             .collect();
         let said = usage
             .as_ref()
             .and_then(|usage| self.words(usage.standing()))
             .map(|[title, detail]| form().child(standing(title, detail)));
-        let rows = [header(self.icon, self.title, self.about, actions)]
-            .into_iter()
-            .chain(said)
-            .chain(usage_row(usage.as_ref(), cx));
+        let rows = [header(
+            self.icon,
+            self.title,
+            translate(self.about),
+            actions,
+        )]
+        .into_iter()
+        .chain(said)
+        .chain(usage_row(usage.as_ref(), cx));
         div()
             .debug_selector(move || format!("usage-card-{agent}"))
             .child(card(rows, cx))

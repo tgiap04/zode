@@ -16,6 +16,7 @@ use github::{
 };
 use gpui::{App, AsyncApp, Global, Task};
 use http_client::HttpClient;
+use i18n::t;
 use release_channel::ReleaseChannel;
 
 use crate::github_view::AuthState;
@@ -303,7 +304,7 @@ async fn write_unless_abandoned(
         log::error!("could not save the GitHub token to the keychain: {error}");
         cx.update(|cx| set_session_token(Some(token), cx));
         return KeepOutcome::Kept {
-            note: Some("The system keychain refused the token, so you will be asked to sign in again next time.".to_string()),
+            note: Some(t("The system keychain refused the token, so you will be asked to sign in again next time.").to_string()),
         };
     }
     KeepOutcome::Kept { note: None }

@@ -3,6 +3,7 @@ use crate::panel_layout::{DraggedSplit, Split};
 use crate::panel_queries::RunScope;
 use crate::query::QueryState;
 use gpui::{Context, DragMoveEvent, FontWeight, Window, uniform_list};
+use i18n::t;
 use ui::design_metrics::database as database_metrics;
 use ui::design_metrics::empty_state as metrics;
 use ui::{ContextMenu, PopoverMenu, Tooltip, icon_tile, prelude::*};
@@ -300,7 +301,7 @@ impl DatabasePanel {
                     .when(can_run, |element| {
                         element
                             .child(
-                                Button::new("database-run", "Run")
+                                Button::new("database-run", t("Run"))
                                     .style(ButtonStyle::Brand)
                                     .label_size(LabelSize::Small)
                                     .start_icon(
@@ -313,7 +314,11 @@ impl DatabasePanel {
                                     ))
                                     .loading(running)
                                     .tooltip(|_window, cx| {
-                                        Tooltip::for_action("Run Statement", &actions::RunQuery, cx)
+                                        Tooltip::for_action(
+                                            t("Run Statement"),
+                                            &actions::RunQuery,
+                                            cx,
+                                        )
                                     })
                                     .on_click(cx.listener(|this, _event, window, cx| {
                                         this.run_query(RunScope::Statement, window, cx);
@@ -333,7 +338,7 @@ impl DatabasePanel {
                                 })
                                 .tooltip(|_window, cx| {
                                     Tooltip::for_action(
-                                        "Query History",
+                                        t("Query History"),
                                         &actions::ShowQueryHistory,
                                         cx,
                                     )
@@ -357,7 +362,7 @@ impl DatabasePanel {
                             )
                             .disabled(!can_run)
                             .tooltip(|_window, cx| {
-                                Tooltip::for_action("Refresh", &actions::RefreshDatabase, cx)
+                                Tooltip::for_action(t("Refresh"), &actions::RefreshDatabase, cx)
                             })
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.refresh_active(cx);
@@ -377,7 +382,7 @@ impl DatabasePanel {
                             .icon_size(IconSize::Small)
                             .tooltip(|_window, cx| {
                                 Tooltip::for_action(
-                                    "Open in a Floating Window",
+                                    t("Open in a Floating Window"),
                                     &actions::OpenInFloatingWindow,
                                     cx,
                                 )
@@ -394,21 +399,24 @@ impl DatabasePanel {
                             .trigger_with_tooltip(
                                 IconButton::new("database-add-connection", IconName::Plus)
                                     .icon_size(IconSize::Small),
-                                Tooltip::text("Add Connection"),
+                                Tooltip::text(t("Add Connection")),
                             )
                             .anchor(gpui::Anchor::TopRight)
                             .menu(|window, cx| {
                                 Some(ContextMenu::build(window, cx, |menu, _, _| {
-                                    menu.action("Add Connection…", Box::new(actions::AddConnection))
-                                        .separator()
-                                        .action(
-                                            "Open Database File…",
-                                            Box::new(actions::OpenDatabaseFile),
-                                        )
-                                        .action(
-                                            "Open Folder…",
-                                            Box::new(actions::OpenDatabaseFolder),
-                                        )
+                                    menu.action(
+                                        t("Add Connection…"),
+                                        Box::new(actions::AddConnection),
+                                    )
+                                    .separator()
+                                    .action(
+                                        t("Open Database File…"),
+                                        Box::new(actions::OpenDatabaseFile),
+                                    )
+                                    .action(
+                                        t("Open Folder…"),
+                                        Box::new(actions::OpenDatabaseFolder),
+                                    )
                                 }))
                             }),
                     ),
@@ -438,18 +446,20 @@ impl DatabasePanel {
                     .items_center()
                     .gap(px(metrics::TEXT_GAP))
                     .child(
-                        Label::new("No database connections")
+                        Label::new(t("No database connections"))
                             .size(LabelSize::Custom(rems_from_px(metrics::TITLE_SIZE)))
                             .weight(FontWeight::SEMIBOLD),
                     )
                     .child(
-                        Label::new("Connect a database to browse its tables and run queries.")
-                            .size(LabelSize::Custom(rems_from_px(metrics::BODY_SIZE)))
-                            .color(Color::Muted),
+                        Label::new(t(
+                            "Connect a database to browse its tables and run queries.",
+                        ))
+                        .size(LabelSize::Custom(rems_from_px(metrics::BODY_SIZE)))
+                        .color(Color::Muted),
                     ),
             )
             .child(
-                Button::new("database-empty-add", "Add a Connection")
+                Button::new("database-empty-add", t("Add a Connection"))
                     .style(ButtonStyle::Brand)
                     .size(ButtonSize::Large)
                     .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
@@ -461,7 +471,7 @@ impl DatabasePanel {
                 h_flex()
                     .gap(px(metrics::BUTTON_GAP))
                     .child(
-                        Button::new("database-empty-open-file", "Open File…")
+                        Button::new("database-empty-open-file", t("Open File…"))
                             .style(ButtonStyle::Outlined)
                             .size(ButtonSize::Medium)
                             .start_icon(Icon::new(IconName::File).size(IconSize::Small))
@@ -470,7 +480,7 @@ impl DatabasePanel {
                             }),
                     )
                     .child(
-                        Button::new("database-empty-open-folder", "Open Folder…")
+                        Button::new("database-empty-open-folder", t("Open Folder…"))
                             .style(ButtonStyle::Outlined)
                             .size(ButtonSize::Medium)
                             .start_icon(Icon::new(IconName::Folder).size(IconSize::Small))

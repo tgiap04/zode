@@ -10,6 +10,7 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{AppContext as _, Entity, WeakEntity, Window};
+use i18n::mark;
 use remote_relay_client::{
     RelaySession, RelaySessionEvent, StreamReceiver, sanitize_device_name, send_data_waiting,
 };
@@ -116,7 +117,7 @@ fn attach_terminal(
         cx.background_executor(),
         PathStyle::local(),
     )
-    .context("could not create a terminal for the tab")?;
+    .context(mark("could not create a terminal for the tab"))?;
     let surface = cx.new(|cx| surface.subscribe(cx));
 
     session
@@ -129,7 +130,7 @@ fn attach_terminal(
                 cx,
             )
         })
-        .context("could not ask the other Zode for the terminal")?;
+        .context(mark("could not ask the other Zode for the terminal"))?;
     Ok(surface)
 }
 
@@ -220,7 +221,7 @@ fn pump(
                         }
                     }
                     // The other Zode decides the size of what it draws.
-                    Some(RemoteTerminalCommand::Resize { .. }) => {}
+                    Some(RemoteTerminalCommand::Resize { .. } | RemoteTerminalCommand::Reset(_)) => {}
                     Some(RemoteTerminalCommand::Close) | None => break true,
                 },
                 _ = input_stopped => break false,

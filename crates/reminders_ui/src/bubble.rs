@@ -8,6 +8,7 @@ use gpui::{
     App, AppContext as _, Context, Global, IntoElement, Render, Size, Task, TrayIconAnchor, Window,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, px,
 };
+use i18n::t;
 use reminders::{ReminderEvent, Reminders};
 use ui::{Button, Label, LabelSize, prelude::*};
 
@@ -214,12 +215,12 @@ pub fn notice(event: ReminderEvent, cx: &App) -> impl IntoElement + use<> {
             h_flex()
                 .gap_1()
                 .child(
-                    Button::new("reminder-done", "Done")
+                    Button::new("reminder-done", t("Done"))
                         .on_click(|_, window, cx| acknowledge_from(window, cx)),
                 )
                 .when(snoozable, |row| {
                     row.child(
-                        Button::new("reminder-snooze", "Snooze")
+                        Button::new("reminder-snooze", t("Snooze"))
                             .on_click(|_, window, cx| snooze_from(window, cx)),
                     )
                 }),

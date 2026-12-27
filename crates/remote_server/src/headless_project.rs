@@ -261,6 +261,8 @@ pub struct HeadlessProject {
     pub(crate) footprint_meters: Arc<parking_lot::Mutex<FootprintMeters>>,
     pub(crate) execution_mirrors: Arc<crate::execution_mirror::MirrorManifests>,
     pub(crate) host_processes: Arc<crate::host_processes::HostProcesses>,
+    /// Set while the listening ports are being read.
+    pub(crate) reading_ports: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) execution_mirrors_root: PathBuf,
 }
 
@@ -517,6 +519,7 @@ impl HeadlessProject {
             cx.weak_entity(),
             crate::host_processes::handle_connect_host_port,
         );
+        session.add_request_handler(cx.weak_entity(), crate::host_ports::handle_list_host_ports);
 
         session.add_entity_request_handler(Self::handle_add_worktree);
         session.add_entity_request_handler(Self::handle_rescan_worktree);
@@ -600,6 +603,7 @@ impl HeadlessProject {
             footprint_meters: Arc::default(),
             execution_mirrors: Arc::default(),
             host_processes: Arc::default(),
+            reading_ports: Arc::default(),
             execution_mirrors_root: crate::execution_mirror::default_mirrors_root(),
         }
     }

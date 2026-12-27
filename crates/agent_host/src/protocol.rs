@@ -24,6 +24,8 @@ pub struct Size {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
+    /// Empty for a terminal that runs the user's own shell, which the pty then
+    /// starts the way any terminal does.
     pub program: String,
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
@@ -37,7 +39,7 @@ pub struct Launch {
     pub note: String,
 }
 
-/// An agent the host is running.
+/// An agent or a terminal the host is running.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hosted {
     pub id: String,
@@ -49,15 +51,47 @@ pub struct Hosted {
     /// Whether it was told to end and has not yet.
     pub ending: bool,
     pub note: String,
+    /// The process group in the foreground of a terminal, where it is known.
+    #[serde(default)]
+    pub foreground: Option<u32>,
 }
 
+/// The requests about terminals came later without a new [`VERSION`]: an older
+/// host closes the connection on one, and goes on with its agents. A new version
+/// would have hidden those from every newer Zode, and had their sessions started
+/// a second time. For the same reason `List` is of agents only: an older Zode
+/// takes all it is given for agents.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Request {
-    Start { id: String, launch: Launch },
-    Attach { id: String, size: Size },
+    Start {
+        id: String,
+        launch: Launch,
+    },
+    Attach {
+        id: String,
+        size: Size,
+    },
     List,
-    Kill { id: String },
-    SetNote { id: String, note: String },
+    Kill {
+        id: String,
+    },
+    SetNote {
+        id: String,
+        note: String,
+    },
+    StartTerminal {
+        id: String,
+        launch: Launch,
+    },
+    AttachTerminal {
+        id: String,
+    },
+    ListTerminals,
+    /// Adds to what is replayed of a terminal, without writing to its program.
+    Record {
+        id: String,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,6 +102,8 @@ pub(crate) enum Reply {
     /// The host runs no such agent, which a caller answers by starting one.
     Unknown,
     Failed(String),
+    /// A terminal some tab shows, which is not to be taken from it.
+    InUse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +118,7 @@ pub(crate) enum Kind {
     Replay = 7,
     Output = 8,
     Exited = 9,
+    Foreground = 10,
 }
 
 impl Kind {
@@ -96,6 +133,7 @@ impl Kind {
             Self::Replay,
             Self::Output,
             Self::Exited,
+            Self::Foreground,
         ]
         .into_iter()
         .find(|kind| *kind as u8 == byte)

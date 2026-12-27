@@ -7,6 +7,7 @@ use database::registry::{
 use database::transport::DriverBinary;
 use extension::{ExtensionDatabaseDriver, ExtensionDatabaseDriverProxy, ExtensionHostProxy};
 use gpui::{App, AppContext as _, Entity, Global, SharedString, Task, WeakEntity};
+use i18n::{Message, mark, t, tr_message, translate};
 use project::Project;
 use rpc::{AnyProtoClient, proto};
 use std::future::Future;
@@ -122,56 +123,56 @@ const CATALOGUE: &[(&str, &str, &str, &str)] = &[
     (
         "postgres",
         "CockroachDB",
-        "Distributed SQL, PostgreSQL-compatible",
-        "Relational",
+        mark("Distributed SQL, PostgreSQL-compatible"),
+        mark("Relational"),
     ),
     (
         "mysql",
         "MariaDB",
-        "Open-source fork of MySQL",
-        "Relational",
+        mark("Open-source fork of MySQL"),
+        mark("Relational"),
     ),
     (
         "mysql",
         "MySQL",
-        "Most popular open-source SQL database",
-        "Relational",
+        mark("Most popular open-source SQL database"),
+        mark("Relational"),
     ),
     (
         "oracle",
         "Oracle",
-        "Enterprise SQL with PL/SQL",
-        "Relational",
+        mark("Enterprise SQL with PL/SQL"),
+        mark("Relational"),
     ),
     (
         "postgres",
         "PGlite",
-        "Embedded WASM Postgres over a socket server",
-        "Relational",
+        mark("Embedded WASM Postgres over a socket server"),
+        mark("Relational"),
     ),
     (
         "postgres",
         "PostgreSQL",
-        "Advanced object-relational SQL",
-        "Relational",
+        mark("Advanced object-relational SQL"),
+        mark("Relational"),
     ),
     (
         "sqlserver",
         "SQL Server",
-        "Microsoft's enterprise SQL database",
-        "Relational",
+        mark("Microsoft's enterprise SQL database"),
+        mark("Relational"),
     ),
     (
         "sqlite",
         "SQLite",
-        "A whole database in a single file",
-        "Relational",
+        mark("A whole database in a single file"),
+        mark("Relational"),
     ),
     (
         "mongodb",
         "MongoDB",
-        "Document store, queried with JSON commands",
-        "Document",
+        mark("Document store, queried with JSON commands"),
+        mark("Document"),
     ),
 ];
 
@@ -285,8 +286,8 @@ pub fn catalogue(host: &DriverHost, cx: &mut App) -> Vec<CatalogueEntry> {
         .map(|(driver, name, description, group)| CatalogueEntry {
             driver: SharedString::new_static(driver),
             name: SharedString::new_static(name),
-            description: SharedString::new_static(description),
-            group: SharedString::new_static(group),
+            description: SharedString::new_static(translate(description)),
+            group: SharedString::new_static(translate(group)),
             installed: registry
                 .get(driver)
                 .is_some_and(|driver| driver.is_installed()),
@@ -314,11 +315,11 @@ pub fn catalogue(host: &DriverHost, cx: &mut App) -> Vec<CatalogueEntry> {
         entries.push(CatalogueEntry {
             driver: driver.id.to_string().into(),
             name: driver.name.clone().into(),
-            description: SharedString::new_static("Provided by an extension"),
+            description: SharedString::new_static(t("Provided by an extension")),
             // Not "Relational": that was the only shape shipped when this line
             // was written, and an extension's engine is precisely the one whose
             // shape nobody here knows.
-            group: SharedString::new_static("Other"),
+            group: SharedString::new_static(t("Other")),
             installed: true,
             downloaded: false,
             hand_placed: false,
@@ -528,7 +529,8 @@ impl ExtensionDatabaseDriverProxy for ExtensionDrivers {
 }
 
 /// What a remote server says when it has no handler for a driver request.
-pub const REMOTE_SERVER_OUT_OF_DATE: &str = "Update the remote server to use database drivers here";
+pub const REMOTE_SERVER_OUT_OF_DATE: &str =
+    mark("Update the remote server to use database drivers here");
 
 /// How long a remote host may take to say whether it has a driver.
 ///
@@ -662,8 +664,11 @@ impl RemoteDrivers {
             let installed = cx.update(|cx| this.ensure(&id, true, cx)).await?;
             anyhow::ensure!(
                 installed.is_some_and(|driver| driver.is_installed()),
-                "{} did not install the `{id}` driver",
-                this.host_name
+                tr_message!(
+                    "{host_name} did not install the `{id}` driver",
+                    host_name = this.host_name,
+                    id
+                )
             );
             Ok(())
         })
@@ -771,7 +776,10 @@ impl RemoteDriverService for ProjectDriverService {
     fn command_host(&self, cx: &mut App) -> Task<Result<Arc<dyn CommandHost>>> {
         match self.project.upgrade() {
             Some(project) => project.update(cx, |project, cx| project.command_host(cx)),
-            None => Task::ready(Err(anyhow!("the project on {} was closed", self.host_name))),
+            None => Task::ready(Err(anyhow!(tr_message!(
+                "the project on {host_name} was closed",
+                host_name = self.host_name
+            )))),
         }
     }
 }
@@ -787,29 +795,36 @@ async fn within_deadline<T>(
         futures::future::Either::Left((Ok(response), _)) => Ok(response),
         futures::future::Either::Left((Err(error), _)) => {
             if format!("{error:#}").contains("no handler registered") {
-                Err(anyhow!("{REMOTE_SERVER_OUT_OF_DATE}"))
+                Err(anyhow!(REMOTE_SERVER_OUT_OF_DATE))
             } else {
                 Err(error)
             }
         }
         // Not called out of date: a current server that is merely slow ends
         // the same way.
-        futures::future::Either::Right(_) => Err(anyhow!(
-            "the remote server did not answer within {}. If it is older than this Zode: \
-             {REMOTE_SERVER_OUT_OF_DATE}",
-            spoken_duration(timeout)
-        )),
+        futures::future::Either::Right(_) => Err(anyhow!(no_answer_within(timeout))),
     }
 }
 
-fn spoken_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
+fn no_answer_within(timeout: Duration) -> Message {
+    let seconds = timeout.as_secs();
     if seconds == 0 || !seconds.is_multiple_of(60) {
-        return format!("{seconds}s");
+        return tr_message!(
+            "the remote server did not answer within {count}s. If it is older than this Zode: \
+             Update the remote server to use database drivers here",
+            count = seconds
+        );
     }
     match seconds / 60 {
-        1 => "1 minute".to_string(),
-        minutes => format!("{minutes} minutes"),
+        1 => Message::from(mark(
+            "the remote server did not answer within 1 minute. If it is older than this Zode: \
+             Update the remote server to use database drivers here",
+        )),
+        minutes => tr_message!(
+            "the remote server did not answer within {count} minutes. If it is older than this Zode: \
+             Update the remote server to use database drivers here",
+            count = minutes
+        ),
     }
 }
 
@@ -839,8 +854,15 @@ fn state_from_answer(
             ))
         }
         Some(State::NotInstalled(_)) => Ok(DriverState::NotInstalled),
-        Some(State::Failed(failed)) => Err(anyhow!("{host_name}: {}", failed.reason)),
-        None => Err(anyhow!("{host_name} answered with no driver state")),
+        Some(State::Failed(failed)) => Err(anyhow!(tr_message!(
+            "{host_name}: {reason}",
+            host_name,
+            reason = failed.reason
+        ))),
+        None => Err(anyhow!(tr_message!(
+            "{host_name} answered with no driver state",
+            host_name
+        ))),
     }
 }
 

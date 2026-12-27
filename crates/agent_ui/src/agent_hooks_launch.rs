@@ -163,7 +163,7 @@ async fn probe_version(
     Ok(version)
 }
 
-async fn ask_version(
+pub(crate) async fn ask_version(
     binary: &Path,
     executor: &BackgroundExecutor,
 ) -> anyhow::Result<(u64, u64, u64)> {
@@ -202,7 +202,7 @@ async fn ask_version(
 }
 
 /// The first `major.minor.patch` in a CLI's `--version` output.
-fn parse_version(output: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_version(output: &str) -> Option<(u64, u64, u64)> {
     output
         .split(|c: char| !(c.is_ascii_digit() || c == '.'))
         .find_map(|word| {

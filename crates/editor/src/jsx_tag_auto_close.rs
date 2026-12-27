@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
 use gpui::{Context, Entity, Window};
+use i18n::mark;
 use multi_buffer::{BufferOffset, MultiBuffer, ToOffset};
 use std::ops::Range;
 use util::ResultExt as _;
@@ -459,9 +460,9 @@ pub(crate) fn handle_from(
                     .ok()?;
 
                 if has_edits_since_start {
-                    Err(anyhow!(
+                    Err(anyhow!(mark(
                         "Auto-close Operation Failed - Buffer has edits since start"
-                    ))
+                    )))
                     .log_err()?;
                 }
 
@@ -486,7 +487,9 @@ pub(crate) fn handle_from(
                 .await;
 
             let edits = edits
-                .context("Auto-close Operation Failed - Failed to compute edits")
+                .context(mark(
+                    "Auto-close Operation Failed - Failed to compute edits",
+                ))
                 .log_err()?;
 
             if edits.is_empty() {

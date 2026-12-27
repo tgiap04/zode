@@ -1,11 +1,11 @@
 use crate::remote_link_forwarding::{
-    ForwardTask, forward_remote_port, remote_port_to_forward, rewrite_to_local_port,
+    forward_remote_port, remote_port_to_forward, rewrite_to_local_port,
 };
 use crate::{NotificationId, Toast, Workspace};
-use gpui::{App, ClipboardItem, Entity, Focusable as _, Global, SharedString, Window};
+use gpui::{App, ClipboardItem, Entity, Focusable as _, Global, Window};
+use i18n::{Message, t, tr};
 use remote::RemoteClient;
 use ui::{ContextMenu, IconName};
-use util::ResultExt as _;
 use zode_actions::browser::OpenUrlInBrowser;
 
 /// Names the window an agent tab lives in, in the environment of the agent it
@@ -71,8 +71,12 @@ pub fn open_link(url: &str, target: OpenLinkTarget, window: &mut Window, cx: &mu
         open_link_now(url, target, window, cx);
         return;
     };
-    let forward = forward_remote_port(&remote_client, remote_port, cx);
-    open_link_once_forwarded(url, target, forward, window, cx);
+    let url = url.to_string();
+    // Callers often hold a lease on what the link was clicked in.
+    window.defer(cx, move |window, cx| {
+        let forwarded = forward_remote_port(&remote_client, remote_port, cx);
+        open_forwarded_link(url, target, forwarded, window, cx)
+    });
 }
 
 /// A loopback link printed by a remote project names a port on the remote
@@ -88,36 +92,29 @@ fn remote_port_to_forward_for_window(
     Some((remote_client, remote_port))
 }
 
-/// Opens the link at the forwarded port once the forward is up. When it fails
-/// the link stays unopened: `localhost:PORT` here would reach whatever happens
-/// to listen on this machine, so the user chooses from a toast.
-fn open_link_once_forwarded(
-    url: &str,
+/// Opens the link at the port it has on this machine. When there is none the
+/// link stays unopened: `localhost:PORT` here would reach whatever happens to
+/// listen on this machine, so the user chooses from a toast.
+fn open_forwarded_link(
+    url: String,
     target: OpenLinkTarget,
-    forward: ForwardTask,
+    forwarded: anyhow::Result<u16>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let url = url.to_string();
-    window
-        .spawn(cx, async move |cx| {
-            let forwarded = forward.await;
-            cx.update(|window, cx| match forwarded {
-                Ok(local_port) => {
-                    let opened = rewrite_to_local_port(&url, local_port).unwrap_or(url);
-                    open_link_now(&opened, target, window, cx);
-                }
-                Err(reason) => show_forward_failed(url, target, reason, window, cx),
-            })
-            .log_err();
-        })
-        .detach();
+    match forwarded {
+        Ok(local_port) => {
+            let opened = rewrite_to_local_port(&url, local_port).unwrap_or(url);
+            open_link_now(&opened, target, window, cx);
+        }
+        Err(error) => show_forward_failed(url, target, Message::of(&error), window, cx),
+    }
 }
 
 fn show_forward_failed(
     url: String,
     target: OpenLinkTarget,
-    reason: SharedString,
+    reason: Message,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -131,9 +128,12 @@ fn show_forward_failed(
         workspace.show_toast(
             Toast::new(
                 NotificationId::unique::<ForwardFailed>(),
-                format!("Could not forward the link to this machine: {reason}"),
+                tr!(
+                    "Could not forward the link to this machine: {reason}",
+                    reason
+                ),
             )
-            .on_click("Open original URL", move |window, cx| {
+            .on_click(t("Open original URL"), move |window, cx| {
                 open_link_now(&url, target, window, cx)
             }),
             cx,
@@ -198,17 +198,17 @@ pub fn link_menu_entries(menu: ContextMenu, url: &str) -> ContextMenu {
     let in_system = url.to_string();
     let copied = url.to_string();
     menu.item(
-        ui::ContextMenuEntry::new("Open in IDE Browser")
+        ui::ContextMenuEntry::new(t("Open in IDE Browser"))
             .icon(IconName::Public)
             .handler(move |window, cx| open_link(&in_ide, OpenLinkTarget::Ide, window, cx)),
     )
     .item(
-        ui::ContextMenuEntry::new("Open in Default Browser")
+        ui::ContextMenuEntry::new(t("Open in Default Browser"))
             .icon(IconName::ArrowUpRight)
             .handler(move |window, cx| open_link(&in_system, OpenLinkTarget::System, window, cx)),
     )
     .item(
-        ui::ContextMenuEntry::new("Copy Link")
+        ui::ContextMenuEntry::new(t("Copy Link"))
             .icon(IconName::Copy)
             .handler(move |_window, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
@@ -271,8 +271,7 @@ mod tests {
     use super::*;
     use crate::tests::init_test;
     use fs::FakeFs;
-    use futures::FutureExt as _;
-    use gpui::{AppContext as _, Task, TestAppContext, VisualTestContext};
+    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
     use project::Project;
     use std::{cell::RefCell, rc::Rc};
 
@@ -395,8 +394,6 @@ mod tests {
         ));
     }
 
-    const SAMPLE_URL: &str = "http://localhost:3000/app?x=1";
-
     async fn workspace_window(
         browser: InIdeBrowser,
         cx: &mut TestAppContext,
@@ -413,44 +410,37 @@ mod tests {
         (workspace, cx)
     }
 
-    fn forwarded(result: Result<u16, SharedString>) -> ForwardTask {
-        Task::ready(result).shared()
+    async fn open_once_forwarded(
+        forwarded: anyhow::Result<u16>,
+        cx: &mut TestAppContext,
+    ) -> (Option<String>, usize) {
+        let (workspace, cx) = workspace_window(READY_SYSTEM, cx).await;
+        cx.update(|window, cx| {
+            open_forwarded_link(
+                "http://localhost:3000/app?x=1".to_string(),
+                OpenLinkTarget::System,
+                forwarded,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let toasts = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+        (cx.opened_url(), toasts)
     }
 
     #[gpui::test]
     async fn a_forwarded_link_opens_at_the_local_port(cx: &mut TestAppContext) {
-        let (_workspace, cx) = workspace_window(READY_SYSTEM, cx).await;
-        cx.update(|window, cx| {
-            open_link_once_forwarded(
-                SAMPLE_URL,
-                OpenLinkTarget::System,
-                forwarded(Ok(49152)),
-                window,
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            cx.opened_url().as_deref(),
-            Some("http://127.0.0.1:49152/app?x=1")
-        );
+        let (opened, toasts) = open_once_forwarded(Ok(49152), cx).await;
+        assert_eq!(opened.as_deref(), Some("http://127.0.0.1:49152/app?x=1"));
+        assert_eq!(toasts, 0);
     }
 
     #[gpui::test]
     async fn a_failed_forward_shows_a_toast_and_opens_nothing(cx: &mut TestAppContext) {
-        let (workspace, cx) = workspace_window(READY_SYSTEM, cx).await;
-        cx.update(|window, cx| {
-            open_link_once_forwarded(
-                SAMPLE_URL,
-                OpenLinkTarget::System,
-                forwarded(Err("the forward did not start".into())),
-                window,
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        assert_eq!(cx.opened_url(), None, "localhost here is another service");
-        let toasts = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+        let refused = Err(anyhow::anyhow!("no port is free"));
+        let (opened, toasts) = open_once_forwarded(refused, cx).await;
+        assert_eq!(opened, None, "localhost here is another service");
         assert_eq!(toasts, 1);
     }
 

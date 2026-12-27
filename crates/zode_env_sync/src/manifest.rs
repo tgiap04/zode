@@ -85,7 +85,7 @@ impl Manifest {
 
     pub fn from_json(raw: &[u8]) -> Result<Self, EnvCryptoError> {
         let manifest: Self = serde_json::from_slice(raw)
-            .map_err(|error| EnvCryptoError::Malformed(error.to_string()))?;
+            .map_err(|error| EnvCryptoError::Malformed(error.to_string().into()))?;
         if manifest.v != MANIFEST_VERSION {
             return Err(EnvCryptoError::UnsupportedVersion(manifest.v));
         }
@@ -93,7 +93,8 @@ impl Manifest {
     }
 
     pub fn to_json(&self) -> Result<Vec<u8>, EnvCryptoError> {
-        serde_json::to_vec(self).map_err(|error| EnvCryptoError::Malformed(error.to_string()))
+        serde_json::to_vec(self)
+            .map_err(|error| EnvCryptoError::Malformed(error.to_string().into()))
     }
 
     /// Finds which project owns an entry.

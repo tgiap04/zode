@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{App, Entity, Window, actions};
+use i18n::{Message, t};
 use notifications::status_toast::StatusToast;
 use project::{Project, worktree_store::RemotePrivateFile};
 use ui::prelude::*;
@@ -86,7 +87,7 @@ fn session(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<Ent
     }
 
     let toast = StatusToast::new(
-        "Sign in to sync environment files with your account",
+        t("Sign in to sync environment files with your account"),
         cx,
         |this, _cx| {
             this.icon(
@@ -94,7 +95,7 @@ fn session(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<Ent
                     .size(IconSize::Small)
                     .color(Color::Muted),
             )
-            .action("Sign In", |window, cx| {
+            .action(t("Sign In"), |window, cx| {
                 window.dispatch_action(Box::new(zode_actions::account::SignIn), cx)
             })
             .dismiss_button(true)
@@ -192,7 +193,7 @@ fn bind_project(
 /// project rather than about what happens to be open.
 fn nothing_to_bind(project: &Project) -> Option<&'static str> {
     project.is_via_collab().then_some(
-        "This project is shared with you: its environment files stay with its host, so there is no checkout here to bind",
+        t("This project is shared with you: its environment files stay with its host, so there is no checkout here to bind"),
     )
 }
 
@@ -420,7 +421,7 @@ impl EnvFile for RemoteEnvFile {
             self.0
                 .load()
                 .await
-                .map_err(|error| EnvSyncError::Io(format!("{error:#}")))
+                .map_err(|error| EnvSyncError::Io(Message::of(&error)))
         })
     }
 
@@ -429,7 +430,7 @@ impl EnvFile for RemoteEnvFile {
             self.0
                 .write(contents)
                 .await
-                .map_err(|error| EnvSyncError::Io(format!("{error:#}")))
+                .map_err(|error| EnvSyncError::Io(Message::of(&error)))
         })
     }
 }

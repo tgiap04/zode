@@ -1,6 +1,7 @@
 //! The read-only calls `KubernetesBackend` answers beyond listing: inspect and
 //! metrics.
 
+use i18n::mark;
 use std::collections::BTreeMap;
 
 use crate::backend::ContainerError;
@@ -73,12 +74,12 @@ impl KubernetesBackend {
 fn checked_pod_id(id: &str) -> Result<(Option<String>, String), ContainerError> {
     let (namespace, name) = split_id(id);
     for (what, value) in [
-        ("namespace", namespace.as_deref()),
-        ("pod name", Some(name.as_str())),
+        (mark("namespace"), namespace.as_deref()),
+        (mark("pod name"), Some(name.as_str())),
     ] {
         if let Some(value) = value.filter(|value| value.starts_with('-')) {
             return Err(ContainerError::Invalid {
-                detail: format!("{what} must not start with `-`: {value:?}"),
+                detail: crate::operations::refused(what, mark("must not start with `-`"), value),
             });
         }
     }

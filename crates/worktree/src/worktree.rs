@@ -28,6 +28,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, Priority,
     Task,
 };
+use i18n::{mark, tr_message};
 use ignore::IgnoreStack;
 use language::DiskState;
 
@@ -806,7 +807,7 @@ impl Worktree {
         match self {
             Worktree::Local(this) => this.load_file(path, cx),
             Worktree::Remote(_) => {
-                Task::ready(Err(anyhow!("remote worktrees can't yet load files")))
+                Task::ready(Err(anyhow!(mark("remote worktrees can't yet load files"))))
             }
         }
     }
@@ -818,9 +819,9 @@ impl Worktree {
     ) -> Task<Result<LoadedBinaryFile>> {
         match self {
             Worktree::Local(this) => this.load_binary_file(path, cx),
-            Worktree::Remote(_) => {
-                Task::ready(Err(anyhow!("remote worktrees can't yet load binary files")))
-            }
+            Worktree::Remote(_) => Task::ready(Err(anyhow!(mark(
+                "remote worktrees can't yet load binary files"
+            )))),
         }
     }
 
@@ -838,7 +839,7 @@ impl Worktree {
                 this.write_file(path, text, line_ending, encoding, has_bom, cx)
             }
             Worktree::Remote(_) => {
-                Task::ready(Err(anyhow!("remote worktree can't yet write files")))
+                Task::ready(Err(anyhow!(mark("remote worktree can't yet write files"))))
             }
         }
     }
@@ -1590,7 +1591,7 @@ impl LocalWorktree {
                 if let Ok(Some(metadata)) = fs.metadata(&abs_path).await
                     && metadata.len >= FILE_SIZE_MAX
                 {
-                    anyhow::bail!("File is too large to load");
+                    anyhow::bail!(mark("File is too large to load"));
                 }
             }
             let (text, encoding, has_bom) = decode_file_text(fs.as_ref(), &abs_path).await?;
@@ -1657,13 +1658,21 @@ impl LocalWorktree {
         let task_abs_path = abs_path.clone();
         let write = cx.background_spawn(async move {
             if is_dir {
-                fs.create_dir(&task_abs_path)
-                    .await
-                    .with_context(|| format!("creating directory {task_abs_path:?}"))
+                fs.create_dir(&task_abs_path).await.with_context(|| {
+                    tr_message!(
+                        "creating directory {task_abs_path}",
+                        task_abs_path = format_args!("{:?}", task_abs_path)
+                    )
+                })
             } else {
                 fs.write(&task_abs_path, content.as_deref().unwrap_or(&[]))
                     .await
-                    .with_context(|| format!("creating file {task_abs_path:?}"))
+                    .with_context(|| {
+                        tr_message!(
+                            "creating file {task_abs_path}",
+                            task_abs_path = format_args!("{:?}", task_abs_path)
+                        )
+                    })
             }
         });
 

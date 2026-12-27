@@ -2,6 +2,7 @@ use gpui::{
     App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, SharedString,
     Subscription, Window,
 };
+use i18n::{t, tr, tr_plural};
 use ui::{
     CommonAnimationExt, ListItem, ListSeparator, Modal, ModalFooter, ModalHeader, Section, Tooltip,
     prelude::*,
@@ -118,10 +119,7 @@ pub(crate) fn rotate_button(
         return RotateButton::default();
     }
     let reason = (!blockers.is_empty()).then(|| {
-        format!(
-            "Check the key of {} first: a rotation seals only to keys this machine has verified",
-            blockers.join(", ")
-        )
+        tr!("Check the key of {emails} first: a rotation seals only to keys this machine has verified", emails = blockers.join(", "))
         .into()
     });
     RotateButton {
@@ -237,24 +235,36 @@ impl TeamMembersModal {
         let (level, message, detail, accept) = match &row.key {
             KeyState::Changed { previous } => (
                 PromptLevel::Critical,
-                format!("The sharing key of {} changed", row.email),
-                format!(
-                    "This machine pinned\n{previous}\n\nThe server now names\n{fingerprint}\n\nA new machine or a reinstall changes it legitimately; a server substituting a key changes it too. Accept it only after {} reads you the new fingerprint over a channel Zode's server does not carry.",
-                    row.email
+                tr!("The sharing key of {email} changed", email = row.email),
+                tr!(
+                    "This machine pinned\n{previous}\n\nThe server now names\n{fingerprint}\n\nA new machine or a reinstall changes it legitimately; a server substituting a key changes it too. Accept it only after {email} reads you the new fingerprint over a channel Zode's server does not carry.",
+                    previous,
+                    fingerprint,
+                    email = row.email
                 ),
-                "Accept New Key",
+                t("Accept New Key"),
             ),
             _ => (
                 PromptLevel::Warning,
-                format!("Trust the sharing key of {}?", row.email),
-                format!(
-                    "{fingerprint}\n\nCompare it with {} in person or over a channel Zode's server does not carry. Trust is remembered on this machine only.",
-                    row.email
+                tr!("Trust the sharing key of {email}?", email = row.email),
+                tr!(
+                    "{fingerprint}\n\nCompare it with {email} in person or over a channel Zode's server does not carry. Trust is remembered on this machine only.",
+                    fingerprint,
+                    email = row.email
                 ),
-                "Trust Key",
+                t("Trust Key"),
             ),
         };
-        let answer = window.prompt(level, &message, Some(&detail), &[accept, "Cancel"], cx);
+        let answer = window.prompt(
+            level,
+            &message,
+            Some(&detail),
+            &[
+                gpui::PromptButton::new(accept),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
+            cx,
+        );
         let user_id = row.user_id.clone();
         let email = row.email;
         cx.spawn_in(window, async move |this, cx| {
@@ -270,11 +280,11 @@ impl TeamMembersModal {
             let outcome = trusted.await;
             this.update(cx, |this, cx| match outcome {
                 Ok(()) => this.say(
-                    format!("{email}'s key is verified on this machine."),
+                    tr!("{email}'s key is verified on this machine.", email),
                     Color::Muted,
                     cx,
                 ),
-                Err(error) => this.say(error.to_string(), Color::Error, cx),
+                Err(error) => this.say(format!("{error:#}"), Color::Error, cx),
             })
             .ok();
         })
@@ -289,7 +299,10 @@ impl TeamMembersModal {
             let outcome = granted.await;
             this.update(cx, |this, cx| match outcome {
                 Ok(()) => this.say(
-                    format!("{} can now open the team's entries.", row.email),
+                    tr!(
+                        "{email} can now open the team's entries.",
+                        email = row.email
+                    ),
                     Color::Muted,
                     cx,
                 ),
@@ -303,11 +316,11 @@ impl TeamMembersModal {
     fn rotate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Rotate the team key?",
+            t("Rotate the team key?"),
             Some(
-                "A new key is sealed to every member whose key is verified on this machine, and every shared entry is re-sealed under it. Someone who left keeps what they already opened, and nothing written from now on.",
+                t("A new key is sealed to every member whose key is verified on this machine, and every shared entry is re-sealed under it. Someone who left keeps what they already opened, and nothing written from now on."),
             ),
-            &["Rotate", "Cancel"],
+            &[gpui::PromptButton::new(t("Rotate")), gpui::PromptButton::cancel(t("Cancel"))],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -327,31 +340,24 @@ impl TeamMembersModal {
                 this.rotating = false;
                 match outcome {
                     Ok(report) => {
-                        let mut sentence = format!(
-                            "The team key is now version {}; {} {} re-sealed.",
-                            report.key_version,
+                        let mut sentence = tr_plural!(
                             report.reseal.resealed,
-                            if report.reseal.resealed == 1 {
-                                "entry"
-                            } else {
-                                "entries"
-                            },
+                            "The team key is now version {version}; {count} entry re-sealed.",
+                            "The team key is now version {version}; {count} entries re-sealed.",
+                            version = report.key_version,
                         );
                         if !report.rotated_here {
-                            sentence.push_str(
-                                " Another admin rotated first; this carried on from theirs.",
-                            );
+                            sentence.push(' ');
+sentence.push_str(t("Another admin rotated first; this carried on from theirs."));
                         }
                         if report.still_recommended {
-                            sentence.push_str(
-                                " Someone left after that rotation, so the server still asks for one: rotate again.",
-                            );
+                            sentence.push(' ');
+sentence.push_str(t("Someone left after that rotation, so the server still asks for one: rotate again."));
                         }
                         let skipped = report.reseal.unreadable.len() + report.reseal.refused.len();
                         let color = if skipped > 0 || report.still_recommended {
-                            sentence.push_str(&format!(
-                                " {skipped} could not be opened here and stay under an older key."
-                            ));
+                            sentence.push(' ');
+sentence.push_str(&tr!("{skipped} could not be opened here and stay under an older key.", skipped));
                             Color::Warning
                         } else {
                             Color::Muted
@@ -376,7 +382,10 @@ impl TeamMembersModal {
                 this.rotating = false;
                 match outcome {
                     Ok(report) => this.say(
-                        format!("{} re-sealed under the current key.", report.resealed),
+                        tr!(
+                            "{count} re-sealed under the current key.",
+                            count = report.resealed
+                        ),
                         Color::Muted,
                         cx,
                     ),
@@ -390,32 +399,32 @@ impl TeamMembersModal {
 
     fn render_row(&self, row: &MemberRow, cx: &mut Context<Self>) -> ListItem {
         let (state, color, icon) = match &row.key {
-            KeyState::You => ("you", Color::Muted, None),
+            KeyState::You => (t("you"), Color::Muted, None),
             KeyState::NoKey => (
-                "has not opened team sharing in Zode yet",
+                t("has not opened team sharing in Zode yet"),
                 Color::Muted,
                 None,
             ),
             KeyState::Unverified => (
-                "not verified on this machine — compare, then trust",
+                t("not verified on this machine — compare, then trust"),
                 Color::Muted,
                 Some((IconName::Info, Color::Muted)),
             ),
             KeyState::Verified => (
-                "verified on this machine",
+                t("verified on this machine"),
                 Color::Muted,
                 Some((IconName::Check, Color::Success)),
             ),
             KeyState::Changed { .. } => (
-                "key changed since it was verified — nothing is sealed to it",
+                t("key changed since it was verified — nothing is sealed to it"),
                 Color::Warning,
                 Some((IconName::Warning, Color::Warning)),
             ),
         };
         let custody = match (&row.key, row.holds_team_key) {
             (KeyState::NoKey, _) => None,
-            (_, true) => Some("holds the team key"),
-            (_, false) => Some("waiting for the team key"),
+            (_, true) => Some(t("holds the team key")),
+            (_, false) => Some(t("waiting for the team key")),
         };
         let user = row.user_id.clone();
         let mut details = v_flex()
@@ -442,7 +451,7 @@ impl TeamMembersModal {
             });
         if let KeyState::Changed { previous } = &row.key {
             details = details.child(
-                Label::new(format!("was {previous}"))
+                Label::new(tr!("was {previous}", previous))
                     .size(LabelSize::XSmall)
                     .buffer_font(cx)
                     .color(Color::Warning),
@@ -455,12 +464,12 @@ impl TeamMembersModal {
             Button::new(
                 SharedString::from(format!("team-member-trust-{user}")),
                 match action {
-                    TrustAction::FirstLook => "Trust Key\u{2026}",
-                    TrustAction::AcceptChange => "Accept New Key\u{2026}",
+                    TrustAction::FirstLook => t("Trust Key\u{2026}"),
+                    TrustAction::AcceptChange => t("Accept New Key\u{2026}"),
                 },
             )
             .tooltip(Tooltip::text(
-                "Compare the fingerprint with them first, over a channel Zode's server does not carry",
+                t("Compare the fingerprint with them first, over a channel Zode's server does not carry"),
             ))
             .on_click(cx.listener(move |this, _, window, cx| this.trust(row.clone(), window, cx)))
         });
@@ -468,12 +477,12 @@ impl TeamMembersModal {
             let row = row.clone();
             Button::new(
                 SharedString::from(format!("team-member-grant-{user}")),
-                "Grant Access",
+                t("Grant Access"),
             )
             .style(ButtonStyle::Filled)
-            .tooltip(Tooltip::text(
+            .tooltip(Tooltip::text(t(
                 "Seals the team key to this verified key, so they can open shared entries",
-            ))
+            )))
             .on_click(cx.listener(move |this, _, _window, cx| this.grant(row.clone(), cx)))
         });
 
@@ -490,13 +499,15 @@ impl TeamMembersModal {
 /// The errors a person can act on, in the words of the action.
 fn describe(error: &TeamVaultError) -> String {
     match error {
-        TeamVaultError::NotPinned { .. } => format!(
-            "Stopped before anything was sealed: {error}. Trust their key above, then try again."
+        TeamVaultError::NotPinned { .. } => tr!(
+            "Stopped before anything was sealed: {error}. Trust their key above, then try again.",
+            error
         ),
-        TeamVaultError::KeyChanged { .. } => format!(
-            "Stopped before anything was sealed: {error}. Accept the new key above once you have compared it."
+        TeamVaultError::KeyChanged { .. } => tr!(
+            "Stopped before anything was sealed: {error}. Accept the new key above once you have compared it.",
+            error
         ),
-        other => other.to_string(),
+        other => format!("{other:#}"),
     }
 }
 
@@ -519,9 +530,9 @@ impl Render for TeamMembersModal {
         if state.rows.is_empty() {
             rows = rows.child(
                 Label::new(if state.working {
-                    "Reading the team…"
+                    t("Reading the team…")
                 } else {
-                    "No members to show."
+                    t("No members to show.")
                 })
                 .size(LabelSize::Small)
                 .color(Color::Muted),
@@ -529,14 +540,14 @@ impl Render for TeamMembersModal {
         }
 
         let headline = match &state.team_name {
-            Some(name) => format!("Members of {name}"),
-            None => "Team members".to_string(),
+            Some(name) => tr!("Members of {name}", name),
+            None => t("Team members").to_string(),
         };
         let progress = self
             .rotating
-            .then_some("Rotating the team key and re-sealing entries…");
+            .then_some(t("Rotating the team key and re-sealing entries…"));
         let recommended = (rotate.visible && state.rotation_recommended).then_some(
-            "Someone left since the key was last rotated. Rotate it so new entries are sealed under a key they never held.",
+            t("Someone left since the key was last rotated. Rotate it so new entries are sealed under a key they never held."),
         );
 
         div()
@@ -559,7 +570,7 @@ impl Render for TeamMembersModal {
                             )
                             .headline(headline)
                             .description(
-                                "Compare fingerprints with each person over a channel Zode's server does not carry. What you verify is remembered on this machine only.",
+                                t("Compare fingerprints with each person over a channel Zode's server does not carry. What you verify is remembered on this machine only."),
                             ),
                     )
                     .section(
@@ -628,7 +639,7 @@ impl Render for TeamMembersModal {
                                     .gap_1()
                                     .when(rotate.visible, |this| {
                                         this.child(
-                                            Button::new("team-members-rotate", "Rotate Team Key\u{2026}")
+                                            Button::new("team-members-rotate", t("Rotate Team Key\u{2026}"))
                                                 .style(if rotate.highlighted {
                                                     ButtonStyle::Filled
                                                 } else {
@@ -636,7 +647,7 @@ impl Render for TeamMembersModal {
                                                 })
                                                 .disabled(!rotate.enabled || busy)
                                                 .tooltip(Tooltip::text(rotate.reason.clone().unwrap_or_else(|| {
-                                                    "A new key for everyone who stays, and every entry re-sealed under it".into()
+                                                    t("A new key for everyone who stays, and every entry re-sealed under it").into()
                                                 })))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.rotate(window, cx)
@@ -645,17 +656,17 @@ impl Render for TeamMembersModal {
                                     })
                                     .when(rotate.visible && state.needs_reseal, |this| {
                                         this.child(
-                                            Button::new("team-members-reseal", "Finish Re-sealing")
+                                            Button::new("team-members-reseal", t("Finish Re-sealing"))
                                                 .disabled(busy)
                                                 .tooltip(Tooltip::text(
-                                                    "Some entries are still under an older key, probably from an interrupted rotation",
+                                                    t("Some entries are still under an older key, probably from an interrupted rotation"),
                                                 ))
                                                 .on_click(cx.listener(|this, _, _window, cx| this.reseal(cx))),
                                         )
                                     }),
                             )
                             .end_slot(
-                                Button::new("team-members-close", "Close")
+                                Button::new("team-members-close", t("Close"))
                                     .on_click(cx.listener(|_this, _, _window, cx| cx.emit(DismissEvent))),
                             ),
                     ),

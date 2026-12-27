@@ -9,6 +9,7 @@ use std::{
 use collections::{HashMap, HashSet};
 use gpui::{DismissEvent, EventEmitter, FocusHandle, Focusable, ScrollHandle, WeakEntity};
 
+use i18n::{t, tr, tr_plural};
 use project::{
     WorktreeId,
     trusted_worktrees::{PathTrust, RemoteHostLocation, TrustedWorktrees},
@@ -72,11 +73,12 @@ impl Render for SecurityModal {
         }
 
         let restricted_count = self.restricted_paths.len();
-        let header_label: SharedString = if restricted_count == 1 {
-            "Unrecognized Project".into()
-        } else {
-            format!("Unrecognized Projects ({})", restricted_count).into()
-        };
+        let header_label: SharedString = tr_plural!(
+            restricted_count,
+            "Unrecognized Project",
+            "Unrecognized Projects ({count})"
+        )
+        .into();
 
         let trust_label = self.build_trust_label();
 
@@ -168,23 +170,23 @@ impl Render for SecurityModal {
                         v_flex()
                             .child(
                                 Label::new(
-                                    "Untrusted projects are opened in Restricted Mode to protect your system.",
+                                    t("Untrusted projects are opened in Restricted Mode to protect your system."),
                                 )
                                 .color(Color::Muted),
                             )
                             .child(
                                 Label::new(
-                                    "Review .zode/settings.json for any extensions or commands configured by this project.",
+                                    t("Review .zode/settings.json for any extensions or commands configured by this project."),
                                 )
                                 .color(Color::Muted),
                             ),
                     )
                     .child(
                         v_flex()
-                            .child(Label::new("Restricted Mode prevents:").color(Color::Muted))
-                            .child(ListBulletItem::new("Project settings from being applied"))
-                            .child(ListBulletItem::new("Language servers from running"))
-                            .child(ListBulletItem::new("MCP Server integrations from installing")),
+                            .child(Label::new(t("Restricted Mode prevents:")).color(Color::Muted))
+                            .child(ListBulletItem::new(t("Project settings from being applied")))
+                            .child(ListBulletItem::new(t("Language servers from running")))
+                            .child(ListBulletItem::new(t("MCP Server integrations from installing"))),
                     )
                     .map(|this| match trust_label {
                         Some(trust_label) => this.child(
@@ -208,7 +210,7 @@ impl Render for SecurityModal {
                     .gap_1()
                     .justify_end()
                     .child(
-                        Button::new("rm", "Stay in Restricted Mode")
+                        Button::new("rm", t("Stay in Restricted Mode"))
                             .key_binding(
                                 KeyBinding::for_action(
                                     &ToggleWorktreeSecurity,
@@ -223,7 +225,7 @@ impl Render for SecurityModal {
                             })),
                     )
                     .child(
-                        Button::new("tc", "Trust and Continue")
+                        Button::new("tc", t("Trust and Continue"))
                             .style(ButtonStyle::Filled)
                             .layer(ui::ElevationIndex::ModalSurface)
                             .key_binding(
@@ -275,16 +277,16 @@ impl SecurityModal {
         match available_parents.len() {
             0 => {
                 if has_restricted_files {
-                    Some(Cow::Borrowed("Trust all single files"))
+                    Some(Cow::Borrowed(t("Trust all single files")))
                 } else {
                     None
                 }
             }
-            1 => Some(Cow::Owned(format!(
-                "Trust all projects in the {:} folder",
-                self.shorten_path(available_parents[0]).display()
+            1 => Some(Cow::Owned(tr!(
+                "Trust all projects in the {available_parents} folder",
+                available_parents = self.shorten_path(available_parents[0]).display()
             ))),
-            _ => Some(Cow::Borrowed("Trust all projects in the parent folders")),
+            _ => Some(Cow::Borrowed(t("Trust all projects in the parent folders"))),
         }
     }
 

@@ -25,7 +25,7 @@ pub(crate) fn step(program: &str, args: &[&str]) -> RunStep {
 
 pub(crate) fn plan(steps: Vec<RunStep>) -> RunPlan {
     RunPlan {
-        label: "Run demo on iPhone A".to_string(),
+        label: "Run demo on iPhone A".into(),
         steps,
         env: vec![("FLUTTER_SUPPRESS_ANALYTICS".to_string(), "true".to_string())],
         cwd: PathBuf::from("/work/demo"),

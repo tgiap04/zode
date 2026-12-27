@@ -16,6 +16,7 @@ Extension có thể cung cấp:
 - [Giao diện](./themes.md) (Zode không nạp)
 - [Giao diện biểu tượng](./icon-themes.md) (Zode không nạp)
 - [Snippet](./snippets.md)
+- [Bảng và khung xem file](./developing-panels.md)
 
 ## Phát triển extension ở máy cục bộ
 

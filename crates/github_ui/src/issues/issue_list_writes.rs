@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use github::{Issue, IssueState, IssueUpdate, RepositoryPermission, StateReason};
 use gpui::{ClipboardItem, Context, DismissEvent, Focusable as _, Pixels, Point, Window};
+use i18n::{mark, t, tr, translate};
 use ui::ContextMenu;
 use workspace::Workspace;
 
@@ -19,8 +20,9 @@ use crate::issues::issue_editor::{CreateIssueDialog, CreateIssueOptions, CreateI
 use crate::issues::issue_list::IssueList;
 use crate::issues::issue_worktree::create_worktree;
 
-pub(crate) const SIGNED_OUT_WRITE: &str =
-    "Signed out or account changed. Nothing was sent; reconnect in the GitHub tab, then try again.";
+pub(crate) const SIGNED_OUT_WRITE: &str = mark(
+    "Signed out or account changed. Nothing was sent; reconnect in the GitHub tab, then try again.",
+);
 
 impl IssueList {
     pub fn selected(&self) -> &BTreeSet<u64> {
@@ -77,8 +79,8 @@ impl IssueList {
         self.rows_changed();
         self.saved_draft = Default::default();
         self.notice = Some(match ignored {
-            Some(ignored) => format!("Created #{number}. {ignored}"),
-            None => format!("Created #{number}."),
+            Some(ignored) => tr!("Created #{number}. {ignored}", number, ignored),
+            None => tr!("Created #{number}.", number),
         });
         cx.notify();
     }
@@ -119,9 +121,11 @@ impl IssueList {
                         Ok(issue) => this.replace_row(issue, cx),
                         Err(error) => {
                             this.note_error(&error, cx);
-                            this.write_error = Some(format!(
+                            this.write_error = Some(tr!(
                                 "Could not check #{number} after stopping: {error}. \
-                                 Reload to see where it stands."
+                                 Reload to see where it stands.",
+                                number,
+                                error
                             ));
                             cx.notify();
                         }
@@ -151,14 +155,15 @@ impl IssueList {
         cx: &mut Context<Self>,
     ) {
         if self.row_writes.contains_key(&number) {
-            self.write_error = Some(format!(
-                "#{number} is still being changed. Try again once it finishes."
+            self.write_error = Some(tr!(
+                "#{number} is still being changed. Try again once it finishes.",
+                number
             ));
             cx.notify();
             return;
         }
         if !is_live_session(&self.context.session, cx) {
-            self.write_error = Some(SIGNED_OUT_WRITE.to_string());
+            self.write_error = Some(translate(SIGNED_OUT_WRITE).to_string());
             cx.notify();
             return;
         }
@@ -178,7 +183,8 @@ impl IssueList {
                     Ok(issue) => this.replace_row(issue, cx),
                     Err(error) => {
                         this.note_error(&error, cx);
-                        this.write_error = Some(format!("Could not change #{number}: {error}"));
+                        this.write_error =
+                            Some(tr!("Could not change #{number}: {error}", number, error));
                         cx.notify();
                     }
                 }
@@ -236,12 +242,12 @@ impl IssueList {
         let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
             for entry in entries {
                 let label = match &entry {
-                    IssueMenuEntry::OpenInTab => "Open in tab",
-                    IssueMenuEntry::OpenOnGithub => "Open on GitHub",
-                    IssueMenuEntry::CopyLink => "Copy link",
-                    IssueMenuEntry::CreateWorktree => "New worktree\u{2026}",
+                    IssueMenuEntry::OpenInTab => t("Open in tab"),
+                    IssueMenuEntry::OpenOnGithub => t("Open on GitHub"),
+                    IssueMenuEntry::CopyLink => t("Copy link"),
+                    IssueMenuEntry::CreateWorktree => t("New worktree\u{2026}"),
                     IssueMenuEntry::Close(reason) => close_reason_label(*reason),
-                    IssueMenuEntry::Reopen => "Reopen",
+                    IssueMenuEntry::Reopen => t("Reopen"),
                 };
                 if matches!(
                     entry,

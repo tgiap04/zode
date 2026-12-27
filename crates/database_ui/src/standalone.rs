@@ -16,6 +16,7 @@ use gpui::{
     SharedString, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, px,
     size,
 };
+use i18n::t;
 use ui::prelude::*;
 use workspace::Workspace;
 use workspace::item::Item;
@@ -56,7 +57,7 @@ impl Item for DatabasePanel {
     type Event = DatabaseItemEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "Database".into()
+        t("Database").into()
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<ui::Icon> {
@@ -146,7 +147,7 @@ fn window_options(cx: &App) -> WindowOptions {
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some("Database".into()),
+            title: Some(t("Database").into()),
             ..Default::default()
         }),
         kind: WindowKind::AlwaysOnTop,

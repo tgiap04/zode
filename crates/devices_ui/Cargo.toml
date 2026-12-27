@@ -14,13 +14,19 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+context_server.workspace = true
 devices.workspace = true
 futures.workspace = true
 gpui.workspace = true
+i18n.workspace = true
 log.workspace = true
 menu.workspace = true
 paths.workspace = true
 project.workspace = true
+schemars.workspace = true
+serde.workspace = true
 settings.workspace = true
 task.workspace = true
 terminal.workspace = true
@@ -31,7 +37,6 @@ util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 devices = { workspace = true, features = ["test-support"] }
 editor.workspace = true
 fs = { workspace = true, features = ["test-support"] }

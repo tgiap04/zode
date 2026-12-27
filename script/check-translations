@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+
+# Lists the texts of the interface a language file has no translation for, the
+# translations no longer used, and those whose placeholders differ from the
+# English text.
+#
+# Usage: script/check-translations <language>
+#   script/check-translations vi
+
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+    echo "Usage: $0 <language>, the name of a file in assets/languages without .json" >&2
+    exit 2
+fi
+
+cd "$(dirname "$0")/.."
+
+if [[ ! -f "assets/languages/$1.json" ]]; then
+    echo "assets/languages/$1.json does not exist" >&2
+    exit 2
+fi
+
+ZODE_LANGUAGE="$1" cargo test --quiet --package i18n --test translations \
+    report_one_language -- --ignored --nocapture

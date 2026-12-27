@@ -114,6 +114,8 @@ mod tests {
             debug_locators: Default::default(),
             database_drivers: Default::default(),
             language_model_providers: BTreeMap::default(),
+            panels: BTreeMap::default(),
+            file_views: BTreeMap::default(),
         }
     }
 

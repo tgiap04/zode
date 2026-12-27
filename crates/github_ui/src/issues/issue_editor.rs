@@ -12,6 +12,7 @@ use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     SharedString, Subscription, Task, WeakEntity, Window,
 };
+use i18n::{mark, t, translate};
 use language::LanguageRegistry;
 use workspace::{DismissDecision, ModalView};
 
@@ -130,7 +131,7 @@ pub(crate) enum CreateIssueOwner {
     },
 }
 
-pub const TITLE_REQUIRED: &str = "A title is required.";
+pub const TITLE_REQUIRED: &str = mark("A title is required.");
 
 pub struct CreateIssueDialog {
     pub(crate) target: IssueTarget,
@@ -203,10 +204,10 @@ impl CreateIssueDialog {
             draft,
             languages,
         } = options;
-        let title = single_line_editor("What is this about?", &draft.title, window, cx);
+        let title = single_line_editor(t("What is this about?"), &draft.title, window, cx);
         let body = markdown_editor(
             6,
-            "Describe the problem or the idea. Markdown is supported.",
+            t("Describe the problem or the idea. Markdown is supported."),
             &draft.body,
             languages,
             window,
@@ -383,7 +384,7 @@ impl CreateIssueDialog {
         }
         let draft = self.draft(cx);
         if draft.title.is_empty() {
-            self.title_error = Some(TITLE_REQUIRED);
+            self.title_error = Some(translate(TITLE_REQUIRED));
             cx.notify();
             return;
         }
@@ -394,7 +395,7 @@ impl CreateIssueDialog {
         }
         if self.visibility.is_none() {
             self.error = Some(
-                "Zode has not confirmed which repository this goes to yet; try again in a moment."
+                t("Zode has not confirmed which repository this goes to yet; try again in a moment.")
                     .to_string(),
             );
             cx.notify();
@@ -466,7 +467,7 @@ impl CreateIssueDialog {
                     }
                     Err(error) => {
                         report_if_revoked(&error, &this.target.session, cx);
-                        this.error = Some(error.to_string());
+                        this.error = Some(format!("{error:#}"));
                     }
                 }
                 cx.notify();

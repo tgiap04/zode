@@ -86,6 +86,20 @@ Instead of rows, the section can show:
 
 A commit whose details cannot be read shows "Unavailable". A branch name that starts with `-` is refused as a log source.
 
+### Commit Actions
+
+In the Git Graph tab, right-click a commit, on its row or on the lines beside it:
+
+- **Check Out Commit** checks the commit out with HEAD detached. Git refuses if local changes would be overwritten, ignored files included, and Zode never forces it. If HEAD is already detached and holds commits that no branch or tag does, Zode says how many you would leave behind, and offers to create a branch for them first.
+- **Cherry-Pick** applies the commit's changes to the current branch as a new commit.
+- **Revert** adds a commit that undoes the commit's changes.
+- **Copy SHA** copies the full commit hash.
+- **Open** opens the commit's diff.
+
+A merge commit can't be cherry-picked or reverted here, and none of the first three runs while a [merge, rebase, cherry-pick or revert is paused](#paused-git-operations). A cherry-pick or revert that hits conflicts stays paused for you to finish.
+
+These work in remote projects too, where they run on the host. A host running an older Zode says so instead; reconnect to update it.
+
 ## Project Diff
 
 You can see all of the changes captured by Git in Zode by opening the Project Diff ({#kb git::Diff}), accessible via the {#action git::Diff} action in the Command Palette or the Git Panel.
@@ -93,6 +107,20 @@ You can see all of the changes captured by Git in Zode by opening the Project Di
 All of the changes displayed in the Project Diff behave exactly the same as any other multibuffer: they are all editable excerpts of files.
 
 You can stage or unstage each hunk as well as a whole file by hitting the buttons on the tab bar or their corresponding keybindings.
+
+### Comparing with a Branch or Tag
+
+{#action git::BranchDiff} shows what your branch changes, compared with the default branch. The **Base:** button in its header picks any other branch or tag. Zode remembers the choice for each repository while the window is open.
+
+### Images
+
+Changed images are listed above the text of the Project Diff. An image selected in the Git Panel opens in the same view, and in a commit, **View Image** in the file's header does. It shows the version before and the version after, with the size of each in pixels and bytes:
+
+- **Side by Side**: one next to the other.
+- **Swipe**: both in one place, with a line you drag to show more of one or the other.
+- **Onion Skin**: the new one over the old one, faded as far as you drag.
+
+An added or deleted image has one version. PNG, JPEG, WebP, GIF, SVG, BMP, TIFF, ICO and PNM are shown; an SVG also keeps its text diff. A file over 20 MiB is not loaded, nor is a picture of more than 67 megapixels. A GIF whose frames would take more than 512 MiB of memory plays only the first ones. A version that the repository keeps in Git LFS is not compared: Zode says so in its place.
 
 ### Word Diff Highlighting
 
@@ -159,6 +187,8 @@ Zode respects Git's push configuration. When pushing, Zode checks the following 
 3. The branch's tracking remote
 
 This matches Git's standard behavior, so if you've configured `pushRemote` or `pushDefault` in your `.gitconfig` or via `git config`, Zode will use those settings.
+
+When a branch tracks a branch of another name, as a `fix` that tracks `origin/main` does, Zode asks before pushing: to `origin/fix`, which it then tracks, or to `origin/main`. It does not ask when Git's own `push.default` already says where a plain `git push` goes.
 
 ## Remotes
 
@@ -232,6 +262,18 @@ To delete a branch, open the branch switcher with {#action git::Switch}, find th
 
 Create a worktree from the **Branches** panel: a second checkout of the repository with a branch of its own, where an agent can work without touching your files. In a project with several repositories, tick the ones that get a worktree; each gets one with the same branch name. If you opened a folder that holds the repositories, only the one you asked for is ticked, and the new window shows the worktrees without that folder. **Open in New Worktree** in the menu of an existing branch opens that branch in a worktree, so what you commit there is on it. Git allows a branch in one checkout at a time: one that is open elsewhere is opened at the same commit, without the branch. To make one for a GitHub issue, use [**New worktree…**](./github.md#work-on-an-issue-in-a-worktree) on the issue.
 
+### Where a New Branch Starts
+
+A new branch starts from `HEAD`. To start it from somewhere else, fill in **Base** on the **Name** tab with a local or remote branch, a tag or a commit, or pick one from the list. Zode checks it before making anything. With several repositories ticked, one that lacks the base is named and no worktree is made. The new branch does not track a remote base, so its first push goes to a branch of its own name. Only a remote branch checked out under the same name is tracked, and the branch of a [pull request you check out](./github.md#checking-out-a-pull-request).
+
+### Checking Out Only Some Folders
+
+Turn on **Only these folders** to keep a large repository small in a new worktree: tick the folders you want, out of those the base holds. Files at the top of the repository and next to the folders' parents come along, as with [`git sparse-checkout`](https://git-scm.com/docs/git-sparse-checkout) in cone mode. The last five sets of folders of a repository are offered again. This applies to one repository at a time, and a worktree that cannot be completed is removed again.
+
+### Naming the Branch from the Work
+
+With an agent chosen and the name left empty, Zode makes up a branch name. Once the agent has its first prompt, a notification offers a name made from its words. Nothing is renamed unless you press **Rename**, and nothing is offered for a name you typed or a branch that has an upstream. No model is asked.
+
 ### Files Git Ignores in a New Worktree
 
 A new worktree has only what is committed, so files such as `.env` are missing from it. There are two ways to have them there:
@@ -244,6 +286,28 @@ If something could not be brought along, the worktree is still made and a notifi
 ### Notes and Status
 
 Each worktree's card can carry a status (**To do**, **In progress**, **In review** or **Done**), a note, and the issue it was made for. Set them from the card's menu. An agent with the [orchestration tools](./managing-agents.md#agents-that-start-agents) can set the status and note of its own worktree. They stay on this machine and are not part of the repository.
+
+### Pull Requests on Cards
+
+A card shows the pull request of its branch: its number, whether it is a draft, open or merged, the review decision and whether checks pass. Click it to open it in the [GitHub tab](./github.md).
+
+Nothing is asked of GitHub until you have opened the GitHub tab and signed in there. While that tab is open, Zode asks about each repository when the **Branches** panel is shown, and at most every two minutes while the panel is visible and the window is active. When you close the tab, the cards keep what they last showed; when you sign out or change accounts, they forget it. To turn it off:
+
+```json
+{
+  "branch_panel": {
+    "show_pull_requests": false
+  }
+}
+```
+
+### Removing a Worktree
+
+A task with the [`delete_worktree` hook](./tasks.md#worktree-hooks) runs in a worktree before Zode removes it, whether from its card, the worktree picker or the clean-up of finished worktrees. If the task fails, or has not ended after 60 seconds, Zode shows the end of its output and asks whether to remove the worktree anyway. Before the task runs, Zode checks whether Git would refuse the removal, because the worktree has uncommitted changes or untracked files, holds a submodule or is locked. If so, it shows Git's reason, and neither runs the task nor removes anything. When it cannot check, as with an older remote server, it asks first.
+
+The clean-up looks at each worktree again just before it removes it, and keeps one that has been used since the list was shown.
+
+To see what a worktree takes on disk, choose **Show Size** in its card's menu, or **Show Sizes** when the clean-up asks. Links are not followed, and the Git objects that worktrees share are not counted. This is not offered in remote projects.
 
 ## Merge Conflicts
 
@@ -271,6 +335,16 @@ Click a button to resolve that conflict. The conflict markers are removed and re
 While files are in conflict, the Git Panel shows **Fix with Agent** above the commit box. It puts a prompt with the names of those files at the input of the agent running in that checkout, or of a new one, and you send it. The prompt asks for a repair only: staging, committing and continuing the merge or rebase stay with you.
 
 > **Tip:** For complex conflicts that need manual editing, you can edit the file directly. Remove the conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) and keep the content you want.
+
+### Paused Git Operations
+
+While a merge, rebase, cherry-pick or revert is stopped part way, whether Zode or a terminal started it, the Git Panel names it above **Changes**:
+
+- **Continue** takes it on with the message Git prepared; no editor opens. It stays disabled until every conflicted file is resolved and staged.
+- **Skip** (rebase, cherry-pick and revert) leaves out the commit Git stopped on. It asks first: resolved conflicts and staged changes are lost, and a rebase drops every change to tracked files.
+- **Abort** puts the branch back where it was before the operation started. It asks first: resolved conflicts and staged changes are lost, and a rebase drops every change to tracked files.
+
+If Git refuses a step, **View Log** on the notification shows what it printed.
 
 ## Stashing
 

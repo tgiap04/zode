@@ -15,6 +15,7 @@ use gpui::{
     Render, SharedString, StyleRefinement, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use gpui::{Bounds, Pixels};
+use i18n::t;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore};
@@ -2578,7 +2579,12 @@ impl DockButton {
         let (action, tooltip): (Box<dyn Action>, SharedString) = if is_active_button {
             (
                 dock.toggle_action(),
-                format!("Close {} Dock", dock.position.label()).into(),
+                match dock.position {
+                    DockPosition::Left => t("Close Left Dock"),
+                    DockPosition::Bottom => t("Close Bottom Dock"),
+                    DockPosition::Right => t("Close Right Dock"),
+                }
+                .into(),
             )
         } else {
             (entry.panel.toggle_action(window, cx), icon_tooltip.into())
@@ -2648,7 +2654,11 @@ impl DockButton {
                         let is_current = dock_position == position;
                         let panel = panel.clone();
                         menu = menu.toggleable_entry(
-                            format!("Dock {}", dock_position.label()),
+                            match dock_position {
+                                DockPosition::Left => t("Dock Left"),
+                                DockPosition::Bottom => t("Dock Bottom"),
+                                DockPosition::Right => t("Dock Right"),
+                            },
                             is_current,
                             IconPosition::Start,
                             None,
@@ -2667,7 +2677,7 @@ impl DockButton {
                         let dock_for_flex = dock.clone();
                         let workspace_for_flex = workspace.clone();
                         menu = menu.toggleable_entry(
-                            "Flex Width",
+                            t("Flex Width"),
                             currently_flexible,
                             IconPosition::Start,
                             None,
@@ -2690,7 +2700,7 @@ impl DockButton {
                         let dock_for_fixed = dock.clone();
                         let workspace_for_fixed = workspace.clone();
                         menu = menu.toggleable_entry(
-                            "Fixed Width",
+                            t("Fixed Width"),
                             !currently_flexible,
                             IconPosition::Start,
                             None,

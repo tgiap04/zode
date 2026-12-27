@@ -5,6 +5,7 @@ use gpui::{
     Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled, Subscription, Task,
     WeakEntity, Window,
 };
+use i18n::t;
 use language::Diagnostic;
 use project::project_settings::{GoToDiagnosticSeverityFilter, ProjectSettings};
 use settings::Settings;
@@ -69,7 +70,7 @@ impl Render for DiagnosticIndicator {
                     .truncate(true)
                     .tooltip(|_window, cx| {
                         Tooltip::for_action(
-                            "Next Diagnostic",
+                            t("Next Diagnostic"),
                             &editor::actions::GoToDiagnostic::default(),
                             cx,
                         )
@@ -88,7 +89,7 @@ impl Render for DiagnosticIndicator {
                     .size(ButtonSize::None)
                     .child(diagnostic_indicator)
                     .tooltip(move |_window, cx| {
-                        Tooltip::for_action("Project Diagnostics", &Deploy, cx)
+                        Tooltip::for_action(t("Project Diagnostics"), &Deploy, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(workspace) = this.workspace.upgrade() {

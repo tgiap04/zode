@@ -5,6 +5,7 @@
 
 use crate::{project_actions, project_appearance_actions};
 use gpui::{App, Entity, SharedString, WeakEntity, Window};
+use i18n::t;
 use project::ProjectGroupKey;
 use ui::design_metrics::overlay;
 use ui::{ContextMenu, ContextMenuEntry, prelude::*};
@@ -99,12 +100,54 @@ fn fill_project_menu(
     // one. Entries that exist and merely cannot act yet (`Reveal` on a path
     // that is gone) do get drawn disabled, just below.
     if can_move {
-        menu = entry(menu, "Open Project in New Window", IconName::Plus, true, {
+        menu = entry(
+            menu,
+            t("Open Project in New Window"),
+            IconName::Plus,
+            true,
+            {
+                let multi_workspace = multi_workspace.clone();
+                let key = key.clone();
+                let label = label.clone();
+                Box::new(move |window, cx| {
+                    project_actions::open_project_in_new_window(
+                        &multi_workspace,
+                        &key,
+                        &label,
+                        window,
+                        cx,
+                    );
+                })
+            },
+        );
+        menu = menu.separator();
+    }
+    menu = entry(
+        menu,
+        t("Reveal in Finder"),
+        IconName::Folder,
+        path_exists,
+        {
+            let key = key.clone();
+            Box::new(move |_window, cx| project_actions::reveal_project(&key, cx))
+        },
+    );
+    menu = entry(menu, t("Copy Project Path"), IconName::Copy, true, {
+        let key = key.clone();
+        Box::new(move |_window, cx| project_actions::copy_project_path(&key, cx))
+    });
+    menu = menu.separator();
+    menu = entry(
+        menu,
+        t("Change Initials\u{2026}"),
+        IconName::Pencil,
+        true,
+        {
             let multi_workspace = multi_workspace.clone();
             let key = key.clone();
             let label = label.clone();
             Box::new(move |window, cx| {
-                project_actions::open_project_in_new_window(
+                project_appearance_actions::prompt_for_initials(
                     &multi_workspace,
                     &key,
                     &label,
@@ -112,33 +155,9 @@ fn fill_project_menu(
                     cx,
                 );
             })
-        });
-        menu = menu.separator();
-    }
-    menu = entry(menu, "Reveal in Finder", IconName::Folder, path_exists, {
-        let key = key.clone();
-        Box::new(move |_window, cx| project_actions::reveal_project(&key, cx))
-    });
-    menu = entry(menu, "Copy Project Path", IconName::Copy, true, {
-        let key = key.clone();
-        Box::new(move |_window, cx| project_actions::copy_project_path(&key, cx))
-    });
-    menu = menu.separator();
-    menu = entry(menu, "Change Initials\u{2026}", IconName::Pencil, true, {
-        let multi_workspace = multi_workspace.clone();
-        let key = key.clone();
-        let label = label.clone();
-        Box::new(move |window, cx| {
-            project_appearance_actions::prompt_for_initials(
-                &multi_workspace,
-                &key,
-                &label,
-                window,
-                cx,
-            );
-        })
-    });
-    menu = entry(menu, "Change Colour\u{2026}", IconName::Palette, true, {
+        },
+    );
+    menu = entry(menu, t("Change Colour\u{2026}"), IconName::Palette, true, {
         let multi_workspace = multi_workspace.clone();
         let sidebar = sidebar.clone();
         let key = key.clone();
@@ -154,7 +173,7 @@ fn fill_project_menu(
             );
         })
     });
-    menu = entry(menu, "Change Logo\u{2026}", IconName::Image, true, {
+    menu = entry(menu, t("Change Logo\u{2026}"), IconName::Image, true, {
         let multi_workspace = multi_workspace.clone();
         let key = key.clone();
         Box::new(move |window, cx| {
@@ -165,7 +184,7 @@ fn fill_project_menu(
     // draws above: with no logo set there is nothing for this entry to
     // undo, not merely something it cannot do right now.
     if has_logo {
-        menu = entry(menu, "Remove Logo", IconName::Trash, true, {
+        menu = entry(menu, t("Remove Logo"), IconName::Trash, true, {
             let multi_workspace = multi_workspace.clone();
             let key = key.clone();
             Box::new(move |_window, cx| {
@@ -174,7 +193,7 @@ fn fill_project_menu(
         });
     }
     menu = menu.separator();
-    let menu = entry(menu, "Remove Project", IconName::Trash, true, {
+    let menu = entry(menu, t("Remove Project"), IconName::Trash, true, {
         let multi_workspace = multi_workspace.clone();
         let key = key.clone();
         let label = label.clone();

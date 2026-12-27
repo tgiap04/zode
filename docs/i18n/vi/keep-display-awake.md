@@ -85,6 +85,29 @@ chấp nhận hoặc bạn tắt công tắc, nên session bus chưa trả lời
 lúc đăng nhập vẫn được bắt kịp mà không cần khởi động lại. Cảnh báo trong log chỉ được ghi
 ở lần từ chối đầu tiên.
 
+## Chỉ giữ máy không ngủ
+
+Muốn agent làm tiếp trong khi màn hình tắt thì tắt công tắc giữ màn hình tự động
+và bật công tắc này:
+
+```json [settings]
+{
+  "keep_display_awake": false,
+  "keep_system_awake": true
+}
+```
+
+Khi có agent đang xuất output, Zode yêu cầu hệ điều hành đừng ngủ, còn màn hình
+vẫn được mờ, tắt và khóa. Quy tắc giống việc giữ màn hình, khác hai điểm: chỉ
+tính tab agent chứ không tính terminal, và không giữ thêm gì khi màn hình đang
+được giữ, vì màn hình sáng thì máy đã không ngủ. Zode nhả khoảng một phút sau
+khi agent cuối cùng im lặng, khi chạy pin, và khi thoát.
+
+macOS dùng assertion `PreventUserIdleSystemSleep`, Windows dùng
+`ES_SYSTEM_REQUIRED`. Trên Linux chưa có cách giữ này nên cài đặt không có tác
+dụng. Mặc định tắt; bật tắt từ menu của biểu tượng con mắt (**Keep Computer Awake
+While an Agent Works, Display Off**) hoặc ở trang Agents trong cửa sổ Settings.
+
 ## Công tắc trên thanh trạng thái
 
 Có một biểu tượng con mắt trên thanh trạng thái. Nó sáng khi màn hình đang
@@ -97,6 +120,10 @@ công tắc cùng một dòng cho biết điều gì đang thật sự diễn ra
 | Nothing is producing output     | Không có gì để giữ                                        |
 | Paused - running on battery     | Có output, nhưng máy đang chạy pin                        |
 | The system refused the request  | Mọi điều kiện đều đạt mà hệ điều hành vẫn từ chối         |
+
+Khi chỉ cần [giữ máy không ngủ](#chỉ-giữ-máy-không-ngủ), dòng này còn có thể ghi
+"The computer is kept awake; the display may turn off" hoặc "No agent is
+working".
 
 Dòng này tồn tại vì ba trong bốn trạng thái đó cùng là biểu tượng mờ.
 Tooltip nêu tên tab chịu trách nhiệm khi có một tab như vậy — nhãn của agent hoặc

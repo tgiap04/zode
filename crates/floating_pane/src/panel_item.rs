@@ -37,7 +37,7 @@ use workspace::item::Item;
 ///    Nothing breaks by never calling these; they simply never fire.
 pub(crate) struct PanelItem<T> {
     panel: Entity<T>,
-    title: SharedString,
+    title: &'static str,
 }
 
 /// Never emitted. `Item` requires `EventEmitter<Self::Event>` on top of the
@@ -48,11 +48,8 @@ pub(crate) enum PanelItemEvent {}
 impl<T: 'static> EventEmitter<PanelItemEvent> for PanelItem<T> {}
 
 impl<T> PanelItem<T> {
-    pub(crate) fn new(panel: Entity<T>, title: impl Into<SharedString>) -> Self {
-        Self {
-            panel,
-            title: title.into(),
-        }
+    pub(crate) fn new(panel: Entity<T>, title: &'static str) -> Self {
+        Self { panel, title }
     }
 }
 
@@ -72,6 +69,6 @@ impl<T: Focusable + Render> Item for PanelItem<T> {
     type Event = PanelItemEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        self.title.clone()
+        i18n::translate(self.title).into()
     }
 }

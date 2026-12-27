@@ -2,6 +2,7 @@
 //! `minimax-fetcher-parse.ts` and `minimax-fetcher-data.ts` (MIT).
 
 use chrono::{DateTime, TimeDelta, Utc};
+use i18n::{Message, mark, tr_message};
 use serde_json::Value;
 
 use crate::{
@@ -19,18 +20,21 @@ pub(crate) enum Sent {
 impl Sent {
     fn expired(self) -> Failure {
         let called = match self {
-            Self::ApiKey => "API key",
-            Self::Cookie => "session cookie",
+            Self::ApiKey => mark("API key"),
+            Self::Cookie => mark("session cookie"),
         };
         Failure::new(
             FailureKind::StaleToken,
-            format!("MiniMax {called} expired. Replace it in Settings."),
+            tr_message!(
+                "MiniMax {called} expired. Replace it in Settings.",
+                called = Message::from(called)
+            ),
         )
     }
 }
 
 pub(crate) fn invalid() -> Failure {
-    Failure::new(FailureKind::Parse, "Invalid MiniMax usage response")
+    Failure::new(FailureKind::Parse, mark("Invalid MiniMax usage response"))
 }
 
 /// The windows of the first of `models` the reply tells of, or of the only
@@ -47,7 +51,7 @@ pub(crate) fn windows(
         status => {
             return Err(Failure::new(
                 FailureKind::Server,
-                format!("MiniMax usage fetch failed ({status})"),
+                tr_message!("MiniMax usage fetch failed ({status})", status),
             ));
         }
     }
@@ -65,7 +69,7 @@ pub(crate) fn windows(
         }
         let message = status
             .and_then(|status| status.get("status_msg")?.as_str())
-            .unwrap_or("MiniMax returned an error");
+            .unwrap_or(mark("MiniMax returned an error"));
         return Err(Failure::new(
             FailureKind::UsageUnavailable,
             first_line_without(message, redact),
@@ -95,7 +99,7 @@ pub(crate) fn windows(
     chosen.map(|(_, windows)| windows.clone()).ok_or_else(|| {
         Failure::new(
             FailureKind::UsageUnavailable,
-            "MiniMax usage data for the configured model was not found",
+            mark("MiniMax usage data for the configured model was not found"),
         )
     })
 }

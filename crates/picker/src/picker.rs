@@ -14,6 +14,7 @@ use gpui::{
     uniform_list,
 };
 use head::Head;
+use i18n::t;
 use schemars::JsonSchema;
 pub use search_input_row::SearchInputRow;
 use serde::Deserialize;
@@ -141,7 +142,7 @@ pub trait PickerDelegate: Sized + 'static {
     }
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str>;
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
-        Some("No matches".into())
+        Some(t("No matches").into())
     }
     fn update_matches(
         &mut self,

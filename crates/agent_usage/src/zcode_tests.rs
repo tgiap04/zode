@@ -259,7 +259,7 @@ async fn an_account_changed_while_it_was_asked_about_shows_nothing(cx: &mut Test
         panic!("{outcome:?}");
     };
     assert_eq!(
-        failure.message,
+        *failure.message,
         "ZCode Coding Plan account changed during refresh"
     );
 }

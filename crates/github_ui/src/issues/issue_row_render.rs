@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use github::{Issue, IssueState, Label as IssueLabel, MAX_SUB_ISSUE_DEPTH, StateReason};
 use gpui::{AnyElement, MouseButton, MouseDownEvent, Window, px};
+use i18n::{t, tr_plural};
 use time::OffsetDateTime;
 use ui::{
     Disclosure, Tooltip, brand_text_secondary, design_metrics::github as metrics, prelude::*,
@@ -43,14 +44,18 @@ const LABEL_CHIP_MAX_WIDTH: f32 = 180.;
 /// colour is never the only difference.
 pub(crate) fn state_icon(issue: &Issue) -> (IconName, Color, &'static str) {
     match (issue.state, issue.state_reason) {
-        (IssueState::Open, _) => (IconName::TodoProgress, Color::Success, "Open"),
+        (IssueState::Open, _) => (IconName::TodoProgress, Color::Success, t("Open")),
         (IssueState::Closed, Some(StateReason::NotPlanned)) => {
-            (IconName::XCircle, Color::Muted, "Closed as not planned")
+            (IconName::XCircle, Color::Muted, t("Closed as not planned"))
         }
         (IssueState::Closed, Some(StateReason::Duplicate)) => {
-            (IconName::XCircle, Color::Muted, "Closed as duplicate")
+            (IconName::XCircle, Color::Muted, t("Closed as duplicate"))
         }
-        (IssueState::Closed, _) => (IconName::TodoComplete, Color::Accent, "Closed as completed"),
+        (IssueState::Closed, _) => (
+            IconName::TodoComplete,
+            Color::Accent,
+            t("Closed as completed"),
+        ),
     }
 }
 
@@ -249,11 +254,11 @@ impl IssueList {
                     h_flex()
                         .id(("github-issue-comments", index))
                         .gap_1()
-                        .tooltip(Tooltip::text(if comments == 1 {
-                            "1 comment".to_string()
-                        } else {
-                            format!("{comments} comments")
-                        }))
+                        .tooltip(Tooltip::text(tr_plural!(
+                            comments,
+                            "{count} comment",
+                            "{count} comments"
+                        )))
                         .child(
                             Icon::new(IconName::Thread)
                                 .size(IconSize::XSmall)

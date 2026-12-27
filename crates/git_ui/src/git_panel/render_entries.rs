@@ -1,6 +1,7 @@
 use super::status_letter::{status_chip, status_letter};
 use super::*;
 use gpui::Hsla;
+use i18n::t;
 use ui::design_metrics::row as row_metrics;
 
 impl GitPanel {
@@ -11,7 +12,7 @@ impl GitPanel {
     /// `Initialize Repository`; this only ever speaks about changes.
     pub(super) fn render_empty_state(&self, _cx: &mut Context<Self>) -> impl IntoElement {
         h_flex().w_full().flex_none().px_2().py_1p5().child(
-            Label::new("No changes to commit")
+            Label::new(t("No changes to commit"))
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         )
@@ -240,8 +241,8 @@ impl GitPanel {
                 Button::new(
                     checkbox_id,
                     match section {
-                        Section::Staged => "Unstage all",
-                        Section::Changes => "Stage all",
+                        Section::Staged => t("Unstage all"),
+                        Section::Changes => t("Stage all"),
                     },
                 )
                 .style(ButtonStyle::Subtle)
@@ -456,8 +457,10 @@ impl GitPanel {
                             })
                             .tooltip(move |_window, cx| {
                                 let action = match stage_status {
-                                    StageStatus::Staged => "Unstage",
-                                    StageStatus::Unstaged | StageStatus::PartiallyStaged => "Stage",
+                                    StageStatus::Staged => t("Unstage"),
+                                    StageStatus::Unstaged | StageStatus::PartiallyStaged => {
+                                        t("Stage")
+                                    }
                                 };
                                 let tooltip_name = action.to_string();
 
@@ -620,11 +623,15 @@ impl GitPanel {
                                 }
                             })
                             .tooltip(move |_window, cx| {
-                                let action = match stage_status {
-                                    StageStatus::Staged => "Unstage",
-                                    StageStatus::Unstaged | StageStatus::PartiallyStaged => "Stage",
-                                };
-                                Tooltip::simple(format!("{action} folder"), cx)
+                                Tooltip::simple(
+                                    match stage_status {
+                                        StageStatus::Staged => t("Unstage folder"),
+                                        StageStatus::Unstaged | StageStatus::PartiallyStaged => {
+                                            t("Stage folder")
+                                        }
+                                    },
+                                    cx,
+                                )
                             }),
                     ),
             )

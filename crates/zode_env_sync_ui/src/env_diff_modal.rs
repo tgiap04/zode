@@ -1,4 +1,5 @@
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window};
+use i18n::{t, tr};
 use ui::{CommonAnimationExt, Modal, ModalFooter, ModalHeader, Section, Tooltip, prelude::*};
 use workspace::{DismissDecision, ModalView};
 use zode_env_sync::{EnvSession, EnvStatus};
@@ -89,21 +90,19 @@ impl EnvDiffModal {
     /// added without one.
     fn outcome_line(&self, cx: &App) -> (SharedString, Color) {
         match self.session.read(cx).status() {
-            EnvStatus::Working => ("Asking your account what it holds…".into(), Color::Muted),
+            EnvStatus::Working => (t("Asking your account what it holds…").into(), Color::Muted),
             EnvStatus::Done(message) => (message.clone(), Color::Muted),
-            EnvStatus::Idle => ("There is nothing waiting for this file.".into(), Color::Muted),
+            EnvStatus::Idle => (t("There is nothing waiting for this file.").into(), Color::Muted),
             EnvStatus::NeedsRecoveryKey => (
-                "Enter your recovery key first — Account → Enter Recovery Key…".into(),
+                t("Enter your recovery key first — Account → Enter Recovery Key…").into(),
                 Color::Warning,
             ),
             EnvStatus::KeyMismatch => (
-                "This file was encrypted with a different key, probably rotated elsewhere.".into(),
+                t("This file was encrypted with a different key, probably rotated elsewhere.").into(),
                 Color::Error,
             ),
             EnvStatus::Rollback { seen, got } => (
-                format!(
-                    "The server offered version {got} of a file this machine already has at {seen}. Nothing was written."
-                )
+                tr!("The server offered version {got} of a file this machine already has at {seen}. Nothing was written.", got, seen)
                 .into(),
                 Color::Error,
             ),
@@ -129,7 +128,8 @@ impl EnvDiffModal {
         }
 
         cx.spawn(async move |this, cx| {
-            let outcome = os_auth::authenticate("reveal the values in this environment file").await;
+            let outcome =
+                os_auth::authenticate(t("reveal the values in this environment file")).await;
             _ = this.update(cx, |this, cx| {
                 this.revealed = outcome == os_auth::Outcome::Confirmed;
                 cx.notify();
@@ -153,10 +153,10 @@ impl EnvDiffModal {
     /// The reveal button's label, which must never overstate the protection.
     fn reveal_label(&self) -> &'static str {
         match (self.revealed, self.support.is_available()) {
-            (true, _) => "Hide values",
-            (false, true) => "Reveal values…",
+            (true, _) => t("Hide values"),
+            (false, true) => t("Reveal values…"),
             // No qualifier, no ellipsis: nothing is going to be asked.
-            (false, false) => "Reveal values",
+            (false, false) => t("Reveal values"),
         }
     }
 }
@@ -194,11 +194,11 @@ impl Render for EnvDiffModal {
                                     .size(IconSize::Small)
                                     .color(Color::Muted),
                             )
-                            .headline(format!("Fetching {file_name}"))
+                            .headline(tr!("Fetching {file_name}", file_name))
                             .description(if working {
-                                "Nothing on this machine has been touched yet."
+                                t("Nothing on this machine has been touched yet.")
                             } else {
-                                "Your account was asked. Nothing on this machine was changed."
+                                t("Your account was asked. Nothing on this machine was changed.")
                             }),
                     )
                     .section(
@@ -223,7 +223,7 @@ impl Render for EnvDiffModal {
                     )
                     .footer(ModalFooter::new().end_slot(
                         h_flex().gap_1().child(
-                            Button::new("env-diff-outcome-close", "Close").on_click(
+                            Button::new("env-diff-outcome-close", t("Close")).on_click(
                                 cx.listener(|_this, _, _window, cx| cx.emit(DismissEvent)),
                             ),
                         ),
@@ -238,7 +238,7 @@ impl Render for EnvDiffModal {
             .local_path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "this environment file".into());
+            .unwrap_or_else(|| t("this environment file").into());
 
         let body = if self.revealed {
             pending.diff.unified.clone()
@@ -299,19 +299,19 @@ impl Render for EnvDiffModal {
                             .size(IconSize::Small)
                             .color(if safe { Color::Muted } else { Color::Warning }),
                         )
-                        .headline(format!("{name} differs from the server"))
+                        .headline(tr!("{name} differs from the server", name))
                         .description(if safe {
-                            "This machine has not changed it since the last sync, so taking the server's copy loses nothing."
+                            t("This machine has not changed it since the last sync, so taking the server's copy loses nothing.")
                         } else {
-                            "Both sides changed since the last sync. Whichever you choose, the other is replaced."
+                            t("Both sides changed since the last sync. Whichever you choose, the other is replaced.")
                         }),
                 )
                 .section(
                     Section::new()
                         .meta(if self.revealed {
-                            "Values shown"
+                            t("Values shown")
                         } else {
-                            "Values masked — names and structure only"
+                            t("Values masked — names and structure only")
                         })
                         .child(
                             div()
@@ -338,7 +338,7 @@ impl Render for EnvDiffModal {
                                             .with_rotate_animation(2),
                                     )
                                     .child(
-                                        Label::new("Writing to the host…")
+                                        Label::new(t("Writing to the host…"))
                                             .size(LabelSize::Small)
                                             .color(Color::Muted),
                                     ),
@@ -373,9 +373,7 @@ impl Render for EnvDiffModal {
                                             .color(Color::Warning),
                                     )
                                     .child(
-                                        Label::new(format!(
-                                            "Shown without any check — {support_note}."
-                                        ))
+                                        Label::new(tr!("Shown without any check — {support_note}.", support_note))
                                         .size(LabelSize::Small)
                                         .color(Color::Warning),
                                     ),
@@ -411,9 +409,9 @@ impl Render for EnvDiffModal {
                                             Icon::new(IconName::Eye).size(IconSize::Small),
                                         )
                                         .tooltip(Tooltip::text(if self.support.is_available() {
-                                            "Values are hidden until you confirm it is you"
+                                            t("Values are hidden until you confirm it is you")
                                         } else {
-                                            "This machine cannot confirm it is you"
+                                            t("This machine cannot confirm it is you")
                                         }))
                                         .on_click(
                                             cx.listener(|this, _, _window, cx| this.reveal(cx)),
@@ -424,19 +422,19 @@ impl Render for EnvDiffModal {
                             h_flex()
                                 .gap_1()
                                 .child(
-                                    Button::new("env-diff-cancel", "Cancel")
+                                    Button::new("env-diff-cancel", t("Cancel"))
                                         .disabled(writing)
-                                        .tooltip(Tooltip::text("Change nothing on either side"))
+                                        .tooltip(Tooltip::text(t("Change nothing on either side")))
                                         .on_click(
                                             cx.listener(|this, _, _window, cx| this.cancel(cx)),
                                         ),
                                 )
                                 .child(
-                                    Button::new("env-diff-apply", "Write the Server's Copy")
+                                    Button::new("env-diff-apply", t("Write the Server's Copy"))
                                         .style(ButtonStyle::Filled)
                                         .disabled(writing)
                                         .tooltip(Tooltip::text(
-                                            "The current file is copied aside first, outside this project",
+                                            t("The current file is copied aside first, outside this project"),
                                         ))
                                         // Dismissed only on a real write: a
                                         // failure keeps the window, because

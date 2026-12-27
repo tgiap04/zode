@@ -12,6 +12,7 @@ use futures::{
     select_biased,
 };
 use gpui::{App, AppContext as _, AsyncApp, Task};
+use i18n::{mark, t, tr_message};
 use parking_lot::Mutex;
 use paths::remote_server_dir_relative;
 use release_channel::{AppVersion, ReleaseChannel};
@@ -189,7 +190,7 @@ impl MasterProcess {
 
     pub async fn wait_connected(&mut self) -> Result<()> {
         let Some(mut stdout) = self.process.stdout.take() else {
-            anyhow::bail!("ssh process stdout capture failed");
+            anyhow::bail!(mark("ssh process stdout capture failed"));
         };
 
         let mut output = Vec::new();
@@ -239,7 +240,7 @@ impl MasterProcess {
         use smol::io::AsyncBufReadExt;
 
         let Some(stdout) = self.process.stdout.take() else {
-            anyhow::bail!("ssh process stdout capture failed");
+            anyhow::bail!(mark("ssh process stdout capture failed"));
         };
 
         let mut reader = smol::io::BufReader::new(stdout);
@@ -249,7 +250,7 @@ impl MasterProcess {
         loop {
             let n = reader.read_line(&mut line).await?;
             if n == 0 {
-                anyhow::bail!("ssh process exited before connection established");
+                anyhow::bail!(mark("ssh process exited before connection established"));
             }
 
             if line.contains(Self::CONNECTION_ESTABLISHED_MAGIC) {
@@ -426,12 +427,7 @@ impl RemoteConnection for SshRemoteConnection {
             let stderr = String::from_utf8_lossy(&output.stderr);
             log::debug!("failed to upload directory via SCP {src_path_display} -> {dest_path_str}: {stderr}");
 
-            anyhow::bail!(
-                "failed to upload directory via SFTP/SCP {} -> {}: {}",
-                src_path_display,
-                dest_path_str,
-                stderr,
-            );
+            anyhow::bail!(tr_message!("failed to upload directory via SFTP/SCP {src_path_display} -> {dest_path_str}: {stderr}", src_path_display, dest_path_str, stderr));
         })
     }
 
@@ -446,10 +442,10 @@ impl RemoteConnection for SshRemoteConnection {
         cx: &mut AsyncApp,
     ) -> Task<Result<i32>> {
         const VARS: [&str; 3] = ["RUST_LOG", "RUST_BACKTRACE", "ZODE_GENERATE_MINIDUMPS"];
-        delegate.set_status(Some("Starting proxy"), cx);
+        delegate.set_status(Some(t("Starting proxy")), cx);
 
         let Some(remote_binary_path) = self.remote_binary_path.clone() else {
-            return Task::ready(Err(anyhow!("Remote binary path not set")));
+            return Task::ready(Err(anyhow!(mark("Remote binary path not set"))));
         };
 
         let mut ssh_command = if self.ssh_platform.os.is_windows() {
@@ -495,7 +491,10 @@ impl RemoteConnection for SshRemoteConnection {
         {
             Ok(process) => process,
             Err(error) => {
-                return Task::ready(Err(anyhow!("failed to spawn remote server: {}", error)));
+                return Task::ready(Err(anyhow!(tr_message!(
+                    "failed to spawn remote server: {error}",
+                    error
+                ))));
             }
         };
 
@@ -615,7 +614,7 @@ impl SshRemoteConnection {
 
         #[cfg(not(windows))]
         let (socket, master_process_option) = if let Some(reused_path) = reused_socket {
-            delegate.set_status(Some("Connecting (reusing session)"), cx);
+            delegate.set_status(Some(t("Connecting (reusing session)")), cx);
             log::info!("reusing existing ControlMaster, skipping authentication");
             let socket = SshSocket::new(connection_options, reused_path).await?;
             (socket, None)
@@ -629,7 +628,7 @@ impl SshRemoteConnection {
                 askpass::AskPassSession::new(cx.background_executor().clone(), askpass_delegate)
                     .await?;
 
-            delegate.set_status(Some("Connecting"), cx);
+            delegate.set_status(Some(t("Connecting")), cx);
 
             // Start the master SSH process, which does not do anything except
             // for establish the connection and keep it open, allowing other ssh
@@ -647,10 +646,10 @@ impl SshRemoteConnection {
                     match result {
                         AskPassResult::CancelledByUser => {
                             master_process.as_mut().kill().ok();
-                            anyhow::bail!("SSH connection canceled")
+                            anyhow::bail!(mark("SSH connection canceled"))
                         }
                         AskPassResult::Timedout => {
-                            anyhow::bail!("connecting to host timed out")
+                            anyhow::bail!(mark("connecting to host timed out"))
                         }
                     }
                 }
@@ -660,7 +659,7 @@ impl SshRemoteConnection {
             };
 
             if let Err(e) = result {
-                return Err(e.context("Failed to connect to host"));
+                return Err(e.context(mark("Failed to connect to host")));
             }
 
             if master_process.as_mut().try_status()?.is_some() {
@@ -668,11 +667,10 @@ impl SshRemoteConnection {
                 let mut stderr = master_process.as_mut().stderr.take().unwrap();
                 stderr.read_to_end(&mut output).await?;
 
-                let error_message = format!(
-                    "failed to connect: {}",
-                    String::from_utf8_lossy(&output).trim()
-                );
-                anyhow::bail!(error_message);
+                anyhow::bail!(tr_message!(
+                    "failed to connect: {output}",
+                    output = String::from_utf8_lossy(&output).trim()
+                ));
             }
 
             let socket = SshSocket::new(connection_options, socket_path).await?;
@@ -691,7 +689,7 @@ impl SshRemoteConnection {
                 askpass::AskPassSession::new(cx.background_executor().clone(), askpass_delegate)
                     .await?;
 
-            delegate.set_status(Some("Connecting"), cx);
+            delegate.set_status(Some(t("Connecting")), cx);
 
             let mut master_process = MasterProcess::new(
                 askpass.script_path().as_ref(),
@@ -704,10 +702,10 @@ impl SshRemoteConnection {
                     match result {
                         AskPassResult::CancelledByUser => {
                             master_process.as_mut().kill().ok();
-                            anyhow::bail!("SSH connection canceled")
+                            anyhow::bail!(mark("SSH connection canceled"))
                         }
                         AskPassResult::Timedout => {
-                            anyhow::bail!("connecting to host timed out")
+                            anyhow::bail!(mark("connecting to host timed out"))
                         }
                     }
                 }
@@ -717,7 +715,7 @@ impl SshRemoteConnection {
             };
 
             if let Err(e) = result {
-                return Err(e.context("Failed to connect to host"));
+                return Err(e.context(mark("Failed to connect to host")));
             }
 
             if master_process.as_mut().try_status()?.is_some() {
@@ -725,11 +723,10 @@ impl SshRemoteConnection {
                 let mut stderr = master_process.as_mut().stderr.take().unwrap();
                 stderr.read_to_end(&mut output).await?;
 
-                let error_message = format!(
-                    "failed to connect: {}",
-                    String::from_utf8_lossy(&output).trim()
-                );
-                anyhow::bail!(error_message);
+                anyhow::bail!(tr_message!(
+                    "failed to connect: {output}",
+                    output = String::from_utf8_lossy(&output).trim()
+                ));
             }
 
             let socket = SshSocket::new(
@@ -737,7 +734,7 @@ impl SshRemoteConnection {
                 askpass
                     .get_password()
                     .or_else(|| askpass::EncryptedPassword::try_from("").ok())
-                    .context("Failed to fetch askpass password")?,
+                    .context(mark("Failed to fetch askpass password"))?,
                 cx.background_executor().clone(),
             )
             .await?;
@@ -850,10 +847,7 @@ impl SshRemoteConnection {
         let wanted_version = cx.update(|cx| match release_channel {
             ReleaseChannel::Nightly => Ok(None),
             ReleaseChannel::Dev => {
-                anyhow::bail!(
-                    "ZODE_BUILD_REMOTE_SERVER is not set and no remote server exists at ({:?})",
-                    dst_path
-                )
+                anyhow::bail!(tr_message!("ZODE_BUILD_REMOTE_SERVER is not set and no remote server exists at ({dst_path})", dst_path = format_args!("{:?}", dst_path)))
             }
             _ => Ok(Some(AppVersion::global(cx))),
         })?;
@@ -888,7 +882,7 @@ impl SshRemoteConnection {
                 Ok(_) => {
                     self.extract_server_binary(&dst_path, &tmp_path_compressed, delegate, cx)
                         .await
-                        .context("extracting server binary")?;
+                        .context(mark("extracting server binary"))?;
                     return Ok(dst_path);
                 }
                 Err(e) => {
@@ -907,13 +901,13 @@ impl SshRemoteConnection {
                 cx,
             )
             .await
-            .context("downloading server binary locally")?;
+            .context(mark("downloading server binary locally"))?;
         self.upload_local_server_binary(&src_path, &tmp_path_compressed, delegate, cx)
             .await
-            .context("uploading server binary")?;
+            .context(mark("uploading server binary"))?;
         self.extract_server_binary(&dst_path, &tmp_path_compressed, delegate, cx)
             .await
-            .context("extracting server binary")?;
+            .context(mark("extracting server binary"))?;
         Ok(dst_path)
     }
 
@@ -940,7 +934,7 @@ impl SshRemoteConnection {
             }
         }
 
-        delegate.set_status(Some("Downloading remote development server on host"), cx);
+        delegate.set_status(Some(t("Downloading remote development server on host")), cx);
 
         let connection_timeout = self
             .socket
@@ -1007,7 +1001,7 @@ impl SshRemoteConnection {
                         {
                             return Err(e);
                         } else {
-                            anyhow::bail!("Neither curl nor wget is available");
+                            anyhow::bail!(mark("Neither curl nor wget is available"));
                         }
                     }
                 }
@@ -1046,7 +1040,7 @@ impl SshRemoteConnection {
         let size = src_stat.len();
 
         let t0 = Instant::now();
-        delegate.set_status(Some("Uploading remote development server"), cx);
+        delegate.set_status(Some(t("Uploading remote development server")), cx);
         log::info!(
             "uploading remote development server to {:?} ({}kb)",
             tmp_path,
@@ -1054,7 +1048,7 @@ impl SshRemoteConnection {
         );
         self.upload_file(src_path, tmp_path)
             .await
-            .context("failed to upload server binary")?;
+            .context(mark("failed to upload server binary"))?;
         log::info!("uploaded remote development server in {:?}", t0.elapsed());
         Ok(())
     }
@@ -1066,7 +1060,7 @@ impl SshRemoteConnection {
         delegate: &Arc<dyn RemoteClientDelegate>,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        delegate.set_status(Some("Extracting remote development server"), cx);
+        delegate.set_status(Some(t("Extracting remote development server")), cx);
 
         if self.ssh_platform.os.is_windows() {
             self.extract_server_binary_windows(dst_path, tmp_path).await
@@ -1233,12 +1227,12 @@ impl SshRemoteConnection {
         log::debug!(
             "failed to upload file via SCP {src_path_display} -> {dest_path_str}: {stderr}",
         );
-        anyhow::bail!(
-            "failed to upload file via STFP/SCP {} -> {}: {}",
+        anyhow::bail!(tr_message!(
+            "failed to upload file via STFP/SCP {src_path_display} -> {dest_path_str}: {stderr}",
             src_path_display,
             dest_path_str,
-            stderr,
-        );
+            stderr
+        ));
     }
 
     async fn is_sftp_available() -> bool {
@@ -1336,8 +1330,11 @@ impl SshSocket {
         log::debug!("{:?}: {:?}", command, output);
         anyhow::ensure!(
             output.status.success(),
-            "failed to run command {command:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
+            tr_message!(
+                "failed to run command {command}: {stderr}",
+                command = format_args!("{:?}", command),
+                stderr = String::from_utf8_lossy(&output.stderr)
+            )
         );
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
@@ -1402,7 +1399,7 @@ impl SshSocket {
         let output = self
             .run_command(shell, "uname", &["-sm"], false)
             .await
-            .context("Failed to run 'uname -sm' to determine platform")?;
+            .context(mark("Failed to run 'uname -sm' to determine platform"))?;
         parse_platform(&output)
     }
 
@@ -1415,18 +1412,19 @@ impl SshSocket {
                 false,
             )
             .await
-            .context(
+            .context(mark(
                 "Failed to run 'echo %PROCESSOR_ARCHITECTURE%' to determine Windows architecture",
-            )?;
+            ))?;
 
         Ok(RemotePlatform {
             os: RemoteOs::Windows,
             arch: match output.trim() {
                 "AMD64" => RemoteArch::X86_64,
                 "ARM64" => RemoteArch::Aarch64,
-                arch => anyhow::bail!(
-                    "Prebuilt remote servers are not yet available for windows-{arch}. See https://zodekit.com/docs/remote-development"
-                ),
+                arch => anyhow::bail!(tr_message!(
+                    "Prebuilt remote servers are not yet available for windows-{arch}. See https://zodekit.com/docs/remote-development",
+                    arch
+                )),
             },
         })
     }
@@ -1515,7 +1513,10 @@ fn split_port_forward_tokens(spec: &str) -> Result<Vec<String>> {
                 match chars.next() {
                     Some(']') => break,
                     Some(ch) => bracket_content.push(ch),
-                    None => anyhow::bail!("Unmatched '[' in port forward spec: {spec}"),
+                    None => anyhow::bail!(tr_message!(
+                        "Unmatched '[' in port forward spec: {spec}",
+                        spec
+                    )),
                 }
             }
             tokens.push(bracket_content);
@@ -1567,7 +1568,7 @@ fn parse_port_forward_spec(spec: &str) -> Result<SshPortForwardOption> {
                 remote_port,
             })
         }
-        _ => anyhow::bail!("Invalid port forward format: {spec}"),
+        _ => anyhow::bail!(tr_message!("Invalid port forward format: {spec}", spec)),
     }
 }
 
@@ -1623,7 +1624,7 @@ impl SshConnectionOptions {
                 if let Some(spec) = forward_spec {
                     port_forwards.push(parse_port_forward_spec(&spec)?);
                 } else {
-                    anyhow::bail!("Missing port forward format");
+                    anyhow::bail!(mark("Missing port forward format"));
                 }
             }
 
@@ -1640,7 +1641,10 @@ impl SshConnectionOptions {
                 }
             }
             if arg.starts_with("-") || hostname.is_some() {
-                anyhow::bail!("unsupported argument: {:?}", arg);
+                anyhow::bail!(tr_message!(
+                    "unsupported argument: {arg}",
+                    arg = format_args!("{:?}", arg)
+                ));
             }
             let mut input = &arg as &str;
             // Destination might be: username1@username2@ip2@ip1
@@ -1670,7 +1674,7 @@ impl SshConnectionOptions {
         }
 
         let Some(hostname) = hostname else {
-            anyhow::bail!("missing hostname");
+            anyhow::bail!(mark("missing hostname"));
         };
 
         let port_forwards = match port_forwards.len() {

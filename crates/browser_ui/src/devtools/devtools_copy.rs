@@ -126,6 +126,7 @@ mod tests {
                 .collect(),
             response_headers: Vec::new(),
             status: Some(200),
+            status_assumed: false,
             status_text: "OK".into(),
             error: None,
             size: None,

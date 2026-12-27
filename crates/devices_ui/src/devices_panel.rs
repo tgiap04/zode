@@ -16,6 +16,7 @@ use project::Project;
 use util::ResultExt as _;
 use workspace::Workspace;
 
+use crate::agent_access::AgentDeviceAccess;
 use crate::device_follow::StrayEmulator;
 use crate::device_operations::{DeviceError, OperationKind};
 use crate::device_snapshot::{SectionId, merge_snapshot};
@@ -77,6 +78,7 @@ pub struct DevicesPanel {
     /// The number of the read whose result is shown.
     applied_generation: u64,
     _window_coordinator: Option<Subscription>,
+    _agent_access: Option<Subscription>,
 }
 
 impl DevicesPanel {
@@ -133,6 +135,8 @@ impl DevicesPanel {
             applied_generation: 0,
             _window_coordinator: DeviceWindowCoordinator::global(cx)
                 .map(|coordinator| cx.observe(&coordinator, |_, _, cx| cx.notify())),
+            _agent_access: AgentDeviceAccess::global(cx)
+                .map(|access| cx.observe(&access, |_, _, cx| cx.notify())),
         }
     }
 

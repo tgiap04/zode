@@ -11,16 +11,20 @@ mod error;
 #[cfg(any(test, feature = "test-support"))]
 mod fake_backend;
 #[cfg(any(test, feature = "test-support"))]
+mod fake_lifecycle;
+#[cfg(any(test, feature = "test-support"))]
 mod fake_pull_requests;
 #[cfg(any(test, feature = "test-support"))]
 mod fake_reviews;
 mod graphql;
+mod graphql_lifecycle;
 mod graphql_projects;
 mod graphql_pull_requests;
 mod graphql_reviews;
 mod http_backend;
 mod http_transport;
 mod model;
+mod patch;
 mod projects;
 mod pull_requests;
 mod repo_detection;
@@ -49,21 +53,28 @@ pub use model::{
     RepositoryPermission, RepositoryVisibility, SharedProjects, StateReason, SubIssuePosition,
     SubIssuesSummary, Viewer,
 };
+pub use patch::{
+    MAX_PATCH_BYTES, MAX_PATCH_LINES, PatchError, PatchLine, PatchLineKind, parse_patch,
+};
 pub use projects::{
     ProjectDetails, ProjectField, ProjectFieldInput, ProjectFieldKind, ProjectFieldOption,
     ProjectFieldValue, ProjectIteration, ProjectOwner, ProjectOwners, ProjectSort, ProjectValue,
     ProjectView, ProjectViewLayout,
 };
 pub use pull_requests::{
-    ChangedFile, CheckState, ChecksState, FileChange, HeadBranch, LinkedIssue, MergeMethod,
+    AutoMerge, BranchPullRequest, ChangedFile, CheckState, ChecksState, FileChange, HeadBranch,
+    LinkedIssue, MAX_BRANCHES_PER_LOOKUP, MergeMethod, MergeQueueEntry, MergeQueueState,
     MergeSettings, MergeStateStatus, Mergeable, NewPullRequest, PullRequestCheck,
-    PullRequestCommit, PullRequestDetails, PullRequestLink, PullRequestReview, ReviewDecision,
-    ReviewState,
+    PullRequestCommit, PullRequestDetails, PullRequestFile, PullRequestLink, PullRequestReview,
+    PullRequestStack, ReviewDecision, ReviewState, StackedPullRequest, ViewedState,
 };
 pub use repo_detection::{
     DetectedRepository, RemoteName, RepositoryRemotes, detect_repositories, parse_github_remote,
 };
-pub use reviews::{ReactionContent, ReactionCount, Reactions, ReviewThread, ReviewThreadComment};
+pub use reviews::{
+    DiffSide, NewReview, ReactionContent, ReactionCount, Reactions, ReviewEvent, ReviewLineComment,
+    ReviewThread, ReviewThreadComment,
+};
 pub use sign_in_status::{
     BUILT_IN_CLIENT_ID, CLIENT_ID_VARIABLE, GithubClientId, GithubSignInStatus, SignInStatus,
     client_id, client_id_for_build, configured_client_id, publish_sign_in_status, revoke_page,
@@ -90,6 +101,10 @@ mod graphql_schema_tests;
 mod graphql_tests;
 #[cfg(test)]
 mod http_backend_tests;
+#[cfg(test)]
+mod lifecycle_tests;
+#[cfg(test)]
+mod patch_tests;
 #[cfg(test)]
 mod project_writes_tests;
 #[cfg(test)]

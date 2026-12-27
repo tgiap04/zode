@@ -3,6 +3,7 @@
 //! renewed here, and Codex is asked over HTTP alone: its app-server could
 //! rotate the token of an account nobody is using.
 
+use i18n::mark;
 use std::{
     path::Path,
     sync::{
@@ -91,7 +92,8 @@ pub(crate) async fn read_codex(
     http_client: Arc<dyn HttpClient>,
     reader: &Reader,
 ) -> Result<Reading, codex::Unavailable> {
-    let unreadable = || codex::Unavailable::Unreadable("the sign-in could not be read".into());
+    let unreadable =
+        || codex::Unavailable::Unreadable(mark("the sign-in could not be read").into());
     let source = Source::Local(home.to_path_buf());
     match source.presence(&reader.executor).await {
         Presence::Present => {}

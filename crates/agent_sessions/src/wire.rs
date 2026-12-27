@@ -15,7 +15,7 @@ use crate::{
     AgentKind, SessionCounts, SessionSummary, Speaker, SubagentEvent, SubagentSummary,
     TranscriptProgress, TurnMark,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned, de::Error as _};
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -27,6 +27,7 @@ use std::{
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SessionOp {
     List {
+        #[serde(deserialize_with = "of_known_agents")]
         agents: Vec<WireAgent>,
     },
     Find {
@@ -67,12 +68,32 @@ pub enum SessionOp {
     },
 }
 
+/// A list whose entries each name an agent, or are one, without the entries
+/// naming an agent this build does not know: a newer peer may read more stores,
+/// and one of its names must not cost the rest of the list.
+fn of_known_agents<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    Vec::<serde_json::Value>::deserialize(deserializer)?
+        .into_iter()
+        .filter(|entry| {
+            let agent = entry.get("agent").unwrap_or(entry);
+            WireAgent::deserialize(agent).is_ok()
+        })
+        .map(|entry| serde_json::from_value(entry).map_err(D::Error::custom))
+        .collect()
+}
+
 /// The host's answer to one [`SessionOp`], in the same order of variants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum SessionOpResult {
     List {
+        #[serde(deserialize_with = "of_known_agents")]
         sessions: Vec<WireSession>,
+        #[serde(deserialize_with = "of_known_agents")]
         unavailable: Vec<WireUnavailable>,
     },
     Find {
@@ -139,6 +160,12 @@ pub enum WireAgent {
     /// Never sent in a listing request: a host built before this variant
     /// existed would refuse the whole request. See `agent_session_host`.
     Antigravity,
+    /// The ones from here on are never asked of a host either, for the same
+    /// reason.
+    Gemini,
+    Cursor,
+    Droid,
+    Kimi,
 }
 
 impl From<AgentKind> for WireAgent {
@@ -149,6 +176,10 @@ impl From<AgentKind> for WireAgent {
             AgentKind::Copilot => Self::Copilot,
             AgentKind::OpenCode => Self::OpenCode,
             AgentKind::Antigravity => Self::Antigravity,
+            AgentKind::Gemini => Self::Gemini,
+            AgentKind::Cursor => Self::Cursor,
+            AgentKind::Droid => Self::Droid,
+            AgentKind::Kimi => Self::Kimi,
         }
     }
 }
@@ -161,6 +192,10 @@ impl From<WireAgent> for AgentKind {
             WireAgent::Copilot => Self::Copilot,
             WireAgent::OpenCode => Self::OpenCode,
             WireAgent::Antigravity => Self::Antigravity,
+            WireAgent::Gemini => Self::Gemini,
+            WireAgent::Cursor => Self::Cursor,
+            WireAgent::Droid => Self::Droid,
+            WireAgent::Kimi => Self::Kimi,
         }
     }
 }
@@ -460,6 +495,44 @@ pub fn duration_to_millis(duration: Duration) -> u64 {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// A newer peer can name an agent this build has never heard of. That one
+    /// is passed over; the rest of the list is not lost with it.
+    #[test]
+    fn a_listing_skips_the_agents_it_does_not_know() {
+        let known = serde_json::to_value(WireSession::from(&linux_session())).unwrap();
+        let mut newer = known.clone();
+        newer["agent"] = "some_new_cli".into();
+        let result: SessionOpResult = serde_json::from_value(serde_json::json!({
+            "result": "list",
+            "sessions": [newer, known],
+            "unavailable": [
+                { "agent": "some_new_cli", "reason": "gone" },
+                { "agent": "codex", "reason": "locked" },
+            ],
+        }))
+        .expect("the list is still read");
+        let SessionOpResult::List {
+            sessions,
+            unavailable,
+        } = result
+        else {
+            panic!("a list was sent");
+        };
+        assert_eq!(sessions, vec![WireSession::from(&linux_session())]);
+        assert_eq!(unavailable.len(), 1);
+        let op: SessionOp = serde_json::from_value(serde_json::json!({
+            "op": "list",
+            "agents": ["claude", "some_new_cli", "kimi"],
+        }))
+        .expect("the request is still read");
+        assert_eq!(
+            op,
+            SessionOp::List {
+                agents: vec![WireAgent::Claude, WireAgent::Kimi],
+            }
+        );
+    }
 
     fn linux_session() -> SessionSummary {
         SessionSummary {

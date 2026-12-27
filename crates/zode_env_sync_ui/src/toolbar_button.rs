@@ -1,5 +1,6 @@
 use editor::Editor;
 use gpui::{Context, EventEmitter, Render, Window};
+use i18n::t;
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
 use workspace::{ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, item::ItemHandle};
 
@@ -74,7 +75,7 @@ impl Render for EnvSyncToolbar {
             .trigger(
                 IconButton::new("env-sync-toolbar", IconName::ArrowCircle)
                     .icon_size(IconSize::Small)
-                    .tooltip(|_window, cx| Tooltip::simple("Sync this environment file", cx)),
+                    .tooltip(|_window, cx| Tooltip::simple(t("Sync this environment file"), cx)),
             )
             .menu(move |window, cx| {
                 Some(ContextMenu::build(window, cx, move |menu, _window, _cx| {
@@ -84,16 +85,16 @@ impl Render for EnvSyncToolbar {
                     // fact linking asked for. The action still exists for
                     // re-linking a checkout later.
                     menu.action(
-                        "Send to Your Account\u{2026}",
+                        t("Send to Your Account\u{2026}"),
                         Box::new(zode_actions::env_sync::PushEnvFile),
                     )
                     .action(
-                        "Fetch From Your Account\u{2026}",
+                        t("Fetch From Your Account\u{2026}"),
                         Box::new(zode_actions::env_sync::PullEnvFile),
                     )
                     .separator()
                     .action(
-                        "Environment Files\u{2026}",
+                        t("Environment Files\u{2026}"),
                         Box::new(zode_actions::env_sync::OpenEnvVault),
                     )
                 }))

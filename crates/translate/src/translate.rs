@@ -20,6 +20,7 @@ mod provider_tests;
 #[cfg(test)]
 mod service_tests;
 
+use i18n::mark;
 use std::time::Duration;
 
 use gpui::App;
@@ -91,13 +92,13 @@ impl Settings for TranslateSettings {
     }
 }
 
-/// The name shown to the user for a provider.
+/// The name of a provider, in English; `i18n::translate` gives the one to show.
 pub fn provider_display_name(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::Deepl => "DeepL",
         ProviderKind::Google => "Google Cloud Translation",
-        ProviderKind::OpenaiCompatible => "OpenAI-compatible API",
-        ProviderKind::GoogleFree => "Google Translate (free, no key)",
+        ProviderKind::OpenaiCompatible => mark("OpenAI-compatible API"),
+        ProviderKind::GoogleFree => mark("Google Translate (free, no key)"),
     }
 }
 

@@ -9,6 +9,7 @@ use std::{
 use agent_host::Hosted;
 use anyhow::Result;
 use gpui::{App, AppContext as _, Context, Task};
+use i18n::mark;
 use project::{AgentId, hosted_terminals::agent_host_directory};
 use serde::{Deserialize, Serialize};
 
@@ -71,7 +72,7 @@ pub(crate) enum LeftRunning {
     Found(HostedTab),
     /// Starting another could have two CLIs write one transcript, and this one
     /// is not to be had. Says why.
-    Taken(String),
+    Taken(&'static str),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -140,7 +141,7 @@ pub(crate) fn left_running(wanted: Wanted) -> Result<LeftRunning> {
             Match::Ending(index) => {
                 anyhow::ensure!(
                     end_and_wait(&agents[index].0.id)?,
-                    "the agent that had this session was stopped and has not ended yet"
+                    mark("the agent that had this session was stopped and has not ended yet")
                 );
                 return Ok(LeftRunning::Nothing);
             }
@@ -148,26 +149,23 @@ pub(crate) fn left_running(wanted: Wanted) -> Result<LeftRunning> {
                 std::thread::sleep(Duration::from_millis(100));
             }
             Match::InATab => {
-                return Ok(LeftRunning::Taken(
+                return Ok(LeftRunning::Taken(mark(
                     "Another tab is showing the agent of this session. Go on there, or close \
-                     that tab and try again."
-                        .to_string(),
-                ));
+                     that tab and try again.",
+                )));
             }
             Match::MayBe { in_a_tab: true } => {
-                return Ok(LeftRunning::Taken(
+                return Ok(LeftRunning::Taken(mark(
                     "An agent in another tab may be on this session: it runs in the same folder, \
                      and has been running since before the session was last written. Go on there, \
-                     or close that tab and try again."
-                        .to_string(),
-                ));
+                     or close that tab and try again.",
+                )));
             }
             Match::MayBe { in_a_tab: false } => {
-                return Ok(LeftRunning::Taken(
+                return Ok(LeftRunning::Taken(mark(
                     "An agent running in the background in this folder may be on this session. \
-                     Look at the Background page under Manage Agents, and stop it there first."
-                        .to_string(),
-                ));
+                     Look at the Background page under Manage Agents, and stop it there first.",
+                )));
             }
         }
     }
@@ -184,10 +182,21 @@ pub(crate) fn any_under_account(home: &Path) -> Result<bool> {
 
 /// Ends an agent and waits until it has: true once it is gone. Blocking.
 pub(crate) fn end_and_wait(id: &str) -> Result<bool> {
+    end_and_wait_in(id, || agent_host::list(&agent_host_directory()))
+}
+
+/// [`end_and_wait`] for an ordinary terminal that is kept running. Blocking.
+pub(crate) fn end_terminal_and_wait(id: &str) -> Result<bool> {
+    end_and_wait_in(id, || {
+        Ok(agent_host::list_terminals(&agent_host_directory())?.unwrap_or_default())
+    })
+}
+
+fn end_and_wait_in(id: &str, running: impl Fn() -> Result<Vec<Hosted>>) -> Result<bool> {
     agent_host::kill(&agent_host_directory(), id.to_string())?;
     let asked = Instant::now();
     loop {
-        if running()?.iter().all(|(agent, _)| agent.id != id) {
+        if running()?.iter().all(|hosted| hosted.id != id) {
             return Ok(true);
         }
         if asked.elapsed() > END_WITHIN {
@@ -320,6 +329,7 @@ mod tests {
             attached,
             ending,
             note: String::new(),
+            foreground: None,
         };
         let tab = |id: &str, session: Option<&str>| {
             Some(HostedTab {

@@ -8,6 +8,7 @@ use github::{
 };
 
 use crate::untrusted_text::reveal_hidden_characters;
+use i18n::{mark, t, tr, translate};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IssueMenuEntry {
@@ -34,10 +35,10 @@ pub const CLOSE_REASONS: [StateReason; 3] = [
 
 pub fn close_reason_label(reason: StateReason) -> &'static str {
     match reason {
-        StateReason::Completed => "Close as completed",
-        StateReason::NotPlanned => "Close as not planned",
-        StateReason::Duplicate => "Close as duplicate",
-        StateReason::Reopened => "Reopen",
+        StateReason::Completed => t("Close as completed"),
+        StateReason::NotPlanned => t("Close as not planned"),
+        StateReason::Duplicate => t("Close as duplicate"),
+        StateReason::Reopened => t("Reopen"),
     }
 }
 
@@ -87,10 +88,10 @@ pub fn target_line(
     visibility: Option<RepositoryVisibility>,
 ) -> String {
     let visibility = match visibility {
-        Some(RepositoryVisibility::Public) => "public",
-        Some(RepositoryVisibility::Private) => "private",
-        Some(RepositoryVisibility::Internal) => "internal",
-        None => "checking visibility…",
+        Some(RepositoryVisibility::Public) => t("public"),
+        Some(RepositoryVisibility::Private) => t("private"),
+        Some(RepositoryVisibility::Internal) => t("internal"),
+        None => t("checking visibility…"),
     };
     format!(
         "@{} → {repository} ({visibility})",
@@ -108,7 +109,7 @@ pub fn ignored_fields(requested: &NewIssue, created: &Issue) -> Vec<&'static str
         .iter()
         .all(|wanted| created.labels.iter().any(|label| &label.name == wanted));
     if !labels_applied {
-        ignored.push("labels");
+        ignored.push(mark("labels"));
     }
     let assignees_applied = requested.assignees.iter().all(|wanted| {
         created
@@ -117,23 +118,32 @@ pub fn ignored_fields(requested: &NewIssue, created: &Issue) -> Vec<&'static str
             .any(|login| login.eq_ignore_ascii_case(wanted))
     });
     if !assignees_applied {
-        ignored.push("assignees");
+        ignored.push(mark("assignees"));
     }
     if requested.milestone.is_some()
         && created.milestone.as_ref().map(|milestone| milestone.number) != requested.milestone
     {
-        ignored.push("milestone");
+        ignored.push(mark("milestone"));
     }
     ignored
 }
 
-pub fn ignored_notice(ignored: &[&str], login: &str, repository: &RepositoryId) -> Option<String> {
+pub fn ignored_notice(
+    ignored: &[&'static str],
+    login: &str,
+    repository: &RepositoryId,
+) -> Option<String> {
     if ignored.is_empty() {
         return None;
     }
-    Some(format!(
-        "GitHub did not apply the {}. @{} may not have push access to {repository}.",
-        ignored.join(", "),
-        reveal_hidden_characters(login)
+    Some(tr!(
+        "GitHub did not apply the {fields}. @{login} may not have push access to {repository}.",
+        fields = ignored
+            .iter()
+            .map(|field| translate(field))
+            .collect::<Vec<_>>()
+            .join(", "),
+        login = reveal_hidden_characters(login),
+        repository
     ))
 }

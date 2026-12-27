@@ -2,6 +2,7 @@ use crate::Sidebar;
 use crate::rail::rail_button;
 use container_ui::ContainerPanel;
 use gpui::{AnyElement, App, Context, Window};
+use i18n::t;
 use ui::{Tooltip, prelude::*};
 
 impl Sidebar {
@@ -48,12 +49,12 @@ impl Sidebar {
             .tooltip(move |_window, cx| {
                 Tooltip::with_meta(
                     if is_open {
-                        "Hide Containers"
+                        t("Hide Containers")
                     } else {
-                        "Show Containers"
+                        t("Show Containers")
                     },
                     Some(&zode_actions::container::ToggleContainer),
-                    "Right-click to open in an editor tab",
+                    t("Right-click to open in an editor tab"),
                     cx,
                 )
             })

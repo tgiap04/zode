@@ -16,6 +16,7 @@ use gpui::{
     Anchor, Bounds, ClickEvent, DragMoveEvent, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
     Size, WeakEntity, px,
 };
+use i18n::{mark, t, translate};
 use ui::design_metrics::{floating_window as metrics, overlay};
 use ui::prelude::*;
 use ui::{ContextMenu, ContextMenuEntry, OverlayShadow, PopoverMenu, Tooltip};
@@ -37,10 +38,22 @@ use crate::host::{DraggedFloatingPane, Dragging, FloatingPane, Grab, Grip};
 /// nothing shades the top, so Up keeps `SplitAlt` rather than inventing a new
 /// asset.
 pub(crate) const SPLIT_DIRECTIONS: [(SplitDirection, &str, IconName); 4] = [
-    (SplitDirection::Right, "Split Right", IconName::PanelRight),
-    (SplitDirection::Left, "Split Left", IconName::PanelLeft),
-    (SplitDirection::Up, "Split Up", IconName::SplitAlt),
-    (SplitDirection::Down, "Split Down", IconName::PanelBottom),
+    (
+        SplitDirection::Right,
+        mark("Split Right"),
+        IconName::PanelRight,
+    ),
+    (
+        SplitDirection::Left,
+        mark("Split Left"),
+        IconName::PanelLeft,
+    ),
+    (SplitDirection::Up, mark("Split Up"), IconName::SplitAlt),
+    (
+        SplitDirection::Down,
+        mark("Split Down"),
+        IconName::PanelBottom,
+    ),
 ];
 
 /// `SPLIT_DIRECTIONS`, as menu entries against one window.
@@ -52,14 +65,12 @@ pub(crate) const SPLIT_DIRECTIONS: [(SplitDirection, &str, IconName); 4] = [
 pub(crate) fn split_entries(mut menu: ContextMenu, this: &WeakEntity<FloatingPane>) -> ContextMenu {
     for (direction, label, icon) in SPLIT_DIRECTIONS {
         let this = this.clone();
-        menu = menu.item(
-            ContextMenuEntry::new(label)
-                .icon(icon)
-                .handler(move |window, cx| {
-                    this.update(cx, |pane, cx| pane.split_active(direction, window, cx))
-                        .ok();
-                }),
-        );
+        menu = menu.item(ContextMenuEntry::new(translate(label)).icon(icon).handler(
+            move |window, cx| {
+                this.update(cx, |pane, cx| pane.split_active(direction, window, cx))
+                    .ok();
+            },
+        ));
     }
     menu
 }
@@ -76,7 +87,7 @@ pub(crate) fn tab_bar_split_button(this: WeakEntity<FloatingPane>) -> AnyElement
                 .trigger_with_tooltip(
                     IconButton::new("floating-pane-split", IconName::Split)
                         .icon_size(IconSize::Small),
-                    Tooltip::text("Split Pane"),
+                    Tooltip::text(t("Split Pane")),
                 )
                 .anchor(Anchor::TopRight)
                 .menu(move |window, cx| {
@@ -432,7 +443,7 @@ impl FloatingPane {
             .read(cx)
             .active_item()
             .map(|item| item.tab_content_text(0, cx))
-            .unwrap_or_else(|| "Floating Window".into());
+            .unwrap_or_else(|| t("Floating Window").into());
         let side_width = px(64.);
 
         h_flex()
@@ -473,7 +484,7 @@ impl FloatingPane {
                         status.error,
                         IconName::Close,
                         Tooltip::for_action_title(
-                            "Close \u{2014} ends its terminals and threads",
+                            t("Close \u{2014} ends its terminals and threads"),
                             &zode_actions::floating_pane::CloseFloatingPane,
                         ),
                         Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -487,7 +498,7 @@ impl FloatingPane {
                         status.warning,
                         IconName::Dash,
                         Tooltip::for_action_title(
-                            "Minimise \u{2014} keeps its terminals running",
+                            t("Minimise \u{2014} keeps its terminals running"),
                             &zode_actions::floating_pane::ToggleFloatingPane,
                         ),
                         Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -505,7 +516,11 @@ impl FloatingPane {
                             IconName::Maximize
                         },
                         Tooltip::for_action_title(
-                            if maximized { "Restore" } else { "Maximise" },
+                            if maximized {
+                                t("Restore")
+                            } else {
+                                t("Maximise")
+                            },
                             &zode_actions::floating_pane::ToggleMaximizeFloatingPane,
                         ),
                         Some(Box::new(cx.listener(
@@ -682,12 +697,15 @@ impl FloatingPane {
         }
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
-            "Close the floating window?",
-            Some(
+            t("Close the floating window?"),
+            Some(t(
                 "Its terminals and agent threads will end. Minimise instead to \
                  keep them running.",
-            ),
-            &["Close", "Cancel"],
+            )),
+            &[
+                gpui::PromptButton::new(t("Close")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
@@ -731,9 +749,9 @@ impl FloatingPane {
                     .tooltip(move |_window, cx| {
                         Tooltip::for_action(
                             if open {
-                                "Put the floating window away"
+                                t("Put the floating window away")
                             } else {
-                                "Open a Floating Window"
+                                t("Open a Floating Window")
                             },
                             &zode_actions::floating_pane::ToggleFloatingPane,
                             cx,

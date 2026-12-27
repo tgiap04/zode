@@ -2,6 +2,7 @@
 //! Claude's reset grants and Codex's reset credits do, and what is said of them.
 
 use chrono::{DateTime, Utc};
+use i18n::{t, tr, tr_plural};
 
 use crate::{claude_resets::ClaudeResets, usage_countdown::countdown};
 
@@ -40,17 +41,18 @@ impl Resets {
 /// `2 resets available`, and `Next expires in 3d 2h` where that is known.
 pub(crate) fn lines(left: ResetCredits, now: DateTime<Utc>) -> (String, Option<String>) {
     let several = left.count > 1;
-    let available = format!(
-        "{} {} available",
+    let available = tr_plural!(
         left.count,
-        if several { "resets" } else { "reset" }
+        "{count} reset available",
+        "{count} resets available"
     );
     let expiry = left.next_expires_at.map(|at| {
-        let expires = if several { "Next expires" } else { "Expires" };
-        if at > now {
-            format!("{expires} in {}", countdown(at - now))
-        } else {
-            format!("{expires} now")
+        let time = countdown(at - now);
+        match (several, at > now) {
+            (true, true) => tr!("Next expires in {time}", time),
+            (true, false) => t("Next expires now").to_string(),
+            (false, true) => tr!("Expires in {time}", time),
+            (false, false) => t("Expires now").to_string(),
         }
     });
     (available, expiry)

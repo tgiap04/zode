@@ -233,7 +233,7 @@ impl McpServerTool for WaitFor {
     }
 }
 
-/// Close your current browser tab. The one you opened before it, if still open, becomes current.
+/// Close your current browser tab. The one you used before it, if still open, becomes current.
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct CloseInput {}
 

@@ -10,6 +10,7 @@
 use anyhow::Context as _;
 use git::{Oid, repository::RepoPath, stash::StashEntry};
 use gpui::{AsyncApp, Entity, Window};
+use i18n::{mark, t, tr, tr_message, tr_plural, translate};
 use project::git_store::{Repository, RepositoryId};
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -142,7 +143,7 @@ pub(crate) async fn restore_stash(
             .iter()
             .find(|entry| entry.oid == oid)
             .map(|entry| entry.index)
-            .context("the stash entry is no longer there")
+            .context(mark("the stash entry is no longer there"))
     };
     let stash = repo
         .update(cx, |repo, _| repo.load_stash_entries())
@@ -155,12 +156,14 @@ pub(crate) async fn restore_stash(
         let output = format!("{error:#}");
         let conflicts = conflicted_paths(&output);
         if conflicts.is_empty() {
-            return Err(error.context("the changes did not apply; they are kept in the stash"));
+            return Err(error.context(mark(
+                "the changes did not apply; they are kept in the stash",
+            )));
         }
-        anyhow::bail!(
-            "the changes conflict with what is checked out in {}. Those files now hold conflict markers to resolve; the changes are also kept in the stash.",
-            conflicts.join(", ")
-        );
+        anyhow::bail!(tr_message!(
+            "the changes conflict with what is checked out in {files}. Those files now hold conflict markers to resolve; the changes are also kept in the stash.",
+            files = conflicts.join(", ")
+        ));
     }
     // Read again: a stash made or dropped elsewhere meanwhile moves the index.
     let stash = repo
@@ -169,7 +172,9 @@ pub(crate) async fn restore_stash(
     let index = index_of(&stash)?;
     repo.update(cx, |repo, cx| repo.stash_drop(Some(index), cx))
         .await?
-        .context("the changes were restored, but their stash entry could not be dropped")
+        .context(mark(
+            "the changes were restored, but their stash entry could not be dropped",
+        ))
 }
 
 /// What to ask before a switch, and the answers offered, in button order.
@@ -180,7 +185,7 @@ struct SwitchQuestion {
     choices: Vec<(&'static str, Option<Carry>)>,
 }
 
-const OPEN_IN_NEW_WORKTREE: &str = "Open in New Worktree";
+const OPEN_IN_NEW_WORKTREE: &str = mark("Open in New Worktree");
 
 /// The question for a switch to `branch`, or `None` when there is nothing to
 /// ask. `can_stash` is false in a remote repository: its stash list cannot be
@@ -196,49 +201,66 @@ fn switch_question(
     }
     if live_agents == 0 && can_stash {
         return Some(SwitchQuestion {
-            title: "This checkout has uncommitted changes",
-            detail: format!(
-                "Stash & Switch keeps them in the stash for this branch, and offers them back when you return to it. Bring Changes Along moves them to {branch}. A new worktree for {branch} leaves this checkout as it is."
+            title: t("This checkout has uncommitted changes"),
+            detail: tr!(
+                "Stash & Switch keeps them in the stash for this branch, and offers them back when you return to it. Bring Changes Along moves them to {branch}. A new worktree for {branch} leaves this checkout as it is.",
+                branch
             ),
             choices: vec![
-                ("Stash & Switch", Some(Carry::Stash)),
-                ("Bring Changes Along", Some(Carry::BringAlong)),
-                (OPEN_IN_NEW_WORKTREE, None),
-                ("Cancel", None),
+                (t("Stash & Switch"), Some(Carry::Stash)),
+                (t("Bring Changes Along"), Some(Carry::BringAlong)),
+                (translate(OPEN_IN_NEW_WORKTREE), None),
+                (t("Cancel"), None),
             ],
         });
     }
     if live_agents == 0 {
         return Some(SwitchQuestion {
-            title: "This checkout has uncommitted changes",
-            detail: format!(
-                "Switching carries them to {branch} where git can; git refuses the switch if one would be overwritten. Stashing is not available in a remote project. A new worktree for {branch} leaves this checkout as it is."
+            title: t("This checkout has uncommitted changes"),
+            detail: tr!(
+                "Switching carries them to {branch} where git can; git refuses the switch if one would be overwritten. Stashing is not available in a remote project. A new worktree for {branch} leaves this checkout as it is.",
+                branch
             ),
             choices: vec![
-                ("Switch", Some(Carry::Git)),
-                (OPEN_IN_NEW_WORKTREE, None),
-                ("Cancel", None),
+                (t("Switch"), Some(Carry::Git)),
+                (translate(OPEN_IN_NEW_WORKTREE), None),
+                (t("Cancel"), None),
             ],
         });
     }
     let agents = match live_agents {
-        1 => "An agent is running in this checkout. ".to_string(),
-        live => format!("{live} agents are running in this checkout. "),
+        1 => t("An agent is running in this checkout.").to_string(),
+        live => tr_plural!(
+            live,
+            "{count} agent is running in this checkout.",
+            "{count} agents are running in this checkout."
+        ),
     };
     let changes = if dirty {
-        " Uncommitted changes go with the switch where git can carry them; git refuses one that would overwrite them. Stashing is off while agents run: it would take their edits away mid-task."
+        t(
+            "Uncommitted changes go with the switch where git can carry them; git refuses one that would overwrite them. Stashing is off while agents run: it would take their edits away mid-task.",
+        )
     } else {
         ""
     };
     Some(SwitchQuestion {
-        title: "Switch branch while agents are running?",
-        detail: format!(
-            "{agents}Switching changes the files under them mid-task: they keep running, but what they read and write from then on is the other branch's.{changes}\n\nA new worktree for the branch leaves them undisturbed."
-        ),
+        title: t("Switch branch while agents are running?"),
+        detail: [
+            agents.as_str(),
+            " ",
+            t(
+                "Switching changes the files under them mid-task: they keep running, but what they read and write from then on is the other branch's.",
+            ),
+            if changes.is_empty() { "" } else { " " },
+            changes,
+            "\n\n",
+            t("A new worktree for the branch leaves them undisturbed."),
+        ]
+        .concat(),
         choices: vec![
-            ("Switch Anyway", Some(Carry::Git)),
-            (OPEN_IN_NEW_WORKTREE, None),
-            ("Cancel", None),
+            (t("Switch Anyway"), Some(Carry::Git)),
+            (translate(OPEN_IN_NEW_WORKTREE), None),
+            (t("Cancel"), None),
         ],
     })
 }
@@ -278,14 +300,11 @@ impl BranchPanel {
             return;
         };
 
-        let labels = question
+        let buttons = super::checkout_deletion::prompt_buttons(&question.choices);
+        let worktree_answer = question
             .choices
             .iter()
-            .map(|(label, _)| *label)
-            .collect::<Vec<_>>();
-        let worktree_answer = labels
-            .iter()
-            .position(|label| *label == OPEN_IN_NEW_WORKTREE);
+            .position(|(label, _)| *label == translate(OPEN_IN_NEW_WORKTREE));
         let carries = question
             .choices
             .iter()
@@ -295,7 +314,7 @@ impl BranchPanel {
             gpui::PromptLevel::Warning,
             question.title,
             Some(&question.detail),
-            &labels,
+            &buttons,
             cx,
         );
         cx.spawn_in(window, async move |panel, cx| {
@@ -360,16 +379,16 @@ impl BranchPanel {
         // Checked again here, not only when the question was asked: an agent
         // started while the prompt was up would have its edits stashed away.
         if stashes && self.live_agents_in_this_checkout(id, cx) > 0 {
-            let refusal = gpui::Task::ready(Err(anyhow::anyhow!(
+            let refusal = gpui::Task::ready(Err(anyhow::anyhow!(mark(
                 "an agent started in this checkout while you were deciding; stashing now would take its edits away. Nothing was changed."
-            )));
+            ))));
             self.report_failure(refusal, action, window, cx);
             return;
         }
         if stashes && !self.can_stash_for_switch(cx) {
-            let refusal = gpui::Task::ready(Err(anyhow::anyhow!(
+            let refusal = gpui::Task::ready(Err(anyhow::anyhow!(mark(
                 "stashing for a switch is not available in a remote project. Nothing was changed."
-            )));
+            ))));
             self.report_failure(refusal, action, window, cx);
             return;
         }
@@ -385,7 +404,7 @@ impl BranchPanel {
             .branch
             .as_ref()
             .map(|branch| branch.name().to_string());
-        let stash_message = switch_stash_message(leaving.as_deref().unwrap_or("(no branch)"));
+        let stash_message = switch_stash_message(leaving.as_deref().unwrap_or(t("(no branch)")));
         // By oid, not index: the index moves whenever a stash is made or
         // dropped, here or anywhere else, before the offer is answered.
         let waiting = repo
@@ -409,9 +428,9 @@ impl BranchPanel {
                 if let Some(oid) = stashed {
                     // Back where they were: the switch did not happen, so the
                     // changes belong in this checkout, not in the stash.
-                    restore_stash(&repo, oid, cx)
-                        .await
-                        .context("the switch failed, and putting the changes back failed too")?;
+                    restore_stash(&repo, oid, cx).await.context(mark(
+                        "the switch failed, and putting the changes back failed too",
+                    ))?;
                 }
                 return Err(error);
             }
@@ -432,16 +451,19 @@ impl BranchPanel {
                 let prompt = panel.update_in(cx, |_, window, cx| {
                     window.prompt(
                         gpui::PromptLevel::Info,
-                        &format!("Restore the changes stashed on {branch}?"),
-                        Some("They were stashed when this checkout left the branch."),
-                        &["Restore", "Not Now"],
+                        &tr!("Restore the changes stashed on {branch}?", branch),
+                        Some(t("They were stashed when this checkout left the branch.")),
+                        &[
+                            gpui::PromptButton::new(t("Restore")),
+                            gpui::PromptButton::new(t("Not Now")),
+                        ],
                         cx,
                     )
                 })?;
                 if prompt.await.ok() == Some(0) {
                     restore_stash(&repo, oid, cx)
                         .await
-                        .context("restoring the stashed changes failed")?;
+                        .context(mark("restoring the stashed changes failed"))?;
                 }
             }
             // The stash and the switch rewrote files; a file event may come

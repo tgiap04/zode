@@ -3,8 +3,10 @@ use crate::commit_modal::CommitModal;
 use crate::commit_tooltip::CommitTooltip;
 use crate::commit_view::CommitView;
 use crate::git_panel_settings::GitPanelScrollbarAccessor;
+use crate::image_diff_view::{ImageDiffView, is_only_a_picture};
 use crate::project_diff::{self, BranchDiff, Diff, ProjectDiff};
 use crate::pull_request_host::{pull_request_host, write_pull_request_description};
+use crate::push_destination::{self, PushDestination};
 use crate::remote_output::{self, RemoteAction};
 use crate::{branch_picker, picker_prompt, render_remote_button};
 use crate::{file_history_view::FileHistoryView, git_panel_settings::GitPanelSettings};
@@ -21,9 +23,9 @@ use editor::{EditorStyle, RewrapOptions};
 use file_icons::FileIcons;
 use git::commit::ParsedCommitMessage;
 use git::repository::{
-    Branch, CommitDetails, CommitOptions, CommitSummary, FetchOptions, GitCommitTemplate, LogOrder,
-    LogSource, PushOptions, Remote, RemoteCommandOutput, ResetMode, Upstream, UpstreamTracking,
-    UpstreamTrackingStatus,
+    Branch, CommitDetails, CommitOptions, CommitSummary, FetchOptions, FileVersion,
+    GitCommitTemplate, LogOrder, LogSource, PushOptions, Remote, RemoteCommandOutput, ResetMode,
+    Upstream, UpstreamTracking, UpstreamTrackingStatus,
 };
 use git::stash::GitStash;
 use git::status::{DiffStat, StageStatus};
@@ -38,6 +40,7 @@ use gpui::{
     PromptLevel, ScrollStrategy, Subscription, Task, TextStyle, UniformListScrollHandle,
     WeakEntity, actions, anchored, deferred, point, size, uniform_list,
 };
+use i18n::{mark, t, tr, tr_message};
 use itertools::Itertools;
 use language::{Buffer, File};
 use menu;
@@ -82,6 +85,7 @@ mod commit_message_agent;
 mod commits_section;
 mod graph_section;
 mod panel_section;
+mod paused_operation;
 mod render_commit_box;
 mod render_entries;
 mod render_header;
@@ -89,6 +93,7 @@ mod status_letter;
 
 use graph_section::GraphSectionState;
 use panel_section::{DrawnHeight, PanelSection, SECTION_HEADER_HEIGHT, section_resize_handle};
+pub use paused_operation::report_operation;
 
 actions!(
     git_panel,
@@ -149,7 +154,18 @@ fn prompt<T>(
 where
     T: IntoEnumIterator + VariantNames + 'static,
 {
-    let rx = window.prompt(PromptLevel::Info, msg, detail, T::VARIANTS, cx);
+    let buttons = T::VARIANTS
+        .iter()
+        .map(|variant| match *variant {
+            "Cancel" => gpui::PromptButton::cancel(t("Cancel")),
+            "Trash" => gpui::PromptButton::new(t("Trash")),
+            "Uncommit" => gpui::PromptButton::new(t("Uncommit")),
+            "Restore Tracked Files" => gpui::PromptButton::new(t("Restore Tracked Files")),
+            "Discard All Changes" => gpui::PromptButton::new(t("Discard All Changes")),
+            other => gpui::PromptButton::new(other),
+        })
+        .collect::<Vec<_>>();
+    let rx = window.prompt(PromptLevel::Info, msg, detail, &buttons, cx);
     cx.spawn(async move |_| Ok(T::iter().nth(rx.await?).unwrap()))
 }
 
@@ -186,53 +202,61 @@ fn git_panel_context_menu(
             .context(focus_handle)
             .action_disabled_when(
                 !state.has_unstaged_changes,
-                "Stage All",
+                t("Stage All"),
                 StageAll.boxed_clone(),
             )
             .action_disabled_when(
                 !state.has_staged_changes,
-                "Unstage All",
+                t("Unstage All"),
                 UnstageAll.boxed_clone(),
             )
             .separator()
             .action_disabled_when(
                 !(state.has_new_changes || state.has_tracked_changes),
-                "Stash All",
+                t("Stash All"),
                 StashAll.boxed_clone(),
             )
-            .action_disabled_when(!state.has_stash_items, "Stash Pop", StashPop.boxed_clone())
-            .action("View Stash", zode_actions::git::ViewStash.boxed_clone())
+            .action_disabled_when(
+                !state.has_stash_items,
+                t("Stash Pop"),
+                StashPop.boxed_clone(),
+            )
+            .action(t("View Stash"), zode_actions::git::ViewStash.boxed_clone())
             .separator()
-            .action("Open Diff", project_diff::Diff.boxed_clone())
+            .action(t("Open Diff"), project_diff::Diff.boxed_clone())
             .when(state.show_branch_diff, |this| {
-                this.action("View Branch Diff", BranchDiff.boxed_clone())
+                this.action(t("View Branch Diff"), BranchDiff.boxed_clone())
             })
-            .action_disabled_when(!state.can_uncommit, "Uncommit", git::Uncommit.boxed_clone())
+            .action_disabled_when(
+                !state.can_uncommit,
+                t("Uncommit"),
+                git::Uncommit.boxed_clone(),
+            )
             .separator()
             .action_disabled_when(
                 !state.has_tracked_changes,
-                "Discard Tracked Changes",
+                t("Discard Tracked Changes"),
                 RestoreTrackedFiles.boxed_clone(),
             )
             .destructive_entry()
             .action_disabled_when(
                 !state.has_new_changes,
-                "Trash Untracked Files",
+                t("Trash Untracked Files"),
                 TrashUntrackedFiles.boxed_clone(),
             )
             .destructive_entry()
             .action_disabled_when(
                 !state.has_discardable_changes,
-                "Discard All Changes…",
+                t("Discard All Changes…"),
                 DiscardAllChanges.boxed_clone(),
             )
             .destructive_entry()
             .separator()
             .entry(
                 if state.tree_view {
-                    "Flat View"
+                    t("Flat View")
                 } else {
-                    "Tree View"
+                    t("Tree View")
                 },
                 Some(Box::new(ToggleTreeView)),
                 move |window, cx| window.dispatch_action(Box::new(ToggleTreeView), cx),
@@ -240,9 +264,9 @@ fn git_panel_context_menu(
             .when(!state.tree_view, |this| {
                 this.entry(
                     if state.sort_by_path {
-                        "Sort by Status"
+                        t("Sort by Status")
                     } else {
-                        "Sort by Path"
+                        t("Sort by Path")
                     },
                     Some(Box::new(ToggleSortByPath)),
                     move |window, cx| window.dispatch_action(Box::new(ToggleSortByPath), cx),
@@ -400,8 +424,8 @@ struct GitHeaderEntry {
 impl GitHeaderEntry {
     pub fn title(&self) -> &'static str {
         match self.header {
-            Section::Staged => "Staged Changes",
-            Section::Changes => "Changes",
+            Section::Staged => t("Staged Changes"),
+            Section::Changes => t("Changes"),
         }
     }
 }
@@ -742,6 +766,8 @@ pub struct GitPanel {
     new_staged_count: usize,
     pending_commit: Option<Task<()>>,
     failed_commit: Option<agent_fixes::FailedCommit>,
+    /// A step of a paused operation being asked about or run.
+    operation_step: Option<Task<()>>,
     /// An agent writing a commit message; dropping it stops the agent.
     generating_commit_message: Option<Task<()>>,
     generating_pull_request: Option<Task<()>>,
@@ -1083,6 +1109,7 @@ impl GitPanel {
                 changes_count: 0,
                 pending_commit: None,
                 failed_commit: None,
+                operation_step: None,
                 generating_commit_message: None,
                 generating_pull_request: None,
                 choosing_commit_message_agent: None,
@@ -1707,6 +1734,26 @@ impl GitPanel {
             let workspace = self.workspace.upgrade()?;
             let git_repo = self.active_repository.as_ref()?;
 
+            if is_only_a_picture(&entry.repo_path) {
+                let repository = git_repo.clone();
+                let path = entry.repo_path.clone();
+                self.workspace
+                    .update(cx, |workspace, cx| {
+                        ImageDiffView::open(
+                            repository,
+                            path,
+                            Some(FileVersion::Revision("HEAD".to_string())),
+                            FileVersion::Worktree,
+                            workspace,
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+                self.focus_handle.focus(window, cx);
+                return Some(());
+            }
+
             if let Some(project_diff) = workspace.read(cx).active_item_as::<ProjectDiff>(cx)
                 && let Some(project_path) = project_diff.read(cx).active_path(cx)
                 && Some(&entry.repo_path)
@@ -1779,7 +1826,7 @@ impl GitPanel {
                 let item = open_task
                     .await
                     .notify_workspace_async_err(workspace, &mut cx)
-                    .ok_or_else(|| anyhow::anyhow!("Failed to open file"))?;
+                    .ok_or_else(|| anyhow::anyhow!(mark("Failed to open file")))?;
                 if let Some(active_editor) = item.downcast::<Editor>() {
                     if let Some(diff_task) =
                         active_editor.update(cx, |editor, _cx| editor.wait_for_diff_to_load())
@@ -1830,15 +1877,18 @@ impl GitPanel {
             } else {
                 let prompt = window.prompt(
                     PromptLevel::Warning,
-                    &format!(
-                        "Are you sure you want to discard changes to {}?",
-                        entry
+                    &tr!(
+                        "Are you sure you want to discard changes to {name}?",
+                        name = entry
                             .repo_path
                             .file_name()
-                            .unwrap_or(entry.repo_path.display(path_style).as_ref()),
+                            .unwrap_or(entry.repo_path.display(path_style).as_ref())
                     ),
                     None,
-                    &["Discard Changes", "Cancel"],
+                    &[
+                        gpui::PromptButton::new(t("Discard Changes")),
+                        gpui::PromptButton::cancel(t("Cancel")),
+                    ],
                     cx,
                 );
                 cx.background_spawn(prompt)
@@ -1954,7 +2004,7 @@ impl GitPanel {
             if !entry.status.is_created() {
                 self.perform_checkout(vec![entry.clone()], window, cx);
             } else {
-                let prompt = prompt(&format!("Trash {}?", filename), None, window, cx);
+                let prompt = prompt(&tr!("Trash {name}?", name = filename), None, window, cx);
                 cx.spawn_in(window, async move |_, cx| {
                     match prompt.await? {
                         TrashCancel::Trash => {}
@@ -1971,7 +2021,7 @@ impl GitPanel {
                     Ok(())
                 })
                 .detach_and_prompt_err(
-                    "Failed to trash file",
+                    t("Failed to trash file"),
                     window,
                     cx,
                     |e, _, _| Some(format!("{e}")),
@@ -2081,7 +2131,7 @@ impl GitPanel {
             .take(5)
             .join("\n");
         if entries.len() > 5 {
-            details.push_str(&format!("\nand {} more…", entries.len() - 5))
+            details.push_str(&tr!("\nand {count} more…", count = entries.len() - 5))
         }
 
         #[derive(strum::EnumIter, strum::VariantNames)]
@@ -2091,7 +2141,7 @@ impl GitPanel {
             Cancel,
         }
         let prompt = prompt(
-            "Discard changes to these files?",
+            t("Discard changes to these files?"),
             Some(&details),
             window,
             cx,
@@ -2139,10 +2189,10 @@ impl GitPanel {
             .join("\n");
 
         if to_delete.len() > 5 {
-            details.push_str(&format!("\nand {} more…", to_delete.len() - 5))
+            details.push_str(&tr!("\nand {count} more…", count = to_delete.len() - 5))
         }
 
-        let prompt = prompt("Trash these files?", Some(&details), window, cx);
+        let prompt = prompt(t("Trash these files?"), Some(&details), window, cx);
         cx.spawn_in(window, async move |this, cx| {
             match prompt.await? {
                 TrashCancel::Trash => {}
@@ -2151,7 +2201,7 @@ impl GitPanel {
             this.update(cx, |this, cx| this.trash_entries(to_delete, cx))?
                 .await
         })
-        .detach_and_prompt_err("Failed to trash files", window, cx, |e, _, _| {
+        .detach_and_prompt_err(t("Failed to trash files"), window, cx, |e, _, _| {
             Some(format!("{e}"))
         });
     }
@@ -2207,10 +2257,10 @@ impl GitPanel {
             return;
         }
 
-        let mut details = format!(
-            "{} will be restored and {} moved to the trash.\n\n",
-            to_restore.len(),
-            to_trash.len()
+        let mut details = tr!(
+            "{restored} will be restored and {trashed} moved to the trash.\n\n",
+            restored = to_restore.len(),
+            trashed = to_trash.len()
         );
         details.push_str(
             &to_restore
@@ -2222,7 +2272,7 @@ impl GitPanel {
                 .join("\n"),
         );
         if total > 5 {
-            details.push_str(&format!("\nand {} more…", total - 5))
+            details.push_str(&tr!("\nand {count} more…", count = total - 5))
         }
 
         #[derive(strum::EnumIter, strum::VariantNames)]
@@ -2231,7 +2281,7 @@ impl GitPanel {
             DiscardAllChanges,
             Cancel,
         }
-        let prompt = prompt("Discard all changes?", Some(&details), window, cx);
+        let prompt = prompt(t("Discard all changes?"), Some(&details), window, cx);
         cx.spawn_in(window, async move |this, cx| {
             match prompt.await? {
                 DiscardCancel::DiscardAllChanges => {}
@@ -2245,7 +2295,7 @@ impl GitPanel {
             })?;
             trash.await
         })
-        .detach_and_prompt_err("Failed to discard changes", window, cx, |e, _, _| {
+        .detach_and_prompt_err(t("Failed to discard changes"), window, cx, |e, _, _| {
             Some(format!("{e}"))
         });
     }
@@ -2789,7 +2839,13 @@ impl GitPanel {
             return;
         };
         let error_spawn = |message, window: &mut Window, cx: &mut App| {
-            let prompt = window.prompt(PromptLevel::Warning, message, None, &["Ok"], cx);
+            let prompt = window.prompt(
+                PromptLevel::Warning,
+                message,
+                None,
+                &[gpui::PromptButton::ok(t("Ok"))],
+                cx,
+            );
             cx.spawn(async move |_| {
                 prompt.await.ok();
             })
@@ -2798,7 +2854,7 @@ impl GitPanel {
 
         if self.has_unstaged_conflicts() {
             error_spawn(
-                "There are still conflicts. You must stage these before committing",
+                t("There are still conflicts. You must stage these before committing"),
                 window,
                 cx,
             );
@@ -2833,7 +2889,7 @@ impl GitPanel {
                 .collect::<Vec<_>>();
 
             if changed_files.is_empty() && !options.amend {
-                error_spawn("No changes to commit", window, cx);
+                error_spawn(t("No changes to commit"), window, cx);
                 return;
             }
 
@@ -2928,7 +2984,7 @@ impl GitPanel {
         let mut cx = window.to_async(cx);
 
         async move {
-            let repo = repo.context("No active repository")?;
+            let repo = repo.context(mark("No active repository"))?;
 
             let pushed_to: Vec<SharedString> = repo
                 .update(&mut cx, |repo, _| repo.check_for_pushed_commits())
@@ -2943,12 +2999,12 @@ impl GitPanel {
                     Uncommit,
                     Cancel,
                 }
-                let detail = format!(
-                    "This commit was already pushed to {}.",
-                    pushed_to.into_iter().join(", ")
+                let detail = tr!(
+                    "This commit was already pushed to {remotes}.",
+                    remotes = pushed_to.into_iter().join(", ")
                 );
                 let result = cx
-                    .update(|window, cx| prompt("Are you sure?", Some(&detail), window, cx))?
+                    .update(|window, cx| prompt(t("Are you sure?"), Some(&detail), window, cx))?
                     .await?;
 
                 match result {
@@ -3112,7 +3168,7 @@ impl GitPanel {
             let selection = cx
                 .update(|window, cx| {
                     picker_prompt::prompt(
-                        "Pick which remote to fetch",
+                        t("Pick which remote to fetch"),
                         remotes.iter().map(|r| r.name()).collect(),
                         workspace,
                         window,
@@ -3207,9 +3263,9 @@ impl GitPanel {
         } else if worktrees.is_empty() {
             let result = window.prompt(
                 PromptLevel::Warning,
-                "Unable to initialize a git repository",
-                Some("Open a directory first"),
-                &["Ok"],
+                t("Unable to initialize a git repository"),
+                Some(t("Open a directory first")),
+                &[gpui::PromptButton::ok(t("Ok"))],
                 cx,
             );
             cx.background_executor()
@@ -3235,7 +3291,7 @@ impl GitPanel {
                 })
                 .collect_vec();
             let prompt = picker_prompt::prompt(
-                "Where would you like to initialize this git repository?",
+                t("Where would you like to initialize this git repository?"),
                 worktree_directories,
                 self.workspace.clone(),
                 window,
@@ -3381,6 +3437,23 @@ impl GitPanel {
                 }
             };
 
+            let planned = PushDestination {
+                remote: remote.name.to_string(),
+                branch: branch
+                    .upstream
+                    .as_ref()
+                    .filter(|u| matches!(u.tracking, UpstreamTracking::Tracked(_)))
+                    .and_then(|u| u.branch_name())
+                    .unwrap_or_else(|| branch.name())
+                    .to_owned(),
+                options,
+            };
+            let Some(destination) =
+                push_destination::confirm(&repo, branch.name(), planned, cx).await?
+            else {
+                return Ok(());
+            };
+
             let askpass_delegate = this.update_in(cx, |this, window, cx| {
                 this.askpass_delegate(format!("git push {}", remote.name), window, cx)
             })?;
@@ -3388,16 +3461,9 @@ impl GitPanel {
             let push = repo.update(cx, |repo, cx| {
                 repo.push(
                     branch.name().to_owned().into(),
-                    branch
-                        .upstream
-                        .as_ref()
-                        .filter(|u| matches!(u.tracking, UpstreamTracking::Tracked(_)))
-                        .and_then(|u| u.branch_name())
-                        .unwrap_or_else(|| branch.name())
-                        .to_owned()
-                        .into(),
+                    destination.branch.into(),
                     remote.name.clone(),
-                    options,
+                    destination.options,
                     askpass_delegate,
                     cx,
                 )
@@ -3489,7 +3555,7 @@ impl GitPanel {
         let repo = self
             .active_repository
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("No active repository"))?;
+            .ok_or_else(|| anyhow::anyhow!(mark("No active repository")))?;
 
         let (branch, remote_origin, remote_upstream) = {
             let repository = repo.read(cx);
@@ -3500,13 +3566,13 @@ impl GitPanel {
             )
         };
 
-        let branch = branch.ok_or_else(|| anyhow::anyhow!("No active branch"))?;
+        let branch = branch.ok_or_else(|| anyhow::anyhow!(mark("No active branch")))?;
         let source_branch = branch
             .upstream
             .as_ref()
             .filter(|upstream| matches!(upstream.tracking, UpstreamTracking::Tracked(_)))
             .and_then(|upstream| upstream.branch_name())
-            .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
+            .ok_or_else(|| anyhow::anyhow!(mark("No remote configured for repository")))?;
         let source_branch = source_branch.to_string();
 
         let remote_url = branch
@@ -3519,19 +3585,24 @@ impl GitPanel {
             })
             .or(remote_origin.as_deref())
             .or(remote_upstream.as_deref())
-            .ok_or_else(|| anyhow::anyhow!("No remote configured for repository"))?;
+            .ok_or_else(|| anyhow::anyhow!(mark("No remote configured for repository")))?;
         let remote_url = remote_url.to_string();
 
         let provider_registry = GitHostingProviderRegistry::global(cx);
         let Some((provider, parsed_remote)) =
             git::parse_git_remote_url(provider_registry, &remote_url)
         else {
-            return Err(anyhow::anyhow!("Unsupported remote URL: {}", remote_url));
+            return Err(anyhow::anyhow!(tr_message!(
+                "Unsupported remote URL: {remote_url}",
+                remote_url
+            )));
         };
 
         let Some(url) = provider.build_create_pull_request_url(&parsed_remote, &source_branch)
         else {
-            return Err(anyhow::anyhow!("Unable to construct pull request URL"));
+            return Err(anyhow::anyhow!(mark(
+                "Unable to construct pull request URL"
+            )));
         };
         Ok((url, provider.name() == "GitHub"))
     }
@@ -3559,7 +3630,7 @@ impl GitPanel {
         };
         if !is_github {
             return self.report_pull_request_error(
-                anyhow::anyhow!("Only GitHub's pull request page can be filled in"),
+                anyhow::anyhow!(mark("Only GitHub's pull request page can be filled in")),
                 window,
                 cx,
             );
@@ -3571,9 +3642,9 @@ impl GitPanel {
             write_pull_request_description(&self.project.downgrade(), repository, cx)
         else {
             return self.report_pull_request_error(
-                anyhow::anyhow!(
+                anyhow::anyhow!(mark(
                     "Choose an agent with the commit box's Generate Commit Message button first"
-                ),
+                )),
                 window,
                 cx,
             );
@@ -3584,7 +3655,7 @@ impl GitPanel {
                 workspace.show_toast(
                     workspace::Toast::new(
                         workspace::notifications::NotificationId::unique::<WritingPullRequest>(),
-                        "Writing the pull request description…",
+                        t("Writing the pull request description…"),
                     )
                     .autohide(),
                     cx,
@@ -3642,13 +3713,14 @@ impl GitPanel {
         let mut cx = window.to_async(cx);
 
         async move {
-            let repo = repo.context("No active repository")?;
+            let repo = repo.context(mark("No active repository"))?;
             let current_remotes: Vec<Remote> = repo
                 .update(&mut cx, |repo, _| {
                     let current_branch = if always_select {
                         None
                     } else {
-                        let current_branch = repo.branch.as_ref().context("No active branch")?;
+                        let current_branch =
+                            repo.branch.as_ref().context(mark("No active branch"))?;
                         Some(current_branch.name().to_string())
                     };
                     anyhow::Ok(repo.get_remotes(current_branch, is_push))
@@ -3662,7 +3734,7 @@ impl GitPanel {
             let selection = cx
                 .update(|window, cx| {
                     picker_prompt::prompt(
-                        "Pick which remote to push to",
+                        t("Pick which remote to push to"),
                         current_remotes.clone(),
                         workspace,
                         window,
@@ -4277,8 +4349,13 @@ impl GitPanel {
             });
 
         match ui::text_for_action(&git::Commit, window, cx) {
-            Some(keystroke) => format!("Message ({keystroke} to commit on \"{branch}\")").into(),
-            None => format!("Message (commit on \"{branch}\")").into(),
+            Some(keystroke) => tr!(
+                "Message ({keystroke} to commit on \"{branch}\")",
+                keystroke,
+                branch
+            )
+            .into(),
+            None => tr!("Message (commit on \"{branch}\")", branch).into(),
         }
     }
 
@@ -4343,7 +4420,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<CommitDetails>> {
         let Some(repo) = self.active_repository.clone() else {
-            return Task::ready(Err(anyhow::anyhow!("no active repo")));
+            return Task::ready(Err(anyhow::anyhow!(mark("no active repo"))));
         };
         repo.update(cx, |repo, cx| {
             let show = repo.show(sha);
@@ -4362,13 +4439,13 @@ impl GitPanel {
             return;
         };
         let stage_title = match entry.section {
-            Section::Staged => "Unstage File",
-            Section::Changes => "Stage File",
+            Section::Staged => t("Unstage File"),
+            Section::Changes => t("Stage File"),
         };
         let restore_title = if entry.status.is_created() {
-            "Trash File"
+            t("Trash File")
         } else {
-            "Discard Changes"
+            t("Discard Changes")
         };
         let context_menu = ContextMenu::build(window, cx, |context_menu, _, _| {
             let is_created = entry.status.is_created();
@@ -4377,18 +4454,22 @@ impl GitPanel {
                 .action(stage_title, ToggleStaged.boxed_clone())
                 .action(restore_title, git::RestoreFile::default().boxed_clone())
                 .destructive_entry()
-                .action("Discard All Changes…", DiscardAllChanges.boxed_clone())
+                .action(t("Discard All Changes…"), DiscardAllChanges.boxed_clone())
                 .destructive_entry()
                 .action_disabled_when(
                     !is_created,
-                    "Add to .gitignore",
+                    t("Add to .gitignore"),
                     git::AddToGitignore.boxed_clone(),
                 )
                 .separator()
-                .action("Open Diff", menu::Confirm.boxed_clone())
-                .action("Open File", menu::SecondaryConfirm.boxed_clone())
+                .action(t("Open Diff"), menu::Confirm.boxed_clone())
+                .action(t("Open File"), menu::SecondaryConfirm.boxed_clone())
                 .separator()
-                .action_disabled_when(is_created, "View File History", Box::new(git::FileHistory))
+                .action_disabled_when(
+                    is_created,
+                    t("View File History"),
+                    Box::new(git::FileHistory),
+                )
         });
         self.selected_entry = Some(ix);
         self.set_context_menu(context_menu, position, window, cx);
@@ -4453,7 +4534,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<Option<GitCommitTemplate>>> {
         let Some(repo) = self.active_repository.clone() else {
-            return Task::ready(Err(anyhow::anyhow!("no active repo")));
+            return Task::ready(Err(anyhow::anyhow!(mark("no active repo"))));
         };
         repo.update(cx, |repo, cx| {
             let rx = repo.load_commit_template_text();
@@ -4705,49 +4786,51 @@ impl Render for GitPanel {
                     .size_full()
                     .child(self.render_title_row(window, cx))
                     .child(self.render_repositories_section(cx))
+                    // Outside the Changes section: folding that must not hide
+                    // the way out of a stopped rebase.
+                    .children(self.render_paused_operation(cx))
                     .child(
-                        PanelSection::new("git-panel-changes-section", "Changes", changes_expanded)
-                            .fills_height()
-                            .badge(self.changes_count)
-                            .on_badge_click(
-                                {
-                                    let focus_handle = self.focus_handle.clone();
-                                    move |_, cx| {
-                                        Tooltip::for_action_in(
-                                            "Open Diff",
-                                            &Diff,
-                                            &focus_handle,
-                                            cx,
-                                        )
-                                    }
-                                },
-                                |_, _, cx| {
-                                    cx.defer(|cx| cx.dispatch_action(&Diff));
-                                },
-                            )
-                            .on_toggle(cx.listener(|this, _, _, cx| {
-                                this.toggle_section(PanelSectionKind::Changes, cx);
-                            }))
-                            .actions(self.render_changes_section_actions(cx))
-                            // Building this while the section is folded would only feed the
-                            // section elements it then throws away.
-                            .when(changes_expanded, |section| {
-                                section
-                                    .children(self.render_agent_fixes(cx))
-                                    .children(self.render_commit_box(window, cx))
-                                    .map(|section| match self.active_repository.clone() {
-                                        Some(repo) if has_entries => section.child(
-                                            self.render_entries(has_write_access, repo, window, cx)
-                                                .into_any_element(),
-                                        ),
-                                        Some(_) => section
-                                            .child(self.render_empty_state(cx).into_any_element()),
-                                        // With no repository at all, the Repositories section
-                                        // already says so; adding "No changes to commit" below it
-                                        // would only contradict that.
-                                        None => section,
-                                    })
-                            }),
+                        PanelSection::new(
+                            "git-panel-changes-section",
+                            t("Changes"),
+                            changes_expanded,
+                        )
+                        .fills_height()
+                        .badge(self.changes_count)
+                        .on_badge_click(
+                            {
+                                let focus_handle = self.focus_handle.clone();
+                                move |_, cx| {
+                                    Tooltip::for_action_in(t("Open Diff"), &Diff, &focus_handle, cx)
+                                }
+                            },
+                            |_, _, cx| {
+                                cx.defer(|cx| cx.dispatch_action(&Diff));
+                            },
+                        )
+                        .on_toggle(cx.listener(|this, _, _, cx| {
+                            this.toggle_section(PanelSectionKind::Changes, cx);
+                        }))
+                        .actions(self.render_changes_section_actions(cx))
+                        // Building this while the section is folded would only feed the
+                        // section elements it then throws away.
+                        .when(changes_expanded, |section| {
+                            section
+                                .children(self.render_agent_fixes(cx))
+                                .children(self.render_commit_box(window, cx))
+                                .map(|section| match self.active_repository.clone() {
+                                    Some(repo) if has_entries => section.child(
+                                        self.render_entries(has_write_access, repo, window, cx)
+                                            .into_any_element(),
+                                    ),
+                                    Some(_) => section
+                                        .child(self.render_empty_state(cx).into_any_element()),
+                                    // With no repository at all, the Repositories section
+                                    // already says so; adding "No changes to commit" below it
+                                    // would only contradict that.
+                                    None => section,
+                                })
+                        }),
                     )
                     // The Graph and Commits handles sit on those sections' top edges and assume
                     // whatever is above them takes up the spare height. With Changes folded
@@ -4849,7 +4932,7 @@ impl Panel for GitPanel {
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Git Panel")
+        Some(t("Git Panel"))
     }
 
     fn icon_label(&self, _: &Window, cx: &App) -> Option<String> {
@@ -5071,7 +5154,7 @@ impl RenderOnce for RepositoryRow {
                         .collect::<String>()
                 })
             })
-            .unwrap_or_else(|| " (no branch)".to_owned());
+            .unwrap_or_else(|| t(" (no branch)").to_owned());
         let show_separator = self.branch.is_some() || self.head_commit.is_some();
 
         let active_repo_name = self.active_repository.clone();
@@ -5142,7 +5225,7 @@ impl RenderOnce for RepositoryRow {
             })
             .trigger_with_tooltip(
                 branch_selector_button,
-                Tooltip::for_action_title("Switch Branch", &zode_actions::git::Switch),
+                Tooltip::for_action_title(t("Switch Branch"), &zode_actions::git::Switch),
             )
             .anchor(Anchor::BottomLeft)
             .offset(gpui::Point {
@@ -5165,7 +5248,7 @@ impl RenderOnce for RepositoryRow {
             .when_some(activate, |this, repo| {
                 this.cursor_pointer()
                     .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
-                    .tooltip(Tooltip::text("Switch Active Repository"))
+                    .tooltip(Tooltip::text(t("Switch Active Repository")))
                     .on_click(move |_, _, cx| {
                         // The same path the repository picker takes.
                         repo.update(cx, |repo, cx| repo.set_as_active_repository(cx));
@@ -5476,7 +5559,7 @@ pub(crate) fn open_output(
     let editor = cx.new(|cx| {
         let mut editor = Editor::for_buffer(buffer, None, window, cx);
         editor.buffer().update(cx, |buffer, cx| {
-            buffer.set_title(format!("Output from git {operation}"), cx);
+            buffer.set_title(tr!("Output from git {operation}", operation), cx);
         });
         editor.set_read_only(true);
 
@@ -5562,8 +5645,8 @@ pub(crate) fn show_error_toast(
     cx: &mut App,
 ) {
     let action = action.into();
-    let message = format_git_error_toast_message(&e);
-    if message
+    let message = git_error_shown(&e);
+    if format_git_error_toast_message(&e)
         .matches(git::repository::REMOTE_CANCELLED_BY_USER)
         .next()
         .is_some()
@@ -5571,13 +5654,13 @@ pub(crate) fn show_error_toast(
     } else {
         workspace.update(cx, |workspace, cx| {
             let workspace_weak = cx.weak_entity();
-            let toast = StatusToast::new(format!("git {} failed", action), cx, |this, _cx| {
+            let toast = StatusToast::new(tr!("git {action} failed", action), cx, |this, _cx| {
                 this.icon(
                     Icon::new(IconName::XCircle)
                         .size(IconSize::Small)
                         .color(Color::Error),
                 )
-                .action("View Log", move |window, cx| {
+                .action(t("View Log"), move |window, cx| {
                     let message = message.clone();
                     let action = action.clone();
                     let header = remote_output::output_header(
@@ -5608,6 +5691,15 @@ pub fn format_git_error_toast_message(error: &anyhow::Error) -> String {
         message.trim().to_string()
     } else {
         error.to_string().trim().to_string()
+    }
+}
+
+/// [`format_git_error_toast_message`] in the language of the interface.
+pub fn git_error_shown(error: &anyhow::Error) -> String {
+    if rpc_error_raw_message_from_chain(error).is_some() {
+        format_git_error_toast_message(error)
+    } else {
+        i18n::Message::top_of(error).shown().trim().to_string()
     }
 }
 

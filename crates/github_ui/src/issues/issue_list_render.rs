@@ -5,6 +5,7 @@ use gpui::{
     AppContext as _, Context, Entity, Hsla, IntoElement, Render, Subscription, Window, px,
     uniform_list,
 };
+use i18n::t;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time_format::TimestampFormat;
@@ -99,7 +100,7 @@ impl IssueList {
             return field.input.clone();
         }
         let input = cx.new(|cx| {
-            InputField::new(window, cx, "Filter issues — Enter searches GitHub")
+            InputField::new(window, cx, t("Filter issues — Enter searches GitHub"))
                 .start_icon(IconName::MagnifyingGlass)
         });
         let this = cx.entity().downgrade();
@@ -142,7 +143,7 @@ impl IssueList {
         let this = cx.entity().downgrade();
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
             let mut menu =
-                menu.toggleable_entry("Anyone", current.is_none(), IconPosition::Start, None, {
+                menu.toggleable_entry(t("Anyone"), current.is_none(), IconPosition::Start, None, {
                     let this = this.clone();
                     move |_, cx| {
                         this.update(cx, |this, cx| this.set_mine(None, cx)).ok();
@@ -163,7 +164,7 @@ impl IssueList {
             }
             menu
         });
-        let text = current.map_or("Anyone", MineFilter::label).to_string();
+        let text = current.map_or(t("Anyone"), MineFilter::label).to_string();
         DropdownMenu::new_with_element(
             "github-issues-mine",
             filter_trigger(IconName::Person, None, text, current.is_some()),
@@ -171,7 +172,7 @@ impl IssueList {
         )
         .style(DropdownStyle::Outlined)
         .trigger_size(ButtonSize::Compact)
-        .trigger_tooltip(Tooltip::text("Whose issues"))
+        .trigger_tooltip(Tooltip::text(t("Whose issues")))
         .into_any_element()
     }
 
@@ -190,7 +191,7 @@ impl IssueList {
             let current = current.clone();
             move |menu, _, _| {
                 let mut menu = menu.toggleable_entry(
-                    "Any label",
+                    t("Any label"),
                     current.is_none(),
                     IconPosition::Start,
                     None,
@@ -217,7 +218,7 @@ impl IssueList {
                 }
             }
         });
-        let text = current.as_deref().map_or("Label".to_string(), |label| {
+        let text = current.as_deref().map_or(t("Label").to_string(), |label| {
             reveal_hidden_characters(label).into_owned()
         });
         DropdownMenu::new_with_element(
@@ -227,7 +228,7 @@ impl IssueList {
         )
         .style(DropdownStyle::Outlined)
         .trigger_size(ButtonSize::Compact)
-        .trigger_tooltip(Tooltip::text("Filter by label"))
+        .trigger_tooltip(Tooltip::text(t("Filter by label")))
         .into_any_element()
     }
 
@@ -243,7 +244,7 @@ impl IssueList {
         let menu = ContextMenu::build(window, cx, {
             move |menu, _, _| {
                 let mut menu = menu.toggleable_entry(
-                    "Any milestone",
+                    t("Any milestone"),
                     current.is_none(),
                     IconPosition::Start,
                     None,
@@ -280,7 +281,7 @@ impl IssueList {
             .filters()
             .milestone
             .as_ref()
-            .map_or("Milestone".to_string(), |milestone| {
+            .map_or(t("Milestone").to_string(), |milestone| {
                 reveal_hidden_characters(&milestone.title).into_owned()
             });
         DropdownMenu::new_with_element(
@@ -290,7 +291,7 @@ impl IssueList {
         )
         .style(DropdownStyle::Outlined)
         .trigger_size(ButtonSize::Compact)
-        .trigger_tooltip(Tooltip::text("Filter by milestone"))
+        .trigger_tooltip(Tooltip::text(t("Filter by milestone")))
         .into_any_element()
     }
 
@@ -310,7 +311,7 @@ impl IssueList {
             let current = current.clone();
             move |menu, _, _| {
                 let mut menu = menu.toggleable_entry(
-                    "Any type",
+                    t("Any type"),
                     current.is_none(),
                     IconPosition::Start,
                     None,
@@ -342,7 +343,7 @@ impl IssueList {
             }
         });
         let active = current.is_some();
-        let text = current.map_or("Type".to_string(), |name| {
+        let text = current.map_or(t("Type").to_string(), |name| {
             reveal_hidden_characters(&name).into_owned()
         });
         Some(
@@ -353,7 +354,7 @@ impl IssueList {
             )
             .style(DropdownStyle::Outlined)
             .trigger_size(ButtonSize::Compact)
-            .trigger_tooltip(Tooltip::text("Filter by issue type"))
+            .trigger_tooltip(Tooltip::text(t("Filter by issue type")))
             .into_any_element(),
         )
     }
@@ -387,7 +388,7 @@ impl IssueList {
                                 field.child(
                                     IconButton::new("github-issues-clear-search", IconName::Close)
                                         .icon_size(IconSize::Small)
-                                        .tooltip(Tooltip::text("Clear the search"))
+                                        .tooltip(Tooltip::text(t("Clear the search")))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.clear_search(window, cx)
                                         })),
@@ -401,7 +402,7 @@ impl IssueList {
                     .child(
                         IconButton::new("github-issues-reload", IconName::RotateCw)
                             .icon_size(IconSize::Small)
-                            .tooltip(Tooltip::text("Reload issues"))
+                            .tooltip(Tooltip::text(t("Reload issues")))
                             .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
                     ),
             )

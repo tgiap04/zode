@@ -3,6 +3,7 @@ use gpui::{
     ClickEvent, ClipboardItem, Context, Entity, Focusable as _, Render, Subscription, Task,
     WeakEntity, Window, uniform_list,
 };
+use i18n::{error_text, mark, t, tr, tr_message};
 use ui::{ContextMenu, ContextMenuEntry, Tooltip, prelude::*, right_click_menu};
 
 use crate::devtools::devtools_ui::{ROW_HEIGHT, empty_state, search_box, toolbar, toolbar_divider};
@@ -101,9 +102,9 @@ fn write_result(answer: anyhow::Result<Option<String>>) -> anyhow::Result<()> {
         Some(WRITTEN) => Ok(()),
         Some(answer) => {
             let reason = answer.strip_prefix("error:").unwrap_or(answer);
-            anyhow::bail!("The page refused the change: {reason}")
+            anyhow::bail!(tr_message!("The page refused the change: {reason}", reason))
         }
-        None => anyhow::bail!("The page refused the change"),
+        None => anyhow::bail!(mark("The page refused the change")),
     }
 }
 
@@ -142,7 +143,7 @@ impl StoragePanel {
         let editor = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut editor = Editor::single_line(window, cx);
-                editor.set_placeholder_text(placeholder, window, cx);
+                editor.set_translated_placeholder_text(placeholder, window, cx);
                 editor
             })
         };
@@ -151,7 +152,7 @@ impl StoragePanel {
         let first_read = cx.spawn(async move |this, cx| {
             this.update(cx, |this, cx| this.reload(cx)).ok();
         });
-        let filter = editor("Filter", window, cx);
+        let filter = editor(mark("Filter"), window, cx);
         let subscription = cx.subscribe(&filter, |_, _, event: &editor::EditorEvent, cx| {
             if matches!(event, editor::EditorEvent::BufferEdited) {
                 cx.notify();
@@ -162,8 +163,8 @@ impl StoragePanel {
             area: StorageArea::Local,
             entries: Entries::Loading,
             selected: None,
-            name: editor("Key", window, cx),
-            value: editor("Value", window, cx),
+            name: editor(mark("Key"), window, cx),
+            value: editor(mark("Value"), window, cx),
             filter,
             error: None,
             _load: first_read,
@@ -191,7 +192,7 @@ impl StoragePanel {
         self.entries = Entries::Loading;
         cx.notify();
         let Some(tab) = self.tab.upgrade() else {
-            self.entries = Entries::Failed("The tab is closed".into());
+            self.entries = Entries::Failed(t("The tab is closed").into());
             cx.notify();
             return;
         };
@@ -203,13 +204,13 @@ impl StoragePanel {
                         .run_page_script(&read_script(global), MAX_READ_ANSWER_BYTES, cx);
                 cx.spawn(async move |this, cx| {
                     let entries = match answer.await {
-                        Err(error) => Entries::Failed(format!("{error:#}").into()),
-                        Ok(None) => Entries::Failed("The page may not use this storage".into()),
+                        Err(error) => Entries::Failed(error_text(&error).into()),
+                        Ok(None) => Entries::Failed(t("The page may not use this storage").into()),
                         Ok(Some(json)) => {
                             match serde_json::from_str::<Vec<(String, String, bool)>>(&json) {
                                 Ok(pairs) => Entries::Pairs(pairs),
                                 Err(error) => {
-                                    Entries::Failed(format!("Unreadable answer: {error}").into())
+                                    Entries::Failed(tr!("Unreadable answer: {error}", error).into())
                                 }
                             }
                         }
@@ -223,7 +224,7 @@ impl StoragePanel {
                 cx.spawn(async move |this, cx| {
                     let entries = match cookies.await {
                         Ok(cookies) => Entries::Cookies(cookies),
-                        Err(error) => Entries::Failed(format!("{error:#}").into()),
+                        Err(error) => Entries::Failed(error_text(&error).into()),
                     };
                     this.update(cx, |this, cx| this.loaded(area, entries, cx))
                         .ok();
@@ -425,42 +426,42 @@ impl StoragePanel {
         };
         ContextMenu::build(window, cx, move |menu, _, _| {
             menu.entry(
-                "Edit Value",
+                t("Edit Value"),
                 None,
                 act(|this, index, window, cx| this.edit(index, window, cx)),
             )
             .entry(
-                "Copy Key",
+                t("Copy Key"),
                 None,
                 act(|this, index, _, cx| this.copy_row(index, CopyPart::Key, cx)),
             )
             .entry(
-                "Copy Value",
+                t("Copy Value"),
                 None,
                 act(|this, index, _, cx| this.copy_row(index, CopyPart::Value, cx)),
             )
             .when(cookies, |menu| {
                 menu.entry(
-                    "Copy as name=value",
+                    t("Copy as name=value"),
                     None,
                     act(|this, index, _, cx| this.copy_row(index, CopyPart::Pair, cx)),
                 )
             })
             .separator()
             .item(
-                ContextMenuEntry::new("Delete")
+                ContextMenuEntry::new(t("Delete"))
                     .handler(act(|this, index, _, cx| this.delete(index, cx))),
             )
             .destructive_entry()
             .separator()
             .entry(
-                "Add New Entry",
+                t("Add New Entry"),
                 None,
                 act(|this, _, window, cx| this.add_new(window, cx)),
             )
-            .entry("Read Again", None, act(|this, _, _, cx| this.reload(cx)))
+            .entry(t("Read Again"), None, act(|this, _, _, cx| this.reload(cx)))
             .item(
-                ContextMenuEntry::new("Clear All")
+                ContextMenuEntry::new(t("Clear All"))
                     .handler(act(|this, _, _, cx| this.clear_all(cx))),
             )
             .destructive_entry()
@@ -479,7 +480,7 @@ impl StoragePanel {
                     this.error = None;
                     this.reload(cx);
                 }
-                Err(error) => this.show_error(format!("{error:#}"), cx),
+                Err(error) => this.show_error(error_text(&error), cx),
             })
             .ok();
         })
@@ -527,7 +528,7 @@ impl StoragePanel {
         };
         let name = self.name.read(cx).text(cx);
         if name.is_empty() {
-            self.show_error("A name is needed".into(), cx);
+            self.show_error(t("A name is needed").into(), cx);
             return;
         }
         self.error = None;
@@ -562,7 +563,7 @@ impl StoragePanel {
     /// else the only one by that name, else a new one for the page's host.
     fn form_cookie(&self, name: &str, page_url: &str) -> Result<PageCookie, String> {
         let Entries::Cookies(cookies) = &self.entries else {
-            return Err("The cookies are not read yet".into());
+            return Err(t("The cookies are not read yet").into());
         };
         if let Some(selected) = self
             .selected
@@ -574,15 +575,16 @@ impl StoragePanel {
         let mut named = cookies.iter().filter(|cookie| cookie.name == name);
         match (named.next(), named.next()) {
             (Some(only), None) => Ok(only.clone()),
-            (Some(_), Some(_)) => Err(format!(
-                "More than one cookie is named {name}: select the one to change"
+            (Some(_), Some(_)) => Err(tr!(
+                "More than one cookie is named {name}: select the one to change",
+                name
             )),
             (None, _) => {
                 let host = gpui::http_client::Url::parse(page_url)
                     .ok()
                     .and_then(|url| url.host_str().map(str::to_string))
                     .filter(|host| !host.is_empty())
-                    .ok_or_else(|| "The page has no host to set a cookie for".to_string())?;
+                    .ok_or_else(|| t("The page has no host to set a cookie for").to_string())?;
                 Ok(PageCookie {
                     name: name.to_string(),
                     domain: host,
@@ -651,7 +653,7 @@ impl Render for StoragePanel {
         let nothing_shown = shown.is_empty();
         let list = match &self.entries {
             Entries::Loading => {
-                empty_state(IconName::RotateCw, "Loading…", None).into_any_element()
+                empty_state(IconName::RotateCw, t("Loading…"), None).into_any_element()
             }
             Entries::Failed(message) => v_flex()
                 .size_full()
@@ -669,13 +671,13 @@ impl Render for StoragePanel {
             _ if nothing_shown => if self.row_count() == 0 {
                 empty_state(
                     IconName::Database,
-                    "Empty",
-                    Some("Add an entry with + above"),
+                    t("Empty"),
+                    Some(t("Add an entry with + above")),
                 )
             } else {
                 empty_state(
                     IconName::MagnifyingGlass,
-                    "Nothing matches the filter",
+                    t("Nothing matches the filter"),
                     None,
                 )
             }
@@ -780,19 +782,19 @@ impl Render for StoragePanel {
                     .child(
                         IconButton::new("storage-add", IconName::Plus)
                             .icon_size(IconSize::XSmall)
-                            .tooltip(Tooltip::text("Add New Entry"))
+                            .tooltip(Tooltip::text(t("Add New Entry")))
                             .on_click(cx.listener(|this, _, window, cx| this.add_new(window, cx))),
                     )
                     .child(
                         IconButton::new("storage-clear-all", IconName::Trash)
                             .icon_size(IconSize::XSmall)
-                            .tooltip(Tooltip::text("Clear All"))
+                            .tooltip(Tooltip::text(t("Clear All")))
                             .on_click(cx.listener(|this, _, _, cx| this.clear_all(cx))),
                     )
                     .child(
                         IconButton::new("storage-reload", IconName::RotateCw)
                             .icon_size(IconSize::XSmall)
-                            .tooltip(Tooltip::text("Read Again"))
+                            .tooltip(Tooltip::text(t("Read Again")))
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     ),
             )
@@ -830,18 +832,18 @@ impl Render for StoragePanel {
                         )
                     })
                     .child(
-                        Button::new("storage-save", "Save")
+                        Button::new("storage-save", t("Save"))
                             .label_size(LabelSize::XSmall)
                             .disabled(self.saves_a_cut_value(cx))
                             .when(self.saves_a_cut_value(cx), |this| {
-                                this.tooltip(Tooltip::text(
+                                this.tooltip(Tooltip::text(t(
                                     "Too long to edit here: only its start was read",
-                                ))
+                                )))
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.write(false, cx))),
                     )
                     .child(
-                        Button::new("storage-delete", "Delete")
+                        Button::new("storage-delete", t("Delete"))
                             .label_size(LabelSize::XSmall)
                             .on_click(cx.listener(|this, _, _, cx| this.write(true, cx))),
                     ),

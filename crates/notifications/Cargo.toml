@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 component.workspace = true
 gpui.workspace = true
+i18n.workspace = true
 ui.workspace = true
 workspace.workspace = true
 zode_actions.workspace = true

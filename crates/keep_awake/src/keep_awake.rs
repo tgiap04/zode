@@ -66,6 +66,10 @@
 //! A later change must not reach for that heuristic to "fix" a case the rate
 //! rule already covers.
 //!
+//! `keep_system_awake` is for the user who wants agents to go on and the screen
+//! to turn off: while the display is not being held, a working agent -- not a
+//! terminal -- holds off system sleep instead, under the same battery rule.
+//!
 //! Beside the rate rule sits a manual switch, `keep_display_awake_always`, that
 //! holds the display for as long as a window is open. It is the user's word
 //! rather than a guess about what needs the screen, so neither output nor
@@ -80,6 +84,7 @@ use gpui::{
     Action as _, Anchor, App, Context, DisplayWakeLock, Entity, EntityId, IntoElement, Render,
     SharedString, Subscription, Task, WeakEntity, Window, actions, div,
 };
+use i18n::{t, tr};
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 use terminal_view::TerminalView;
 use terminal_view::terminal_panel::{TerminalPanel, TerminalPanelEvent};
@@ -129,6 +134,23 @@ impl KeepDisplayAwakeAlwaysSetting {
     }
 }
 
+/// Whether the computer is kept from sleeping while an agent works, the display
+/// being free to turn off.
+#[derive(RegisterSetting)]
+pub struct KeepSystemAwakeSetting(pub bool);
+
+impl Settings for KeepSystemAwakeSetting {
+    fn from_settings(content: &SettingsContent) -> Self {
+        Self(content.keep_system_awake.unwrap())
+    }
+}
+
+impl KeepSystemAwakeSetting {
+    fn is_enabled(cx: &App) -> bool {
+        Self::try_get(cx).map(|setting| setting.0).unwrap_or(false)
+    }
+}
+
 actions!(
     keep_awake,
     [
@@ -171,11 +193,16 @@ pub enum Status {
     /// A lock is held, for a tab producing output or because the always-on
     /// switch is on.
     Holding,
+    /// Only the computer is kept awake, for a working agent; the display may
+    /// turn off.
+    HoldingSystem,
     /// Nothing is producing output, so there is nothing to hold it for.
     Idle,
+    /// Only the computer is to be kept awake, and no agent is working.
+    NoAgentWorking,
     /// An agent is working, but the machine is on battery.
     OnBattery,
-    /// The user turned both switches off.
+    /// The user turned every switch off.
     Disabled,
     /// Everything says yes and the request was still refused.
     ///
@@ -233,7 +260,8 @@ const RESPONDING_GRACE: Duration = Duration::from_secs(60);
 pub(crate) const KEEP_AWAKE_ICON: IconName = IconName::Eye;
 
 /// Holds one display-wake lock for as long as an agent is producing an answer,
-/// or the always-on switch is on.
+/// or the always-on switch is on -- and, where the display is left to turn off,
+/// one system-wake lock for as long as an agent works.
 pub struct KeepAwake {
     holds: Holds,
     watched: HashMap<EntityId, Watched>,
@@ -261,7 +289,10 @@ pub struct KeepAwake {
 /// of `TaskStatus` in `reread` below.
 #[derive(Default)]
 struct Holds {
-    lock: Option<DisplayWakeLock>,
+    display: HeldLock,
+    /// Never held together with `display`: a lit display already keeps the
+    /// computer awake.
+    system: HeldLock,
     /// The agent tabs whose CLI is still running. Keyed by tab because the common
     /// operation is removing one known tab when its CLI exits, and the value is
     /// that tab's label, which is what both the lock's reason and the indicator's
@@ -270,12 +301,70 @@ struct Holds {
     /// Bounded by the number of open agent tabs: every insert is matched either
     /// by the completion task or by `ItemRemoved`.
     running: HashMap<EntityId, SharedString>,
-    /// When the most recent acquisition attempt was refused, so `sync` can
-    /// leave it alone for `FAILED_ACQUISITION_COOLDOWN` instead of retrying an
-    /// identical call on every settings change. Cleared as soon as the
-    /// situation changes in a way that could plausibly change the outcome --
-    /// see the branch in `sync` that returns early with nothing to hold.
+    /// Which of `running` are terminal tabs rather than agents.
+    terminals: HashSet<EntityId>,
+}
+
+/// One kind of wake lock, and the memory of its last refusal.
+#[derive(Default)]
+struct HeldLock {
+    lock: Option<DisplayWakeLock>,
+    /// When the most recent acquisition attempt was refused, so that an
+    /// identical call is left alone for `FAILED_ACQUISITION_COOLDOWN` instead
+    /// of being retried on every settings change. Cleared as soon as the
+    /// situation changes in a way that could plausibly change the outcome.
     last_failed_at: Option<Instant>,
+}
+
+impl HeldLock {
+    /// Takes or drops the lock to match `wanted`. Returns whether it changed
+    /// hands.
+    fn follow(
+        &mut self,
+        wanted: bool,
+        now: Instant,
+        acquire: impl FnOnce() -> Option<DisplayWakeLock>,
+        refusal: impl FnOnce(),
+    ) -> bool {
+        if !wanted {
+            // Clearing the latch here, rather than only on a timeout, is what
+            // makes the setting being toggled or the charger coming back count
+            // as "something that could plausibly change the outcome": the next
+            // time this becomes eligible again it is treated as a fresh
+            // attempt, not a retry still in cooldown.
+            self.last_failed_at = None;
+            return self.lock.take().is_some();
+        }
+        // Already held. Deliberately not retaken to refresh the reason: the name
+        // is fixed when the OS assertion is created, so a second agent starting
+        // leaves `pmset` naming the first one. The indicator reads `holders()`
+        // and stays correct; churning the assertion to fix a debug string is not
+        // worth a release-and-recreate.
+        if self.lock.is_some() {
+            return false;
+        }
+        if let Some(last_failed_at) = self.last_failed_at
+            && now - last_failed_at < FAILED_ACQUISITION_COOLDOWN
+        {
+            // Still cooling down from a refusal, and nothing about the
+            // situation has changed since. Skip the attempt rather than pay
+            // its foreground stall for a call almost certain to fail again.
+            return false;
+        }
+        self.lock = acquire();
+        if self.lock.is_none() {
+            // Logged on the first refusal only. The always-on hold is retried
+            // every minute for as long as it is on, and a machine with nothing
+            // answering the request would otherwise log the same line forever.
+            if self.last_failed_at.is_none() {
+                refusal();
+            }
+            self.last_failed_at = Some(now);
+            return false;
+        }
+        self.last_failed_at = None;
+        true
+    }
 }
 
 /// What is kept alive per watched tab.
@@ -355,17 +444,32 @@ impl Holds {
         self.sync(cx)
     }
 
+    /// [`Self::set`] for a terminal tab, which is not an agent working.
+    fn set_terminal(&mut self, id: EntityId, label: SharedString, cx: &App) -> bool {
+        self.terminals.insert(id);
+        self.set(id, label, cx)
+    }
+
     /// Records that `id` is no longer working. Returns whether the lock changed.
     fn clear(&mut self, id: EntityId, cx: &App) -> bool {
+        self.terminals.remove(&id);
         if self.running.remove(&id).is_none() {
             return false;
         }
         self.sync(cx)
     }
 
-    /// Brings the lock in line with `running` and the two switches. The only
-    /// place a lock is taken or dropped, so there is exactly one answer to "why
-    /// is the display awake".
+    /// The labels of the agents among `running`.
+    fn working_agents(&self) -> impl Iterator<Item = &SharedString> {
+        self.running
+            .iter()
+            .filter(|(id, _)| !self.terminals.contains(id))
+            .map(|(_, label)| label)
+    }
+
+    /// Brings the locks in line with `running` and the switches. The only place
+    /// a lock is taken or dropped, so there is exactly one answer to "why is the
+    /// machine awake".
     fn sync(&mut self, cx: &App) -> bool {
         // The always-on switch is read first because it overrides everything
         // after it, battery included: it was turned on by hand. Below it, the
@@ -373,53 +477,36 @@ impl Holds {
         // nothing producing output there is nothing to ask the OS -- and
         // `on_battery` is only consulted when a lock would otherwise be held.
         let always = KeepDisplayAwakeAlwaysSetting::is_enabled(cx);
-        if !always
-            && (self.running.is_empty()
-                || !KeepDisplayAwakeSetting::is_enabled(cx)
-                || cx.on_battery() == Some(true))
-        {
-            // Nothing eligible to hold for. Clearing the latch here, rather than
-            // only on a timeout, is what makes the setting being toggled or the
-            // charger coming back count as "something that could plausibly
-            // change the outcome": the next time this becomes eligible again it
-            // is treated as a fresh attempt, not a retry still in cooldown.
-            self.last_failed_at = None;
-            return self.lock.take().is_some();
-        }
-        // Already held. Deliberately not retaken to refresh the reason: the name
-        // is fixed when the OS assertion is created, so a second agent starting
-        // leaves `pmset` naming the first one. The indicator reads `holders()`
-        // and stays correct; churning the assertion to fix a debug string is not
-        // worth a release-and-recreate.
-        if self.lock.is_some() {
-            return false;
-        }
-        if let Some(last_failed_at) = self.last_failed_at
-            && cx.background_executor().now() - last_failed_at < FAILED_ACQUISITION_COOLDOWN
-        {
-            // Still cooling down from a refusal, and nothing about the
-            // situation has changed since. Skip the attempt rather than pay
-            // its foreground stall for a call almost certain to fail again.
-            return false;
-        }
-        let reason = if always {
+        let display_wanted = always
+            || (!self.running.is_empty()
+                && KeepDisplayAwakeSetting::is_enabled(cx)
+                && cx.on_battery() != Some(true));
+        let system_wanted = !display_wanted
+            && self.working_agents().next().is_some()
+            && KeepSystemAwakeSetting::is_enabled(cx)
+            && cx.can_keep_system_awake()
+            && cx.on_battery() != Some(true);
+
+        let now = cx.background_executor().now();
+        let display_reason = if always {
             ALWAYS_ON_REASON.to_string()
         } else {
             self.reason()
         };
-        self.lock = cx.keep_display_awake(&reason);
-        if self.lock.is_none() {
-            // Logged on the first refusal only. The always-on hold is retried
-            // every minute for as long as it is on, and a machine with nothing
-            // answering the request would otherwise log the same line forever.
-            if self.last_failed_at.is_none() {
-                log::warn!("this platform refused to keep the display awake ({reason})");
-            }
-            self.last_failed_at = Some(cx.background_executor().now());
-            return false;
-        }
-        self.last_failed_at = None;
-        true
+        let display_changed = self.display.follow(
+            display_wanted,
+            now,
+            || cx.keep_display_awake(&display_reason),
+            || log::warn!("this platform refused to keep the display awake ({display_reason})"),
+        );
+        let system_reason = self.system_reason();
+        let system_changed = self.system.follow(
+            system_wanted,
+            now,
+            || cx.keep_system_awake(&system_reason),
+            || log::warn!("this platform refused to keep the computer awake ({system_reason})"),
+        );
+        display_changed || system_changed
     }
 
     /// Why the display is or is not held. Read by the indicator and its menu.
@@ -444,23 +531,40 @@ impl Holds {
     /// output, battery and the automatic switch in `sync` -- so with it on and
     /// no lock, the only explanation is a refusal.
     fn status(&self, cx: &App) -> Status {
-        if self.lock.is_some() {
+        if self.display.lock.is_some() {
             return Status::Holding;
         }
+        if self.system.lock.is_some() {
+            return Status::HoldingSystem;
+        }
         let always = KeepDisplayAwakeAlwaysSetting::is_enabled(cx);
-        if !always && !KeepDisplayAwakeSetting::is_enabled(cx) {
+        let display = KeepDisplayAwakeSetting::is_enabled(cx);
+        let system = KeepSystemAwakeSetting::is_enabled(cx) && cx.can_keep_system_awake();
+        if !always && !display && !system {
             return Status::Disabled;
         }
         if always {
             return Status::Unsupported;
         }
-        if self.running.is_empty() {
+        if display && self.running.is_empty() {
             return Status::Idle;
+        }
+        if !display && self.working_agents().next().is_none() {
+            return Status::NoAgentWorking;
         }
         if cx.on_battery() == Some(true) {
             Status::OnBattery
         } else {
             Status::Unsupported
+        }
+    }
+
+    fn system_reason(&self) -> String {
+        let mut agents = self.working_agents();
+        match (agents.next(), agents.count()) {
+            (Some(name), 0) => format!("{name} is working"),
+            (Some(_), others) => format!("{} agents are working", others + 1),
+            (None, _) => "an agent is working".to_string(),
         }
     }
 
@@ -558,7 +662,7 @@ impl KeepAwake {
 
     /// Whether the display is being held awake. The indicator reads this.
     pub fn is_holding(&self) -> bool {
-        self.holds.lock.is_some()
+        self.holds.display.lock.is_some()
     }
 
     /// The tabs currently keeping the display awake, for the tooltip.
@@ -584,6 +688,7 @@ impl KeepAwake {
         let now = cx.background_executor().now();
         let mut answering: Vec<(EntityId, SharedString)> = Vec::new();
         let mut quiet: Vec<EntityId> = Vec::new();
+        let mut terminals: HashSet<EntityId> = HashSet::new();
 
         for (id, watched) in &mut self.watched {
             let label = match &watched.source {
@@ -607,6 +712,7 @@ impl KeepAwake {
                     if responding_at(terminal.pty_writes_within(RESPONDING_WINDOW)) {
                         watched.last_answered = Some(now);
                     }
+                    terminals.insert(*id);
                     terminal.title(true).into()
                 }
             };
@@ -622,7 +728,11 @@ impl KeepAwake {
         // `watched` is still borrowed.
         let mut changed = false;
         for (id, label) in answering {
-            changed |= self.holds.set(id, label, cx);
+            changed |= if terminals.contains(&id) {
+                self.holds.set_terminal(id, label, cx)
+            } else {
+                self.holds.set(id, label, cx)
+            };
         }
         for id in quiet {
             changed |= self.holds.clear(id, cx);
@@ -739,7 +849,7 @@ impl KeepAwake {
     /// again: no tab is driving `sync`, and a settings change may never come.
     fn power_check_wanted(&self, cx: &App) -> bool {
         !self.holds.running.is_empty()
-            || (self.holds.lock.is_none() && KeepDisplayAwakeAlwaysSetting::is_enabled(cx))
+            || (self.holds.display.lock.is_none() && KeepDisplayAwakeAlwaysSetting::is_enabled(cx))
     }
 
     fn watch(&mut self, view: Entity<AgentView>, cx: &mut Context<Self>) {
@@ -942,17 +1052,19 @@ impl Status {
     /// The one line the menu shows under the toggle.
     fn explanation(self) -> &'static str {
         match self {
-            Status::Holding => "The display is being held awake",
-            Status::Idle => "Nothing is producing output",
-            Status::OnBattery => "Paused - running on battery",
-            Status::Disabled => "Turned off in settings",
-            Status::Unsupported => "The system refused the request",
+            Status::Holding => t("The display is being held awake"),
+            Status::HoldingSystem => t("The computer is kept awake; the display may turn off"),
+            Status::Idle => t("Nothing is producing output"),
+            Status::NoAgentWorking => t("No agent is working"),
+            Status::OnBattery => t("Paused - running on battery"),
+            Status::Disabled => t("Turned off in settings"),
+            Status::Unsupported => t("The system refused the request"),
         }
     }
 
     fn icon_color(self) -> Color {
         match self {
-            Status::Holding => Color::Accent,
+            Status::Holding | Status::HoldingSystem => Color::Accent,
             // Every other state means "not holding". Worth telling apart in the
             // menu, not on the bar: one dimmed glyph, one meaning.
             _ => Color::Muted,
@@ -968,13 +1080,15 @@ impl Render for KeepAwake {
         let tooltip: SharedString = match (status, holders.as_slice()) {
             // Named first: with the switch on, closing every tab would not end
             // the hold, so naming a tab would point at the wrong thing to stop.
-            (Status::Holding, _) if always => "Keeping the display awake until turned off".into(),
-            (Status::Holding, [one]) => {
-                format!("Keeping the display awake while {one} works").into()
+            (Status::Holding, _) if always => {
+                t("Keeping the display awake until turned off").into()
             }
-            (Status::Holding, several) => format!(
-                "Keeping the display awake while {} tabs work",
-                several.len()
+            (Status::Holding, [one]) => {
+                tr!("Keeping the display awake while {one} works", one).into()
+            }
+            (Status::Holding, several) => tr!(
+                "Keeping the display awake while {count} tabs work",
+                count = several.len()
             )
             .into(),
             (status, _) => status.explanation().into(),
@@ -1005,7 +1119,7 @@ impl Render for KeepAwake {
 }
 
 impl KeepAwake {
-    /// The click menu: two switches, and one line saying what is actually going
+    /// The click menu: the switches, and one line saying what is actually going
     /// on.
     ///
     /// Built fresh on every open so the ticks reflect the settings at that
@@ -1017,11 +1131,13 @@ impl KeepAwake {
             // The fourth argument is an action, drawn only as its key binding;
             // the tick comes from `toggled`. The automatic switch has no action,
             // so it passes `None`.
+            let system = KeepSystemAwakeSetting::is_enabled(cx);
+            let can_keep_system_awake = cx.can_keep_system_awake();
             menu.min_width(rems_from_px(320.).into())
                 .row_height(28.)
                 .reserve_check_column(true)
                 .toggleable_entry(
-                    "Keep Display Awake While a Tab Is Producing Output",
+                    t("Keep Display Awake While a Tab Is Producing Output"),
                     enabled,
                     IconPosition::Start,
                     None,
@@ -1040,18 +1156,36 @@ impl KeepAwake {
                     },
                 )
                 .toggleable_entry(
-                    "Always Keep Display Awake",
+                    t("Always Keep Display Awake"),
                     always,
                     IconPosition::Start,
                     Some(ToggleAlwaysOn.boxed_clone()),
                     |_window, cx| toggle_always_on(cx),
                 )
+                .when(can_keep_system_awake, |menu| {
+                    menu.toggleable_entry(
+                        t("Keep Computer Awake While an Agent Works, Display Off"),
+                        system,
+                        IconPosition::Start,
+                        None,
+                        |_window, cx| {
+                            let now_enabled = KeepSystemAwakeSetting::is_enabled(cx);
+                            settings::update_settings_file(
+                                <dyn fs::Fs>::global(cx),
+                                cx,
+                                move |content, _| {
+                                    content.keep_system_awake = Some(!now_enabled);
+                                },
+                            );
+                        },
+                    )
+                })
                 // A note, not an entry: there is nothing to click. It exists because
-                // four of the five states are the same dimmed glyph on the bar, and
-                // have to be told apart somewhere. Only holding gets the green.
+                // most states are the same dimmed glyph on the bar, and have to be
+                // told apart somewhere. Only holding gets the green.
                 .note(
                     status.explanation(),
-                    if status == Status::Holding {
+                    if matches!(status, Status::Holding | Status::HoldingSystem) {
                         Color::Success
                     } else {
                         Color::Muted

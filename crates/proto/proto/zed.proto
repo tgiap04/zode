@@ -543,7 +543,17 @@ message Envelope {
     GitRecentCommitSubjects git_recent_commit_subjects = 494;
     GitRecentCommitSubjectsResponse git_recent_commit_subjects_response = 495;
     GetPushSettings get_push_settings = 496;
-    GetPushSettingsResponse get_push_settings_response = 497; // current max
+    GetPushSettingsResponse get_push_settings_response = 497;
+    GitStepOperation git_step_operation = 498;
+    GitApplyCommit git_apply_commit = 499;
+    GitOperationResponse git_operation_response = 500;
+    GitCreateSparseWorktree git_create_sparse_worktree = 501;
+    GitLoadFileBytes git_load_file_bytes = 502;
+    GitLoadFileBytesResponse git_load_file_bytes_response = 503;
+    ListHostPorts list_host_ports = 504;
+    ListHostPortsResponse list_host_ports_response = 505;
+    GitCheckWorktreeRemoval git_check_worktree_removal = 506;
+    GitCheckWorktreeRemovalResponse git_check_worktree_removal_response = 507; // current max
   }
 
   reserved 87 to 88;

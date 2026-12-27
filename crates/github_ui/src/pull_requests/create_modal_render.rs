@@ -1,4 +1,5 @@
 use gpui::{AnyElement, IntoElement, Render, Window};
+use i18n::{t, tr, tr_plural};
 use ui::{
     Callout, Checkbox, ContextMenu, DropdownMenu, DropdownStyle, Modal, ModalFooter, ModalHeader,
     Section, ToggleState, Tooltip, prelude::*,
@@ -10,7 +11,7 @@ use crate::issues::issue_editor_render::{
     composer_field, editor_field, focused_field, render_target_badge,
 };
 use crate::pull_requests::create_modal::CreatePullRequestDialog;
-use crate::pull_requests::create_pull_request::issue_reference;
+use crate::pull_requests::create_pull_request::{can_close, issue_reference};
 use crate::untrusted_text::reveal_hidden_characters;
 
 impl CreatePullRequestDialog {
@@ -40,17 +41,18 @@ impl CreatePullRequestDialog {
         let from = format!("{}:{}", self.route.head.owner(), self.route.branch);
         let from = reveal_hidden_characters(&from).to_string();
         let uncommitted = self.repository.read(cx).status_summary().count;
-        let push = self
-            .route
-            .needs_push
-            .then(|| format!("The branch is pushed to {} first.", self.route.head));
+        let push = self.route.needs_push.then(|| {
+            tr!(
+                "The branch is pushed to {head} first.",
+                head = self.route.head
+            )
+        });
         let left_behind = (uncommitted > 0).then(|| {
-            let files = if uncommitted == 1 {
-                "file has"
-            } else {
-                "files have"
-            };
-            format!("{uncommitted} {files} changes that are not committed and will not be in it.")
+            tr_plural!(
+                uncommitted,
+                "{count} file has changes that are not committed and will not be in it.",
+                "{count} files have changes that are not committed and will not be in it."
+            )
         });
         v_flex()
             .gap_1()
@@ -64,7 +66,7 @@ impl CreatePullRequestDialog {
                             .min_w_0()
                             .gap_1()
                             .child(
-                                Label::new("From")
+                                Label::new(t("From"))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
@@ -85,7 +87,7 @@ impl CreatePullRequestDialog {
                         ),
                     )
                     .child(div().flex_1().min_w_0().child(editor_field(
-                        "Into",
+                        t("Into"),
                         &self.base_branch,
                         cx,
                     )))
@@ -107,31 +109,41 @@ impl CreatePullRequestDialog {
             .default_branch
             .as_ref()
             .is_none_or(|default| base_branch.is_empty() || *default == base_branch);
-        let when = if is_default {
-            "when it is merged"
-        } else {
-            "once this reaches the default branch"
-        };
         let issue = self.issue.as_ref().map(|issue| {
+            if !can_close(issue) {
+                let reference = issue_reference(issue, &self.base);
+                return Label::new(tr!("The description will refer to {reference}", reference))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element();
+            }
             Checkbox::new(
                 "github-create-pr-closes",
                 ToggleState::from(self.closes_issue),
             )
-            .label(format!(
-                "Close issue {} {when}",
-                issue_reference(issue, &self.base)
-            ))
+            .label({
+                let issue = issue_reference(issue, &self.base);
+                if is_default {
+                    tr!("Close issue {issue} when it is merged", issue)
+                } else {
+                    tr!(
+                        "Close issue {issue} once this reaches the default branch",
+                        issue
+                    )
+                }
+            })
             .disabled(self.submitting)
             .on_click(cx.listener(|this, state: &ToggleState, _window, cx| {
                 this.closes_issue = *state == ToggleState::Selected;
                 cx.notify();
             }))
+            .into_any_element()
         });
         v_flex()
             .gap_1()
             .child(
                 Checkbox::new("github-create-pr-draft", ToggleState::from(self.draft))
-                    .label("Open as a draft")
+                    .label(t("Open as a draft"))
                     .disabled(self.submitting)
                     .on_click(cx.listener(|this, state: &ToggleState, _window, cx| {
                         this.draft = *state == ToggleState::Selected;
@@ -149,10 +161,13 @@ impl CreatePullRequestDialog {
             let title = reveal_hidden_characters(&open.title).to_string();
             let callout = Callout::new()
                 .severity(Severity::Info)
-                .title(format!("#{} is already open for this branch", open.number))
+                .title(tr!(
+                    "#{number} is already open for this branch",
+                    number = open.number
+                ))
                 .description(title)
                 .actions_slot(
-                    Button::new("github-create-pr-open", "Open it")
+                    Button::new("github-create-pr-open", t("Open it"))
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_in_app(&open, window, cx);
@@ -165,10 +180,10 @@ impl CreatePullRequestDialog {
             let page = compare_page(&self.base);
             let callout = Callout::new()
                 .severity(Severity::Warning)
-                .title("This branch cannot be opened as it is")
+                .title(t("This branch cannot be opened as it is"))
                 .description(problem)
                 .actions_slot(
-                    Button::new("github-create-pr-compare", "Compare on GitHub")
+                    Button::new("github-create-pr-compare", t("Compare on GitHub"))
                         .label_size(LabelSize::Small)
                         .on_click(move |_, _, cx| cx.open_url(&page)),
                 );
@@ -177,10 +192,10 @@ impl CreatePullRequestDialog {
         if let Some(error) = self.lookup_error.clone() {
             let callout = Callout::new()
                 .severity(Severity::Warning)
-                .title("Could not read everything needed from GitHub")
+                .title(t("Could not read everything needed from GitHub"))
                 .description(error)
                 .actions_slot(
-                    Button::new("github-create-pr-look-up", "Try again")
+                    Button::new("github-create-pr-look-up", t("Try again"))
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(|this, _, window, cx| this.look_up(window, cx))),
                 );
@@ -190,7 +205,7 @@ impl CreatePullRequestDialog {
         Some(
             Callout::new()
                 .severity(Severity::Error)
-                .title("The pull request was not opened")
+                .title(t("The pull request was not opened"))
                 .description(error)
                 .into_any_element(),
         )
@@ -218,9 +233,9 @@ impl Render for CreatePullRequestDialog {
         let choices = self.render_choices(cx);
         let problem = self.render_problem(cx);
         let submit = match (self.submitting, self.draft) {
-            (true, _) => "Opening…",
-            (false, true) => "Create draft",
-            (false, false) => "Create pull request",
+            (true, _) => t("Opening…"),
+            (false, true) => t("Create draft"),
+            (false, false) => t("Create pull request"),
         };
         v_flex()
             .key_context("GithubCreatePullRequest")
@@ -246,7 +261,7 @@ impl Render for CreatePullRequestDialog {
                     .header(
                         ModalHeader::new()
                             .icon(Icon::new(IconName::PullRequest).color(Color::Muted))
-                            .headline("New pull request")
+                            .headline(t("New pull request"))
                             .child(div().pt_1().child(target)),
                     )
                     .section(
@@ -255,13 +270,13 @@ impl Render for CreatePullRequestDialog {
                                 .gap_3()
                                 .child(branches)
                                 .child(focused_field(
-                                    "Title",
+                                    t("Title"),
                                     &self.title,
                                     self.title_error,
                                     window,
                                     cx,
                                 ))
-                                .child(composer_field("Description", self.description.clone()))
+                                .child(composer_field(t("Description"), self.description.clone()))
                                 .child(choices)
                                 .children(problem),
                         ),
@@ -272,9 +287,9 @@ impl Render for CreatePullRequestDialog {
                                 Button::new(
                                     "github-create-pr-write",
                                     if writing {
-                                        "Stop writing"
+                                        t("Stop writing")
                                     } else {
-                                        "Write with Agent"
+                                        t("Write with Agent")
                                     },
                                 )
                                 .start_icon(
@@ -284,10 +299,10 @@ impl Render for CreatePullRequestDialog {
                                 )
                                 .loading(writing)
                                 .disabled(self.submitting)
-                                .tooltip(Tooltip::text(
+                                .tooltip(Tooltip::text(t(
                                     "The commit box's agent writes the title and description \
                                      from the branch's changes",
-                                ))
+                                )))
                                 .on_click(cx.listener(
                                     |this, _, window, cx| this.write_with_agent(window, cx),
                                 )),
@@ -296,7 +311,7 @@ impl Render for CreatePullRequestDialog {
                                 h_flex()
                                     .gap_1()
                                     .child(
-                                        Button::new("github-create-pr-cancel", "Cancel")
+                                        Button::new("github-create-pr-cancel", t("Cancel"))
                                             .style(ButtonStyle::Subtle)
                                             .disabled(self.submitting)
                                             .on_click(

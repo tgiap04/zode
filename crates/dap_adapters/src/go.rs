@@ -10,6 +10,7 @@ use dap::{
 use fs::Fs;
 use futures::StreamExt;
 use gpui::{AsyncApp, SharedString};
+use i18n::{mark, tr_message};
 use language::LanguageName;
 use log::warn;
 use serde_json::{Map, Value};
@@ -48,7 +49,7 @@ impl GoDebugAdapter {
             "macos" => "apple-darwin",
             "linux" => "unknown-linux-gnu",
             "windows" => "pc-windows-msvc",
-            other => bail!("Running on unsupported os: {other}"),
+            other => bail!(tr_message!("Running on unsupported os: {other}", other)),
         };
         let suffix = if consts::OS == "windows" {
             ".zip"
@@ -458,7 +459,7 @@ impl DebugAdapter for GoDebugAdapter {
             let go = delegate
                 .which(OsStr::new("go"))
                 .await
-                .context("Go not found in path. Please install Go first, then Dlv will be installed automatically.")?;
+                .context(mark("Go not found in path. Please install Go first, then Dlv will be installed automatically."))?;
 
             let adapter_path = paths::debug_adapters_dir().join(&Self::ADAPTER_NAME);
 
@@ -470,11 +471,11 @@ impl DebugAdapter for GoDebugAdapter {
                 .await?;
 
             if !install_output.status.success() {
-                bail!(
-                    "failed to install dlv via `go install`. stdout: {:?}, stderr: {:?}\n Please try installing it manually using 'go install github.com/go-delve/delve/cmd/dlv@latest'",
-                    String::from_utf8_lossy(&install_output.stdout),
-                    String::from_utf8_lossy(&install_output.stderr)
-                );
+                bail!(tr_message!(
+                    "failed to install dlv via `go install`. stdout: {stdout}, stderr: {stderr}\n Please try installing it manually using 'go install github.com/go-delve/delve/cmd/dlv@latest'",
+                    stdout = format_args!("{:?}", String::from_utf8_lossy(&install_output.stdout)),
+                    stderr = format_args!("{:?}", String::from_utf8_lossy(&install_output.stderr))
+                ));
             }
 
             adapter_path.join("dlv").to_string_lossy().into_owned()

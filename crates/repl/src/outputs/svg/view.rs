@@ -5,6 +5,7 @@
 
 use anyhow::Result;
 use gpui::{Entity, Task};
+use i18n::{t, tr, translated};
 use ui::prelude::*;
 use util::{ResultExt as _, size::format_file_size};
 
@@ -39,7 +40,7 @@ impl SvgView {
     /// For an SVG that a notebook's file holds.
     pub(crate) fn stored(text: &str) -> Self {
         let state = if text.len() > MAX_LENGTH {
-            not_drawn("it is too large")
+            not_drawn(t("it is too large"))
         } else {
             State::Stored(text.to_string())
         };
@@ -81,8 +82,11 @@ impl SvgView {
                 picture: picture.into_entity(cx),
                 _charge: charge,
             },
-            Some(Err(error)) => not_drawn(&error.to_string()),
-            None => not_drawn("it took too long to draw"),
+            Some(Err(error)) => {
+                let reason = error.to_string();
+                not_drawn(translated(&reason).unwrap_or(&reason))
+            }
+            None => not_drawn(t("it took too long to draw")),
         };
         cx.notify();
     }
@@ -104,9 +108,9 @@ impl SvgView {
         match &self.state {
             State::Stored(text) => {
                 let size = format_file_size(text.len() as u64, true);
-                format!("SVG picture, {size}").into()
+                tr!("SVG picture, {size}", size).into()
             }
-            State::Drawing { .. } => "Drawing the picture…".into(),
+            State::Drawing { .. } => t("Drawing the picture…").into(),
             State::Drawn { .. } => SharedString::default(),
             State::NotDrawn(reason) => reason.clone(),
         }
@@ -124,7 +128,7 @@ impl SvgView {
 
 fn not_drawn(reason: &str) -> State {
     let reason: String = reason.chars().take(MAX_REASON_LENGTH).collect();
-    State::NotDrawn(format!("The picture is not shown: {reason}.").into())
+    State::NotDrawn(tr!("The picture is not shown: {reason}.", reason).into())
 }
 
 #[cfg(test)]
@@ -140,7 +144,7 @@ impl Render for SvgView {
             .when(matches!(self.state, State::Stored(_)), |row| {
                 row.child(
                     div().debug_selector(|| "draw-svg".into()).child(
-                        Button::new("draw-svg", "Draw SVG")
+                        Button::new("draw-svg", t("Draw SVG"))
                             .style(ButtonStyle::Outlined)
                             .size(ButtonSize::Compact)
                             .label_size(LabelSize::Small)

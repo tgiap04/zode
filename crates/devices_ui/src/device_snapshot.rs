@@ -4,6 +4,7 @@ use devices::{
     Device, DeviceKey, DeviceSnapshot, DeviceState, MemoryStatus, SectionState, memory_status,
 };
 use gpui::SharedString;
+use i18n::tr;
 
 use crate::devices_panel::DevicesPanel;
 
@@ -105,7 +106,7 @@ pub(crate) fn merge_snapshot(
     let mut errors = HashMap::new();
     let mut keep = |id: SectionId, old: Option<&SectionState>, new: SectionState| match (old, new) {
         (Some(old @ SectionState::Ready(_)), SectionState::Failed { message }) => {
-            errors.insert(id, SharedString::from(message));
+            errors.insert(id, SharedString::from(message.shown().to_string()));
             old.clone()
         }
         (_, new) => new,
@@ -139,14 +140,17 @@ pub(crate) fn merge_snapshot(
 /// The text of the memory line and whether it is a warning. Hidden devices
 /// keep running and keep their memory, so they are counted out loud.
 pub(crate) fn memory_line(memory: &MemoryStatus, hidden_count: usize) -> (String, bool) {
-    let mut text = format!("{} running", memory.running_count);
+    let mut text = tr!("{count} running", count = memory.running_count);
     if hidden_count > 0 {
-        text.push_str(&format!(" · {hidden_count} hidden"));
+        text.push_str(" · ");
+        text.push_str(&tr!("{count} hidden", count = hidden_count));
     }
     if let Some(bytes) = memory.available_bytes {
-        text.push_str(&format!(
-            " · {:.1} GB free",
-            bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        let gigabytes = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        text.push_str(" · ");
+        text.push_str(&tr!(
+            "{size} GB free",
+            size = format_args!("{gigabytes:.1}")
         ));
     }
     (text, memory.low)

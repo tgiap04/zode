@@ -13,6 +13,7 @@ mod sign_in_cards;
 
 use agent_usage::{AgentUsageSettings, SavedSecret};
 use gpui::{AnyElement, Context, Entity, Render, Subscription, Window};
+use i18n::t;
 use settings::{Settings as _, SettingsStore};
 use ui::prelude::*;
 
@@ -61,54 +62,54 @@ impl UsageSources {
         let deepseek_key = secret(
             SavedSecret::DeepSeekApiKey,
             Words {
-                title: "API key",
-                placeholder: "Paste your DeepSeek API key (sk-...)",
-                forget: "Forget key",
+                title: t("API key"),
+                placeholder: t("Paste your DeepSeek API key (sk-...)"),
+                forget: t("Forget key"),
             },
         );
         let minimax_cookie = secret(
             SavedSecret::MiniMaxCookie,
             Words {
-                title: "MiniMax session cookie",
-                placeholder: "Paste the Cookie header from DevTools",
-                forget: "Forget cookie",
+                title: t("MiniMax session cookie"),
+                placeholder: t("Paste the Cookie header from DevTools"),
+                forget: t("Forget cookie"),
             },
         );
         let minimax_key = secret(
             SavedSecret::MiniMaxApiKey,
             Words {
-                title: "MiniMax API key",
-                placeholder: "Paste your MiniMax API key",
-                forget: "Forget key",
+                title: t("MiniMax API key"),
+                placeholder: t("Paste your MiniMax API key"),
+                forget: t("Forget key"),
             },
         );
         let opencode_key = secret(
             SavedSecret::OpenCodeGoApiKey,
             Words {
-                title: "OpenCode Go API key",
-                placeholder: "Leave blank to use the key saved by /connect or OPENCODE_API_KEY",
-                forget: "Clear",
+                title: t("OpenCode Go API key"),
+                placeholder: t("Leave blank to use the key saved by /connect or OPENCODE_API_KEY"),
+                forget: t("Clear"),
             },
         );
         let opencode_cookie = secret(
             SavedSecret::OpenCodeGoCookie,
             Words {
-                title: "OpenCode Go session cookie",
+                title: t("OpenCode Go session cookie"),
                 placeholder: "auth=…; __Host-console_session=…",
-                forget: "Clear",
+                forget: t("Clear"),
             },
         );
         let glm_key = secret(
             SavedSecret::GlmCodingPlanApiKey,
             Words {
-                title: "API key",
-                placeholder: "Paste your GLM Coding Plan API key",
-                forget: "Forget key",
+                title: t("API key"),
+                placeholder: t("Paste your GLM Coding Plan API key"),
+                forget: t("Forget key"),
             },
         );
         let group_id = cx.new(|cx| {
             SettingField::new(
-                "Use group ID from cookie",
+                t("Use group ID from cookie"),
                 |settings| &settings.minimax.group_id,
                 |content, value| {
                     content.minimax.get_or_insert_default().group_id = Some(value);
@@ -130,7 +131,7 @@ impl UsageSources {
         });
         let workspace = cx.new(|cx| {
             SettingField::new(
-                "wrk_… (leave blank for automatic lookup)",
+                t("wrk_… (leave blank for automatic lookup)"),
                 |settings| &settings.opencode_go_workspace_id,
                 |content, value| {
                     content.opencode_go.get_or_insert_default().workspace_id = Some(value);
@@ -183,7 +184,7 @@ impl Render for UsageSources {
         ];
         // Nothing else moves the focus on tab here, and the buttons are reached
         // no other way without a mouse.
-        super::parts::section("Usage sources")
+        super::parts::section(t("Usage sources"))
             .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
             .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
             .children(cards)

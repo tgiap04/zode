@@ -10,6 +10,7 @@
 //! carrying `protocol`.
 
 use anyhow::{Context as _, Result};
+use i18n::{mark, tr_message};
 use serde::{Deserialize, Serialize};
 
 use crate::install::store;
@@ -80,21 +81,25 @@ impl DriverManifest {
     /// accepted was not published by it.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let manifest: Self = serde_json::from_slice(bytes)
-            .context("the driver manifest is not the shape Zode expects")?;
+            .context(mark("the driver manifest is not the shape Zode expects"))?;
         anyhow::ensure!(
             store::is_version(&manifest.version),
-            "the driver manifest names {:?} as its version, which is not a published driver \
+            tr_message!(
+                "the driver manifest names {version} as its version, which is not a published driver \
              version (MAJOR.MINOR.PATCH, optionally followed by -prerelease)",
-            manifest.version
+                version = format_args!("{:?}", manifest.version)
+            )
         );
         for driver in &manifest.drivers {
             anyhow::ensure!(
                 is_archive_asset(&driver.asset),
-                "the driver manifest names {:?} as the asset for `{}` on {}, which is not a \
+                tr_message!(
+                    "the driver manifest names {asset} as the asset for `{id}` on {target}, which is not a \
                  published driver archive (zode-db-<id>-<target>.tar.gz)",
-                driver.asset,
-                driver.id,
-                driver.target
+                    asset = format_args!("{:?}", driver.asset),
+                    id = driver.id,
+                    target = driver.target
+                )
             );
         }
         Ok(manifest)
@@ -135,7 +140,11 @@ pub fn parse_sha256(asset: &str, digest: &str) -> Result<String> {
     let hex = digest.trim().to_ascii_lowercase();
     anyhow::ensure!(
         hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()),
-        "the driver manifest lists a malformed sha256 for {asset}: {digest:?}"
+        tr_message!(
+            "the driver manifest lists a malformed sha256 for {asset}: {digest}",
+            asset,
+            digest = format_args!("{:?}", digest)
+        )
     );
     Ok(hex)
 }

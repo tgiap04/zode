@@ -5,6 +5,7 @@ use gpui::{
     App, AppContext as _, Entity, PathPromptOptions, PromptLevel, SharedString, Subscription,
     WeakEntity, Window,
 };
+use i18n::{error_text, mark, t, tr, translate};
 use ui::{
     CommonAnimationExt, ListItem, ListSeparator, ToggleButtonGroup, ToggleButtonSimple, Tooltip,
     prelude::*,
@@ -23,7 +24,9 @@ use crate::masking;
 use crate::{ActiveEnvFile, OpenTeamMembers};
 
 /// Said when the team vault is used in a window on another machine.
-const TEAM_VAULT_ELSEWHERE: &str = "The team vault works with projects on this computer for now; open this project locally to pull or share its files.";
+const TEAM_VAULT_ELSEWHERE: &str = mark(
+    "The team vault works with projects on this computer for now; open this project locally to pull or share its files.",
+);
 
 /// Which buttons the Team tab offers. The server enforces every one of these
 /// again; this only keeps a member from being offered what will be refused.
@@ -95,22 +98,24 @@ pub(crate) fn team_notice(
     Some(match status {
         TeamVaultStatus::Ready => return None,
         TeamVaultStatus::NoTeam => (
-            "You are not in a team. The Team plan shares .env files and database \
-             connections with your team, end-to-end encrypted."
-                .into(),
+            t(
+                "You are not in a team. The Team plan shares .env files and database \
+             connections with your team, end-to-end encrypted.",
+            )
+            .into(),
             Color::Muted,
         ),
         TeamVaultStatus::NeedsRecoveryKey => (
-            "Enter your recovery key first — Account → Enter Recovery Key…".into(),
+            t("Enter your recovery key first — Account → Enter Recovery Key…").into(),
             Color::Warning,
         ),
         TeamVaultStatus::Working => (status.sentence(), Color::Muted),
         TeamVaultStatus::KeyPending if admin && !team_has_key => (
-            "This team has no key yet. Create it, then grant members one by one.".into(),
+            t("This team has no key yet. Create it, then grant members one by one.").into(),
             Color::Muted,
         ),
         TeamVaultStatus::KeyPending => (
-            "Waiting for an admin to grant you the team key.".into(),
+            t("Waiting for an admin to grant you the team key.").into(),
             Color::Muted,
         ),
         TeamVaultStatus::ReadOnly
@@ -142,7 +147,7 @@ pub(crate) fn entry_rows(entries: &[VaultEntryView], members: &[MemberView]) -> 
             let by = emails
                 .get(entry.listing.updated_by.as_str())
                 .copied()
-                .unwrap_or("a former member");
+                .unwrap_or_else(|| t("a former member"));
             TeamEntryRow {
                 entry: entry.listing.entry_id,
                 kind: entry.manifest.as_ref().map(|named| named.kind),
@@ -150,13 +155,18 @@ pub(crate) fn entry_rows(entries: &[VaultEntryView], members: &[MemberView]) -> 
                     .manifest
                     .as_ref()
                     .map(|named| SharedString::from(named.label.clone()))
-                    .unwrap_or_else(|| "Unnamed entry, missing from the team's list".into()),
+                    .unwrap_or_else(|| t("Unnamed entry, missing from the team's list").into()),
                 project_hint: entry
                     .manifest
                     .as_ref()
                     .and_then(|named| named.project_hint.clone())
                     .map(Into::into),
-                updated: format!("by {by} · {}", short_time(&entry.listing.updated_at)).into(),
+                updated: tr!(
+                    "by {by} · {time}",
+                    by,
+                    time = short_time(&entry.listing.updated_at)
+                )
+                .into(),
             }
         })
         .collect();
@@ -223,8 +233,10 @@ pub(crate) fn tab_bar(
         ToggleButtonGroup::single_row(
             "env-vault-tabs",
             [
-                ToggleButtonSimple::new("My Files", move |_, window, cx| mine(false, window, cx)),
-                ToggleButtonSimple::new("Team", move |_, window, cx| select(true, window, cx)),
+                ToggleButtonSimple::new(t("My Files"), move |_, window, cx| {
+                    mine(false, window, cx)
+                }),
+                ToggleButtonSimple::new(t("Team"), move |_, window, cx| select(true, window, cx)),
             ],
         )
         .selected_index(usize::from(showing_team)),
@@ -337,10 +349,10 @@ impl TeamVaultSection {
     fn fail(&mut self, error: &TeamVaultError, cx: &mut Context<Self>) {
         let sentence = match error {
             TeamVaultError::Conflict => {
-                "Someone changed it first. Nothing was overwritten; try again to see their version."
+                t("Someone changed it first. Nothing was overwritten; try again to see their version.")
                     .to_string()
             }
-            other => other.to_string(),
+            other => format!("{other:#}"),
         };
         self.say(sentence, Color::Error, cx);
     }
@@ -365,7 +377,7 @@ impl TeamVaultSection {
     /// under. Asks for a folder only when no project is open.
     fn pull(&mut self, row: TeamEntryRow, window: &mut Window, cx: &mut Context<Self>) {
         if self.project_is_elsewhere(cx) {
-            self.say(TEAM_VAULT_ELSEWHERE, Color::Error, cx);
+            self.say(translate(TEAM_VAULT_ELSEWHERE), Color::Error, cx);
             return;
         }
         if let Some(root) = self.active_root(cx) {
@@ -377,7 +389,7 @@ impl TeamVaultSection {
             directories: true,
             multiple: false,
             show_hidden: true,
-            prompt: Some("Put the file here".into()),
+            prompt: Some(t("Put the file here").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut chosen))) = folders.await else {
@@ -403,17 +415,14 @@ impl TeamVaultSection {
     ) {
         let destination = match resolve_within(&root, &row.label) {
             Ok(destination) => destination,
-            Err(error) => return self.say(error.to_string(), Color::Error, cx),
+            Err(error) => return self.say(format!("{error:#}"), Color::Error, cx),
         };
         if pull_needs_confirmation(&row.label) {
             let answer = window.prompt(
                 PromptLevel::Warning,
-                &format!("Write {} into this project?", row.label),
-                Some(&format!(
-                    "Whoever shared it chose this path, and it is not a .env file. A file like this can change what your editor or tools run. Pulling writes\n{}",
-                    destination.display()
-                )),
-                &["Write File", "Cancel"],
+                &tr!("Write {label} into this project?", label = row.label),
+                Some(&tr!("Whoever shared it chose this path, and it is not a .env file. A file like this can change what your editor or tools run. Pulling writes\n{destination}", destination = destination.display())),
+                &[gpui::PromptButton::new(t("Write File")), gpui::PromptButton::cancel(t("Cancel"))],
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
@@ -439,7 +448,7 @@ impl TeamVaultSection {
         cx: &mut Context<Self>,
     ) {
         self.pending = None;
-        self.say("Fetching from the team…", Color::Muted, cx);
+        self.say(t("Fetching from the team…"), Color::Muted, cx);
         let pulled = self.team.update(cx, |team, cx| team.pull(row.entry, cx));
         cx.spawn_in(window, async move |this, cx| {
             let payload = match pulled.await {
@@ -456,10 +465,13 @@ impl TeamVaultSection {
                 })
                 .await;
             this.update(cx, |this, cx| match current {
-                Err(error) => this.say(error.to_string(), Color::Error, cx),
+                Err(error) => this.say(format!("{error:#}"), Color::Error, cx),
                 Ok(None) => this.write_pulled(row.entry, destination, payload, None, cx),
                 Ok(Some(current)) if current == payload => this.say(
-                    format!("{} already matches the team's copy.", row.label),
+                    tr!(
+                        "{label} already matches the team's copy.",
+                        label = row.label
+                    ),
                     Color::Muted,
                     cx,
                 ),
@@ -505,11 +517,14 @@ impl TeamVaultSection {
             let outcome = written.await;
             this.update(cx, |this, cx| match outcome {
                 Ok(()) => this.say(
-                    format!("Written to {}.", destination.display()),
+                    tr!(
+                        "Written to {destination}.",
+                        destination = destination.display()
+                    ),
                     Color::Muted,
                     cx,
                 ),
-                Err(error) => this.say(error.to_string(), Color::Error, cx),
+                Err(error) => this.say(format!("{error:#}"), Color::Error, cx),
             })
             .ok();
         })
@@ -519,7 +534,7 @@ impl TeamVaultSection {
     /// Shares the `.env` open in the editor, or one picked from disk.
     fn share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project_is_elsewhere(cx) {
-            self.say(TEAM_VAULT_ELSEWHERE, Color::Error, cx);
+            self.say(translate(TEAM_VAULT_ELSEWHERE), Color::Error, cx);
             return;
         }
         let active = self
@@ -536,7 +551,7 @@ impl TeamVaultSection {
             directories: false,
             multiple: false,
             show_hidden: true,
-            prompt: Some("Share with the team".into()),
+            prompt: Some(t("Share with the team").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut chosen))) = paths.await else {
@@ -571,7 +586,7 @@ impl TeamVaultSection {
         let team_name = self
             .state(cx)
             .team_name
-            .unwrap_or_else(|| "your team".into());
+            .unwrap_or_else(|| t("your team").into());
         self.pending = None;
 
         let absolute = file.absolute;
@@ -580,7 +595,7 @@ impl TeamVaultSection {
             let local = match read.await {
                 Ok(local) => local,
                 Err(error) => {
-                    this.update(cx, |this, cx| this.say(error.to_string(), Color::Error, cx))
+                    this.update(cx, |this, cx| this.say(format!("{error:#}"), Color::Error, cx))
                         .ok();
                     return;
                 }
@@ -590,7 +605,7 @@ impl TeamVaultSection {
                 None => match EntryId::generate() {
                     Ok(entry) => entry,
                     Err(error) => {
-                        this.update(cx, |this, cx| this.say(error.to_string(), Color::Error, cx))
+                        this.update(cx, |this, cx| this.say(error_text(&error), Color::Error, cx))
                             .ok();
                         return;
                     }
@@ -607,11 +622,9 @@ impl TeamVaultSection {
                 let Ok(answer) = this.update_in(cx, |_this, window, cx| {
                     window.prompt(
                         PromptLevel::Info,
-                        &format!("Share {label} with {team_name}?"),
-                        Some(&format!(
-                            "Everyone in {team_name} who holds the team key can read every value in it. It is encrypted on this machine; the server sees an opaque id."
-                        )),
-                        &["Share", "Cancel"],
+                        &tr!("Share {label} with {team_name}?", label, team_name),
+                        Some(&tr!("Everyone in {team_name} who holds the team key can read every value in it. It is encrypted on this machine; the server sees an opaque id.", team_name)),
+                        &[gpui::PromptButton::new(t("Share")), gpui::PromptButton::cancel(t("Cancel"))],
                         cx,
                     )
                 }) else {
@@ -638,7 +651,7 @@ impl TeamVaultSection {
             this.update(cx, |this, cx| match remote {
                 Err(error) => this.fail(&error, cx),
                 Ok(remote) if remote.payload == local => this.say(
-                    format!("{team_name} already has this exact {label}."),
+                    tr!("{team_name} already has this exact {label}.", team_name, label),
                     Color::Muted,
                     cx,
                 ),
@@ -667,7 +680,11 @@ impl TeamVaultSection {
         base: PushBase,
         cx: &mut Context<Self>,
     ) {
-        self.say(format!("Sharing {}…", named.label), Color::Muted, cx);
+        self.say(
+            tr!("Sharing {label}…", label = named.label),
+            Color::Muted,
+            cx,
+        );
         let pushed = self
             .team
             .update(cx, |team, cx| team.push(named.entry_id, payload, base, cx));
@@ -685,7 +702,11 @@ impl TeamVaultSection {
             };
             let outcome = saved.await;
             this.update(cx, |this, cx| match outcome {
-                Ok(()) => this.say(format!("Shared {}.", named.label), Color::Muted, cx),
+                Ok(()) => this.say(
+                    tr!("Shared {label}.", label = named.label),
+                    Color::Muted,
+                    cx,
+                ),
                 Err(error) => this.fail(&error, cx),
             })
             .ok();
@@ -719,11 +740,11 @@ impl TeamVaultSection {
     fn delete(&mut self, row: TeamEntryRow, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Remove {} from the team?", row.label),
+            &tr!("Remove {label} from the team?", label = row.label),
             Some(
-                "Every member loses access to it now. Copies already pulled stay on their machines.",
+                t("Every member loses access to it now. Copies already pulled stay on their machines."),
             ),
-            &["Remove", "Cancel"],
+            &[gpui::PromptButton::new(t("Remove")), gpui::PromptButton::cancel(t("Cancel"))],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -748,7 +769,7 @@ impl TeamVaultSection {
             };
             let outcome = saved.await;
             this.update(cx, |this, cx| match outcome {
-                Ok(()) => this.say(format!("Removed {}.", row.label), Color::Muted, cx),
+                Ok(()) => this.say(tr!("Removed {label}.", label = row.label), Color::Muted, cx),
                 Err(error) => this.fail(&error, cx),
             })
             .ok();
@@ -762,7 +783,7 @@ impl TeamVaultSection {
             let outcome = created.await;
             this.update(cx, |this, cx| match outcome {
                 Ok(()) => this.say(
-                    "The team key exists. Grant it to members from the members window.",
+                    t("The team key exists. Grant it to members from the members window."),
                     Color::Muted,
                     cx,
                 ),
@@ -778,11 +799,11 @@ impl TeamVaultSection {
     fn replace_sharing_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Critical,
-            "Replace your sharing key?",
+            t("Replace your sharing key?"),
             Some(
-                "Try your other recovery key first: Account → Enter Recovery Key…, if you have one that this sharing key was sealed under.\n\nReplacing makes a new sharing key. Every team key sealed to the old one is lost, in every team you are in: an admin of each team must check your new fingerprint and grant you again before you can open shared files.",
+                t("Try your other recovery key first: Account → Enter Recovery Key…, if you have one that this sharing key was sealed under.\n\nReplacing makes a new sharing key. Every team key sealed to the old one is lost, in every team you are in: an admin of each team must check your new fingerprint and grant you again before you can open shared files."),
             ),
-            &["Replace Sharing Key", "Cancel"],
+            &[gpui::PromptButton::new(t("Replace Sharing Key")), gpui::PromptButton::cancel(t("Cancel"))],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -797,7 +818,7 @@ impl TeamVaultSection {
             let outcome = replaced.await;
             this.update(cx, |this, cx| match outcome {
                 Ok(()) => this.say(
-                    "Your sharing key was replaced. Ask an admin to check your new fingerprint and grant you the team key again.",
+                    t("Your sharing key was replaced. Ask an admin to check your new fingerprint and grant you the team key again."),
                     Color::Warning,
                     cx,
                 ),
@@ -810,20 +831,20 @@ impl TeamVaultSection {
 
     fn render_pending(&self, pending: &PendingChange, cx: &mut Context<Self>) -> impl IntoElement {
         let (headline, confirm) = match &pending.target {
-            None => (String::new(), "Confirm"),
+            None => (String::new(), t("Confirm")),
             Some(PendingTarget::Pull { destination, .. }) => (
-                format!(
-                    "{} differs from the team's copy. Replacing it copies the current one aside first, outside this project.",
-                    destination.display()
+                tr!(
+                    "{destination} differs from the team's copy. Replacing it copies the current one aside first, outside this project.",
+                    destination = destination.display()
                 ),
-                "Replace Local File",
+                t("Replace Local File"),
             ),
             Some(PendingTarget::Share { named, .. }) => (
-                format!(
-                    "The team already has {}. Replacing it changes it for every member.",
-                    named.label
+                tr!(
+                    "The team already has {label}. Replacing it changes it for every member.",
+                    label = named.label
                 ),
-                "Replace on Team",
+                t("Replace on Team"),
             ),
         };
         let added_background = cx.theme().status().created_background;
@@ -855,9 +876,10 @@ impl TeamVaultSection {
             .gap_1()
             .child(Label::new(headline).size(LabelSize::Small))
             .child(
-                Label::new(format!(
-                    "{} added, {} removed. Values are masked.",
-                    pending.diff.added, pending.diff.removed
+                Label::new(tr!(
+                    "{added} added, {removed} removed. Values are masked.",
+                    added = pending.diff.added,
+                    removed = pending.diff.removed
                 ))
                 .size(LabelSize::XSmall)
                 .color(Color::Muted),
@@ -874,12 +896,14 @@ impl TeamVaultSection {
                 h_flex()
                     .gap_1()
                     .justify_end()
-                    .child(Button::new("team-vault-pending-cancel", "Cancel").on_click(
-                        cx.listener(|this, _, _window, cx| {
-                            this.pending = None;
-                            cx.notify();
-                        }),
-                    ))
+                    .child(
+                        Button::new("team-vault-pending-cancel", t("Cancel")).on_click(
+                            cx.listener(|this, _, _window, cx| {
+                                this.pending = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
                     .child(
                         Button::new("team-vault-pending-confirm", confirm)
                             .style(ButtonStyle::Filled)
@@ -903,9 +927,9 @@ impl TeamVaultSection {
                 IconName::CloudDownload,
             )
             .icon_size(IconSize::Small)
-            .tooltip(Tooltip::text(
+            .tooltip(Tooltip::text(t(
                 "Pull into this project. You see what changes before an existing file is replaced",
-            ))
+            )))
             .on_click(cx.listener(move |this, _, window, cx| this.pull(row.clone(), window, cx)))
         });
         let delete = actions.delete.then(|| {
@@ -915,15 +939,15 @@ impl TeamVaultSection {
                 IconName::Trash,
             )
             .icon_size(IconSize::Small)
-            .tooltip(Tooltip::text(
+            .tooltip(Tooltip::text(t(
                 "Remove it from the team. Copies already pulled stay put",
-            ))
+            )))
             .on_click(cx.listener(move |this, _, window, cx| this.delete(row.clone(), window, cx)))
         });
         let (icon, kind) = match row.kind {
             Some(ManifestEntryKind::Env) => (IconName::FileLock, None),
             Some(ManifestEntryKind::DbConnection) => {
-                (IconName::Database, Some("database connection"))
+                (IconName::Database, Some(t("database connection")))
             }
             None => (IconName::Warning, None),
         };
@@ -981,9 +1005,9 @@ impl Render for TeamVaultSection {
         let plan_limited = offers_upgrade(&state.status);
         let failed = matches!(state.status, TeamVaultStatus::Failed(_));
         let role = state.role.map(|role| match role {
-            TeamRole::Owner => "owner",
-            TeamRole::Admin => "admin",
-            TeamRole::Member => "member",
+            TeamRole::Owner => t("owner"),
+            TeamRole::Admin => t("admin"),
+            TeamRole::Member => t("member"),
         });
 
         let header = h_flex()
@@ -991,17 +1015,17 @@ impl Render for TeamVaultSection {
             .px_2()
             .py_1()
             .gap_2()
-            .child(Label::new(state.team_name.clone().unwrap_or_else(|| "Team".into())))
+            .child(Label::new(state.team_name.clone().unwrap_or_else(|| t("Team").into())))
             .when_some(role, |this, role| {
                 this.child(Label::new(role).size(LabelSize::XSmall).color(Color::Muted))
             })
             .child(div().flex_1())
             .when(actions.members, |this| {
                 this.child(
-                    Button::new("team-vault-members", "Members\u{2026}")
+                    Button::new("team-vault-members", t("Members\u{2026}"))
                         .start_icon(Icon::new(IconName::Person).size(IconSize::Small))
                         .tooltip(Tooltip::text(
-                            "Who is in the team, their key fingerprints, granting and rotating the key",
+                            t("Who is in the team, their key fingerprints, granting and rotating the key"),
                         ))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(OpenTeamMembers), cx)
@@ -1013,7 +1037,7 @@ impl Render for TeamVaultSection {
                     .icon_size(IconSize::Small)
                     .loading(working)
                     .disabled(working)
-                    .tooltip(Tooltip::text("Read the team's entries again"))
+                    .tooltip(Tooltip::text(t("Read the team's entries again")))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.team.update(cx, |team, cx| team.refresh(cx)).detach();
                     })),
@@ -1036,27 +1060,27 @@ impl Render for TeamVaultSection {
                 .child(div().flex_1())
                 .when(plan_limited, |this| {
                     this.child(
-                        Button::new("team-vault-upgrade", "Upgrade\u{2026}")
+                        Button::new("team-vault-upgrade", t("Upgrade\u{2026}"))
                             .style(ButtonStyle::Filled)
-                            .tooltip(Tooltip::text("Opens the plans page in your browser"))
+                            .tooltip(Tooltip::text(t("Opens the plans page in your browser")))
                             .on_click(|_, _window, cx| cx.open_url(&zode_account::pricing_url())),
                     )
                     .child(
-                        Button::new("team-vault-manage-plan", "Manage Plan\u{2026}")
-                            .tooltip(Tooltip::text("Opens your billing page in your browser"))
+                        Button::new("team-vault-manage-plan", t("Manage Plan\u{2026}"))
+                            .tooltip(Tooltip::text(t("Opens your billing page in your browser")))
                             .on_click(|_, _window, cx| cx.open_url(&zode_account::billing_url())),
                     )
                 })
                 .when(actions.team_plans, |this| {
                     this.child(
-                        Button::new("team-vault-team-plans", "See Team Plans\u{2026}")
-                            .tooltip(Tooltip::text("Opens the plans page in your browser"))
+                        Button::new("team-vault-team-plans", t("See Team Plans\u{2026}"))
+                            .tooltip(Tooltip::text(t("Opens the plans page in your browser")))
                             .on_click(|_, _window, cx| cx.open_url(&zode_account::pricing_url())),
                     )
                 })
                 .when(actions.create_key, |this| {
                     this.child(
-                        Button::new("team-vault-create-key", "Create Team Key")
+                        Button::new("team-vault-create-key", t("Create Team Key"))
                             .style(ButtonStyle::Filled)
                             .start_icon(Icon::new(IconName::LockOutlined).size(IconSize::Small))
                             .on_click(cx.listener(|this, _, _window, cx| this.create_key(cx))),
@@ -1066,24 +1090,22 @@ impl Render for TeamVaultSection {
                     this.child(
                         Button::new(
                             "team-vault-replace-sharing-key",
-                            "Replace My Sharing Key\u{2026}",
+                            t("Replace My Sharing Key\u{2026}"),
                         )
-                        .tooltip(Tooltip::text(
+                        .tooltip(Tooltip::text(t(
                             "Makes a new sharing key; admins must grant you the team key again",
-                        ))
+                        )))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.replace_sharing_key(window, cx)),
                         ),
                     )
                 })
                 .when(failed, |this| {
-                    this.child(
-                        Button::new("team-vault-retry", "Try Again").on_click(cx.listener(
-                            |this, _, _window, cx| {
-                                this.team.update(cx, |team, cx| team.refresh(cx)).detach();
-                            },
-                        )),
-                    )
+                    this.child(Button::new("team-vault-retry", t("Try Again")).on_click(
+                        cx.listener(|this, _, _window, cx| {
+                            this.team.update(cx, |team, cx| team.refresh(cx)).detach();
+                        }),
+                    ))
                 })
         });
 
@@ -1096,7 +1118,7 @@ impl Render for TeamVaultSection {
             if state.rows.is_empty() {
                 rows = rows.child(
                     div().p_2().child(
-                        Label::new("Nothing is shared yet.")
+                        Label::new(t("Nothing is shared yet."))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
@@ -1129,10 +1151,10 @@ impl Render for TeamVaultSection {
             .when(actions.share, |this| {
                 this.child(
                     h_flex().w_full().p_2().child(
-                        Button::new("team-vault-share", "Share a .env File\u{2026}")
+                        Button::new("team-vault-share", t("Share a .env File\u{2026}"))
                             .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
                             .tooltip(Tooltip::text(
-                                "Shares the .env open in the editor, or one you pick. Replacing one shows the difference first",
+                                t("Shares the .env open in the editor, or one you pick. Replacing one shows the difference first"),
                             ))
                             .on_click(cx.listener(|this, _, window, cx| this.share(window, cx))),
                     ),

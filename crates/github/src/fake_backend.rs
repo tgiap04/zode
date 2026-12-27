@@ -12,10 +12,14 @@ use parking_lot::Mutex;
 
 use crate::backend::{GithubBackend, GithubFuture};
 use crate::error::{GithubError, GithubResult};
+use crate::fake_lifecycle::{
+    FakeLifecycle, LifecycleChange, apply_lifecycle_change, fake_branch_pull_requests, fake_stack,
+};
 use crate::fake_pull_requests::{
     fake_pull_request_link, head_parts, open_fake_pull_request, open_fake_pull_requests_for,
 };
 use crate::fake_reviews::FakeReviews;
+use crate::graphql_lifecycle::too_many_branches;
 use crate::model::{
     Comment, GithubUser, Issue, IssueFilter, IssueState, IssueStateFilter, IssueType, IssueUpdate,
     Label, Milestone, NewIssue, OAuthScopes, Page, ParentIssue, ProjectItemContent, ProjectV2,
@@ -27,8 +31,11 @@ use crate::projects::{
     ProjectDetails, ProjectFieldInput, ProjectFieldKind, ProjectFieldValue, ProjectOwner,
     ProjectOwners, ProjectValue,
 };
-use crate::pull_requests::{MergeMethod, NewPullRequest, PullRequestDetails, PullRequestLink};
-use crate::reviews::{ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
+use crate::pull_requests::{BranchPullRequest, MAX_BRANCHES_PER_LOOKUP, PullRequestStack};
+use crate::pull_requests::{
+    MergeMethod, NewPullRequest, PullRequestDetails, PullRequestFile, PullRequestLink, ViewedState,
+};
+use crate::reviews::{NewReview, ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
 
 /// A write that reached the fake, with its values as given.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +80,17 @@ pub enum FakeWrite {
     AddReaction(String, ReactionContent),
     /// Node id of what the reaction was on.
     RemoveReaction(String, ReactionContent),
+    SubmitReview(RepositoryId, u64, NewReview),
+    /// Pull request node id, path, and whether it is now viewed.
+    SetFileViewed(String, String, bool),
+    /// The pull request id, and whether it was made a draft.
+    SetPullRequestDraft(String, bool),
+    /// The pull request id, the method and the head it was asked for at.
+    EnableAutoMerge(String, MergeMethod, String),
+    DisableAutoMerge(String),
+    /// The pull request id and the head it was asked for at.
+    EnqueuePullRequest(String, String),
+    DequeuePullRequest(String),
 }
 
 #[derive(Default)]
@@ -105,6 +123,7 @@ struct FakeState {
     pull_requests: Vec<(RepositoryId, PullRequest)>,
     pull_request_details: Vec<(RepositoryId, PullRequestDetails)>,
     reviews: FakeReviews,
+    lifecycle: FakeLifecycle,
     default_branches: Vec<(RepositoryId, String)>,
     visibilities: Vec<(RepositoryId, RepositoryVisibility)>,
     permissions: Vec<(RepositoryId, RepositoryPermission)>,
@@ -413,6 +432,31 @@ impl FakeGithubBackend {
         release
     }
 
+    /// One file of pull request `number`'s diff, in the order given.
+    pub fn with_pull_request_file(
+        self,
+        repository: &RepositoryId,
+        number: u64,
+        file: PullRequestFile,
+    ) -> Self {
+        self.with_state(|state| {
+            state.reviews.files.push((repository.clone(), number, file));
+        })
+    }
+
+    /// The next files page is read when asked for but answers only once the
+    /// returned sender fires.
+    pub fn hold_next_file_list(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        self.state.lock().reviews.held_file_lists.push_back(held);
+        release
+    }
+
+    /// The next submitted review reaches the fake and fails with `error`.
+    pub fn fail_next_review(&self, error: GithubError) {
+        self.state.lock().reviews.review_failures.push_back(error);
+    }
+
     fn held_review_write<T: Send + 'static>(&self, answer: GithubFuture<T>) -> GithubFuture<T> {
         let hold = self.state.lock().reviews.held_writes.pop_front();
         held_until(hold, answer)
@@ -449,6 +493,21 @@ impl FakeGithubBackend {
                 if let Some(head) = &mut details.head_branch {
                     head.oid = Some(oid.to_string());
                 }
+            }
+        }
+    }
+
+    /// Gives the pull request another branch to be merged into.
+    pub fn retarget_pull_request(&self, repository: &RepositoryId, number: u64, base: &str) {
+        let mut state = self.state.lock();
+        for (owner, pull_request) in &mut state.pull_requests {
+            if owner == repository && pull_request.number == number {
+                pull_request.base_ref_name = base.to_string();
+            }
+        }
+        for (owner, details) in &mut state.pull_request_details {
+            if owner == repository && details.pull_request.number == number {
+                details.pull_request.base_ref_name = base.to_string();
             }
         }
     }
@@ -616,6 +675,57 @@ impl FakeGithubBackend {
 
     fn held_project_write<T: Send + 'static>(&self, answer: GithubFuture<T>) -> GithubFuture<T> {
         let hold = self.state.lock().held_project_writes.pop_front();
+        held_until(hold, answer)
+    }
+
+    /// The next lifecycle write (draft, auto-merge or merge queue) is
+    /// refused with `error` and changes nothing.
+    pub fn fail_next_lifecycle_write(&self, error: GithubError) {
+        self.state
+            .lock()
+            .lifecycle
+            .failures
+            .push_back((error, false));
+    }
+
+    /// The next lifecycle write takes effect, then answers with `error`: the
+    /// outcome of a request whose answer was lost.
+    pub fn fail_next_lifecycle_write_after_applying(&self, error: GithubError) {
+        self.state
+            .lock()
+            .lifecycle
+            .failures
+            .push_back((error, true));
+    }
+
+    /// The next lifecycle write reaches the fake when asked for but answers
+    /// only once the returned sender fires.
+    pub fn hold_next_lifecycle_write(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        self.state.lock().lifecycle.held_writes.push_back(held);
+        release
+    }
+
+    fn lifecycle_write(
+        &self,
+        write: FakeWrite,
+        id: String,
+        change: LifecycleChange,
+    ) -> GithubFuture<()> {
+        let hold = self.state.lock().lifecycle.held_writes.pop_front();
+        let answer = self.write(write, |state| {
+            let failure = state.lifecycle.failures.pop_front();
+            if let Some((error, false)) = &failure {
+                return Err(error.clone());
+            }
+            apply_lifecycle_change(
+                &mut state.pull_requests,
+                &mut state.pull_request_details,
+                &id,
+                &change,
+            )?;
+            failure.map_or(Ok(()), |(error, _)| Err(error))
+        });
         held_until(hold, answer)
     }
 
@@ -1889,6 +1999,90 @@ impl GithubBackend for FakeGithubBackend {
         })
     }
 
+    fn set_pull_request_draft(&self, pull_request_id: String, draft: bool) -> GithubFuture<()> {
+        let write = FakeWrite::SetPullRequestDraft(pull_request_id.clone(), draft);
+        self.lifecycle_write(write, pull_request_id, LifecycleChange::Draft(draft))
+    }
+
+    fn enable_auto_merge(
+        &self,
+        pull_request_id: String,
+        method: MergeMethod,
+        expected_head_oid: String,
+    ) -> GithubFuture<()> {
+        let write =
+            FakeWrite::EnableAutoMerge(pull_request_id.clone(), method, expected_head_oid.clone());
+        let enabled_by = self
+            .state
+            .lock()
+            .viewer
+            .as_ref()
+            .map(|viewer| viewer.login.clone());
+        let change = LifecycleChange::EnableAutoMerge {
+            method,
+            expected_head_oid,
+            enabled_by,
+        };
+        self.lifecycle_write(write, pull_request_id, change)
+    }
+
+    fn disable_auto_merge(&self, pull_request_id: String) -> GithubFuture<()> {
+        let write = FakeWrite::DisableAutoMerge(pull_request_id.clone());
+        self.lifecycle_write(write, pull_request_id, LifecycleChange::DisableAutoMerge)
+    }
+
+    fn enqueue_pull_request(
+        &self,
+        pull_request_id: String,
+        expected_head_oid: String,
+    ) -> GithubFuture<()> {
+        let write =
+            FakeWrite::EnqueuePullRequest(pull_request_id.clone(), expected_head_oid.clone());
+        let change = LifecycleChange::Enqueue { expected_head_oid };
+        self.lifecycle_write(write, pull_request_id, change)
+    }
+
+    fn dequeue_pull_request(&self, pull_request_id: String) -> GithubFuture<()> {
+        let write = FakeWrite::DequeuePullRequest(pull_request_id.clone());
+        self.lifecycle_write(write, pull_request_id, LifecycleChange::Dequeue)
+    }
+
+    fn pull_request_stack(
+        &self,
+        repository: &RepositoryId,
+        head_branch: String,
+        base_branch: String,
+    ) -> GithubFuture<PullRequestStack> {
+        self.answer(|state| {
+            Ok(fake_stack(
+                repository,
+                &state.pull_requests,
+                &head_branch,
+                &base_branch,
+            ))
+        })
+    }
+
+    fn branch_pull_requests(
+        &self,
+        repository: &RepositoryId,
+        head: &RepositoryId,
+        branches: Vec<String>,
+    ) -> GithubFuture<HashMap<String, BranchPullRequest>> {
+        self.answer(|state| {
+            if branches.len() > MAX_BRANCHES_PER_LOOKUP {
+                return Err(too_many_branches());
+            }
+            Ok(fake_branch_pull_requests(
+                repository,
+                head,
+                &state.pull_requests,
+                &state.pull_request_details,
+                &branches,
+            ))
+        })
+    }
+
     fn list_review_threads(
         &self,
         repository: &RepositoryId,
@@ -1983,6 +2177,75 @@ impl GithubBackend for FakeGithubBackend {
             Ok(details)
         });
         held_until(hold, answer)
+    }
+
+    fn pull_request_files(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> GithubFuture<Page<PullRequestFile>> {
+        let (files, hold) = {
+            let mut state = self.state.lock();
+            let hold = state.reviews.held_file_lists.pop_front();
+            let files = state
+                .reviews
+                .files
+                .iter()
+                .filter(|(owner, pull_request, _)| owner == repository && *pull_request == number)
+                .map(|(_, _, file)| file.clone())
+                .collect();
+            (files, hold)
+        };
+        let page = self.page(files, cursor);
+        held_until(hold, self.answer(|_| page))
+    }
+
+    fn submit_review(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        review: NewReview,
+    ) -> GithubFuture<()> {
+        let write = FakeWrite::SubmitReview(repository.clone(), number, review);
+        let answer = self.write(write, |state| {
+            state
+                .reviews
+                .review_failures
+                .pop_front()
+                .map_or(Ok(()), Err)
+        });
+        self.held_review_write(answer)
+    }
+
+    fn set_file_viewed(
+        &self,
+        pull_request_id: String,
+        path: String,
+        viewed: bool,
+    ) -> GithubFuture<()> {
+        let write = FakeWrite::SetFileViewed(pull_request_id.clone(), path.clone(), viewed);
+        let answer = self.write(write, |state| {
+            let new_state = if viewed {
+                ViewedState::Viewed
+            } else {
+                ViewedState::Unviewed
+            };
+            let mut found = false;
+            for (_, details) in &mut state.pull_request_details {
+                if details.pull_request.id != pull_request_id {
+                    continue;
+                }
+                for file in &mut details.files {
+                    if file.path == path {
+                        file.viewed = new_state;
+                        found = true;
+                    }
+                }
+            }
+            found.then_some(()).ok_or(GithubError::NotFound)
+        });
+        self.held_review_write(answer)
     }
 
     fn merge_pull_request(

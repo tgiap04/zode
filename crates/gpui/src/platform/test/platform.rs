@@ -3,8 +3,8 @@ use crate::{
     DummyKeyboardMapper, ForegroundExecutor, Keymap, NoopTextSystem, Notification, Platform,
     PlatformDisplay, PlatformHeadlessRenderer, PlatformKeyboardLayout, PlatformKeyboardMapper,
     PlatformTextSystem, PromptButton, ScreenCaptureFrame, ScreenCaptureSource, ScreenCaptureStream,
-    SourceMetadata, Task, TestDisplay, TestWindow, ThermalState, WindowAppearance, WindowParams,
-    size,
+    SourceMetadata, SystemWakeLock, Task, TestDisplay, TestWindow, ThermalState, WindowAppearance,
+    WindowParams, size,
 };
 use anyhow::Result;
 use collections::VecDeque;
@@ -40,6 +40,15 @@ pub(crate) struct TestPlatform {
     /// for a real OS assertion so a test can assert on the *policy* -- when a
     /// lock is taken and when it is let go -- without a display.
     pub display_wake_reasons: RefCell<Vec<String>>,
+    /// The same for the locks that keep only the computer awake.
+    pub system_wake_reasons: RefCell<Vec<String>>,
+    /// Whether `keep_system_awake` can answer at all.
+    pub system_wake_supported: RefCell<bool>,
+    /// The count last set on the Dock icon.
+    pub dock_badge: RefCell<usize>,
+    /// The ids of the notifications posted without the OS's sound. They are in
+    /// `posted_notifications` too.
+    pub silent_notifications: RefCell<Vec<String>>,
     /// What `on_battery` should answer. Defaults to `None` -- the same "cannot
     /// tell" a desktop gives -- so a test that does not care is not silently
     /// pretending to be a laptop.
@@ -179,6 +188,10 @@ impl TestPlatform {
             tray_icon_click: Default::default(),
             outside_mouse_down: Default::default(),
             display_wake_supported: RefCell::new(true),
+            system_wake_reasons: Default::default(),
+            system_wake_supported: RefCell::new(true),
+            dock_badge: Default::default(),
+            silent_notifications: Default::default(),
             posted_notifications: Default::default(),
             withdrawn_notifications: Default::default(),
             notifications_supported: RefCell::new(false),
@@ -329,6 +342,39 @@ impl Platform for TestPlatform {
 
     fn post_notification(&self, notification: Notification) {
         self.posted_notifications.borrow_mut().push(notification);
+    }
+
+    fn post_silent_notification(&self, notification: Notification) {
+        self.silent_notifications
+            .borrow_mut()
+            .push(notification.id.to_string());
+        self.post_notification(notification);
+    }
+
+    fn set_dock_badge(&self, count: usize) {
+        *self.dock_badge.borrow_mut() = count;
+    }
+
+    fn can_keep_system_awake(&self) -> bool {
+        *self.system_wake_supported.borrow()
+    }
+
+    fn keep_system_awake(&self, reason: &str) -> Option<SystemWakeLock> {
+        if !*self.system_wake_supported.borrow() {
+            return None;
+        }
+        let platform = self.weak.upgrade()?;
+        let reason = reason.to_string();
+        platform
+            .system_wake_reasons
+            .borrow_mut()
+            .push(reason.clone());
+        Some(SystemWakeLock::new(move || {
+            let mut held = platform.system_wake_reasons.borrow_mut();
+            if let Some(index) = held.iter().rposition(|held| *held == reason) {
+                held.remove(index);
+            }
+        }))
     }
 
     fn withdraw_notification(&self, id: &str) {

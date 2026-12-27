@@ -4,7 +4,8 @@
 //! app are run by a second, windowless `zode` process. It holds each agent's
 //! pty and the latest of its output; Zode shows an agent by connecting to a
 //! socket only this user can reach, and lets go of it by disconnecting. The
-//! host ends by itself once it has no agent left.
+//! host ends by itself once it has no agent left. It runs ordinary terminals the
+//! same way, for a user who asked for that.
 //!
 //! Everything here blocks, on threads: the host has no executor, and the app
 //! must not tie one of its own up in a socket read.
@@ -13,10 +14,15 @@ mod client;
 mod host;
 mod protocol;
 mod replay;
+#[cfg(all(test, unix))]
+mod terminal_tests;
 #[cfg(test)]
 mod tests;
 
-pub use client::{Attached, FromHost, ToHost, attach, kill, list, set_note, start};
+pub use client::{
+    Attached, AttachedTerminal, FoundTerminal, FromHost, Replayed, ToHost, attach, attach_terminal,
+    kill, list, list_terminals, record, set_note, start, start_terminal,
+};
 pub use host::serve;
 pub use protocol::{Hosted, Launch, Size};
 

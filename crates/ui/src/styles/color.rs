@@ -1,6 +1,7 @@
 use crate::{Label, LabelCommon, component_prelude::*, v_flex};
 use documented::{DocumentedFields, DocumentedVariants};
 use gpui::{App, Hsla, IntoElement, ParentElement, Styled};
+use i18n::t;
 use theme::ActiveTheme;
 
 /// Sets a color that has a consistent meaning across all themes.
@@ -156,28 +157,28 @@ impl Component for Color {
                         vec![
                             single_example(
                                 "Default",
-                                Label::new("Default text color")
+                                Label::new(t("Default text color"))
                                     .color(Color::Default)
                                     .into_any_element(),
                             )
                             .description(Color::Default.get_variant_docs()),
                             single_example(
                                 "Muted",
-                                Label::new("Muted text color")
+                                Label::new(t("Muted text color"))
                                     .color(Color::Muted)
                                     .into_any_element(),
                             )
                             .description(Color::Muted.get_variant_docs()),
                             single_example(
                                 "Accent",
-                                Label::new("Accent text color")
+                                Label::new(t("Accent text color"))
                                     .color(Color::Accent)
                                     .into_any_element(),
                             )
                             .description(Color::Accent.get_variant_docs()),
                             single_example(
                                 "Disabled",
-                                Label::new("Disabled text color")
+                                Label::new(t("Disabled text color"))
                                     .color(Color::Disabled)
                                     .into_any_element(),
                             )
@@ -189,28 +190,28 @@ impl Component for Color {
                         vec![
                             single_example(
                                 "Success",
-                                Label::new("Success status")
+                                Label::new(t("Success status"))
                                     .color(Color::Success)
                                     .into_any_element(),
                             )
                             .description(Color::Success.get_variant_docs()),
                             single_example(
                                 "Warning",
-                                Label::new("Warning status")
+                                Label::new(t("Warning status"))
                                     .color(Color::Warning)
                                     .into_any_element(),
                             )
                             .description(Color::Warning.get_variant_docs()),
                             single_example(
                                 "Error",
-                                Label::new("Error status")
+                                Label::new(t("Error status"))
                                     .color(Color::Error)
                                     .into_any_element(),
                             )
                             .description(Color::Error.get_variant_docs()),
                             single_example(
                                 "Info",
-                                Label::new("Info status")
+                                Label::new(t("Info status"))
                                     .color(Color::Info)
                                     .into_any_element(),
                             )
@@ -222,28 +223,28 @@ impl Component for Color {
                         vec![
                             single_example(
                                 "Created",
-                                Label::new("Created item")
+                                Label::new(t("Created item"))
                                     .color(Color::Created)
                                     .into_any_element(),
                             )
                             .description(Color::Created.get_variant_docs()),
                             single_example(
                                 "Modified",
-                                Label::new("Modified item")
+                                Label::new(t("Modified item"))
                                     .color(Color::Modified)
                                     .into_any_element(),
                             )
                             .description(Color::Modified.get_variant_docs()),
                             single_example(
                                 "Deleted",
-                                Label::new("Deleted item")
+                                Label::new(t("Deleted item"))
                                     .color(Color::Deleted)
                                     .into_any_element(),
                             )
                             .description(Color::Deleted.get_variant_docs()),
                             single_example(
                                 "Conflict",
-                                Label::new("Conflict item")
+                                Label::new(t("Conflict item"))
                                     .color(Color::Conflict)
                                     .into_any_element(),
                             )

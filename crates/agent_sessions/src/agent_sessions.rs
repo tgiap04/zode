@@ -26,15 +26,28 @@
 //! `Fs`, the agent's own CLI, or `remove_from_store`, always from the layer that
 //! owns the confirmation.
 
+mod account_stores;
 mod antigravity;
 mod claude;
 mod claude_log;
 mod codex;
 mod copilot;
+mod cursor;
+mod droid;
+#[cfg(test)]
+mod excerpt_tests;
+mod file_provider;
+mod gemini;
+mod kimi;
 mod opencode;
 mod provider;
 mod session_index;
+#[cfg(test)]
+mod sleep_store_tests;
+#[cfg(test)]
+mod store_tests;
 mod summary;
+mod transcript_excerpt;
 mod transcript_search;
 pub mod wire;
 
@@ -63,6 +76,9 @@ pub fn is_editor_session(session: &SessionSummary) -> bool {
             .starts_with(EDITOR_PROMPT_MARKER)
 }
 
+pub use account_stores::{
+    AccountStore, SessionHolder, find_session_holder, session_holder, set_account_stores,
+};
 pub use antigravity::AntigravityProvider;
 pub use claude::{
     ClaudeProvider, PermissionModeLine, PermissionModeScan, ReplyError,
@@ -70,6 +86,10 @@ pub use claude::{
 };
 pub use codex::CodexProvider;
 pub use copilot::CopilotProvider;
+pub use cursor::CursorProvider;
+pub use droid::DroidProvider;
+pub use gemini::GeminiProvider;
+pub use kimi::KimiProvider;
 pub use opencode::OpenCodeProvider;
 pub use provider::{SessionProvider, is_safe_component};
 pub use session_index::SessionIndex;
@@ -77,6 +97,7 @@ pub use summary::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionSummary, Speaker,
     SubagentEvent, SubagentSummary, TranscriptProgress, TurnMark,
 };
+pub use transcript_excerpt::{Limits, Utterance, Voice};
 pub use transcript_search::{TranscriptHit, TranscriptSearch};
 
 use std::sync::Arc;
@@ -88,8 +109,12 @@ pub fn default_providers() -> Vec<Arc<dyn SessionProvider>> {
         Arc::new(ClaudeProvider::new(ClaudeProvider::default_root())),
         Arc::new(CodexProvider::new(CodexProvider::default_root())),
         Arc::new(CopilotProvider::new(CopilotProvider::default_root())),
-        Arc::new(OpenCodeProvider::new(OpenCodeProvider::default_root())),
+        provider_for(AgentKind::OpenCode),
         Arc::new(AntigravityProvider::new(AntigravityProvider::default_root())),
+        Arc::new(GeminiProvider::new(GeminiProvider::default_root())),
+        Arc::new(CursorProvider::new(CursorProvider::default_root())),
+        Arc::new(DroidProvider::new(DroidProvider::default_root())),
+        provider_for(AgentKind::Kimi),
     ]
 }
 
@@ -103,9 +128,19 @@ pub fn provider_for(agent: AgentKind) -> Arc<dyn SessionProvider> {
         AgentKind::Claude => Arc::new(ClaudeProvider::new(ClaudeProvider::default_root())),
         AgentKind::Codex => Arc::new(CodexProvider::new(CodexProvider::default_root())),
         AgentKind::Copilot => Arc::new(CopilotProvider::new(CopilotProvider::default_root())),
-        AgentKind::OpenCode => Arc::new(OpenCodeProvider::new(OpenCodeProvider::default_root())),
+        AgentKind::OpenCode => {
+            let root = OpenCodeProvider::default_root();
+            account_stores::with_accounts(OpenCodeProvider::new(root.clone()), root)
+        }
         AgentKind::Antigravity => {
             Arc::new(AntigravityProvider::new(AntigravityProvider::default_root()))
+        }
+        AgentKind::Gemini => Arc::new(GeminiProvider::new(GeminiProvider::default_root())),
+        AgentKind::Cursor => Arc::new(CursorProvider::new(CursorProvider::default_root())),
+        AgentKind::Droid => Arc::new(DroidProvider::new(DroidProvider::default_root())),
+        AgentKind::Kimi => {
+            let root = KimiProvider::default_root();
+            account_stores::with_accounts(KimiProvider::new(root.clone()), root)
         }
     }
 }
@@ -243,13 +278,7 @@ mod tests {
             .iter()
             .map(|provider| provider.agent())
             .collect();
-        for agent in [
-            AgentKind::Claude,
-            AgentKind::Codex,
-            AgentKind::Copilot,
-            AgentKind::OpenCode,
-            AgentKind::Antigravity,
-        ] {
+        for agent in AgentKind::ALL {
             assert!(agents.contains(&agent), "{} has no store", agent.label());
             assert_eq!(provider_for(agent).agent(), agent);
         }

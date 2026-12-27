@@ -13,6 +13,7 @@ use gpui::{
     Action, DismissEvent, EventEmitter, FocusHandle, Focusable, ScrollHandle, Subscription, Task,
     WeakEntity,
 };
+use i18n::t;
 use project::AgentId;
 use settings::{AgentUsageDisplay, SettingsStore};
 use ui::{PopoverMenuHandle, design_metrics::overlay, prelude::*};
@@ -415,13 +416,13 @@ impl Render for UsagePanel {
             .child(self.footer_link(
                 Item::UsageDetails,
                 "usage-panel-details",
-                "Usage details & history",
+                t("Usage details & history"),
                 cx,
             ))
             .child(self.footer_link(
                 Item::ManageAccounts,
                 "usage-panel-accounts",
-                "Manage Accounts…",
+                t("Manage Accounts…"),
                 cx,
             ));
 

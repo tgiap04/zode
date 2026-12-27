@@ -2,6 +2,7 @@ use super::register_zode_scheme;
 use anyhow::{Context as _, Result};
 use db::kvp::Dismissable;
 use gpui::{App, AppContext as _, AsyncApp, Context, DismissEvent, PromptLevel, Window, actions};
+use i18n::{t, tr};
 use release_channel::ReleaseChannel;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -107,9 +108,9 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
         if cfg!(any(target_os = "linux", target_os = "freebsd")) {
             let prompt = cx.prompt(
                 PromptLevel::Warning,
-                "CLI should already be installed",
+                t("CLI should already be installed"),
                 Some(LINUX_PROMPT_DETAIL),
-                &["Ok"],
+                &[gpui::PromptButton::ok(t("Ok"))],
             );
             cx.background_spawn(prompt).detach();
             return Ok(());
@@ -124,10 +125,10 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
             workspace.show_toast(
                 Toast::new(
                     NotificationId::unique::<InstalledZedCli>(),
-                    format!(
-                        "Installed `zode` to {}. You can launch {} from your terminal.",
-                        path.to_string_lossy(),
-                        ReleaseChannel::global(cx).display_name()
+                    tr!(
+                        "Installed `zode` to {path}. You can launch {global} from your terminal.",
+                        path = path.to_string_lossy(),
+                        global = ReleaseChannel::global(cx).display_name()
                     ),
                 ),
                 cx,
@@ -136,7 +137,7 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
         register_zode_scheme(cx).await.log_err();
         Ok(())
     })
-    .detach_and_prompt_err("Error installing zode CLI", window, cx, |_, _, _| None);
+    .detach_and_prompt_err(t("Error installing zode CLI"), window, cx, |_, _, _| None);
 }
 
 struct CliInstallOffer;
@@ -181,15 +182,15 @@ fn show_cli_install_offer(cx: &mut App) {
     show_app_notification(NotificationId::unique::<CliInstallOffer>(), cx, |cx| {
         cx.new(|cx| {
             MessageNotification::new(
-                "Install the `zode` command to open files and folders from any terminal.",
+                t("Install the `zode` command to open files and folders from any terminal."),
                 cx,
             )
-            .primary_message("Install")
+            .primary_message(t("Install"))
             .primary_on_click(|window, cx| {
                 window.dispatch_action(Box::new(InstallCliBinary), cx);
                 cx.emit(DismissEvent);
             })
-            .secondary_message("Don't Ask Again")
+            .secondary_message(t("Don't Ask Again"))
             .secondary_on_click(|_, cx| {
                 CliInstallOffer::set_dismissed(true, cx);
                 cx.emit(DismissEvent);

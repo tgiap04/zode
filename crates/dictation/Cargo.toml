@@ -1,0 +1,54 @@
+[package]
+name = "dictation"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/dictation.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+audio.workspace = true
+cpal.workspace = true
+db.workspace = true
+futures.workspace = true
+gpui.workspace = true
+http_client.workspace = true
+i18n.workspace = true
+issue_trackers.workspace = true
+log.workspace = true
+menu.workspace = true
+serde_json.workspace = true
+settings.workspace = true
+sys-locale.workspace = true
+ui.workspace = true
+ui_input.workspace = true
+url.workspace = true
+util.workspace = true
+workspace.workspace = true
+zode_actions.workspace = true
+zode_credentials_provider.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { workspace = true, features = ["NSBundle", "NSError", "NSString"] }
+
+[dev-dependencies]
+credentials_provider.workspace = true
+editor = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+http_client = { workspace = true, features = ["test-support"] }
+issue_trackers = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+remote_connection = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+terminal = { workspace = true, features = ["test-support"] }
+terminal_view = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }

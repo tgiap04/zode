@@ -6,6 +6,7 @@
 
 use container::Resource;
 use gpui::{AnyElement, WeakEntity};
+use i18n::{translate, translated};
 use ui::prelude::*;
 
 use crate::compose_actions::{ComposeCommand, ComposeContext, ComposeEntry, is_service_row};
@@ -68,8 +69,12 @@ fn compose_button(
     let selector = format!("compose-button:{label}:{}", resource.id);
     let element_id = SharedString::from(format!("compose-{label}-{}", resource.id));
     let tooltip = match &entry.blocked {
-        Some(reason) => format!("{label}: {reason}"),
-        None => label.to_string(),
+        Some(reason) => format!(
+            "{}: {}",
+            translate(label),
+            translated(reason).unwrap_or(reason)
+        ),
+        None => translate(label).to_string(),
     };
     div()
         .debug_selector(move || selector)

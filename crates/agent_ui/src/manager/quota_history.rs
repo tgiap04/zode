@@ -3,6 +3,7 @@
 
 use chrono::Utc;
 use gpui::{Context, Hsla, PathBuilder, Pixels, Render, Task, Window, canvas, point};
+use i18n::{t, tr};
 use ui::prelude::*;
 use util::ResultExt as _;
 
@@ -43,10 +44,10 @@ impl QuotaHistory {
 
 impl Render for QuotaHistory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = section("Quota history");
+        let body = section(t("Quota history"));
         match &self.charts {
-            None => body.child(muted("Reading…")),
-            Some(charts) if charts.is_empty() => body.child(muted("No readings yet")),
+            None => body.child(muted(t("Reading…"))),
+            Some(charts) if charts.is_empty() => body.child(muted(t("No readings yet"))),
             Some(charts) => {
                 let now = Utc::now().timestamp();
                 body.children(charts.iter().map(|chart| drawn(chart, now, cx)))
@@ -173,8 +174,8 @@ fn drawn(chart: &Chart, now: i64, cx: &App) -> impl IntoElement + use<> {
                         .child(
                             h_flex()
                                 .justify_between()
-                                .child(muted(format!("{DAYS} days ago")))
-                                .child(muted("Now")),
+                                .child(muted(tr!("{days} days ago", days = DAYS)))
+                                .child(muted(t("Now"))),
                         ),
                 )
                 .child(

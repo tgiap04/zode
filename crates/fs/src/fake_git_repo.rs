@@ -11,10 +11,10 @@ use git::{
     blame::Blame,
     repository::{
         AskPassDelegate, Branch, CommitDataReader, CommitDetails, CommitOptions,
-        CreateWorktreeTarget, FetchOptions, GRAPH_CHUNK_SIZE, GitRepository,
-        GitRepositoryCheckpoint, GraphCommitData, InitialGraphCommitData, LogOrder, LogSource,
-        PushOptions, PushSettings, RefEdit, Remote, RepoPath, ResetMode, SearchCommitArgs,
-        Worktree,
+        CreateWorktreeTarget, EMPTY_TREE_OID, FetchOptions, FileBytes, FileVersion,
+        GRAPH_CHUNK_SIZE, GitOperation, GitRepository, GitRepositoryCheckpoint, GraphCommitData,
+        InitialGraphCommitData, LogOrder, LogSource, OperationOutcome, OperationStep, PushOptions,
+        PushSettings, RefEdit, Remote, RepoPath, ResetMode, SearchCommitArgs, Worktree,
     },
     stash::GitStash,
     status::{
@@ -89,6 +89,10 @@ pub struct FakeGitRepositoryState {
     /// host older than the base field does.
     pub simulated_create_branch_drops_base: bool,
     pub refs: HashMap<String, String>,
+    /// The bytes of files, keyed by `<revision>:<path>` or by object id.
+    pub file_versions: HashMap<String, Vec<u8>>,
+    /// The worktrees made with only some folders, and which.
+    pub sparse_worktrees: Vec<(PathBuf, Vec<String>)>,
     pub graph_commits: Vec<Arc<InitialGraphCommitData>>,
     pub graph_commit_details: HashMap<Oid, GraphCommitData>,
     pub stash_entries: GitStash,
@@ -109,6 +113,21 @@ pub struct FakeGitRepositoryState {
     /// The remote ref each local branch tracks, by branch name, and how far
     /// apart the two are.
     pub upstreams: HashMap<String, (String, git::repository::UpstreamTrackingStatus)>,
+    /// The merge, rebase, cherry-pick or revert that is paused.
+    pub operation: Option<GitOperation>,
+    /// The commands run on paused operations and on commits, oldest first.
+    pub operation_commands: Vec<String>,
+    /// Makes the next cherry-pick or revert stop on these paths.
+    pub simulated_operation_conflicts: Vec<RepoPath>,
+    /// Makes operation steps, cherry-picks, reverts and checkouts of a commit
+    /// fail with this as git's output.
+    pub simulated_operation_error: Option<String>,
+    /// What a checkout of a commit would leave behind on a detached HEAD.
+    pub commits_left_behind: usize,
+    /// Git's reasons to refuse the removal of a worktree, by its path.
+    pub worktree_removal_refusals: HashMap<PathBuf, String>,
+    /// Fails the check for such reasons, as a host that does not know it does.
+    pub simulated_removal_check_error: Option<String>,
 }
 
 impl FakeGitRepositoryState {
@@ -139,6 +158,8 @@ impl FakeGitRepositoryState {
             remotes: HashMap::default(),
             remote_refs: HashMap::default(),
             upstreams: HashMap::default(),
+            file_versions: Default::default(),
+            sparse_worktrees: Vec::new(),
             graph_commits: Vec::new(),
             graph_commit_details: HashMap::default(),
             commit_history: Vec::new(),
@@ -148,7 +169,48 @@ impl FakeGitRepositoryState {
             simulated_stash_apply_conflicts: Vec::new(),
             stash_serial: 0,
             recent_commit_subjects: Vec::new(),
+            operation: None,
+            operation_commands: Vec::new(),
+            simulated_operation_conflicts: Vec::new(),
+            simulated_operation_error: None,
+            commits_left_behind: 0,
+            worktree_removal_refusals: HashMap::default(),
+            simulated_removal_check_error: None,
         }
+    }
+
+    /// Records `command`, which fails when a test asked for that.
+    fn run_operation_command(&mut self, command: String) -> Result<()> {
+        self.operation_commands.push(command);
+        if let Some(error) = &self.simulated_operation_error {
+            bail!("{error}");
+        }
+        Ok(())
+    }
+
+    fn apply_commit(&mut self, operation: GitOperation, commit: Oid) -> Result<OperationOutcome> {
+        if let Some(paused) = self.operation {
+            bail!(
+                "A {} is already in progress. Continue or abort it first.",
+                paused.command()
+            );
+        }
+        self.run_operation_command(format!("{} {commit}", operation.command()))?;
+        let conflicts = std::mem::take(&mut self.simulated_operation_conflicts);
+        if conflicts.is_empty() {
+            return Ok(OperationOutcome::Finished);
+        }
+        self.operation = Some(operation);
+        for path in conflicts {
+            self.unmerged_paths.insert(
+                path,
+                UnmergedStatus {
+                    first_head: git::status::UnmergedStatusCode::Updated,
+                    second_head: git::status::UnmergedStatusCode::Updated,
+                },
+            );
+        }
+        Ok(OperationOutcome::StoppedOnConflicts)
     }
 }
 
@@ -281,7 +343,8 @@ impl GitRepository for FakeGitRepository {
         _commit: String,
         _cx: AsyncApp,
     ) -> BoxFuture<'_, Result<git::repository::CommitDiff>> {
-        unimplemented!()
+        // The fake's commits carry no files, and views that show one still ask.
+        async { Ok(git::repository::CommitDiff { files: Vec::new() }) }.boxed()
     }
 
     fn set_index_text(
@@ -315,9 +378,16 @@ impl GitRepository for FakeGitRepository {
         async move { fut.await.ok() }.boxed()
     }
 
-    fn diff_tree(&self, _request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>> {
+    fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>> {
         let mut entries = HashMap::default();
-        self.with_state_async(false, |state| {
+        let lists_every_file = request.base().as_ref() == EMPTY_TREE_OID;
+        self.with_state_async(false, move |state| {
+            if lists_every_file {
+                for path in state.head_contents.keys() {
+                    entries.insert(path.clone(), TreeDiffStatus::Added);
+                }
+                return Ok(TreeDiff { entries });
+            }
             for (path, content) in &state.head_contents {
                 let status = if let Some((oid, original)) = state
                     .merge_base_contents
@@ -371,10 +441,28 @@ impl GitRepository for FakeGitRepository {
         // `show` runs while a repository loads, and a delay here reorders what
         // every test that opens one sees.
         let known = self.fs.with_git_state(&self.dot_git_path, false, |state| {
-            state.refs.get(&commit).cloned()
+            // `<name>^{commit}` asks whether there is such a commit, so only a
+            // name the repository holds answers.
+            let Some(name) = commit.strip_suffix("^{commit}") else {
+                return Ok(state.refs.get(&commit).cloned());
+            };
+            let full_names = [
+                name.to_string(),
+                format!("refs/heads/{name}"),
+                format!("refs/remotes/{name}"),
+                format!("refs/tags/{name}"),
+            ];
+            if let Some(sha) = full_names.iter().find_map(|name| state.refs.get(name)) {
+                return Ok(Some(sha.clone()));
+            }
+            let branch = name.strip_prefix("refs/heads/").unwrap_or(name);
+            if name == "HEAD" || state.branches.contains(branch) {
+                return Ok(Some("fake-sha".to_string()));
+            }
+            Err(anyhow::anyhow!("unknown revision {name}"))
         });
         async move {
-            let sha = known?.unwrap_or(commit);
+            let sha = known??.unwrap_or(commit);
             Ok(CommitDetails {
                 sha: sha.into(),
                 message: "initial commit".into(),
@@ -382,6 +470,84 @@ impl GitRepository for FakeGitRepository {
             })
         }
         .boxed()
+    }
+
+    fn operation_in_progress(&self) -> BoxFuture<'_, Result<Option<GitOperation>>> {
+        self.with_state_async(false, |state| Ok(state.operation))
+    }
+
+    fn step_operation(
+        &self,
+        operation: GitOperation,
+        step: OperationStep,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        self.with_state_async(true, move |state| {
+            if state.operation != Some(operation) {
+                bail!(
+                    "This checkout is no longer in the middle of a {}.",
+                    operation.command()
+                );
+            }
+            if step == OperationStep::Skip && !operation.can_skip() {
+                bail!("A merge has no commit to skip.");
+            }
+            state.run_operation_command(format!("{} {}", operation.command(), step.flag()))?;
+            if step == OperationStep::Continue && !state.unmerged_paths.is_empty() {
+                bail!("you must resolve all merge conflicts first");
+            }
+            state.operation = None;
+            state.unmerged_paths.clear();
+            Ok(OperationOutcome::Finished)
+        })
+    }
+
+    fn cherry_pick(
+        &self,
+        commit: Oid,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        self.with_state_async(true, move |state| {
+            state.apply_commit(GitOperation::CherryPick, commit)
+        })
+    }
+
+    fn revert(
+        &self,
+        commit: Oid,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<OperationOutcome>> {
+        self.with_state_async(true, move |state| {
+            state.apply_commit(GitOperation::Revert, commit)
+        })
+    }
+
+    fn commits_left_behind(&self, _target: Oid) -> BoxFuture<'_, Result<usize>> {
+        self.with_state_async(false, |state| {
+            Ok(match state.current_branch_name {
+                Some(_) => 0,
+                None => state.commits_left_behind,
+            })
+        })
+    }
+
+    fn checkout_commit(
+        &self,
+        commit: Oid,
+        _env: Arc<HashMap<String, String>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        self.with_state_async(true, move |state| {
+            if let Some(paused) = state.operation {
+                bail!(
+                    "A {} is already in progress. Continue or abort it first.",
+                    paused.command()
+                );
+            }
+            state.run_operation_command(format!("checkout --detach {commit}"))?;
+            state.current_branch_name = None;
+            state.refs.insert("HEAD".into(), commit.to_string());
+            Ok(())
+        })
     }
 
     fn reset(
@@ -634,7 +800,23 @@ impl GitRepository for FakeGitRepository {
     /// them through the panel's own fixtures, and an empty list is the honest
     /// answer for a repository nobody gave tags to.
     fn tags(&self) -> BoxFuture<'_, Result<Vec<git::repository::Tag>>> {
-        async move { Ok(Vec::new()) }.boxed()
+        let tags = self.fs.with_git_state(&self.dot_git_path, false, |state| {
+            let mut tags: Vec<_> = state
+                .refs
+                .iter()
+                .filter_map(|(name, sha)| {
+                    Some(git::repository::Tag {
+                        name: name.strip_prefix("refs/tags/")?.to_string().into(),
+                        sha: sha.clone().into(),
+                        is_annotated: false,
+                        message: None,
+                    })
+                })
+                .collect();
+            tags.sort_by(|a, b| a.name.cmp(&b.name));
+            tags
+        });
+        async move { tags }.boxed()
     }
 
     fn checkout_tag(&self, _name: String) -> BoxFuture<'_, Result<()>> {
@@ -930,12 +1112,91 @@ impl GitRepository for FakeGitRepository {
         .boxed()
     }
 
-    fn remove_worktree(&self, path: PathBuf, _force: bool) -> BoxFuture<'_, Result<()>> {
+    fn create_sparse_worktree(
+        &self,
+        target: CreateWorktreeTarget,
+        path: PathBuf,
+        directories: Vec<String>,
+    ) -> BoxFuture<'_, Result<()>> {
+        let made = self.create_worktree(target, path.clone());
+        async move {
+            made.await?;
+            self.fs
+                .with_git_state(&self.dot_git_path, false, move |state| {
+                    state.sparse_worktrees.push((path, directories));
+                })
+        }
+        .boxed()
+    }
+
+    fn load_file_bytes(
+        &self,
+        path: RepoPath,
+        version: FileVersion,
+        limit: u64,
+    ) -> BoxFuture<'_, Result<Option<FileBytes>>> {
+        async move {
+            let content = match version {
+                FileVersion::Worktree => {
+                    let work_directory = self
+                        .dot_git_path
+                        .parent()
+                        .context("a repository without a working directory")?;
+                    let file = work_directory.join(path.as_std_path());
+                    self.fs.load_bytes(&file).await.ok()
+                }
+                FileVersion::Revision(revision) => {
+                    self.fs.with_git_state(&self.dot_git_path, false, |state| {
+                        let spec = format!("{revision}:{}", path.as_unix_str());
+                        state.file_versions.get(&spec).cloned().or_else(|| {
+                            let head = state.head_contents.get(&path)?;
+                            (revision == "HEAD").then(|| head.clone().into_bytes())
+                        })
+                    })?
+                }
+                FileVersion::Object(oid) => {
+                    self.fs.with_git_state(&self.dot_git_path, false, |state| {
+                        state
+                            .file_versions
+                            .get(&oid.to_string())
+                            .cloned()
+                            .or_else(|| state.oids.get(&oid).map(|text| text.clone().into_bytes()))
+                    })?
+                }
+            };
+            Ok(content.map(|content| {
+                let size = content.len() as u64;
+                FileBytes {
+                    size,
+                    content: (size <= limit).then_some(content),
+                }
+            }))
+        }
+        .boxed()
+    }
+
+    fn check_worktree_removal(&self, path: PathBuf) -> BoxFuture<'_, Result<Option<String>>> {
+        self.with_state_async(false, move |state| {
+            if let Some(error) = &state.simulated_removal_check_error {
+                bail!("{error}");
+            }
+            Ok(state.worktree_removal_refusals.get(&path).cloned())
+        })
+    }
+
+    fn remove_worktree(&self, path: PathBuf, force: bool) -> BoxFuture<'_, Result<()>> {
         let fs = self.fs.clone();
         let executor = self.executor.clone();
         let common_dir_path = self.common_dir_path.clone();
         async move {
             executor.simulate_random_delay().await;
+
+            if !force {
+                let refusal = fs.with_git_state(&self.dot_git_path, false, |state| {
+                    state.worktree_removal_refusals.get(&path).cloned()
+                })?;
+                anyhow::ensure!(refusal.is_none(), "{}", refusal.unwrap_or_default());
+            }
 
             // Try to read the worktree's .git file to find its entry
             // directory. If the working tree is already gone (e.g. the
@@ -1091,6 +1352,27 @@ impl GitRepository for FakeGitRepository {
             state.current_branch_name = Some(name);
             Ok(())
         })
+    }
+
+    fn create_tracking_branch(
+        &self,
+        name: String,
+        base_branch: String,
+    ) -> BoxFuture<'_, Result<()>> {
+        async move {
+            self.create_branch(name.clone(), Some(base_branch.clone()))
+                .await?;
+            self.with_state_async(true, move |state| {
+                let in_step = git::repository::UpstreamTrackingStatus {
+                    ahead: 0,
+                    behind: 0,
+                };
+                state.upstreams.insert(name, (base_branch, in_step));
+                Ok(())
+            })
+            .await
+        }
+        .boxed()
     }
 
     fn rename_branch(&self, branch: String, new_name: String) -> BoxFuture<'_, Result<()>> {
@@ -1589,7 +1871,13 @@ impl GitRepository for FakeGitRepository {
     }
 
     fn get_push_remote(&self, _branch: String) -> BoxFuture<'_, Result<Option<Remote>>> {
-        unimplemented!()
+        self.with_state_async(false, |state| {
+            Ok(state
+                .push_settings
+                .remote
+                .clone()
+                .map(|name| Remote { name: name.into() }))
+        })
     }
 
     fn push_settings(

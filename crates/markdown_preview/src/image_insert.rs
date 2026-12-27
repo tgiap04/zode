@@ -11,6 +11,7 @@ use gpui::{
     App, ClipboardEntry, Context, Entity, ExternalPaths, Image, InteractiveElement,
     PathPromptOptions, Window,
 };
+use i18n::t;
 use language::Buffer;
 use project::{DirectoryLister, Fs};
 use util::ResultExt as _;
@@ -127,7 +128,7 @@ impl MarkdownPreviewView {
                     directories: false,
                     multiple: false,
                     show_hidden: false,
-                    prompt: Some("Insert Image".into()),
+                    prompt: Some(t("Insert Image").into()),
                 };
                 workspace.prompt_for_open_path(options, lister, window, cx)
             })
@@ -161,7 +162,7 @@ impl MarkdownPreviewView {
             .is_some_and(|edit| edit.grid.is_some());
         if in_table {
             self.refuse(
-                "Images cannot be added inside a table. Press Escape, then add the image.",
+                t("Images cannot be added inside a table. Press Escape, then add the image."),
                 cx,
             );
             return None;
@@ -171,7 +172,7 @@ impl MarkdownPreviewView {
         // The bytes are on this computer and the document is not.
         if !project.is_local() {
             self.refuse(
-                "Images cannot be added to a document in a remote project.",
+                t("Images cannot be added to a document in a remote project."),
                 cx,
             );
             return None;
@@ -184,7 +185,7 @@ impl MarkdownPreviewView {
             .and_then(|file| file.abs_path(cx).parent().map(Path::to_path_buf));
         let Some(directory) = directory else {
             self.refuse(
-                "Save the document first, so the image has a folder to go in.",
+                t("Save the document first, so the image has a folder to go in."),
                 cx,
             );
             return None;
@@ -194,8 +195,10 @@ impl MarkdownPreviewView {
         let trial = [link_to("image.png")];
         if link_edit(&buffer.read(cx).text(), selection.clone(), &trial).is_none() {
             self.refuse(
-                "A link there would be inside code or HTML that is not closed, so no image was \
+                t(
+                    "A link there would be inside code or HTML that is not closed, so no image was \
                  added.",
+                ),
                 cx,
             );
             return None;

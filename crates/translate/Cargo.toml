@@ -17,9 +17,9 @@ credentials_provider.workspace = true
 futures.workspace = true
 gpui.workspace = true
 http_client.workspace = true
+i18n.workspace = true
 serde_json.workspace = true
 settings.workspace = true
-thiserror.workspace = true
 url.workspace = true
 zode_credentials_provider.workspace = true
 

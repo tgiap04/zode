@@ -6,6 +6,7 @@ use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString,
     Subscription, Window,
 };
+use i18n::t;
 use ui::{CommonAnimationExt as _, ListItem, ListItemSpacing, prelude::*};
 use workspace::{ModalView, Workspace};
 
@@ -46,10 +47,10 @@ impl Bucket {
 
     fn title(self) -> &'static str {
         match self {
-            Bucket::NeedsYou => "Needs You",
-            Bucket::Done => "Done",
-            Bucket::Working => "Working",
-            Bucket::Idle => "Idle",
+            Bucket::NeedsYou => t("Needs You"),
+            Bucket::Done => t("Done"),
+            Bucket::Working => t("Working"),
+            Bucket::Idle => t("Idle"),
         }
     }
 }
@@ -220,12 +221,12 @@ impl Render for AgentDashboard {
                 h_flex()
                     .px_2()
                     .py_1()
-                    .child(Label::new("Agents").size(LabelSize::Default)),
+                    .child(Label::new(t("Agents")).size(LabelSize::Default)),
             )
             .when(sections.is_empty(), |this| {
                 this.child(
                     div().px_2().pb_2().child(
-                        Label::new("No agent is open in any window")
+                        Label::new(t("No agent is open in any window"))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),

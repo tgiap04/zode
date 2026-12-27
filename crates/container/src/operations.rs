@@ -9,6 +9,7 @@
 
 use crate::backend::ContainerError;
 use crate::resource::{ComposeLabels, Resource, ResourceKind};
+use i18n::{Message, mark, tr_message, translate};
 
 /// A write-side capability the view asks about before drawing its entry point,
 /// so it never has to call something and read the refusal as "no".
@@ -83,10 +84,10 @@ impl ComposeTarget {
     pub(crate) fn require_config_files(&self) -> Result<(), ContainerError> {
         if self.config_files.is_empty() {
             return Err(ContainerError::Invalid {
-                detail: format!(
-                    "the compose files of project {:?} are not known, and without them compose \
+                detail: tr_message!(
+                    "the compose files of project {project} are not known, and without them compose \
                      would read a different configuration",
-                    self.project
+                    project = format_args!("{:?}", self.project)
                 ),
             });
         }
@@ -185,10 +186,18 @@ pub struct ImageLayer {
     pub created: String,
 }
 
-fn refuse(field: &str, reason: &str, value: &str) -> ContainerError {
+fn refuse(field: &'static str, reason: &'static str, value: &str) -> ContainerError {
     ContainerError::Invalid {
-        detail: format!("{field} {reason}: {value:?}"),
+        detail: refused(field, reason, value),
     }
+}
+
+/// Which value is wrong, why, and the value.
+pub(crate) fn refused(field: &'static str, reason: &'static str, value: &str) -> Message {
+    Message::new(
+        format!("{field} {reason}: {value:?}"),
+        format!("{} {}: {value:?}", translate(field), translate(reason)),
+    )
 }
 
 fn has_control(value: &str) -> bool {
@@ -198,7 +207,7 @@ fn has_control(value: &str) -> bool {
 /// `[a-zA-Z0-9][a-zA-Z0-9_.-]*`: what an engine accepts as a container, volume,
 /// network or compose project name, and so also the one shape that cannot start
 /// with a dash.
-pub(crate) fn check_name(field: &str, value: &str) -> Result<(), ContainerError> {
+pub(crate) fn check_name(field: &'static str, value: &str) -> Result<(), ContainerError> {
     let mut chars = value.chars();
     let starts_well = chars
         .next()
@@ -208,7 +217,7 @@ pub(crate) fn check_name(field: &str, value: &str) -> Result<(), ContainerError>
     } else {
         Err(refuse(
             field,
-            "must be letters, digits, `_`, `.` or `-`, starting with a letter or digit",
+            mark("must be letters, digits, `_`, `.` or `-`, starting with a letter or digit"),
             value,
         ))
     }
@@ -216,29 +225,33 @@ pub(crate) fn check_name(field: &str, value: &str) -> Result<(), ContainerError>
 
 /// An image reference (`repo/name:tag@sha256:..`): no whitespace, no control
 /// characters, and not a dash first.
-pub(crate) fn check_reference(field: &str, value: &str) -> Result<(), ContainerError> {
+pub(crate) fn check_reference(field: &'static str, value: &str) -> Result<(), ContainerError> {
     if value.is_empty() {
-        return Err(refuse(field, "is empty", value));
+        return Err(refuse(field, mark("is empty"), value));
     }
     if value.starts_with('-') {
-        return Err(refuse(field, "must not start with `-`", value));
+        return Err(refuse(field, mark("must not start with `-`"), value));
     }
     if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(refuse(field, "must not contain whitespace", value));
+        return Err(refuse(field, mark("must not contain whitespace"), value));
     }
     Ok(())
 }
 
 /// A file or directory handed to the engine as a value.
-pub(crate) fn check_path(field: &str, value: &str) -> Result<(), ContainerError> {
+pub(crate) fn check_path(field: &'static str, value: &str) -> Result<(), ContainerError> {
     if value.is_empty() {
-        return Err(refuse(field, "is empty", value));
+        return Err(refuse(field, mark("is empty"), value));
     }
     if value.starts_with('-') {
-        return Err(refuse(field, "must not start with `-`", value));
+        return Err(refuse(field, mark("must not start with `-`"), value));
     }
     if has_control(value) {
-        return Err(refuse(field, "must not contain control characters", value));
+        return Err(refuse(
+            field,
+            mark("must not contain control characters"),
+            value,
+        ));
     }
     Ok(())
 }
@@ -253,8 +266,8 @@ pub(crate) fn check_env_key(value: &str) -> Result<(), ContainerError> {
         Ok(())
     } else {
         Err(refuse(
-            "environment variable name",
-            "must be letters, digits and `_`, not starting with a digit",
+            mark("environment variable name"),
+            mark("must be letters, digits and `_`, not starting with a digit"),
             value,
         ))
     }
@@ -272,8 +285,8 @@ pub(crate) fn check_label_key(value: &str) -> Result<(), ContainerError> {
         Ok(())
     } else {
         Err(refuse(
-            "label name",
-            "must start with a letter or digit and hold no spaces or `=`",
+            mark("label name"),
+            mark("must start with a letter or digit and hold no spaces or `=`"),
             value,
         ))
     }
@@ -281,9 +294,9 @@ pub(crate) fn check_label_key(value: &str) -> Result<(), ContainerError> {
 
 /// A free-form value that is joined to a key (`KEY=value`), so a leading dash
 /// is harmless; only a control character, which no process accepts, is not.
-pub(crate) fn check_text(field: &str, value: &str) -> Result<(), ContainerError> {
+pub(crate) fn check_text(field: &'static str, value: &str) -> Result<(), ContainerError> {
     if value.contains('\0') {
-        Err(refuse(field, "must not contain a NUL", value))
+        Err(refuse(field, mark("must not contain a NUL"), value))
     } else {
         Ok(())
     }
@@ -298,7 +311,11 @@ pub(crate) fn check_subnet(value: &str) -> Result<(), ContainerError> {
     if valid {
         Ok(())
     } else {
-        Err(refuse("subnet", "must look like `10.5.0.0/16`", value))
+        Err(refuse(
+            mark("subnet"),
+            mark("must look like `10.5.0.0/16`"),
+            value,
+        ))
     }
 }
 
@@ -306,8 +323,8 @@ pub(crate) fn check_subnet(value: &str) -> Result<(), ContainerError> {
 pub(crate) fn check_port(mapping: &PortMapping) -> Result<(), ContainerError> {
     if mapping.host == 0 || mapping.container == 0 {
         return Err(refuse(
-            "port",
-            "must be between 1 and 65535",
+            mark("port"),
+            mark("must be between 1 and 65535"),
             &format!("{}:{}", mapping.host, mapping.container),
         ));
     }
@@ -318,8 +335,8 @@ pub(crate) fn check_port(mapping: &PortMapping) -> Result<(), ContainerError> {
 /// a `:` would split `source:target` in the wrong place -- except in a Windows
 /// drive letter, which is how a bind source there starts.
 pub(crate) fn check_mount(mount: &VolumeMount) -> Result<(), ContainerError> {
-    check_path("volume source", &mount.source)?;
-    check_path("volume target", &mount.target)?;
+    check_path(mark("volume source"), &mount.source)?;
+    check_path(mark("volume target"), &mount.target)?;
     let drive = matches!(
         mount.source.as_bytes(),
         [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic()
@@ -331,15 +348,15 @@ pub(crate) fn check_mount(mount: &VolumeMount) -> Result<(), ContainerError> {
     };
     if source.contains(':') {
         return Err(refuse(
-            "volume source",
-            "must not contain `:`",
+            mark("volume source"),
+            mark("must not contain `:`"),
             &mount.source,
         ));
     }
     if mount.target.contains(':') {
         return Err(refuse(
-            "volume target",
-            "must not contain `:`",
+            mark("volume target"),
+            mark("must not contain `:`"),
             &mount.target,
         ));
     }

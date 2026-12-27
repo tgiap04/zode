@@ -1,0 +1,16 @@
+id = "panels-example"
+name = "Panels Example"
+description = "A to-do list per project, and a table view for .tally files."
+version = "0.1.0"
+schema_version = 1
+authors = ["Zode Contributors"]
+repository = "https://github.com/tgiap04/zode"
+
+[panels.todo]
+name = "To Do"
+icon = "list_todo"
+side = "right"
+
+[file_views.tally]
+name = "Tally"
+suffixes = ["tally"]

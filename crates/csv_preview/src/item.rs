@@ -3,6 +3,7 @@
 use anyhow::{Result, anyhow};
 use editor::Editor;
 use gpui::{App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Task, Window};
+use i18n::{t, tr};
 use language::Capability;
 use project::{Project, ProjectPath};
 use ui::{Icon, IconName, SharedString};
@@ -57,8 +58,8 @@ impl Item for CsvPreviewView {
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
         self.file_name(cx).map_or_else(
-            || SharedString::from("CSV Preview"),
-            |name| format!("Preview {name}").into(),
+            || SharedString::from(t("CSV Preview")),
+            |name| tr!("Preview {name}", name).into(),
         )
     }
 

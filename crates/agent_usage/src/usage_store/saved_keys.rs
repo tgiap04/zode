@@ -3,6 +3,7 @@
 
 use anyhow::{Result, anyhow};
 use gpui::{App, Context, Task};
+use i18n::{Message, mark, tr_message};
 use project::AgentId;
 use settings::Settings as _;
 use workspace::StatusBarSettings;
@@ -53,12 +54,12 @@ impl SavedSecret {
     /// What a message calls it.
     fn called(self) -> &'static str {
         match self {
-            Self::DeepSeekApiKey => "DeepSeek API key",
-            Self::GlmCodingPlanApiKey => "GLM Coding Plan API key",
-            Self::MiniMaxApiKey => "MiniMax API key",
-            Self::MiniMaxCookie => "MiniMax session cookie",
-            Self::OpenCodeGoApiKey => "OpenCode Go API key",
-            Self::OpenCodeGoCookie => "OpenCode Go session cookie",
+            Self::DeepSeekApiKey => mark("DeepSeek API key"),
+            Self::GlmCodingPlanApiKey => mark("GLM Coding Plan API key"),
+            Self::MiniMaxApiKey => mark("MiniMax API key"),
+            Self::MiniMaxCookie => mark("MiniMax session cookie"),
+            Self::OpenCodeGoApiKey => mark("OpenCode Go API key"),
+            Self::OpenCodeGoCookie => mark("OpenCode Go session cookie"),
         }
     }
 
@@ -66,7 +67,10 @@ impl SavedSecret {
     fn checked(self, value: &str) -> Result<Secret> {
         let value = value.trim();
         if value.is_empty() {
-            return Err(anyhow!("{} is required", self.called()));
+            return Err(anyhow!(tr_message!(
+                "{called} is required",
+                called = Message::from(self.called())
+            )));
         }
         // What a reader of it puts in a header. A browser's export of its
         // cookies runs over several lines, and is read down to one.
@@ -80,8 +84,12 @@ impl SavedSecret {
             | Self::GlmCodingPlanApiKey
             | Self::MiniMaxApiKey
             | Self::OpenCodeGoApiKey => {
-                let line = one_line(value)
-                    .ok_or_else(|| anyhow!("{} must be a single line", self.called()))?;
+                let line = one_line(value).ok_or_else(|| {
+                    anyhow!(tr_message!(
+                        "{called} must be a single line",
+                        called = Message::from(self.called())
+                    ))
+                })?;
                 (line.clone(), Some(line))
             }
         };
@@ -89,10 +97,10 @@ impl SavedSecret {
         // with no sign of why: a zero-width space pasted along is one.
         let visible = |letter: char| letter == '\t' || (' '..='~').contains(&letter);
         if sent.is_some_and(|sent| !sent.chars().all(visible)) {
-            return Err(anyhow!(
-                "{} has a character that cannot be sent, such as an invisible space",
-                self.called()
-            ));
+            return Err(anyhow!(tr_message!(
+                "{called} has a character that cannot be sent, such as an invisible space",
+                called = Message::from(self.called())
+            )));
         }
         Ok(saved)
     }

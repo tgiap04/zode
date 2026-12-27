@@ -3,6 +3,7 @@
 //! active keymap and writes changes to the user keymap the way the keymap
 //! editor does, keeping comments and order.
 
+use i18n::mark;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -227,11 +228,11 @@ pub async fn write_pair_edit(
 ) -> Result<()> {
     let keymap_contents = KeymapFile::load_keymap_file(&fs)
         .await
-        .context("Failed to load keymap file")?;
+        .context(mark("Failed to load keymap file"))?;
     let updated = apply_pair_edit(&edit, keymap_contents, keyboard_mapper.as_ref())?;
     fs.write(paths::keymap_file().as_path(), updated.as_bytes())
         .await
-        .context("Failed to write keymap file")
+        .context(mark("Failed to write keymap file"))
 }
 
 fn apply_pair_edit(
@@ -242,7 +243,7 @@ fn apply_pair_edit(
     let tab_size = infer_json_indent_size(&keymap_contents);
     let apply = |operation: KeybindUpdateOperation<'_>, contents: String| {
         KeymapFile::update_keybinding(operation, contents, tab_size, keyboard_mapper)
-            .context("Could not save the shortcut")
+            .context(mark("Could not save the shortcut"))
     };
     match edit {
         PairEdit::Add {

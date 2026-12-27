@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use collections::HashMap;
 use dap::{StartDebuggingRequestArguments, adapters::DebugTaskDefinition};
 use gpui::AsyncApp;
+use i18n::mark;
 use std::ffi::OsStr;
 use task::{DebugScenario, ZodeDebugConfig};
 
@@ -202,10 +203,10 @@ impl DebugAdapter for GdbDebugAdapter {
                 .which(OsStr::new("gdb"))
                 .await
                 .and_then(|p| p.to_str().map(|s| s.to_string()))
-                .context("Could not find gdb in path");
+                .context(mark("Could not find gdb in path"));
 
             if gdb_path_result.is_err() && user_setting_path.is_none() {
-                bail!("Could not find gdb path or it's not installed");
+                bail!(mark("Could not find gdb path or it's not installed"));
             }
 
             user_setting_path.unwrap_or_else(|| gdb_path_result.unwrap())

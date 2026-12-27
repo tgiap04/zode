@@ -6,6 +6,7 @@ use gpui::{
 };
 use http_client::github::ensure_release_host_is_trusted;
 use http_client::{HttpClient, HttpRequestExt as _, RedirectPolicy, Request};
+use i18n::t;
 use release_channel::{RELEASE_REPO, ReleaseChannel};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -410,9 +411,9 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
     if let Some(message) = package_manager_explanation() {
         drop(window.prompt(
             gpui::PromptLevel::Info,
-            "Zode was installed via a package manager.",
+            t("Zode was installed via a package manager."),
             Some(&message),
-            &["Ok"],
+            &[gpui::PromptButton::ok(t("Ok"))],
             cx,
         ));
         return;
@@ -430,9 +431,9 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
     } else {
         drop(window.prompt(
             gpui::PromptLevel::Info,
-            "Could not check for updates",
-            Some("Auto-updates disabled for non-bundled app."),
-            &["Ok"],
+            t("Could not check for updates"),
+            Some(t("Auto-updates disabled for non-bundled app.")),
+            &[gpui::PromptButton::ok(t("Ok"))],
             cx,
         ));
     }

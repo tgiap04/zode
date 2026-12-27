@@ -8,6 +8,7 @@
 //!
 //! Ported from Orca's `rate-limits/providers/antigravity` (MIT).
 
+use i18n::{mark, tr_message};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -54,24 +55,34 @@ const NO_QUOTA_PHRASE: &str = "no quota summary is available for this account";
 const AGY_ERROR_PREFIX: &str = "AGY_ERROR:";
 
 const SIGNED_OUT: &str =
-    "Antigravity usage is not available. Sign in with `agy` to report this account’s quota.";
+    mark("Antigravity usage is not available. Sign in with `agy` to report this account’s quota.");
 const NO_QUOTA: &str =
-    "Antigravity usage is not available. agy reported no quota for this account.";
-const RATE_LIMITED: &str = "Antigravity usage is not available right now. The Antigravity API is \
-                            rate-limiting this account.";
-const NOT_ENTITLED: &str = "Antigravity usage is not available. This account is signed in but not \
-                            entitled to Antigravity quota.";
-const SERVER_ERROR: &str = "Antigravity usage is not available right now. The Antigravity API \
-                            returned a server error.";
-const UNVERIFIED: &str = "Antigravity usage is not available right now. Could not verify \
+    mark("Antigravity usage is not available. agy reported no quota for this account.");
+const RATE_LIMITED: &str = mark(
+    "Antigravity usage is not available right now. The Antigravity API is \
+                            rate-limiting this account.",
+);
+const NOT_ENTITLED: &str = mark(
+    "Antigravity usage is not available. This account is signed in but not \
+                            entitled to Antigravity quota.",
+);
+const SERVER_ERROR: &str = mark(
+    "Antigravity usage is not available right now. The Antigravity API \
+                            returned a server error.",
+);
+const UNVERIFIED: &str = mark(
+    "Antigravity usage is not available right now. Could not verify \
                           Antigravity sign-in. Try refreshing again; if this keeps happening, run \
-                          `agy` to sign in.";
-const PROXY_AUTH: &str = "Antigravity usage is not available. The network proxy requires \
-                          authentication (HTTP 407).";
+                          `agy` to sign in.",
+);
+const PROXY_AUTH: &str = mark(
+    "Antigravity usage is not available. The network proxy requires \
+                          authentication (HTTP 407).",
+);
 const UNREAD: &str =
-    "Antigravity usage is not available. The Antigravity CLI did not report a quota.";
+    mark("Antigravity usage is not available. The Antigravity CLI did not report a quota.");
 const TIMED_OUT: &str =
-    "Antigravity usage is not available. The Antigravity CLI did not answer in time.";
+    mark("Antigravity usage is not available. The Antigravity CLI did not answer in time.");
 
 /// Whether agy holds a login on this machine, as far as can be told without
 /// reading it.
@@ -370,14 +381,19 @@ fn version_outcome(version: Option<(u64, u64, u64)>) -> Option<Outcome> {
             let (major, minor, patch) = MIN_USAGE_VERSION;
             let failure = Failure::new(
                 FailureKind::UsageUnavailable,
-                format!("needs agy {major}.{minor}.{patch} or newer"),
+                tr_message!(
+                    "needs agy {major}.{minor}.{patch} or newer",
+                    major,
+                    minor,
+                    patch
+                ),
             );
             Some(Outcome::Clear(failure.unavailable()))
         }
         None => {
             let failure = Failure::new(
                 FailureKind::UsageUnavailable,
-                "the agy version could not be read",
+                mark("the agy version could not be read"),
             );
             Some(Outcome::Keep(failure.unavailable()))
         }
@@ -424,7 +440,7 @@ async fn ask(programs: &Programs, home: &Path, executor: BackgroundExecutor) -> 
         Credentials::Unknown if cfg!(target_os = "macos") => {
             let failure = Failure::new(
                 FailureKind::KeychainUnavailable,
-                "the keychain could not be checked",
+                mark("the keychain could not be checked"),
             );
             return Outcome::Keep(failure.unavailable());
         }

@@ -1,4 +1,5 @@
 use gpui::{AnyView, Context, DragMoveEvent, Empty, MouseButton, MouseDownEvent, Render, Window};
+use i18n::t;
 use ui::{IconButton, IconButtonShape, Tooltip, prelude::*};
 
 use crate::browser_view::BrowserView;
@@ -192,7 +193,7 @@ impl BrowserView {
                         IconButton::new(("browser-devtools-close", kind.index()), IconName::Close)
                             .shape(IconButtonShape::Square)
                             .icon_size(IconSize::XSmall)
-                            .tooltip(Tooltip::text("Close"))
+                            .tooltip(Tooltip::text(t("Close")))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 cx.stop_propagation();
                                 this.close_devtools_panel(kind, cx)

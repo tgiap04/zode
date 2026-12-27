@@ -1,4 +1,5 @@
 use gpui::{ClickEvent, Context, Entity, Window};
+use i18n::t;
 use ui::{Modal, ModalFooter, ModalHeader, Section, prelude::*};
 use ui_input::InputField;
 
@@ -18,22 +19,26 @@ impl Render for WirelessModal {
         let working = self.working.is_some();
         let (title, explanation, body) = match self.step {
             Step::Pair => (
-                "Pair a phone",
-                "On the phone, open Developer options, then Wireless debugging, then \
+                t("Pair a phone"),
+                t(
+                    "On the phone, open Developer options, then Wireless debugging, then \
                  \"Pair device with pairing code\". Enter the address and the code shown there. \
                  Only addresses on your own network are accepted.",
+                ),
                 v_flex()
                     .gap_2()
-                    .child(Self::field("Pairing address", &self.pair_address))
-                    .child(Self::field("Pairing code", &self.pair_code)),
+                    .child(Self::field(t("Pairing address"), &self.pair_address))
+                    .child(Self::field(t("Pairing code"), &self.pair_code)),
             ),
             Step::Connect => (
-                "Connect a phone",
-                "Enter the address shown on the main Wireless debugging screen. Its port is \
+                t("Connect a phone"),
+                t(
+                    "Enter the address shown on the main Wireless debugging screen. Its port is \
                  not the one used for pairing.",
+                ),
                 v_flex()
                     .gap_2()
-                    .child(Self::field("Address", &self.connect_address)),
+                    .child(Self::field(t("Address"), &self.connect_address)),
             ),
         };
         let step_buttons =
@@ -41,14 +46,14 @@ impl Render for WirelessModal {
                 Step::Pair => h_flex()
                     .gap_1()
                     .child(
-                        Button::new("devices-wireless-skip", "Already paired")
+                        Button::new("devices-wireless-skip", t("Already paired"))
                             .disabled(working)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.skip_pairing(window, cx)
                             })),
                     )
                     .child(
-                        Button::new("devices-wireless-pair", "Pair")
+                        Button::new("devices-wireless-pair", t("Pair"))
                             .style(ButtonStyle::Filled)
                             .disabled(working)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -58,14 +63,14 @@ impl Render for WirelessModal {
                 Step::Connect => h_flex()
                     .gap_1()
                     .child(
-                        Button::new("devices-wireless-back", "Back")
+                        Button::new("devices-wireless-back", t("Back"))
                             .disabled(working)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.go_back(window, cx)
                             })),
                     )
                     .child(
-                        Button::new("devices-wireless-connect", "Connect")
+                        Button::new("devices-wireless-connect", t("Connect"))
                             .style(ButtonStyle::Filled)
                             .disabled(working)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -92,7 +97,7 @@ impl Render for WirelessModal {
                                 .gap_2()
                                 .when(self.paired, |column| {
                                     column.child(
-                                        Label::new("Paired. Now connect.")
+                                        Label::new(t("Paired. Now connect."))
                                             .size(LabelSize::Small)
                                             .color(Color::Success),
                                     )
@@ -120,11 +125,13 @@ impl Render for WirelessModal {
                         ModalFooter::new().end_slot(
                             h_flex()
                                 .gap_1()
-                                .child(Button::new("devices-wireless-cancel", "Cancel").on_click(
-                                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.cancel(window, cx)
-                                    }),
-                                ))
+                                .child(
+                                    Button::new("devices-wireless-cancel", t("Cancel")).on_click(
+                                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                                            this.cancel(window, cx)
+                                        }),
+                                    ),
+                                )
                                 .child(step_buttons),
                         ),
                     ),

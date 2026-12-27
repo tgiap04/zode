@@ -10,6 +10,7 @@ use futures::AsyncWriteExt as _;
 use gpui::{
     Action, App, AppContext as _, Context, Global, Keystroke, Task, WeakEntity, Window, actions,
 };
+use i18n::{mark, t, tr, tr_message};
 use itertools::Itertools;
 use language::Point;
 use multi_buffer::MultiBufferRow;
@@ -339,9 +340,9 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
     Vim::action(editor, cx, |_, _: &ArgumentRequired, window, cx| {
         let _ = window.prompt(
             gpui::PromptLevel::Critical,
-            "Argument required",
+            t("Argument required"),
             None,
-            &["Cancel"],
+            &[gpui::PromptButton::cancel(t("Cancel"))],
             cx,
         );
     });
@@ -385,9 +386,9 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                     else {
                         let _ = window.prompt(
                             gpui::PromptLevel::Warning,
-                            "No file name",
-                            Some("Partial buffer write requires file name."),
-                            &["Cancel"],
+                            t("No file name"),
+                            Some(t("Partial buffer write requires file name.")),
+                            &[gpui::PromptButton::cancel(t("Cancel"))],
                             cx,
                         );
                         return;
@@ -407,7 +408,7 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                                         window,
                                         cx,
                                     )
-                                    .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+                                    .detach_and_prompt_err(t("Failed to save"), window, cx, |_, _, _| None);
                             });
                         }
                         return;
@@ -415,9 +416,9 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                     if Some(SaveIntent::Overwrite) != action.save_intent {
                         let _ = window.prompt(
                             gpui::PromptLevel::Warning,
-                            "Use ! to write partial buffer",
-                            Some("Overwriting the current file with selected buffer content requires '!'."),
-                            &["Cancel"],
+                            t("Use ! to write partial buffer"),
+                            Some(t("Overwriting the current file with selected buffer content requires '!'.")),
+                            &[gpui::PromptButton::cancel(t("Cancel"))],
                             cx,
                         );
                         return;
@@ -441,11 +442,11 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                         let rx = (worktree.entry_for_path(&path).is_some() && Some(SaveIntent::Overwrite) != action.save_intent).then(|| {
                             window.prompt(
                                 gpui::PromptLevel::Warning,
-                                &format!("{path:?} already exists. Do you want to replace it?"),
+                                &tr!("{path} already exists. Do you want to replace it?", path = format!("{:?}", path)),
                                 Some(
-                                    "A file or folder with the same name already exists. Replacing it will overwrite its current contents.",
+                                    t("A file or folder with the same name already exists. Replacing it will overwrite its current contents."),
                                 ),
-                                &["Replace", "Cancel"],
+                                &[gpui::PromptButton::new(t("Replace")), gpui::PromptButton::cancel(t("Cancel"))],
                                 cx
                             )
                         });
@@ -463,7 +464,7 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                                 };
                                 worktree
                                     .write_file(path.into_arc(), text.clone(), line_ending, encoding, has_bom, cx)
-                                    .detach_and_prompt_err("Failed to write lines", window, cx, |_, _, _| None);
+                                    .detach_and_prompt_err(t("Failed to write lines"), window, cx, |_, _, _| None);
                             });
                         })
                         .detach();
@@ -481,7 +482,7 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                             window,
                             cx,
                         )
-                        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+                        .detach_and_prompt_err(t("Failed to save"), window, cx, |_, _, _| None);
                 });
             }
             return;
@@ -501,11 +502,11 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                 })
             else {
                 // TODO implement save_as with absolute path
-                Task::ready(Err::<(), _>(anyhow!(
+                Task::ready(Err::<(), _>(anyhow!(mark(
                     "Cannot save buffer with absolute path"
-                )))
+                ))))
                 .detach_and_prompt_err(
-                    "Failed to save",
+                    t("Failed to save"),
                     window,
                     cx,
                     |_, _, _| None,
@@ -518,15 +519,16 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
             {
                 let answer = window.prompt(
                     gpui::PromptLevel::Critical,
-                    &format!(
-                        "{} already exists. Do you want to replace it?",
-                        project_path.path.display(path_style)
+                    &tr!(
+                        "{path} already exists. Do you want to replace it?",
+                        path = project_path.path.display(path_style)
                     ),
-                    Some(
-                        "A file or folder with the same name already exists. \
-                        Replacing it will overwrite its current contents.",
-                    ),
-                    &["Replace", "Cancel"],
+                    Some(t("A file or folder with the same name already exists. \
+                        Replacing it will overwrite its current contents.")),
+                    &[
+                        gpui::PromptButton::new(t("Replace")),
+                        gpui::PromptButton::cancel(t("Cancel")),
+                    ],
                     cx,
                 );
                 cx.spawn_in(window, async move |editor, cx| {
@@ -537,14 +539,14 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
                     let _ = editor.update_in(cx, |editor, window, cx| {
                         editor
                             .save_as(project, project_path, window, cx)
-                            .detach_and_prompt_err("Failed to :w", window, cx, |_, _, _| None);
+                            .detach_and_prompt_err(t("Failed to :w"), window, cx, |_, _, _| None);
                     });
                 })
                 .detach();
             } else {
                 editor
                     .save_as(project, project_path, window, cx)
-                    .detach_and_prompt_err("Failed to :w", window, cx, |_, _, _| None);
+                    .detach_and_prompt_err(t("Failed to :w"), window, cx, |_, _, _| None);
             }
         });
     });
@@ -584,9 +586,9 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
         fn err(s: String, window: &mut Window, cx: &mut Context<Editor>) {
             let _ = window.prompt(
                 gpui::PromptLevel::Critical,
-                &format!("Invalid argument: {}", s),
+                &tr!("Invalid argument: {argument}", argument = s),
                 None,
-                &["Cancel"],
+                &[gpui::PromptButton::cancel(t("Cancel"))],
                 cx,
             );
         }
@@ -1367,10 +1369,10 @@ impl Position {
                 let Some(Mark::Local(anchors)) =
                     vim.get_mark(&name.to_string(), editor, window, cx)
                 else {
-                    anyhow::bail!("mark {name} not set");
+                    anyhow::bail!(tr_message!("mark {name} not set", name));
                 };
                 let Some(mark) = anchors.last() else {
-                    anyhow::bail!("mark {name} contains empty anchors");
+                    anyhow::bail!(tr_message!("mark {name} contains empty anchors", name));
                 };
                 mark.to_point(&snapshot.buffer_snapshot())
                     .row

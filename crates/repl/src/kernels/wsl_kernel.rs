@@ -10,6 +10,7 @@ use futures::{
     channel::mpsc::{self},
 };
 use gpui::{App, BackgroundExecutor, Entity, EntityId, Task, Window};
+use i18n::{mark, tr_message};
 use jupyter_protocol::{
     ExecutionState, JupyterMessage, KernelInfoReply,
     connection_info::{ConnectionInfo, Transport},
@@ -133,7 +134,7 @@ impl WslRunningKernel {
 
             let output = wslpath_cmd.output().await?;
             if !output.status.success() {
-                anyhow::bail!("Failed to convert path to WSL path: {:?}", output);
+                anyhow::bail!(tr_message!("Failed to convert path to WSL path: {output}", output = format_args!("{:?}", output)));
             }
             let wsl_connection_path = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
@@ -143,11 +144,7 @@ impl WslRunningKernel {
             // `wsl -d <distro> --exec <argv0> <argv1> ...`
             // But we need to replace {connection_file} with wsl_connection_path.
 
-            anyhow::ensure!(
-                !kernel_specification.kernelspec.argv.is_empty(),
-                "Empty argv in kernelspec {}",
-                kernel_specification.name
-            );
+            anyhow::ensure!(!kernel_specification.kernelspec.argv.is_empty(), tr_message!("Empty argv in kernelspec {name}", name = kernel_specification.name));
 
             let working_directory_str = working_directory.to_string_lossy().replace('\\', "/");
 
@@ -280,7 +277,7 @@ impl WslRunningKernel {
                 .stdin(util::command::Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
-                .context("failed to start the kernel process")?;
+                .context(mark("failed to start the kernel process"))?;
             let process = StartingProcess::new(process, |process| { process.kill().ok(); }, cx);
 
             let session_id = Uuid::new_v4().to_string();
@@ -296,7 +293,7 @@ impl WslRunningKernel {
                 .await;
             let mut process = process
                 .into_running()
-                .context("the kernel process is gone")?;
+                .context(mark("the kernel process is gone"))?;
 
             match process.try_status() {
                 Ok(Some(status)) => {
@@ -318,12 +315,7 @@ impl WslRunningKernel {
                         }
                     }
 
-                    anyhow::bail!(
-                        "WSL kernel process exited prematurely with status: {:?}\nstderr: {}\nstdout: {}",
-                        status,
-                        stderr_content,
-                        stdout_content
-                    );
+                    anyhow::bail!(tr_message!("WSL kernel process exited prematurely with status: {status}\nstderr: {stderr_content}\nstdout: {stdout_content}", status = format_args!("{:?}", status), stderr_content, stdout_content));
                 }
                 Ok(None) => {}
                 Err(_) => {}
@@ -352,7 +344,7 @@ impl WslRunningKernel {
             let timeout = cx.background_executor().timer(KERNEL_CONNECT_TIMEOUT);
             let connect = KernelSockets::connect(&client_connection_info, &session_id)
                 .map_err(|error| {
-                    error.context("Is `ipykernel` installed in the WSL environment? Try running `pip install ipykernel` inside your WSL distribution.")
+                    error.context(mark("Is `ipykernel` installed in the WSL environment? Try running `pip install ipykernel` inside your WSL distribution."))
                 });
             let sockets = connect_unless_exited(connect, &mut exit, timeout)
                 .await
@@ -368,7 +360,7 @@ impl WslRunningKernel {
             let process_status_task = watch_kernel_exit(exit, session, cx);
             let process = process
                 .into_running()
-                .context("the kernel process is gone")?;
+                .context(mark("the kernel process is gone"))?;
 
             anyhow::Ok(Box::new(Self {
                 process,

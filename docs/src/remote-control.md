@@ -13,6 +13,7 @@ watches no terminal.
 - [Turn it on](#turn-it-on)
 - [Pair a device](#pair-a-device)
 - [Control A from a browser](#control-a-from-a-browser)
+- [Work in a project from the phone](#work-in-a-project-from-the-phone)
 - [Control A from another Zode](#control-a-from-another-zode)
 - [While you are being controlled](#while-you-are-being-controlled)
 - [Revoke a device](#revoke-a-device)
@@ -149,6 +150,51 @@ when an agent on A needs you, even with the page closed or the phone locked:
   being able to read the tab's name. They do see when a notification is sent.
 - Push notifications are on every plan, Free included.
 
+## Work in a project from the phone
+
+The Zode app on a phone has two more entries for a paired Zode, **Code** and
+**Usage**. They appear only when A supports them: with an older Zode they are
+not there, and an older app does not show them. The browser does not have them.
+
+**Code** lists the folders open on A. In each you find:
+
+| Entry            | What you can do                                                                                                                                                                                             |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Changes**      | See the changed files and the diff of each. Stage, unstage or discard them, commit what is staged with a message, and push.                                                                                 |
+| **Files**        | Browse the folder, read a text file, edit it and save it.                                                                                                                                                   |
+| **Pull request** | See the pull request of the current branch: title, checks, description and the diff of each file. Comment, approve or ask for changes, and merge. This goes through [the GitHub sign-in](./github.md) of A. |
+
+**Usage** shows, for each agent account, the last usage A has read for its
+status bar. It is read only, and empty while the status bar shows no usage.
+
+- Discarding, merging and dropping an unsaved edit ask you first, every time.
+- Git runs on A, with A's hooks and commit signing. When it needs a passphrase or
+  a sign-in, the phone tells you to do that step on the computer; it never asks
+  for the secret.
+- A push is never forced, and goes only where the phone shows it will, such as
+  `origin/feature`. A branch goes to one of its own name, even when it was made
+  from `origin/main` and tracks that, unless your Git settings on A say
+  otherwise. A new branch goes to the only remote; with several, push it on the
+  computer the first time.
+- A pull request that was checked out in Zode is pushed on the computer: the push
+  has to go to the pull request's own branch, and Zode asks before it does.
+- What you discard or commit is what the phone showed. If a file or the staged
+  changes are different on A by then, or a file you discard has unsaved edits
+  there, nothing is done and the list is loaded again.
+- A change that takes long, such as a commit with a slow hook, can be stopped
+  with **Stop**. A stops one by itself after 10 minutes. Look at the project
+  before you do it again: part of it may have been done.
+- A file is saved only if it is still what you read. If it changed on A in the
+  meantime, or has unsaved edits there, nothing is saved and your text stays on
+  the phone.
+- A project in [Restricted Mode](./worktree-trust.md) can be looked at and not
+  changed.
+- Each change shows a [toast](#while-you-are-being-controlled) on A.
+- If the connection drops during a change, A finishes it, and the phone asks what
+  became of it once it is connected again. It does not send the change a second
+  time. If Zode was restarted in between, nobody can say, and the app tells you to
+  look first.
+
 ## Control A from another Zode
 
 From another machine, in Zode:
@@ -201,6 +247,9 @@ remote control off or manage trusted devices.
   the tab opens, and in the window's front workspace too when that is a
   different one, and goes away after five seconds. Opening a session that is
   already running shows no toast.
+- When a phone changes something in a project, a toast names the phone, what it
+  did and the project, for example `My phone committed the staged changes in zode`. Several changes of
+  the same kind in a row share one toast.
 - Click the indicator to **Disconnect All Devices**, **Turn Off Remote
   Control**, **Pair a Phone with QR Code…**, or **Manage Trusted Devices…**.
 - The same are available as the command-palette actions
@@ -238,19 +287,22 @@ stops and asks you to sign in again, and the key and pairings stay.
 
 ## Limits
 
-| Limit                                      | Value                                                      |
-| ------------------------------------------ | ---------------------------------------------------------- |
-| Zodes online as hosts, per account         | 4                                                          |
-| Controlling devices connected, per account | 8                                                          |
-| Sessions open to one host                  | 4 (a fifth device is refused, see below)                   |
-| Bandwidth through the relay                | Free: 5 GiB a day per account; Pro and Team: unlimited     |
-| File and session list requests, per device | 4 at once; past that, requests are answered `rate_limited` |
-| Session resumes, per device                | One at a time, 3 seconds apart; sooner is `rate_limited`   |
-| Push notifications                         | Every plan; at most 10 a minute and 60 an hour per host    |
-| Idle disconnect                            | `idle_timeout_minutes`, 30 by default                      |
-| Terminals in a project from another Zode   | 16 at once, counting ones that are still closing           |
-| Project servers being stopped at once      | 4; another project is refused with `rate_limited`          |
-| Opening the relay connection               | Gives up after 20 seconds, then retries with backoff       |
+| Limit                                      | Value                                                                                          |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| Zodes online as hosts, per account         | 4                                                                                              |
+| Controlling devices connected, per account | 8                                                                                              |
+| Sessions open to one host                  | 4 (a fifth device is refused, see below)                                                       |
+| Bandwidth through the relay                | Free: 5 GiB a day per account; Pro and Team: unlimited                                         |
+| File and session list requests, per device | 4 at once; past that, requests are answered `rate_limited`                                     |
+| Session resumes, per device                | One at a time, 3 seconds apart; sooner is `rate_limited`                                       |
+| Changes made from a phone, per device      | One at a time in a repository, at most 10 minutes; up to 500 files staged or discarded at once |
+| File saved from a phone                    | 256 KiB                                                                                        |
+| Diff of one file on a phone                | 512 KiB, cut at a line boundary past that                                                      |
+| Push notifications                         | Every plan; at most 10 a minute and 60 an hour per host                                        |
+| Idle disconnect                            | `idle_timeout_minutes`, 30 by default                                                          |
+| Terminals in a project from another Zode   | 16 at once, counting ones that are still closing                                               |
+| Project servers being stopped at once      | 4; another project is refused with `rate_limited`                                              |
+| Opening the relay connection               | Gives up after 20 seconds, then retries with backoff                                           |
 
 A fifth device that tries to connect to a Zode with four already connected is
 refused with "this Zode already has 4 devices connected; disconnect one to
@@ -263,7 +315,10 @@ the quota is spent, connections close and new ones are refused until the quota r
 
 ## What is not served
 
-Browsing is read-only and goes through what A has already scanned, not its disk.
+Browsing goes through what A has already scanned, not its disk. In the browser it
+is read-only; what a phone may change is described in
+[Work in a project from the phone](#work-in-a-project-from-the-phone), and the
+first two points below hold there too.
 
 - Files you have listed in `private_files`, files hidden by
   `file_scan_exclusions`, and symlinks are not served.

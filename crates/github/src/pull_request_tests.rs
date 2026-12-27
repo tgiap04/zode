@@ -14,7 +14,7 @@ use crate::graphql::{data_or_error, parse_pull_request, parse_pull_request_detai
 use crate::http_backend::HttpBackend;
 use crate::model::{PullRequestState, RepositoryId};
 use crate::pull_requests::{
-    CheckState, ChecksState, MergeMethod, MergeStateStatus, Mergeable, ReviewDecision,
+    CheckState, ChecksState, MergeMethod, MergeStateStatus, Mergeable, ReviewDecision, ViewedState,
 };
 use crate::token::{GithubToken, TokenSource};
 
@@ -450,5 +450,32 @@ fn closing_a_pull_request_that_is_not_there_is_not_found() {
     assert_eq!(
         block_on(backend.close_pull_request("PR_404".to_string())),
         Err(GithubError::NotFound)
+    );
+}
+
+#[test]
+fn details_say_which_files_the_viewer_has_viewed() {
+    let unprotected = head_ref(Value::Null, Value::Null, json!([]));
+    let mut repository = details_json(unprotected, "MERGEABLE");
+    let file = |path: &str, state: &str| {
+        json!({"path": path, "additions": 1, "deletions": 0, "changeType": "MODIFIED",
+               "viewerViewedState": state})
+    };
+    repository["pullRequest"]["files"] = json!({"totalCount": 3, "nodes": [
+        file("a", "VIEWED"), file("b", "DISMISSED"), file("c", "UNVIEWED")
+    ]});
+    let details = parse_pull_request_details(&repository).expect("parses");
+    let viewed = details
+        .files
+        .iter()
+        .map(|file| file.viewed)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        viewed,
+        vec![
+            ViewedState::Viewed,
+            ViewedState::ChangedSinceViewed,
+            ViewedState::Unviewed
+        ]
     );
 }

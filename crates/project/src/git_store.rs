@@ -35,9 +35,10 @@ use git::{
     parse_git_remote_url,
     repository::{
         Branch, CommitDetails, CommitDiff, CommitFile, CommitOptions, CreateWorktreeTarget,
-        DiffType, FetchOptions, GitCommitTemplate, GitRepository, GitRepositoryCheckpoint,
-        GraphCommitData, InitialGraphCommitData, LogOrder, LogSource, PushOptions, PushSettings,
-        Remote, RemoteCommandOutput, RepoPath, ResetMode, SearchCommitArgs, Tag,
+        DiffType, FetchOptions, FileBytes, FileVersion, GitCommitTemplate, GitOperation,
+        GitRepository, GitRepositoryCheckpoint, GraphCommitData, InitialGraphCommitData, LogOrder,
+        LogSource, MAX_LOADED_FILE_BYTES, OperationOutcome, OperationStep, PushOptions,
+        PushSettings, Remote, RemoteCommandOutput, RepoPath, ResetMode, SearchCommitArgs, Tag,
         UpstreamTrackingStatus, Worktree as GitWorktree,
     },
     stash::{GitStash, StashEntry},
@@ -50,6 +51,7 @@ use gpui::{
     App, AppContext, AsyncApp, Context, Entity, EventEmitter, SharedString, Subscription, Task,
     WeakEntity,
 };
+use i18n::{Message, mark, tr_message};
 use language::{
     Buffer, BufferEvent, Language, LanguageRegistry,
     proto::{deserialize_version, serialize_version},
@@ -299,6 +301,17 @@ pub struct RepositorySnapshot {
     pub remote_upstream_url: Option<String>,
     pub stash_entries: GitStash,
     pub linked_worktrees: Arc<[GitWorktree]>,
+    /// The merge, rebase, cherry-pick or revert this checkout is stopped in.
+    pub operation: Option<GitOperation>,
+}
+
+/// What can be done with one commit of the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitAction {
+    /// With HEAD detached.
+    Checkout,
+    CherryPick,
+    Revert,
 }
 
 type JobId = u64;
@@ -669,6 +682,9 @@ impl GitStore {
         client.add_entity_request_handler(Self::handle_stash_pop);
         client.add_entity_request_handler(Self::handle_stash_apply);
         client.add_entity_request_handler(Self::handle_stash_drop);
+        client.add_entity_request_handler(Self::handle_step_operation);
+        client.add_entity_request_handler(Self::handle_apply_commit);
+        client.add_entity_request_handler(Self::handle_check_worktree_removal);
         client.add_entity_request_handler(Self::handle_commit);
         client.add_entity_request_handler(Self::handle_run_hook);
         client.add_entity_request_handler(Self::handle_reset);
@@ -702,6 +718,8 @@ impl GitStore {
         client.add_entity_request_handler(Self::handle_git_clone);
         client.add_entity_request_handler(Self::handle_get_worktrees);
         client.add_entity_request_handler(Self::handle_create_worktree);
+        client.add_entity_request_handler(Self::handle_create_sparse_worktree);
+        client.add_entity_request_handler(Self::handle_load_file_bytes);
         client.add_entity_request_handler(Self::handle_remove_worktree);
         client.add_entity_request_handler(Self::handle_rename_worktree);
         client.add_entity_request_handler(Self::handle_get_head_sha);
@@ -2172,9 +2190,9 @@ impl GitStore {
                 ..
             } => {
                 if upstream_client.is_via_collab() {
-                    return Task::ready(Err(anyhow!(
+                    return Task::ready(Err(anyhow!(mark(
                         "Git Clone isn't supported for project guests"
-                    )));
+                    ))));
                 }
                 let request = upstream_client.request(proto::GitClone {
                     project_id: *upstream_project_id,
@@ -2187,7 +2205,7 @@ impl GitStore {
 
                     match result.success {
                         true => Ok(()),
-                        false => Err(anyhow!("Git Clone failed")),
+                        false => Err(anyhow!(mark("Git Clone failed"))),
                     }
                 })
             }
@@ -2510,6 +2528,68 @@ impl GitStore {
         Ok(proto::Ack {})
     }
 
+    async fn handle_step_operation(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::GitStepOperation>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::GitOperationResponse> {
+        use proto::git_step_operation::Step;
+
+        let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
+        let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
+        let operation = operation_from_proto(envelope.payload.operation)
+            .context("unknown kind of git operation")?;
+        let step = match Step::from_i32(envelope.payload.step).context("unknown step")? {
+            Step::Continue => OperationStep::Continue,
+            Step::Skip => OperationStep::Skip,
+            Step::Abort => OperationStep::Abort,
+        };
+
+        let outcome = repository_handle
+            .update(&mut cx, |repository_handle, _| {
+                repository_handle.step_operation(operation, step)
+            })
+            .await??;
+
+        Ok(operation_response(outcome))
+    }
+
+    async fn handle_apply_commit(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::GitApplyCommit>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::GitOperationResponse> {
+        use proto::git_apply_commit::Action;
+
+        let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
+        let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
+        let commit = Oid::from_bytes(&envelope.payload.commit_sha)?;
+        let action = match Action::from_i32(envelope.payload.action).context("unknown action")? {
+            Action::CountLeftBehind => {
+                let count = repository_handle
+                    .update(&mut cx, |repository_handle, _| {
+                        repository_handle.commits_left_behind(commit)
+                    })
+                    .await??;
+                return Ok(proto::GitOperationResponse {
+                    commits_left_behind: count.map(|count| count as u64),
+                    ..Default::default()
+                });
+            }
+            Action::Checkout => CommitAction::Checkout,
+            Action::CherryPick => CommitAction::CherryPick,
+            Action::Revert => CommitAction::Revert,
+        };
+
+        let outcome = repository_handle
+            .update(&mut cx, |repository_handle, _| {
+                repository_handle.apply_commit(action, commit)
+            })
+            .await??;
+
+        Ok(operation_response(outcome))
+    }
+
     async fn handle_stash_drop(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::StashDrop>,
@@ -2649,6 +2729,7 @@ impl GitStore {
         Ok(proto::GetPushSettingsResponse {
             remote: settings.remote,
             urls: settings.urls,
+            push_ref: settings.push_ref,
         })
     }
 
@@ -2682,19 +2763,11 @@ impl GitStore {
         let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
         let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
         let directory = PathBuf::from(envelope.payload.directory);
-        let name = envelope.payload.name;
-        let commit = envelope.payload.commit;
-        let use_existing_branch = envelope.payload.use_existing_branch;
-        let target = if name.is_empty() {
-            CreateWorktreeTarget::Detached { base_sha: commit }
-        } else if use_existing_branch {
-            CreateWorktreeTarget::ExistingBranch { branch_name: name }
-        } else {
-            CreateWorktreeTarget::NewBranch {
-                branch_name: name,
-                base_sha: commit,
-            }
-        };
+        let target = worktree_target_from_proto(
+            envelope.payload.name,
+            envelope.payload.commit,
+            envelope.payload.use_existing_branch,
+        );
 
         repository_handle
             .update(&mut cx, |repository_handle, cx| {
@@ -2703,6 +2776,77 @@ impl GitStore {
             .await??;
 
         Ok(proto::Ack {})
+    }
+
+    async fn handle_create_sparse_worktree(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::GitCreateSparseWorktree>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::Ack> {
+        let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
+        let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
+        let directory = PathBuf::from(envelope.payload.directory);
+        let target = worktree_target_from_proto(
+            envelope.payload.name,
+            envelope.payload.commit,
+            envelope.payload.use_existing_branch,
+        );
+        let folders = envelope.payload.sparse_directories;
+
+        repository_handle
+            .update(&mut cx, |repository_handle, cx| {
+                repository_handle.create_sparse_worktree(target, directory, folders, cx)
+            })
+            .await??;
+
+        Ok(proto::Ack {})
+    }
+
+    async fn handle_load_file_bytes(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::GitLoadFileBytes>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::GitLoadFileBytesResponse> {
+        use proto::git_load_file_bytes::Version;
+
+        let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
+        let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
+        let path = RepoPath::from_proto(&envelope.payload.path)?;
+        let version = match envelope.payload.version.context("no version of the file")? {
+            Version::Revision(revision) => FileVersion::Revision(revision),
+            Version::Object(oid) => FileVersion::Object(git::Oid::from_bytes(&oid)?),
+            Version::Worktree(_) => FileVersion::Worktree,
+        };
+        // Whatever the client asks for, so that one request cannot have the
+        // host read a file of any size.
+        let limit = envelope.payload.limit.min(MAX_LOADED_FILE_BYTES);
+
+        let file = repository_handle
+            .update(&mut cx, |repository_handle, _| {
+                repository_handle.load_file_bytes(path, version, limit)
+            })
+            .await??;
+
+        Ok(proto::GitLoadFileBytesResponse {
+            size: file.as_ref().map(|file| file.size),
+            content: file.and_then(|file| file.content),
+        })
+    }
+
+    async fn handle_check_worktree_removal(
+        this: Entity<Self>,
+        envelope: TypedEnvelope<proto::GitCheckWorktreeRemoval>,
+        mut cx: AsyncApp,
+    ) -> Result<proto::GitCheckWorktreeRemovalResponse> {
+        let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
+        let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
+        let path = PathBuf::from(envelope.payload.path);
+        let refusal = repository_handle
+            .update(&mut cx, |repository_handle, _| {
+                repository_handle.check_worktree_removal(path)
+            })
+            .await??;
+        Ok(proto::GitCheckWorktreeRemovalResponse { refusal })
     }
 
     async fn handle_remove_worktree(
@@ -2877,10 +3021,14 @@ impl GitStore {
         let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
         let branch_name = envelope.payload.branch_name;
         let base_branch = envelope.payload.base_branch;
+        let track_base = envelope.payload.track_base;
 
         repository_handle
-            .update(&mut cx, |repository_handle, _| {
-                repository_handle.create_branch(branch_name, base_branch)
+            .update(&mut cx, |repository_handle, _| match base_branch {
+                Some(base_branch) if track_base => {
+                    repository_handle.create_tracking_branch(branch_name, base_branch)
+                }
+                base_branch => repository_handle.create_branch(branch_name, base_branch),
             })
             .await??;
 
@@ -4155,6 +4303,7 @@ impl RepositorySnapshot {
             remote_upstream_url: None,
             stash_entries: Default::default(),
             linked_worktrees: Arc::from([]),
+            operation: None,
             path_style,
         }
     }
@@ -4176,6 +4325,7 @@ impl RepositorySnapshot {
                 .map(|(repo_path, _)| repo_path.to_proto())
                 .collect(),
             merge_message: self.merge.message.as_ref().map(|msg| msg.to_string()),
+            operation: self.operation.map(operation_to_proto),
             project_id,
             id: self.id.to_proto(),
             abs_path: self.work_directory_abs_path.to_string_lossy().into_owned(),
@@ -4258,6 +4408,7 @@ impl RepositorySnapshot {
                 .map(|(path, _)| path.to_proto())
                 .collect(),
             merge_message: self.merge.message.as_ref().map(|msg| msg.to_string()),
+            operation: self.operation.map(operation_to_proto),
             project_id,
             id: self.id.to_proto(),
             abs_path: self.work_directory_abs_path.to_string_lossy().into_owned(),
@@ -5937,9 +6088,9 @@ impl Repository {
                             environment,
                             ..
                         }) => backend.stash_paths(entries, message, environment).await,
-                        RepositoryState::Remote(_) if message.is_some() => Err(anyhow!(
+                        RepositoryState::Remote(_) if message.is_some() => Err(anyhow!(mark(
                             "stashing under a message is not available in a remote repository"
-                        )),
+                        ))),
                         RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
                             client
                                 .request(proto::Stash {
@@ -6013,9 +6164,9 @@ impl Repository {
                         .stash_apply_restoring_index(index, environment)
                         .await
                 }
-                RepositoryState::Remote(_) => Err(anyhow!(
+                RepositoryState::Remote(_) => Err(anyhow!(mark(
                     "applying a stash with its index is not available in a remote repository"
-                )),
+                ))),
             }
         })
     }
@@ -6098,6 +6249,122 @@ impl Repository {
                         .await
                         .context("sending stash pop request")?;
                     Ok(())
+                }
+            }
+        })
+    }
+
+    /// Continues, skips a commit of, or aborts the paused `operation`.
+    pub fn step_operation(
+        &mut self,
+        operation: GitOperation,
+        step: OperationStep,
+    ) -> oneshot::Receiver<Result<OperationOutcome>> {
+        let id = self.id;
+        let status = format!("git {} {}", operation.command(), step.flag());
+        self.send_job(Some(status.into()), move |git_repo, _cx| async move {
+            match git_repo {
+                RepositoryState::Local(LocalRepositoryState {
+                    backend,
+                    environment,
+                    ..
+                }) => {
+                    backend
+                        .step_operation(operation, step, environment.clone())
+                        .await
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    let step = match step {
+                        OperationStep::Continue => proto::git_step_operation::Step::Continue,
+                        OperationStep::Skip => proto::git_step_operation::Step::Skip,
+                        OperationStep::Abort => proto::git_step_operation::Step::Abort,
+                    };
+                    let response = client
+                        .request(proto::GitStepOperation {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            operation: operation_to_proto(operation),
+                            step: step as i32,
+                        })
+                        .await
+                        .map_err(explain_old_host)?;
+                    Ok(operation_outcome(response))
+                }
+            }
+        })
+    }
+
+    /// Checks out, cherry-picks or reverts `commit`.
+    pub fn apply_commit(
+        &mut self,
+        action: CommitAction,
+        commit: Oid,
+    ) -> oneshot::Receiver<Result<OperationOutcome>> {
+        let id = self.id;
+        let command = match action {
+            CommitAction::Checkout => "checkout --detach",
+            CommitAction::CherryPick => "cherry-pick",
+            CommitAction::Revert => "revert",
+        };
+        let status = format!("git {command} {}", commit.display_short());
+        self.send_job(Some(status.into()), move |git_repo, _cx| async move {
+            match git_repo {
+                RepositoryState::Local(LocalRepositoryState {
+                    backend,
+                    environment,
+                    ..
+                }) => {
+                    let environment = environment.clone();
+                    match action {
+                        CommitAction::Checkout => {
+                            backend.checkout_commit(commit, environment).await?;
+                            Ok(OperationOutcome::Finished)
+                        }
+                        CommitAction::CherryPick => backend.cherry_pick(commit, environment).await,
+                        CommitAction::Revert => backend.revert(commit, environment).await,
+                    }
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    let action = match action {
+                        CommitAction::Checkout => proto::git_apply_commit::Action::Checkout,
+                        CommitAction::CherryPick => proto::git_apply_commit::Action::CherryPick,
+                        CommitAction::Revert => proto::git_apply_commit::Action::Revert,
+                    };
+                    let response = client
+                        .request(proto::GitApplyCommit {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            commit_sha: commit.as_bytes().to_vec(),
+                            action: action as i32,
+                        })
+                        .await
+                        .map_err(explain_old_host)?;
+                    Ok(operation_outcome(response))
+                }
+            }
+        })
+    }
+
+    /// How many commits a checkout of `target` would leave that only the
+    /// detached HEAD holds. `None` when the host cannot say.
+    pub fn commits_left_behind(&mut self, target: Oid) -> oneshot::Receiver<Result<Option<usize>>> {
+        let id = self.id;
+        self.send_job(None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.commits_left_behind(target).await.map(Some)
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    let response = client
+                        .request(proto::GitApplyCommit {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            commit_sha: target.as_bytes().to_vec(),
+                            action: proto::git_apply_commit::Action::CountLeftBehind as i32,
+                        })
+                        .await
+                        .map_err(explain_old_host)?;
+                    Ok(response.commits_left_behind.map(|count| count as usize))
                 }
             }
         })
@@ -6545,6 +6812,7 @@ impl Repository {
                     Ok(PushSettings {
                         remote: settings.remote,
                         urls: settings.urls,
+                        push_ref: settings.push_ref,
                     })
                 }
             }
@@ -6755,7 +7023,70 @@ impl Repository {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<()>> {
-        let checked_out = self.add_worktree(target, path.clone());
+        let checked_out = self.add_worktree(target, path.clone(), None);
+        self.finish_worktree(checked_out, path, cx)
+    }
+
+    /// As [`Self::create_worktree`], with only `folders` and the files at the
+    /// root checked out. Nothing of it is left when a step fails.
+    pub fn create_sparse_worktree(
+        &mut self,
+        target: CreateWorktreeTarget,
+        path: PathBuf,
+        folders: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<()>> {
+        let checked_out = self.add_worktree(target, path.clone(), Some(folders));
+        self.finish_worktree(checked_out, path, cx)
+    }
+
+    /// The bytes of `path` as `version` has it, or `None` when it has none
+    /// there.
+    pub fn load_file_bytes(
+        &mut self,
+        path: RepoPath,
+        version: FileVersion,
+        limit: u64,
+    ) -> oneshot::Receiver<Result<Option<FileBytes>>> {
+        let id = self.id;
+        self.send_job(None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.load_file_bytes(path, version, limit).await
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    use proto::git_load_file_bytes::Version;
+
+                    let version = match version {
+                        FileVersion::Revision(revision) => Version::Revision(revision),
+                        FileVersion::Object(oid) => Version::Object(oid.as_bytes().to_vec()),
+                        FileVersion::Worktree => Version::Worktree(true),
+                    };
+                    let response = client
+                        .request(proto::GitLoadFileBytes {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            path: path.to_proto(),
+                            version: Some(version),
+                            limit,
+                        })
+                        .await?;
+
+                    Ok(response.size.map(|size| FileBytes {
+                        size,
+                        content: response.content,
+                    }))
+                }
+            }
+        })
+    }
+
+    fn finish_worktree(
+        &mut self,
+        checked_out: oneshot::Receiver<Result<()>>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<()>> {
         // Outside the queue of jobs: copying can take a while, and the
         // repository's other operations need not wait for it.
         let (sender, receiver) = oneshot::channel();
@@ -6803,8 +7134,9 @@ impl Repository {
                 );
                 carried.problem()
             }
-            Err(error) => Some(format!(
-                "The new worktree was made without the ignored files: {error:#}"
+            Err(error) => Some(tr_message!(
+                "The new worktree was made without the ignored files: {error}",
+                error = Message::of(&error)
             )),
         };
         if let Some(problem) = problem {
@@ -6812,7 +7144,9 @@ impl Repository {
             this.update(cx, |this, cx| {
                 this.git_store
                     .update(cx, |_, cx| {
-                        cx.emit(GitStoreEvent::WorktreeFilesMissing(problem.into()))
+                        cx.emit(GitStoreEvent::WorktreeFilesMissing(
+                            problem.shown().to_string().into(),
+                        ))
                     })
                     .ok();
             })
@@ -6840,6 +7174,7 @@ impl Repository {
         &mut self,
         target: CreateWorktreeTarget,
         path: PathBuf,
+        folders: Option<Vec<String>>,
     ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
         // An empty branch name is refused here rather than sent. Locally git
@@ -6852,7 +7187,7 @@ impl Repository {
         {
             let (sender, receiver) = oneshot::channel();
             sender
-                .send(Err(anyhow!("a worktree branch name cannot be empty")))
+                .send(Err(anyhow!(mark("a worktree branch name cannot be empty"))))
                 .ok();
             return receiver;
         }
@@ -6862,9 +7197,10 @@ impl Repository {
         };
         self.send_job(Some(job_description.into()), move |repo, _cx| async move {
             match repo {
-                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
-                    backend.create_worktree(target, path).await
-                }
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => match folders {
+                    Some(folders) => backend.create_sparse_worktree(target, path, folders).await,
+                    None => backend.create_worktree(target, path).await,
+                },
                 RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
                     let (name, commit, use_existing_branch) = match target {
                         CreateWorktreeTarget::ExistingBranch { branch_name } => {
@@ -6877,16 +7213,35 @@ impl Repository {
                         CreateWorktreeTarget::Detached { base_sha } => (None, base_sha, false),
                     };
 
-                    client
-                        .request(proto::GitCreateWorktree {
-                            project_id: project_id.0,
-                            repository_id: id.to_proto(),
-                            name: name.unwrap_or_default(),
-                            directory: path.to_string_lossy().to_string(),
-                            commit,
-                            use_existing_branch,
-                        })
-                        .await?;
+                    let name = name.unwrap_or_default();
+                    let directory = path.to_string_lossy().to_string();
+                    match folders {
+                        Some(sparse_directories) => {
+                            client
+                                .request(proto::GitCreateSparseWorktree {
+                                    project_id: project_id.0,
+                                    repository_id: id.to_proto(),
+                                    name,
+                                    directory,
+                                    commit,
+                                    use_existing_branch,
+                                    sparse_directories,
+                                })
+                                .await?;
+                        }
+                        None => {
+                            client
+                                .request(proto::GitCreateWorktree {
+                                    project_id: project_id.0,
+                                    repository_id: id.to_proto(),
+                                    name,
+                                    directory,
+                                    commit,
+                                    use_existing_branch,
+                                })
+                                .await?;
+                        }
+                    }
 
                     Ok(())
                 }
@@ -7013,9 +7368,9 @@ impl Repository {
                         .update_ref_from(ref_name, commit, expected_old)
                         .await
                 }
-                RepositoryState::Remote(_) => Err(anyhow!(
+                RepositoryState::Remote(_) => Err(anyhow!(mark(
                     "a guarded ref update is not available in a remote repository"
-                )),
+                ))),
             }
         })
     }
@@ -7201,6 +7556,33 @@ impl Repository {
         )
     }
 
+    /// Git's reason to refuse the removal of the worktree at `path` without
+    /// `force`, if it has one. An error means that nobody could tell.
+    pub fn check_worktree_removal(
+        &mut self,
+        path: PathBuf,
+    ) -> oneshot::Receiver<Result<Option<String>>> {
+        let id = self.id;
+        self.send_job(None, move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.check_worktree_removal(path).await
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    let response = client
+                        .request(proto::GitCheckWorktreeRemoval {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            path: path.to_string_lossy().into_owned(),
+                        })
+                        .await
+                        .map_err(explain_old_host)?;
+                    Ok(response.refusal)
+                }
+            }
+        })
+    }
+
     pub fn rename_worktree(
         &mut self,
         old_path: PathBuf,
@@ -7373,6 +7755,40 @@ impl Repository {
                             repository_id: id.to_proto(),
                             branch_name,
                             base_branch,
+                            track_base: false,
+                        })
+                        .await?;
+
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    /// Makes a branch to go on with the remote branch `base_branch`, which it
+    /// tracks whatever it is called itself, and switches to it.
+    pub fn create_tracking_branch(
+        &mut self,
+        branch_name: String,
+        base_branch: String,
+    ) -> oneshot::Receiver<Result<()>> {
+        let id = self.id;
+        let status = format!("git switch --track -c {branch_name} {base_branch}").into();
+        self.send_job(Some(status), move |repo, _cx| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend
+                        .create_tracking_branch(branch_name, base_branch)
+                        .await
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    client
+                        .request(proto::GitCreateBranch {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                            branch_name,
+                            base_branch: Some(base_branch),
+                            track_base: true,
                         })
                         .await?;
 
@@ -7395,9 +7811,9 @@ impl Repository {
                 RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
                     backend.stash_entries().await
                 }
-                RepositoryState::Remote(_) => Err(anyhow!(
+                RepositoryState::Remote(_) => Err(anyhow!(mark(
                     "reading the stash as git has it now is not available in a remote repository"
-                )),
+                ))),
             }
         })
     }
@@ -7596,6 +8012,9 @@ impl Repository {
             self.snapshot.merge.merge_heads_by_conflicted_path != new_merge_heads;
         self.snapshot.merge.merge_heads_by_conflicted_path = new_merge_heads;
         self.snapshot.merge.message = update.merge_message.map(SharedString::from);
+        let new_operation = update.operation.and_then(operation_from_proto);
+        let operation_changed = self.snapshot.operation != new_operation;
+        self.snapshot.operation = new_operation;
         let new_stash_entries = GitStash {
             entries: update
                 .stash_entries
@@ -7644,7 +8063,7 @@ impl Repository {
                     }),
             )
             .collect::<Vec<_>>();
-        if conflicts_changed || !edits.is_empty() {
+        if conflicts_changed || operation_changed || !edits.is_empty() {
             cx.emit(RepositoryEvent::StatusesChanged);
         }
         self.snapshot.statuses_by_path.edit(edits, ());
@@ -8280,18 +8699,21 @@ pub fn worktrees_directory_for_repo(
         || worktree_directory_setting.starts_with('\\')
         || (path_style == PathStyle::Windows && worktree_directory_setting.contains(':'))
     {
-        anyhow::bail!(
-            "git.worktree_directory must be a relative path, got: {worktree_directory_setting:?}"
-        );
+        anyhow::bail!(tr_message!(
+            "git.worktree_directory must be a relative path, got: {worktree_directory_setting}",
+            worktree_directory_setting = format_args!("{:?}", worktree_directory_setting)
+        ));
     }
 
     if worktree_directory_setting.is_empty() {
-        anyhow::bail!("git.worktree_directory must not be empty");
+        anyhow::bail!(mark("git.worktree_directory must not be empty"));
     }
 
     let trimmed = worktree_directory_setting.trim_end_matches(['/', '\\']);
     if trimmed == ".." {
-        anyhow::bail!("git.worktree_directory must not be \"..\" (use \"../some-name\" instead)");
+        anyhow::bail!(mark(
+            "git.worktree_directory must not be \"..\" (use \"../some-name\" instead)"
+        ));
     }
 
     // `std::path` parses with this machine's rules, so a POSIX repository seen
@@ -8345,11 +8767,13 @@ fn worktree_directory_outside_error(
     resolved: &dyn std::fmt::Debug,
     original_repo_abs_path: &dyn std::fmt::Debug,
 ) -> anyhow::Error {
-    anyhow!(
-        "git.worktree_directory resolved to {resolved:?}, which is outside \
+    anyhow!(tr_message!(
+        "git.worktree_directory resolved to {resolved}, which is outside \
          the project root and its parent directory. It must resolve to a \
-         subdirectory of {original_repo_abs_path:?} or a sibling of it."
-    )
+         subdirectory of {original_repo_abs_path} or a sibling of it.",
+        resolved = format_args!("{:?}", resolved),
+        original_repo_abs_path = format_args!("{:?}", original_repo_abs_path)
+    ))
 }
 
 /// [`worktrees_directory_for_repo`] done on text, for a repository whose path
@@ -8707,6 +9131,24 @@ fn branch_to_proto(branch: &git::repository::Branch) -> proto::Branch {
     }
 }
 
+/// A request's worktree: an empty name is a detached one.
+fn worktree_target_from_proto(
+    name: String,
+    commit: Option<String>,
+    use_existing_branch: bool,
+) -> CreateWorktreeTarget {
+    if name.is_empty() {
+        CreateWorktreeTarget::Detached { base_sha: commit }
+    } else if use_existing_branch {
+        CreateWorktreeTarget::ExistingBranch { branch_name: name }
+    } else {
+        CreateWorktreeTarget::NewBranch {
+            branch_name: name,
+            base_sha: commit,
+        }
+    }
+}
+
 fn worktree_to_proto(worktree: &git::repository::Worktree) -> proto::Worktree {
     proto::Worktree {
         path: worktree.path.to_string_lossy().to_string(),
@@ -8886,7 +9328,7 @@ async fn compute_snapshot(
         this.snapshot.clone()
     });
 
-    let (statuses, diff_stats, stash_entries) = cx
+    let (statuses, diff_stats, stash_entries, operation) = cx
         .background_spawn({
             let backend = backend.clone();
             let snapshot = snapshot.clone();
@@ -8900,12 +9342,15 @@ async fn compute_snapshot(
                         }))
                         .boxed()
                     };
-                futures::future::try_join3(
+                futures::future::try_join4(
                     backend.status(&[RepoPath::from_rel_path(
                         &RelPath::new(".".as_ref(), PathStyle::local()).unwrap(),
                     )]),
                     diff_stat_future,
                     backend.stash_entries(),
+                    // A git directory that cannot be read here must not cost
+                    // the rest of the status.
+                    async { Ok(backend.operation_in_progress().await.log_err().flatten()) },
                 )
                 .await
             }
@@ -8943,7 +9388,10 @@ async fn compute_snapshot(
     log::debug!("new merge details: {merge_details:?}");
 
     Ok(this.update(cx, |this, cx| {
-        if conflicts_changed || statuses_by_path != this.snapshot.statuses_by_path {
+        if conflicts_changed
+            || operation != this.snapshot.operation
+            || statuses_by_path != this.snapshot.statuses_by_path
+        {
             cx.emit(RepositoryEvent::StatusesChanged);
         }
         if stash_entries != this.snapshot.stash_entries {
@@ -8952,6 +9400,7 @@ async fn compute_snapshot(
 
         this.snapshot.scan_id += 1;
         this.snapshot.merge = merge_details;
+        this.snapshot.operation = operation;
         this.snapshot.statuses_by_path = statuses_by_path;
         this.snapshot.stash_entries = stash_entries;
 
@@ -9068,6 +9517,60 @@ fn status_to_proto(status: FileStatus) -> proto::GitFileStatus {
     };
     proto::GitFileStatus {
         variant: Some(variant),
+    }
+}
+
+fn operation_to_proto(operation: GitOperation) -> i32 {
+    use proto::git_paused_operation::Kind;
+
+    let kind = match operation {
+        GitOperation::Merge => Kind::Merge,
+        GitOperation::Rebase => Kind::Rebase,
+        GitOperation::CherryPick => Kind::CherryPick,
+        GitOperation::Revert => Kind::Revert,
+    };
+    kind as i32
+}
+
+/// `None` for a kind this build does not know, which must never be taken for
+/// one it does.
+fn operation_from_proto(operation: i32) -> Option<GitOperation> {
+    use proto::git_paused_operation::Kind;
+
+    Kind::from_i32(operation).map(|kind| match kind {
+        Kind::Merge => GitOperation::Merge,
+        Kind::Rebase => GitOperation::Rebase,
+        Kind::CherryPick => GitOperation::CherryPick,
+        Kind::Revert => GitOperation::Revert,
+    })
+}
+
+fn operation_response(outcome: OperationOutcome) -> proto::GitOperationResponse {
+    proto::GitOperationResponse {
+        stopped_on_conflicts: outcome == OperationOutcome::StoppedOnConflicts,
+        commits_left_behind: None,
+    }
+}
+
+fn operation_outcome(response: proto::GitOperationResponse) -> OperationOutcome {
+    if response.stopped_on_conflicts {
+        OperationOutcome::StoppedOnConflicts
+    } else {
+        OperationOutcome::Finished
+    }
+}
+
+/// A host from before these requests answers them as unknown messages. Other
+/// errors are passed through whole: they carry Git's output.
+fn explain_old_host(error: anyhow::Error) -> anyhow::Error {
+    let explained = crate::remote_request_error_message(
+        &error,
+        mark("Reconnect to update it, then try again."),
+    );
+    if *explained == *format!("{error:#}") {
+        error
+    } else {
+        anyhow!(explained)
     }
 }
 
@@ -9248,6 +9751,59 @@ mod worktree_directory_path_style_tests {
             )
             .expect("valid names"),
             PathBuf::from(r"C:\Users\dev\worktrees\proj\worktree-1\proj")
+        );
+    }
+}
+
+#[cfg(test)]
+mod operation_wire_tests {
+    use super::*;
+    use rpc::proto::Message as _;
+
+    #[test]
+    fn a_paused_operation_survives_the_wire() {
+        let empty = RepositorySnapshot::empty(
+            RepositoryId(1),
+            Path::new("/repo").into(),
+            None,
+            PathStyle::Posix,
+        );
+        for operation in [
+            None,
+            Some(GitOperation::Merge),
+            Some(GitOperation::Rebase),
+            Some(GitOperation::CherryPick),
+            Some(GitOperation::Revert),
+        ] {
+            let mut snapshot = empty.clone();
+            snapshot.operation = operation;
+            for update in [snapshot.initial_update(7), snapshot.build_update(&empty, 7)] {
+                let bytes = update.encode_to_vec();
+                let received = proto::UpdateRepository::decode(bytes.as_slice())
+                    .expect("what was just encoded");
+                assert_eq!(received.operation.and_then(operation_from_proto), operation);
+            }
+        }
+        assert_eq!(
+            operation_from_proto(99),
+            None,
+            "a kind this build knows nothing of"
+        );
+    }
+
+    #[test]
+    fn an_old_host_is_named_and_other_errors_keep_their_words() {
+        let unknown =
+            anyhow!("RPC request GitApplyCommit failed: no handler registered for GitApplyCommit");
+        assert_eq!(
+            explain_old_host(unknown).to_string(),
+            "The remote server is older than this version of Zode. \
+             Reconnect to update it, then try again."
+        );
+        let refused = explain_old_host(anyhow!("your local changes would be overwritten"));
+        assert_eq!(
+            refused.to_string(),
+            "your local changes would be overwritten"
         );
     }
 }

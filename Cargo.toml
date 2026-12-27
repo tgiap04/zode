@@ -21,6 +21,8 @@ members = [
     "crates/client",
     "crates/clock",
     "crates/cloud_api_types",
+    "crates/code_hosts",
+    "crates/code_hosts_ui",
     "crates/collections",
     "crates/command_palette",
     "crates/command_palette_hooks",
@@ -50,6 +52,7 @@ members = [
     "crates/devices",
     "crates/devices_ui",
     "crates/diagnostics",
+    "crates/dictation",
     "crates/docs_preprocessor",
     "crates/edit_prediction_types",
     "crates/editor",
@@ -62,6 +65,7 @@ members = [
     "crates/extension_api",
     "crates/extension_cli",
     "crates/extension_host",
+    "crates/extension_panels",
     "crates/extensions_ui",
     "crates/feature_flags",
     "crates/feature_flags_macros",
@@ -97,13 +101,17 @@ members = [
     "crates/html_to_markdown",
     "crates/http_client",
     "crates/http_client_tls",
+    "crates/i18n",
     "crates/icons",
     "crates/image_viewer",
     "crates/input_latency_ui",
     "crates/inspector_ui",
     "crates/install_cli",
+    "crates/issue_trackers",
+    "crates/issue_trackers_ui",
     "crates/journal",
     "crates/json_schema_store",
+    "crates/jump_palette",
     "crates/keep_awake",
     "crates/keymap_editor",
     "crates/language",
@@ -234,6 +242,7 @@ members = [
 
     "extensions/glsl",
     "extensions/html",
+    "extensions/panels-example",
     "extensions/proto",
     "extensions/test-extension",
 
@@ -277,6 +286,8 @@ cli = { path = "crates/cli" }
 client = { path = "crates/client" }
 clock = { path = "crates/clock" }
 cloud_api_types = { path = "crates/cloud_api_types" }
+code_hosts = { path = "crates/code_hosts" }
+code_hosts_ui = { path = "crates/code_hosts_ui" }
 collections = { path = "crates/collections", version = "0.1.0" }
 command_palette = { path = "crates/command_palette" }
 command_palette_hooks = { path = "crates/command_palette_hooks" }
@@ -307,6 +318,7 @@ dev_container = { path = "crates/dev_container" }
 devices = { path = "crates/devices" }
 devices_ui = { path = "crates/devices_ui" }
 diagnostics = { path = "crates/diagnostics" }
+dictation = { path = "crates/dictation" }
 dialoguer = { version = "0.12", default-features = false }
 editor = { path = "crates/editor" }
 encoding_selector = { path = "crates/encoding_selector" }
@@ -315,6 +327,7 @@ etw_tracing = { path = "crates/etw_tracing" }
 execution_host = { path = "crates/execution_host" }
 extension = { path = "crates/extension" }
 extension_host = { path = "crates/extension_host" }
+extension_panels = { path = "crates/extension_panels" }
 extensions_ui = { path = "crates/extensions_ui" }
 feature_flags = { path = "crates/feature_flags" }
 feature_flags_macros = { path = "crates/feature_flags_macros" }
@@ -349,14 +362,18 @@ headless_chromium = { path = "crates/headless_chromium" }
 html_to_markdown = { path = "crates/html_to_markdown" }
 http_client = { path = "crates/http_client" }
 http_client_tls = { path = "crates/http_client_tls" }
+i18n = { path = "crates/i18n" }
 icons = { path = "crates/icons" }
 image_viewer = { path = "crates/image_viewer" }
 edit_prediction_types = { path = "crates/edit_prediction_types" }
 input_latency_ui = { path = "crates/input_latency_ui" }
 inspector_ui = { path = "crates/inspector_ui" }
 install_cli = { path = "crates/install_cli" }
+issue_trackers = { path = "crates/issue_trackers" }
+issue_trackers_ui = { path = "crates/issue_trackers_ui" }
 journal = { path = "crates/journal" }
 json_schema_store = { path = "crates/json_schema_store" }
+jump_palette = { path = "crates/jump_palette" }
 keep_awake = { path = "crates/keep_awake" }
 keymap_editor = { path = "crates/keymap_editor" }
 language = { path = "crates/language" }

@@ -3,6 +3,7 @@ use gpui::{
     Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, WeakEntity, Window,
     div,
 };
+use i18n::t;
 use language::LanguageName;
 use settings::Settings as _;
 use ui::{ButtonCommon, Clickable, FluentBuilder, Tooltip};
@@ -51,7 +52,7 @@ impl Render for ActiveBufferLanguage {
             let active_language_text = if let Some(active_language_text) = active_language {
                 active_language_text.to_string()
             } else {
-                "Unknown".to_string()
+                t("Unknown").to_string()
             };
 
             el.child(
@@ -63,7 +64,7 @@ impl Render for ActiveBufferLanguage {
                             });
                         }
                     }))
-                    .tooltip(|_window, cx| Tooltip::for_action("Select Language", &Toggle, cx)),
+                    .tooltip(|_window, cx| Tooltip::for_action(t("Select Language"), &Toggle, cx)),
             )
         })
     }

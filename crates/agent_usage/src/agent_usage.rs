@@ -148,6 +148,7 @@ mod zcode_cipher;
 mod zcode_credentials;
 mod zcode_team;
 
+use i18n::mark;
 use std::time::Duration;
 
 use chrono::{DateTime, Local, Utc};
@@ -401,11 +402,11 @@ impl Outcome {
 
 /// What is said of a machine that has no Claude sign-in at all, which keeps
 /// Claude off the bar.
-pub(crate) const NO_CLAUDE_SIGN_IN: &str = "no Claude Code sign-in was found";
+pub(crate) const NO_CLAUDE_SIGN_IN: &str = mark("no Claude Code sign-in was found");
 
 /// What a source says when the remote host a project lives on could not be
 /// asked, or is one this app cannot run anything on.
-pub(crate) const UNAVAILABLE_FOR_CONNECTION: &str = "usage unavailable for this connection";
+pub(crate) const UNAVAILABLE_FOR_CONNECTION: &str = mark("usage unavailable for this connection");
 
 impl Outcome {
     /// Claude's answer from the machine named `host`, `None` for this one.
@@ -416,7 +417,7 @@ impl Outcome {
         use FailureKind as Kind;
         use claude::Unavailable as Claude;
 
-        const API_KEY_BILLING: &str = "No subscription plan — API key billing";
+        const API_KEY_BILLING: &str = mark("No subscription plan — API key billing");
 
         let (keeps, failure) = match result {
             Ok(reading) => return Outcome::Windows(reading),
@@ -425,28 +426,31 @@ impl Outcome {
             // already on screen are still true.
             Err(Claude::RateLimited { retry_after }) => (
                 true,
-                Failure::new(Kind::RateLimited, "Claude usage is rate limited right now.")
-                    .retry_after(retry_after, Utc::now()),
+                Failure::new(
+                    Kind::RateLimited,
+                    mark("Claude usage is rate limited right now."),
+                )
+                .retry_after(retry_after, Utc::now()),
             ),
             Err(Claude::Unauthorized(_)) => (
                 true,
                 Failure::new(
                     Kind::StaleToken,
-                    "Claude usage updates the next time Claude runs.",
+                    mark("Claude usage updates the next time Claude runs."),
                 ),
             ),
             Err(Claude::SignInEnded(_)) => (
                 false,
                 Failure::new(
                     Kind::MissingCredentials,
-                    "Sign in again to use this account.",
+                    mark("Sign in again to use this account."),
                 ),
             ),
             Err(Claude::MissingScope) => (
                 true,
                 Failure::new(
                     Kind::MissingScope,
-                    "OAuth token is missing the required user:profile scope.",
+                    mark("OAuth token is missing the required user:profile scope."),
                 ),
             ),
             Err(Claude::RuntimeOverride) => (
@@ -459,7 +463,10 @@ impl Outcome {
             ),
             Err(Claude::UnsupportedPlan) => (
                 false,
-                Failure::new(Kind::NoSubscription, "this plan reports no quota windows"),
+                Failure::new(
+                    Kind::NoSubscription,
+                    mark("this plan reports no quota windows"),
+                ),
             ),
             // A connection that drops for a moment says nothing about the
             // numbers it last gave.
@@ -471,12 +478,12 @@ impl Outcome {
                 true,
                 Failure::new(
                     Kind::KeychainUnavailable,
-                    "sign-in not read; refresh to retry",
+                    mark("sign-in not read; refresh to retry"),
                 ),
             ),
             Err(Claude::CredentialsUnreadable) => (
                 true,
-                Failure::new(Kind::KeychainUnavailable, "the sign-in is unreadable"),
+                Failure::new(Kind::KeychainUnavailable, mark("the sign-in is unreadable")),
             ),
         };
         let failure = failure.on_host(host);

@@ -1,6 +1,7 @@
 //! DeepSeek's prepaid balance, asked with the user's API key. Ported from Orca's
 //! `deepseek-fetcher.ts` (MIT).
 
+use i18n::{mark, tr_message};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -30,7 +31,7 @@ const MAX_AMOUNT_TEXT: usize = 64;
 
 pub(crate) fn fetch(reach: Reach, handed: Handed) -> BoxFuture<'static, Outcome> {
     async move {
-        let saved = match handed.secret(API_KEY, "DeepSeek API key") {
+        let saved = match handed.secret(API_KEY, mark("DeepSeek API key")) {
             Ok(saved) => saved,
             // What was read before may be of another key.
             Err(failure) => return Outcome::Clear(failure),
@@ -57,7 +58,12 @@ pub(crate) fn fetch(reach: Reach, handed: Handed) -> BoxFuture<'static, Outcome>
 }
 
 async fn balance(reach: &Reach, key: &str) -> Result<Prepaid, Failure> {
-    let unsent = || Failure::new(FailureKind::Network, "DeepSeek balance request failed");
+    let unsent = || {
+        Failure::new(
+            FailureKind::Network,
+            mark("DeepSeek balance request failed"),
+        )
+    };
     let bearer = Zeroizing::new(format!("Bearer {key}"));
     let headers = vec![
         (
@@ -79,9 +85,10 @@ async fn balance(reach: &Reach, key: &str) -> Result<Prepaid, Failure> {
     )
     .await
     .map_err(|no_reply| match no_reply {
-        NoReply::TimedOut => {
-            Failure::new(FailureKind::Network, "DeepSeek balance request timed out")
-        }
+        NoReply::TimedOut => Failure::new(
+            FailureKind::Network,
+            mark("DeepSeek balance request timed out"),
+        ),
         NoReply::Unreachable => unsent(),
         NoReply::TooLarge => invalid(),
     })?;
@@ -92,7 +99,7 @@ async fn balance(reach: &Reach, key: &str) -> Result<Prepaid, Failure> {
 fn invalid() -> Failure {
     Failure::new(
         FailureKind::Parse,
-        "DeepSeek returned an invalid balance payload",
+        mark("DeepSeek returned an invalid balance payload"),
     )
 }
 
@@ -101,8 +108,14 @@ fn refused(reply: &Reply) -> Result<(), Failure> {
     Err(match status {
         200..=299 => return Ok(()),
         // A redirect is not followed, so it is no answer at all.
-        300..=399 => Failure::new(FailureKind::Network, "DeepSeek balance request failed"),
-        401 | 403 => Failure::new(FailureKind::StaleToken, "DeepSeek rejected the API key"),
+        300..=399 => Failure::new(
+            FailureKind::Network,
+            mark("DeepSeek balance request failed"),
+        ),
+        401 | 403 => Failure::new(
+            FailureKind::StaleToken,
+            mark("DeepSeek rejected the API key"),
+        ),
         429 => {
             let now = Utc::now();
             let wait = reply
@@ -111,13 +124,13 @@ fn refused(reply: &Reply) -> Result<(), Failure> {
                 .and_then(|value| retry_after::parse(value, now));
             Failure::new(
                 FailureKind::RateLimited,
-                "DeepSeek balance request was rate-limited",
+                mark("DeepSeek balance request was rate-limited"),
             )
             .retry_after(wait, now)
         }
         _ => Failure::new(
             FailureKind::Server,
-            format!("DeepSeek balance service returned HTTP {status}"),
+            tr_message!("DeepSeek balance service returned HTTP {status}", status),
         ),
     })
 }

@@ -6,6 +6,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use db::kvp::KeyValueStore;
+use i18n::mark;
 use serde::{Deserialize, Serialize};
 
 use crate::{usage_secret_entries::MAX_PARTS, usage_secret_slots::Id};
@@ -56,11 +57,11 @@ pub(crate) fn read_to_replace(notes: &KeyValueStore, id: Id) -> Result<Note> {
 
 fn parse(written: &str) -> Result<Note> {
     let note: Note =
-        serde_json::from_str(written).context("the note of what was saved is unreadable")?;
+        serde_json::from_str(written).context(mark("the note of what was saved is unreadable"))?;
     let counted = |entry: &Entry| (1..=MAX_PARTS).contains(&entry.count);
     ensure!(
         note.current.iter().chain(&note.stale).all(counted),
-        "the note of what was saved is unreadable"
+        mark("the note of what was saved is unreadable")
     );
     Ok(note)
 }

@@ -15,6 +15,7 @@ use gpui::{
     AnyView, App, AppContext as _, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
     PathPromptOptions, Render, SharedString, Task, WeakEntity, Window,
 };
+use i18n::{mark, t, tr};
 use std::path::PathBuf;
 use ui::{ContextMenu, DropdownMenu, prelude::*};
 use ui_input::manager_parts::{Fallible, ManagerEntry, manager_window};
@@ -73,10 +74,10 @@ impl Page {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Profiles => "Profiles",
-            Self::Cookies => "Import Cookies",
-            Self::Passwords => "Passwords",
-            Self::Extensions => "Extensions",
+            Self::Profiles => t("Profiles"),
+            Self::Cookies => t("Import Cookies"),
+            Self::Passwords => t("Passwords"),
+            Self::Extensions => t("Extensions"),
         }
     }
 
@@ -147,7 +148,7 @@ impl Render for BrowserManager {
             ),
         });
         manager_window(
-            "Manage Browser",
+            t("Manage Browser"),
             entries,
             self.view.clone(),
             cx.listener(|_, _, _, cx| cx.emit(DismissEvent)),
@@ -169,8 +170,10 @@ trait OfProfile: Fallible + 'static {
 }
 
 /// Said when what was asked for on a page arrives after it has turned.
-const TURNED: &str = "This page is about another profile now, so nothing was brought into it. \
-    Choose it again here.";
+const TURNED: &str = mark(
+    "This page is about another profile now, so nothing was brought into it. \
+    Choose it again here.",
+);
 
 /// Has the page turn to the default profile once its own is removed, which
 /// another window can do.
@@ -184,7 +187,11 @@ fn leave_removed_profile<T: OfProfile>(window: &mut Window, cx: &mut Context<T>)
             page.turn_to_profile(default, window, cx);
             page.clear_fields(window, cx);
             *page.problem() = Some(
-                format!("The profile this page was about was removed. It now shows {name}.").into(),
+                tr!(
+                    "The profile this page was about was removed. It now shows {name}.",
+                    name
+                )
+                .into(),
             );
         }
     })
@@ -231,7 +238,9 @@ fn ask_for_path(folder: bool, prompt: &'static str, cx: &App) -> Task<Result<Opt
         prompt: Some(SharedString::from(prompt)),
     });
     cx.background_spawn(async move {
-        let paths = asked.await.context("The system's file dialog closed")??;
+        let paths = asked
+            .await
+            .context(mark("The system's file dialog closed"))??;
         Ok(paths.and_then(|mut paths| paths.pop()))
     })
 }

@@ -14,6 +14,7 @@ use std::rc::Rc;
 use container::resource::row_key;
 use container::{Resource, ResourceKind, RunState};
 use gpui::{Entity, Window};
+use i18n::t;
 use ui::design_metrics::container as metrics;
 use ui::prelude::*;
 
@@ -288,14 +289,14 @@ impl ContainerPanel {
                         .size(IconSize::XLarge)
                         .color(Color::Muted),
                 )
-                .child(Label::new("No logs here").color(Color::Default))
+                .child(Label::new(t("No logs here")).color(Color::Default))
                 .child(
                     Label::new(trouble)
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
                 .into_any_element(),
-            (None, None) => crate::render::note(None, "Attaching\u{2026}"),
+            (None, None) => crate::render::note(None, t("Attaching\u{2026}")),
         }
     }
 
@@ -313,7 +314,7 @@ impl ContainerPanel {
             .top(px(metrics::LOG_PADDING_Y))
             .right(px(metrics::LOG_PADDING_X + 8.))
             .child(
-                Button::new("container-logs-open-in-terminal", "Open in Terminal")
+                Button::new("container-logs-open-in-terminal", t("Open in Terminal"))
                     .style(ButtonStyle::Outlined)
                     .label_size(LabelSize::Small)
                     .start_icon(
@@ -367,7 +368,7 @@ impl ContainerPanel {
                     .child(
                         IconButton::new("container-detail-back", IconName::ArrowLeft)
                             .icon_size(IconSize::Small)
-                            .tooltip(|_window, cx| ui::Tooltip::simple("Back to the list", cx))
+                            .tooltip(|_window, cx| ui::Tooltip::simple(t("Back to the list"), cx))
                             .on_click(cx.listener(|this, _, _window, cx| this.close_detail(cx))),
                     )
                     .child(crate::render::state_dot(resource.state))

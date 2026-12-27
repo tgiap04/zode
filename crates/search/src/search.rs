@@ -3,6 +3,7 @@ pub use buffer_search::BufferSearchBar;
 pub use editor::HighlightKey;
 use editor::SearchSettings;
 use gpui::{Action, App, ClickEvent, FocusHandle, IntoElement, actions};
+use i18n::t;
 use project::search::SearchQuery;
 pub use project_search::ProjectSearchView;
 use ui::{ButtonStyle, IconButton, IconButtonShape};
@@ -97,12 +98,12 @@ impl SearchOption {
 
     pub fn label(&self) -> &'static str {
         match self {
-            SearchOption::WholeWord => "Match Whole Words",
-            SearchOption::CaseSensitive => "Match Case Sensitivity",
-            SearchOption::IncludeIgnored => "Also search files ignored by configuration",
-            SearchOption::Regex => "Use Regular Expressions",
-            SearchOption::OneMatchPerLine => "One Match Per Line",
-            SearchOption::Backwards => "Search Backwards",
+            SearchOption::WholeWord => t("Match Whole Words"),
+            SearchOption::CaseSensitive => t("Match Case Sensitivity"),
+            SearchOption::IncludeIgnored => t("Also search files ignored by configuration"),
+            SearchOption::Regex => t("Use Regular Expressions"),
+            SearchOption::OneMatchPerLine => t("One Match Per Line"),
+            SearchOption::Backwards => t("Search Backwards"),
         }
     }
 
@@ -196,7 +197,7 @@ pub(crate) fn show_no_more_matches(window: &mut Window, cx: &mut App) {
         };
         workspace.update(cx, |workspace, cx| {
             workspace.show_toast(
-                Toast::new(notification_id.clone(), "No more matches").autohide(),
+                Toast::new(notification_id.clone(), t("No more matches")).autohide(),
                 cx,
             );
         })

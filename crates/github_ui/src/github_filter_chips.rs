@@ -3,6 +3,7 @@
 
 use github::{IssueStateFilter, PullRequestStateFilter};
 use gpui::{FontWeight, Window, px};
+use i18n::{mark, t, translate};
 use ui::{ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple, prelude::*};
 
 use crate::github_view::{GithubSection, GithubView};
@@ -10,16 +11,16 @@ use crate::issues::IssueList;
 use crate::pull_requests::{PullRequestList, PullRequestMine, open_form_for_checkout};
 
 const ISSUE_STATES: [(IssueStateFilter, &str); 3] = [
-    (IssueStateFilter::Open, "Open"),
-    (IssueStateFilter::Closed, "Closed"),
-    (IssueStateFilter::All, "All"),
+    (IssueStateFilter::Open, mark("Open")),
+    (IssueStateFilter::Closed, mark("Closed")),
+    (IssueStateFilter::All, mark("All")),
 ];
 
 const PULL_REQUEST_STATES: [(PullRequestStateFilter, &str); 4] = [
-    (PullRequestStateFilter::Open, "Open"),
-    (PullRequestStateFilter::Closed, "Closed"),
-    (PullRequestStateFilter::Merged, "Merged"),
-    (PullRequestStateFilter::All, "All"),
+    (PullRequestStateFilter::Open, mark("Open")),
+    (PullRequestStateFilter::Closed, mark("Closed")),
+    (PullRequestStateFilter::Merged, mark("Merged")),
+    (PullRequestStateFilter::All, mark("All")),
 ];
 
 /// Where GitHub starts a new pull request for the repository.
@@ -82,7 +83,7 @@ impl GithubView {
                 let view = view.clone();
                 filter_chip(
                     ("github-issues-state", index),
-                    label,
+                    translate(label),
                     current == state,
                     move |_, cx| {
                         list.update(cx, |list, cx| list.set_state(state, cx)).ok();
@@ -112,7 +113,7 @@ impl GithubView {
                 let view = view.clone();
                 filter_chip(
                     ("github-pr-state", index),
-                    label,
+                    translate(label),
                     state == choice,
                     move |_, cx| {
                         list.update(cx, |list, cx| list.set_state(choice, cx)).ok();
@@ -158,7 +159,7 @@ impl GithubView {
             GithubSection::Issues => {
                 let list = self.issue_list.as_ref()?.downgrade();
                 Some(
-                    new_button("github-issues-new", "New issue")
+                    new_button("github-issues-new", t("New issue"))
                         .on_click(move |_, window, cx| {
                             list.update(cx, |list, cx| list.new_issue(window, cx)).ok();
                         })
@@ -168,7 +169,7 @@ impl GithubView {
             GithubSection::PullRequests => {
                 let repository = self.active_repository.clone()?;
                 Some(
-                    new_button("github-pull-requests-new", "New pull request")
+                    new_button("github-pull-requests-new", t("New pull request"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let project = this.project.clone();
                             if !open_form_for_checkout(&project, &repository, window, cx) {

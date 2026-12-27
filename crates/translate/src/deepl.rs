@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use http_client::{HttpClient, Method, Request};
+use i18n::mark;
 use serde_json::json;
 
 use crate::language::{deepl_source_code, deepl_target_code};
@@ -57,7 +58,7 @@ impl DeeplProvider {
             )
             .header("Content-Type", "application/json")
             .body(json_body(NAME, &body)?)
-            .map_err(|error| TranslateError::InvalidConfiguration(error.to_string()))
+            .map_err(|error| TranslateError::InvalidConfiguration(error.to_string().into()))
     }
 }
 
@@ -91,12 +92,12 @@ impl TranslationProvider for DeeplProvider {
                 return Err(error_for_status(NAME, status, &body));
             }
             let parsed: serde_json::Value = serde_json::from_str(&body)
-                .map_err(|error| unexpected_response(NAME, &error.to_string()))?;
+                .map_err(|error| unexpected_response(NAME, error.to_string()))?;
             parsed
                 .pointer("/translations/0/text")
                 .and_then(|text| text.as_str())
                 .map(str::to_string)
-                .ok_or_else(|| unexpected_response(NAME, "the answer holds no translation"))
+                .ok_or_else(|| unexpected_response(NAME, mark("the answer holds no translation")))
         })
     }
 }

@@ -209,6 +209,20 @@ These ports also default to the `localhost` interface on the remote host. If you
 }
 ```
 
+### Ports list {#ports-list}
+
+A project on an SSH host or in a container has a **Ports** button in the status bar (or run {#action execution_host::ShowPorts}). It lists the TCP ports that your user's programs listen on there, with the process, the folder it runs in when that can be read, and the port on this computer once forwarded.
+
+- **Forward** makes the port reachable at `localhost` on this computer only. The number is the same when it is free here, otherwise another one, which the list shows. **Stop** ends it.
+- **Open in Browser** opens the forwarded address in Zode's browser or the system's, following [`browser.open_links_in`](./browser.md).
+- A port that a program starts listening on after you connect is offered once, in a notification with a **Forward** button. Set `offer_port_forwarding` to `"never"` to stop the offers, in general or in one entry of `ssh_connections`. Nothing is ever forwarded on its own.
+- Ports below 1024, those of programs Zode itself started there and those already in `port_forwards` are not offered. The SSH daemon and Zode's remote server are not listed.
+- Forwards end with the connection, come back when it does if they were on, and end when the last project on that host is closed. Two windows on one host share one list.
+
+The ports are read every few seconds while a window of that host is active, from `/proc/net/tcp` on a Linux host and with `lsof` on a macOS host. A host that says it cannot list them is asked once, and the list says why. When a reading fails or gets no answer after earlier ones worked, the last list stays and Zode tries again, waiting longer each time; after five failures in a row the list says why, and opening it again tries afresh. Windows hosts are not supported, and WSL does not need this: it shares your computer's `localhost`.
+
+A `localhost` link clicked in a terminal of the project is forwarded on its own path, described under [Browser](./browser.md), and does not show in this list.
+
 ## Zode settings
 
 When opening a remote project there are three relevant settings locations:

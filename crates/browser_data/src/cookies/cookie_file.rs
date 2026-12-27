@@ -1,10 +1,11 @@
 use anyhow::{Result, anyhow, bail};
+use i18n::{mark, tr_message};
 use serde_json::Value;
 
 use super::{Collector, Cookie, SameSite};
 
 const NOT_A_COOKIE_FILE: &str =
-    "That file is not a cookie file. Use a cookies.txt file or a JSON export.";
+    mark("That file is not a cookie file. Use a cookies.txt file or a JSON export.");
 
 pub(super) fn read(text: &str, collector: &mut Collector) -> Result<()> {
     let text = text.trim_start_matches('\u{feff}');
@@ -36,11 +37,11 @@ fn keep(entry: Entry, collector: &mut Collector) {
 fn read_json(text: &str, collector: &mut Collector) -> Result<()> {
     // The parser's own message can quote a value, so only the position is kept.
     let parsed: Value = serde_json::from_str(text).map_err(|error| {
-        anyhow!(
-            "That cookie file is not valid JSON (line {}, column {}).",
-            error.line(),
-            error.column()
-        )
+        anyhow!(tr_message!(
+            "That cookie file is not valid JSON (line {line}, column {column}).",
+            line = error.line(),
+            column = error.column()
+        ))
     })?;
     let entries = match &parsed {
         Value::Array(entries) => Some(entries),

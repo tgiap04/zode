@@ -2,6 +2,7 @@ use crate::Sidebar;
 use crate::rail::rail_button;
 use github_ui::{GithubPanelSettings, GithubView};
 use gpui::{AnyElement, App, Context, Window};
+use i18n::t;
 use settings::Settings as _;
 use ui::{Tooltip, prelude::*};
 
@@ -39,9 +40,9 @@ impl Sidebar {
             .tooltip(move |_window, cx| {
                 Tooltip::for_action(
                     if is_open {
-                        "Hide GitHub"
+                        t("Hide GitHub")
                     } else {
-                        "Show GitHub"
+                        t("Show GitHub")
                     },
                     &zode_actions::github::Toggle,
                     cx,

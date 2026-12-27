@@ -30,6 +30,39 @@ Create additional terminals with `Cmd+N` (macOS) or `Ctrl+N` (Linux/Windows) whi
 
 Split terminals horizontally with `Cmd+D` (macOS) or `Ctrl+Shift+5` (Linux/Windows).
 
+## Terminals That Keep Running {#terminals-that-keep-running}
+
+> This is experimental and off by default.
+
+With `terminal.keep_running` on, terminals go on when you quit Zode, along with whatever runs in them. Open Zode again and each tab shows the same shell, with its scrollback:
+
+```json [settings]
+{
+  "terminal": {
+    "keep_running": true
+  }
+}
+```
+
+A second, windowless Zode process runs these terminals. It is the one that runs [agents that keep running](./managing-agents.md#agents-that-keep-running), and it ends when it has nothing left to run.
+
+- Closing a terminal's tab still ends it and what runs in it. Closing the window or quitting Zode does not, and does not ask about it.
+- The setting applies to terminals you open afterwards. Turning it off does not end the ones already running.
+- Up to two megabytes of the latest output come back. What a terminal printed before that is gone.
+- A terminal is shown in one tab at a time. If its tab finds that another Zode is showing it, or that it has ended, it opens a new shell in the same folder and says so in its first line.
+- Terminals do not survive logging out or restarting the computer. Updating Zode while they run may end them.
+- At most 64 terminals are kept running. Any more work as usual and end with Zode, which their first line says.
+
+The **Background** page of Manage Agents (`agent: manage agents`) lists these terminals, including any that no tab shows, with what runs in each and its folder. **Open** brings one up in its project, and **Stop** ends it.
+
+These terminals always end with Zode:
+
+- terminals of remote projects (SSH, WSL and containers)
+- terminals that run a task
+- terminals opened from outside the terminal panel and the editor area, such as by the `zode` command
+
+A remote project's terminal cannot be kept because its shell belongs to the connection Zode holds to the other machine, such as `ssh` or `docker exec`, and that connection closes when you quit.
+
 ## Configuring the Shell
 
 By default, Zode uses your system's default shell (from `/etc/passwd` on Unix systems). To use a different shell:
@@ -286,6 +319,12 @@ By default, text stays selected after copying. To clear the selection:
 }
 ```
 
+### Send a Selection to an Agent {#send-a-selection-to-an-agent}
+
+Select some text in a terminal or an editor, right-click it and choose **Send Selection to Agent**, or run `agent: send selection to agent` from the command palette. Zode puts the text at the input of the agent running in this project, with the file and lines it is from, and shows its tab. Nothing is sent until you press Enter, so add what you want done with it.
+
+With several agents running, it goes to one you can see. The action has no shortcut of its own; bind one in your [keymap](./key-bindings.md).
+
 ## Search
 
 Search terminal content with `Cmd+F` (macOS) or `Ctrl+Shift+F` (Linux/Windows). This opens the same search bar used in the editor.
@@ -300,6 +339,24 @@ Clear the terminal screen:
 
 - macOS: `Cmd+K`
 - Linux/Windows: `Ctrl+Shift+L`
+
+## Reset Terminal
+
+A program that stops without tidying up can leave the terminal stuck: the mouse types codes, pasting adds `~` marks, the screen stays on the program's own, or `Ctrl+C` prints text instead of interrupting. Right-click the terminal and choose **Reset Terminal**, or run `terminal: reset terminal` from the command palette.
+
+This turns off mouse and focus reports, bracketed paste, the alternate screen and the keyboard modes a program asked for. The program keeps running and the scrollback stays. A program that is still drawing may need a redraw of its own, often `Ctrl+L`.
+
+A [terminal that keeps running](#terminals-that-keep-running) stays reset after you quit and open Zode again. If the process that runs it was started by an earlier version of Zode that cannot record a reset, the tab comes back in the stuck modes, and you reset it again.
+
+## Keyboard Protocol
+
+Zode supports the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/). A program that asks for it can tell apart keys that otherwise look the same, such as `Shift+Enter` and `Enter`, or `Ctrl+I` and `Tab`, and, if it asks, hear when a key is held or let go. There is nothing to set up. A program that does not ask gets the same keys as before.
+
+- Keys that Zode's own shortcuts use, including any with `Cmd` or the Windows key, still go to Zode.
+- Keys on the numeric keypad are reported as the same keys on the main keyboard.
+- Pressing `Shift`, `Ctrl` or `Alt` on its own is not reported.
+- For shifted symbols such as `!`, the key is reported by the symbol, not by the key it is on.
+- A shortcut in your keymap that sends fixed text (`terminal::SendText`) sends that text as written.
 
 ## Option as Meta (macOS)
 
@@ -473,6 +530,41 @@ Show the terminal title in a breadcrumb toolbar:
 ```
 
 The title can be set by your shell using the escape sequence `\e]2;Title\007`.
+
+## Quick Commands
+
+The command button in the terminal panel's toolbar lists commands you run often. Picking one types it into the terminal in front. Point at an entry to see what it types.
+
+**Add Quick Command…** at the end of the menu asks for a name and the command, and writes them to your settings. You can also write them yourself:
+
+```json [settings]
+{
+  "terminal": {
+    "quick_commands": [
+      { "label": "Run tests", "command": "cargo test" },
+      { "label": "Log", "command": "git log --oneline -20", "submit": false },
+      {
+        "label": "Review",
+        "command": "Review the diff and list what could break",
+        "agent_prompt": true
+      }
+    ]
+  }
+}
+```
+
+- A command is entered for you unless it says `"submit": false`.
+- With `"agent_prompt": true`, the text goes to the input of the agent running in this project instead of the terminal. It is never sent for you: read it and press Enter.
+
+### Commands of a Project
+
+A project can list its own in `.zode/settings.json`, under the same `terminal.quick_commands` key. Whoever wrote the project chose them, so:
+
+- They are offered only after you [trust the project](./worktree-trust.md).
+- The menu lists them apart, under **From This Project**.
+- They are only typed. Zode never presses Enter for them, whatever `submit` says, so read the command first. In a terminal that would run each line of a paste as it arrives, several lines are typed as one. A tab in the command is typed as a space, since a shell can run part of a line when you press `Tab`.
+
+Only the settings file at the top of each folder is read, and at most 50 commands from it.
 
 ## Integration with Tasks
 

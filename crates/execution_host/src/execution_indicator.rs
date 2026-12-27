@@ -5,6 +5,7 @@ use gpui::{
     Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
     WeakEntity, Window,
 };
+use i18n::{t, tr};
 use project::Project;
 use ui::{Color, Icon, IconName, IconSize, Label, LabelSize, Tooltip, h_flex, prelude::*};
 use workspace::{ItemHandle, StatusItemView};
@@ -21,11 +22,11 @@ pub(crate) struct HostLabel {
 /// that syncing failed and why.
 pub(crate) fn host_label(host_name: &str, statuses: &[SyncStatus]) -> HostLabel {
     if let Some(reason) = statuses.iter().find_map(|status| match status {
-        SyncStatus::Failed(reason) => Some(reason.clone()),
+        SyncStatus::Failed(reason) => Some(reason.shown().to_string()),
         _ => None,
     }) {
         return HostLabel {
-            text: format!("{host_name}: sync failed"),
+            text: tr!("{host}: sync failed", host = host_name),
             failure: Some(reason),
         };
     }
@@ -39,7 +40,12 @@ pub(crate) fn host_label(host_name: &str, statuses: &[SyncStatus]) -> HostLabel 
             _ => (sent, to_send),
         });
     let text = if to_send > sent {
-        format!("{host_name}: syncing {sent}/{to_send}")
+        tr!(
+            "{host}: syncing {sent}/{to_send}",
+            host = host_name,
+            sent,
+            to_send
+        )
     } else {
         host_name.to_string()
     };
@@ -126,7 +132,7 @@ impl Render for ExecutionIndicator {
                 let tooltip = label
                     .failure
                     .clone()
-                    .unwrap_or_else(|| "Things in this project run on this machine".to_string());
+                    .unwrap_or_else(|| t("Things in this project run on this machine").to_string());
                 h_flex()
                     .id(("execution-host", index))
                     .gap_1()

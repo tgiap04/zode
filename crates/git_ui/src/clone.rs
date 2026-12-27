@@ -1,4 +1,5 @@
 use gpui::{App, Context, WeakEntity, Window};
+use i18n::{t, tr};
 use notifications::status_toast::StatusToast;
 use std::sync::Arc;
 use ui::{Color, Icon, IconName, IconSize, SharedString};
@@ -19,7 +20,7 @@ pub fn clone_and_open(
         directories: true,
         multiple: false,
         show_hidden: false,
-        prompt: Some("Select as Repository Destination".into()),
+        prompt: Some(t("Select as Repository Destination").into()),
     });
 
     window
@@ -72,9 +73,12 @@ pub fn clone_and_open(
                 cx.update(|window, cx| {
                     window.prompt(
                         gpui::PromptLevel::Info,
-                        &format!("Git Clone: {}", repo_name),
+                        &tr!("Git Clone: {repo_name}", repo_name),
                         None,
-                        &["Add repo to project", "Open repo in new project"],
+                        &[
+                            gpui::PromptButton::new(t("Add repo to project")),
+                            gpui::PromptButton::new(t("Open repo in new project")),
+                        ],
                         cx,
                     )
                 })

@@ -1,18 +1,18 @@
 //! Reaching a server that runs on the other machine -- a dev server, a debug
 //! adapter listening for its client -- at a port of this machine's loopback.
 
+use i18n::mark;
 use std::{
     collections::HashMap,
     net::{Ipv6Addr, SocketAddr},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
     time::Duration,
 };
 
 use anyhow::{Context as _, Result};
-use futures::{AsyncReadExt as _, AsyncWriteExt as _, FutureExt as _, io};
+use futures::{
+    AsyncReadExt as _, AsyncWriteExt as _, FutureExt as _, StreamExt as _, io,
+    stream::FuturesUnordered,
+};
 use gpui::{AppContext as _, AsyncApp, Context, Entity, Task};
 
 use crate::{HostProcess, HostProcesses};
@@ -24,10 +24,11 @@ const MAX_CONNECTIONS: usize = 64;
 /// How long a forward with no connection waits for the next before it closes.
 const IDLE_CLOSE: Duration = Duration::from_secs(10 * 60);
 
-/// The ports of one session forwarded here: the port there to the port here.
+/// Ports of the other machine forwarded here: the port there to the port here.
 pub struct PortForwards {
     processes: Entity<HostProcesses>,
     forwards: HashMap<u16, (u16, Task<()>)>,
+    closes_idle: bool,
 }
 
 impl PortForwards {
@@ -35,29 +36,55 @@ impl PortForwards {
         Self {
             processes,
             forwards: HashMap::default(),
+            closes_idle: true,
+        }
+    }
+
+    /// For forwards someone turned on and will turn off: they stay open with
+    /// nobody connected.
+    pub fn kept(processes: Entity<HostProcesses>) -> Self {
+        Self {
+            closes_idle: false,
+            ..Self::new(processes)
         }
     }
 
     /// The port here that reaches `remote_port` there: the same number when
     /// nothing here is using it, another the system picks when something is.
-    /// Dropping `PortForwards` closes every forward; one that nobody connects
-    /// to for a while closes itself.
+    /// Dropping `PortForwards` closes every forward and its connections; unless
+    /// made with `kept`, one that nobody connects to for a while closes itself.
     pub fn forward(&mut self, remote_port: u16, cx: &mut Context<Self>) -> Task<Result<u16>> {
+        Task::ready(self.open(remote_port, remote_port, cx))
+    }
+
+    /// Like `forward`, asking for `preferred` as the port here.
+    pub fn open(
+        &mut self,
+        remote_port: u16,
+        preferred: u16,
+        cx: &mut Context<Self>,
+    ) -> Result<u16> {
         if let Some((local_port, _)) = self.forwards.get(&remote_port) {
-            return Task::ready(Ok(*local_port));
+            return Ok(*local_port);
         }
-        let (listener, local_port) = match bind_loopback(remote_port) {
-            Ok(bound) => bound,
-            Err(error) => return Task::ready(Err(error)),
-        };
-        let processes = self.processes.clone();
-        let connections = Arc::new(AtomicUsize::new(0));
+        let (listener, local_port) = bind_loopback(preferred)?;
+        let closes_idle = self.closes_idle;
         let accepting = cx.spawn(async move |this, cx| {
+            // Held here so that closing the forward closes its connections.
+            let mut connections = FuturesUnordered::new();
             loop {
+                let idle = async {
+                    if closes_idle {
+                        cx.background_executor().timer(IDLE_CLOSE).await;
+                    } else {
+                        futures::future::pending::<()>().await;
+                    }
+                };
                 let accepted = futures::select_biased! {
                     accepted = listener.accept().fuse() => accepted,
-                    _ = cx.background_executor().timer(IDLE_CLOSE).fuse() => {
-                        if connections.load(Ordering::Relaxed) == 0 {
+                    _ = connections.select_next_some() => continue,
+                    _ = idle.fuse() => {
+                        if connections.is_empty() {
                             break;
                         }
                         continue;
@@ -70,45 +97,54 @@ impl PortForwards {
                         break;
                     }
                 };
-                if connections.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+                if connections.len() >= MAX_CONNECTIONS {
                     log::warn!(
                         "port {remote_port} already has {MAX_CONNECTIONS} connections; refusing another"
                     );
                     continue;
                 }
-                let live = Live::new(connections.clone());
-                let opening =
-                    processes.update(cx, |processes, cx| processes.connect_port(remote_port, cx));
-                cx.spawn(async move |cx| {
-                    let _live = live;
-                    if let Err(error) = carry(connection, opening, cx).await {
+                let Ok(opening) = this.update(cx, |this, cx| {
+                    this.processes
+                        .update(cx, |processes, cx| processes.connect_port(remote_port, cx))
+                }) else {
+                    break;
+                };
+                let mut cx = cx.clone();
+                connections.push(async move {
+                    if let Err(error) = carry(connection, opening, &mut cx).await {
                         log::warn!("forwarding port {remote_port} failed: {error:#}");
                     }
-                })
-                .detach();
+                });
             }
             // A forward that ended is no longer one to hand out.
             this.update(cx, |this, _| this.forwards.remove(&remote_port))
                 .ok();
         });
         self.forwards.insert(remote_port, (local_port, accepting));
-        Task::ready(Ok(local_port))
+        Ok(local_port)
     }
-}
 
-/// One connection being carried, counted until it is dropped.
-struct Live(Arc<AtomicUsize>);
-
-impl Live {
-    fn new(count: Arc<AtomicUsize>) -> Self {
-        count.fetch_add(1, Ordering::Relaxed);
-        Self(count)
+    /// Whether there was a forward of `remote_port` to close.
+    pub fn stop(&mut self, remote_port: u16) -> bool {
+        self.forwards.remove(&remote_port).is_some()
     }
-}
 
-impl Drop for Live {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+    pub fn local_port(&self, remote_port: u16) -> Option<u16> {
+        self.forwards
+            .get(&remote_port)
+            .map(|(local_port, _)| *local_port)
+    }
+
+    /// Each forward as its port there and its port here.
+    pub fn forwarded(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
+        self.forwards
+            .iter()
+            .map(|(remote_port, (local_port, _))| (*remote_port, *local_port))
+    }
+
+    /// Carries new connections through another connection to the same machine.
+    pub fn set_processes(&mut self, processes: Entity<HostProcesses>) {
+        self.processes = processes;
     }
 }
 
@@ -121,7 +157,7 @@ fn bind_loopback(preferred: u16) -> Result<(smol::net::TcpListener, u16)> {
     } else {
         loopback(preferred).or_else(|_| loopback(0))
     }
-    .context("opening a port on this machine")?;
+    .context(mark("opening a port on this machine"))?;
     let port = listener.local_addr()?.port();
     Ok((smol::net::TcpListener::try_from(listener)?, port))
 }

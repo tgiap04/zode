@@ -1,5 +1,6 @@
 use github::{Comment, GithubError, PullRequest};
 use gpui::{Context, IntoElement, Render, Window, px};
+use i18n::{mark, t, tr};
 use time::OffsetDateTime;
 use ui::{Callout, design_metrics::github as metrics, prelude::*};
 
@@ -20,7 +21,7 @@ use crate::untrusted_text::reveal_hidden_characters;
 fn error_callout(error: &GithubError) -> AnyElement {
     Callout::new()
         .severity(Severity::Warning)
-        .description(error.to_string())
+        .description(format!("{error:#}"))
         .into_any_element()
 }
 
@@ -99,10 +100,11 @@ impl PullRequestDetailView {
         let state = self.checkout.clone();
         let element = match state {
             CheckoutState::Idle => return None,
-            CheckoutState::ForkWarning => {
-                small("Waiting for the fork warning to be answered…", Color::Muted)
-                    .into_any_element()
-            }
+            CheckoutState::ForkWarning => small(
+                t("Waiting for the fork warning to be answered…"),
+                Color::Muted,
+            )
+            .into_any_element(),
             CheckoutState::Naming { error } => {
                 let editor = self.branch_editor(window, cx);
                 let worktree = self.checkout_worktree_path(cx);
@@ -110,11 +112,11 @@ impl PullRequestDetailView {
                     .gap_1()
                     .when_some(worktree, |column, worktree| {
                         column.child(small(
-                            format!("Switches the branch of {worktree}"),
+                            tr!("Switches the branch of {worktree}", worktree),
                             Color::Muted,
                         ))
                     })
-                    .child(editor_field("Local branch name", &editor, cx))
+                    .child(editor_field(t("Local branch name"), &editor, cx))
                     .when_some(error, |column, error| {
                         column.child(callout(Severity::Error, error))
                     })
@@ -122,61 +124,64 @@ impl PullRequestDetailView {
                         h_flex()
                             .gap_1()
                             .child(
-                                Button::new("github-pr-checkout-confirm", "Check out")
+                                Button::new("github-pr-checkout-confirm", t("Check out"))
                                     .style(ButtonStyle::Filled)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_checkout(false, window, cx)
                                     })),
                             )
-                            .child(Button::new("github-pr-checkout-cancel", "Cancel").on_click(
-                                cx.listener(|this, _, _window, cx| this.cancel_checkout(cx)),
-                            )),
+                            .child(
+                                Button::new("github-pr-checkout-cancel", t("Cancel")).on_click(
+                                    cx.listener(|this, _, _window, cx| this.cancel_checkout(cx)),
+                                ),
+                            ),
                     )
                     .into_any_element()
             }
             CheckoutState::BranchExists { branch } => v_flex()
                 .gap_1()
-                .child(Label::new(format!(
-                    "A local branch {} already exists.",
-                    reveal_hidden_characters(&branch)
+                .child(Label::new(tr!(
+                    "A local branch {branch} already exists.",
+                    branch = reveal_hidden_characters(&branch)
                 )))
                 .child(
                     h_flex()
                         .gap_1()
                         .child(
-                            Button::new("github-pr-checkout-reuse", "Switch to it").on_click(
+                            Button::new("github-pr-checkout-reuse", t("Switch to it")).on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.confirm_checkout(true, window, cx)
                                 }),
                             ),
                         )
                         .child(
-                            Button::new("github-pr-checkout-rename", "Use another name").on_click(
-                                cx.listener(|this, _, _window, cx| this.rename_checkout_branch(cx)),
-                            ),
+                            Button::new("github-pr-checkout-rename", t("Use another name"))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.rename_checkout_branch(cx)
+                                })),
                         ),
                 )
                 .into_any_element(),
-            CheckoutState::Running => small("Checking out…", Color::Muted).into_any_element(),
+            CheckoutState::Running => small(t("Checking out…"), Color::Muted).into_any_element(),
             CheckoutState::Finished(text) => callout(Severity::Success, text),
             CheckoutState::PullRequestChanged(fetched) => v_flex()
                 .gap_1()
                 .child(callout(
                     Severity::Warning,
-                    format!(
-                        "The pull request changed since it was shown: its head is now {}. \
+                    tr!(
+                        "The pull request changed since it was shown: its head is now {fetched}. \
                          Nothing was checked out. Reload it, look again, then check out.",
-                        short_oid(&fetched)
+                        fetched = short_oid(&fetched)
                     ),
                 ))
-                .child(
-                    h_flex().child(Button::new("github-pr-checkout-reload", "Reload").on_click(
-                        cx.listener(|this, _, _window, cx| {
+                .child(h_flex().child(
+                    Button::new("github-pr-checkout-reload", t("Reload")).on_click(cx.listener(
+                        |this, _, _window, cx| {
                             this.checkout = CheckoutState::Idle;
                             this.reload(cx);
-                        }),
+                        },
                     )),
-                )
+                ))
                 .into_any_element(),
             CheckoutState::Failed(text) => callout(Severity::Error, text),
         };
@@ -206,7 +211,7 @@ impl PullRequestDetailView {
                 .debug_selector(|| "github-pr-description-text".into())
                 .child(body.clone())
                 .into_any_element(),
-            None => small("No description provided.", Color::Muted).into_any_element(),
+            None => small(t("No description provided."), Color::Muted).into_any_element(),
         };
         div()
             .debug_selector(|| "github-pr-description".into())
@@ -241,7 +246,7 @@ impl PullRequestDetailView {
         let focused = composer
             .as_ref()
             .is_some_and(|composer| composer.read(cx).is_editing_focused(window, cx));
-        let busy = self.changing_state || self.session_ended(cx);
+        let busy = self.is_changing() || self.session_ended(cx);
         let secondary = self
             .details
             .as_ref()
@@ -260,9 +265,9 @@ impl PullRequestDetailView {
         let primary = footer_primary_button(
             "github-pr-send-comment",
             if self.sending_comment {
-                "Sending…"
+                t("Sending…")
             } else {
-                "Comment"
+                t("Comment")
             },
             self.sending_comment || self.session_ended(cx),
             cx.listener(|this, _, window, cx| this.send_comment(window, cx)),
@@ -270,7 +275,7 @@ impl PullRequestDetailView {
         let card = composer.map(|composer| {
             render_composer_card(
                 composer,
-                render_composer_footer("Markdown supported", secondary, primary, cx),
+                render_composer_footer(t("Markdown supported"), secondary, primary, cx),
                 focused,
                 cx,
             )
@@ -333,7 +338,7 @@ impl PullRequestDetailView {
             .when_some(self.reactions.read_error(), |column, error| {
                 column.child(callout(
                     Severity::Warning,
-                    format!("Could not read the comments' reactions: {error}"),
+                    tr!("Could not read the comments' reactions: {error}", error),
                 ))
             })
             .when(self.has_more_comments(), |column| {
@@ -341,9 +346,9 @@ impl PullRequestDetailView {
                     Button::new(
                         "github-pr-more-comments",
                         if self.loading_comments {
-                            "Loading…"
+                            t("Loading…")
                         } else {
-                            "Load more comments"
+                            t("Load more comments")
                         },
                     )
                     .disabled(self.loading_comments)
@@ -364,7 +369,7 @@ impl Render for PullRequestDetailView {
         if self.session_ended(cx) {
             notices.push(callout(
                 Severity::Warning,
-                session_ended_message("pull request"),
+                session_ended_message(mark("pull request")),
             ));
         }
         notices.extend(self.render_checkout(window, cx));
@@ -373,10 +378,14 @@ impl Render for PullRequestDetailView {
         }
         if details.is_none() && self.error.is_none() {
             notices.push(
-                Label::new("Loading the pull request…")
+                Label::new(t("Loading the pull request…"))
                     .color(Color::Muted)
                     .into_any_element(),
             );
+        }
+        notices.extend(self.render_auto_merge(cx));
+        if let Some(error) = &self.lifecycle_error {
+            notices.push(callout(Severity::Error, error.clone()));
         }
         let header = self.render_header_zone(notices, cx);
         let (main, sidebar) = match &details {
@@ -388,7 +397,7 @@ impl Render for PullRequestDetailView {
                     }
                     PullRequestTab::Commits => self.render_commits_page(details, now, cx),
                     PullRequestTab::Checks => self.render_checks_page(details, cx),
-                    PullRequestTab::Files => self.render_files_page(details, cx),
+                    PullRequestTab::Files => self.render_files_page(details, window, cx),
                 };
                 (Some(main), Some(self.render_sidebar(details, cx)))
             }

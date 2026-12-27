@@ -1,4 +1,4 @@
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use collections::HashMap;
 use schemars::JsonSchema;
@@ -10,11 +10,22 @@ use crate::{
     ShowScrollbar, serialize_optional_f32_with_two_decimal_places,
 };
 
+/// "system", or the code of a language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[serde(transparent)]
+pub struct UiLanguage(pub Arc<str>);
+
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct WorkspaceSettingsContent {
     /// Active pane styling settings.
     pub active_pane_modifiers: Option<ActivePaneModifiers>,
+    /// The language of the interface: "system" for the language of the operating
+    /// system, or the code of a language such as "en" or "vi". What a language does
+    /// not translate, and a language Zode does not have, shows in English.
+    ///
+    /// Default: system
+    pub ui_language: Option<UiLanguage>,
     /// The text rendering mode to use.
     ///
     /// Default: platform_default
@@ -34,8 +45,8 @@ pub struct WorkspaceSettingsContent {
     /// Centered layout related settings.
     pub centered_layout: Option<CenteredLayoutSettings>,
     /// Buttons left off the rail beside the editor, by name: "browser",
-    /// "database", "containers", "github", "projects", "open", "settings",
-    /// "account", "agent:<id>" or "panel:<name>".
+    /// "database", "containers", "github", "issues", "reviews", "projects",
+    /// "open", "settings", "account", "agent:<id>" or "panel:<name>".
     ///
     /// Default: []
     pub hidden_rail_buttons: Option<Vec<String>>,
@@ -1071,6 +1082,16 @@ pub struct ProjectPanelAutoOpenSettings {
     ///
     /// Default: true
     pub on_drop: Option<bool>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct DevicesSettingsContent {
+    /// Whether an agent in a local project is given tools over MCP to look at
+    /// and use this computer's simulators and emulators.
+    ///
+    /// Default: false
+    pub agent_tools: Option<bool>,
 }
 
 #[with_fallible_options]

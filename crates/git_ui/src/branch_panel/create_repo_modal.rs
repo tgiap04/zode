@@ -9,6 +9,7 @@ use gpui::{
     DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString, Window,
     prelude::*,
 };
+use i18n::t;
 use ui::{
     KeyBinding, Modal, ModalFooter, ModalHeader, Section, ToggleButtonGroup, ToggleButtonSimple,
     prelude::*,
@@ -31,7 +32,7 @@ impl CreateRepoModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let name_input = cx.new(|cx| {
-            let input = InputField::new(window, cx, "Repository name");
+            let input = InputField::new(window, cx, t("Repository name"));
             input.set_text(&default_name, window, cx);
             input
         });
@@ -88,10 +89,10 @@ impl Render for CreateRepoModal {
                     .header(
                         ModalHeader::new()
                             .child(
-                                Headline::new("Create repository on host")
+                                Headline::new(t("Create repository on host"))
                                     .size(HeadlineSize::Small),
                             )
-                            .description("Uses the host's own CLI (gh or glab)."),
+                            .description(t("Uses the host's own CLI (gh or glab).")),
                     )
                     .section(
                         Section::new().child(
@@ -105,14 +106,14 @@ impl Render for CreateRepoModal {
                                             "repo-visibility",
                                             [
                                                 ToggleButtonSimple::new(
-                                                    "Private",
+                                                    t("Private"),
                                                     cx.listener(|this, _, _, cx| {
                                                         this.private = true;
                                                         cx.notify();
                                                     }),
                                                 ),
                                                 ToggleButtonSimple::new(
-                                                    "Public",
+                                                    t("Public"),
                                                     cx.listener(|this, _, _, cx| {
                                                         this.private = false;
                                                         cx.notify();
@@ -131,11 +132,11 @@ impl Render for CreateRepoModal {
                             h_flex()
                                 .gap_1()
                                 .child(
-                                    Button::new("cancel", "Cancel")
+                                    Button::new("cancel", t("Cancel"))
                                         .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                                 )
                                 .child(
-                                    Button::new("create", "Create")
+                                    Button::new("create", t("Create"))
                                         .style(ButtonStyle::Filled)
                                         .key_binding(
                                             KeyBinding::for_action_in(

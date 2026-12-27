@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     agent_mirror::terminal_id,
-    open_notice::{OpenedToast, open_toast},
+    open_notice::{Opened, OpenedToast, open_toast},
 };
 
 pub(super) fn terminal_open(request_id: u32, worktree_id: &str) -> Control {
@@ -91,14 +91,14 @@ pub(super) fn open_toasts(workspace: &Entity<Workspace>, cx: &mut VisualTestCont
 #[test]
 fn the_notice_names_the_device_what_it_opened_and_the_folder() {
     assert_eq!(
-        open_toast("Pixel 9", "a terminal", "zode"),
+        open_toast("Pixel 9", Opened::Terminal, "zode"),
         "Pixel 9 opened a terminal in zode"
     );
     assert_eq!(
-        open_toast("  ", "an agent", "zode"),
+        open_toast("  ", Opened::Agent, "zode"),
         "A device opened an agent in zode"
     );
-    let long = open_toast("phone", "a terminal", &"x".repeat(500));
+    let long = open_toast("phone", Opened::Terminal, &"x".repeat(500));
     assert!(long.chars().count() < 100, "{long}");
 }
 

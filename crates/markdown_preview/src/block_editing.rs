@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, Focusable as _,
     InteractiveElement, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window, point,
 };
+use i18n::t;
 use language::{
     Buffer, BufferEvent, BufferSnapshot, LanguageRegistry, TransactionId,
     language_settings::SoftWrap,
@@ -224,7 +225,7 @@ impl MarkdownPreviewView {
                 ContextMenu::build(window, cx, move |menu, _, _cx| {
                     menu.when_some(focus, |menu, focus| menu.context(focus))
                         .when_some(context_menu_link, |menu, url| {
-                            menu.entry("Copy Link", None, move |_, cx| {
+                            menu.entry(t("Copy Link"), None, move |_, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
                             })
                         })
@@ -398,8 +399,10 @@ impl MarkdownPreviewView {
         self.anchor_cell(cx);
         if too_large {
             self.refuse(
-                "This table is too large to edit as a grid (over 2,000 cells or 64 KB), \
+                t(
+                    "This table is too large to edit as a grid (over 2,000 cells or 64 KB), \
                  so it is open as Markdown.",
+                ),
                 cx,
             );
         }
@@ -865,7 +868,7 @@ impl MarkdownPreviewView {
         cx.spawn_in(window, async move |_, cx| {
             Pane::save_item(project, &pane.downgrade(), &editor, save_intent, cx).await
         })
-        .detach_and_prompt_err("Failed to save", window, cx, |_, _, _| None);
+        .detach_and_prompt_err(t("Failed to save"), window, cx, |_, _, _| None);
     }
 
     pub(crate) fn finish_editing_block(

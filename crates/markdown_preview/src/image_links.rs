@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result, ensure};
 use editor::{Editor, MultiBufferOffset};
 use gpui::{AppContext as _, Context, Window};
+use i18n::tr;
 use project::Fs;
 use util::ResultExt as _;
 use workspace::Toast;
@@ -42,7 +43,12 @@ impl MarkdownPreviewView {
             for image in images {
                 match save_image(image, fs.as_ref(), &directory, now).await {
                     Ok(name) => names.push(name),
-                    Err(error) => failure = Some(format!("Could not add the image: {error:#}")),
+                    Err(error) => {
+                        failure = Some(tr!(
+                            "Could not add the image: {error}",
+                            error = format!("{:#}", error)
+                        ))
+                    }
                 }
             }
             (names, failure)
@@ -75,7 +81,10 @@ impl MarkdownPreviewView {
         else {
             let saved = names.join(", ");
             self.refuse(
-                &format!("Saved {saved}, but its document is no longer open here to link it."),
+                &tr!(
+                    "Saved {saved}, but its document is no longer open here to link it.",
+                    saved
+                ),
                 cx,
             );
             return;
@@ -89,7 +98,10 @@ impl MarkdownPreviewView {
         let Some((range, inserted, caret)) = link_edit(&snapshot.text(), place, &links) else {
             let saved = names.join(", ");
             self.refuse(
-                &format!("Saved {saved}, but a link to it would be inside code or HTML."),
+                &tr!(
+                    "Saved {saved}, but a link to it would be inside code or HTML.",
+                    saved
+                ),
                 cx,
             );
             return;
@@ -139,7 +151,7 @@ pub(crate) async fn save_image(
     directory: &Path,
     now: u128,
 ) -> Result<String> {
-    let too_large = |name: &str| format!("{name} is larger than 18 MB");
+    let too_large = |name: &str| tr!("{name} is larger than 18 MB", name);
     let (name, bytes) = match image {
         NewImage::File(path) => {
             let name = path

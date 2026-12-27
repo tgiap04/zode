@@ -1,4 +1,5 @@
 use gpui::ElementId;
+use i18n::t;
 use ui::{Tooltip, prelude::*};
 
 use crate::{
@@ -74,10 +75,10 @@ impl CsvPreviewView {
         )
         .tooltip(Tooltip::text(match self.engine.applied_sorting {
             Some(ordering) if ordering.col_idx == col_idx => match ordering.direction {
-                SortDirection::Asc => "Sorted A-Z. Click to sort Z-A",
-                SortDirection::Desc => "Sorted Z-A. Click to disable sorting",
+                SortDirection::Asc => t("Sorted A-Z. Click to sort Z-A"),
+                SortDirection::Desc => t("Sorted Z-A. Click to disable sorting"),
             },
-            _ => "Not sorted. Click to sort A-Z",
+            _ => t("Not sorted. Click to sort A-Z"),
         }))
         .on_click(cx.listener(move |this, _event, window, cx| {
             // Sorting moves the rows out from under an open editor.

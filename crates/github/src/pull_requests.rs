@@ -2,8 +2,9 @@
 //! changed files, what the repository lets a merge do; and what a new pull
 //! request is made of.
 
-use crate::model::{Label, PullRequest};
+use crate::model::{Label, PullRequest, PullRequestState};
 use crate::reviews::Reactions;
+use i18n::t;
 
 /// The combined state of a pull request's checks and commit statuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,9 +63,9 @@ impl MergeMethod {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Merge => "Create a merge commit",
-            Self::Squash => "Squash and merge",
-            Self::Rebase => "Rebase and merge",
+            Self::Merge => t("Create a merge commit"),
+            Self::Squash => t("Squash and merge"),
+            Self::Rebase => t("Rebase and merge"),
         }
     }
 }
@@ -116,12 +117,37 @@ pub enum FileChange {
     Renamed,
 }
 
+/// Whether the signed-in account marked a file of the pull request as viewed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewedState {
+    Viewed,
+    Unviewed,
+    /// Viewed once, and changed since.
+    ChangedSinceViewed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangedFile {
     pub path: String,
     pub additions: u64,
     pub deletions: u64,
     pub change: FileChange,
+    pub viewed: ViewedState,
+}
+
+/// One changed file with its diff, as GitHub's file list sends it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestFile {
+    pub path: String,
+    /// The path before a rename or a copy.
+    pub previous_path: Option<String>,
+    pub change: FileChange,
+    /// Added and removed lines together. Zero for a binary file and for one
+    /// that was only renamed.
+    pub changes: u64,
+    /// The hunks of the diff ([`crate::parse_patch`]). GitHub leaves it out
+    /// for a binary file, a very large diff and a change without content.
+    pub patch: Option<String>,
 }
 
 /// The pull request's head branch as it is now on GitHub. `None` on the
@@ -133,6 +159,79 @@ pub struct HeadBranch {
     /// Branch protection, a ruleset forbidding deletion, or a rule GitHub
     /// applies to the viewer.
     pub is_protected: bool,
+}
+
+/// Most branches one [`crate::GithubBackend::branch_pull_requests`] takes.
+pub const MAX_BRANCHES_PER_LOOKUP: usize = 50;
+
+/// Auto-merge as it is set on a pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoMerge {
+    /// `None` for a method Zode does not know.
+    pub method: Option<MergeMethod>,
+    pub enabled_by: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeQueueState {
+    Queued,
+    AwaitingChecks,
+    Mergeable,
+    Unmergeable,
+    Locked,
+}
+
+impl MergeQueueState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queued => t("queued"),
+            Self::AwaitingChecks => t("waiting for checks"),
+            Self::Mergeable => t("ready to merge"),
+            Self::Unmergeable => t("cannot be merged"),
+            Self::Locked => t("locked"),
+        }
+    }
+}
+
+/// A pull request's place in its base branch's merge queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeQueueEntry {
+    pub position: u64,
+    pub state: MergeQueueState,
+}
+
+/// An open pull request next to another one in a stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackedPullRequest {
+    pub number: u64,
+    pub title: String,
+    pub is_draft: bool,
+    pub head_ref_name: String,
+    pub base_ref_name: String,
+}
+
+/// The open pull requests of one repository around a pull request, as far as
+/// one query returns them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PullRequestStack {
+    /// Those whose head is the base branch asked about.
+    pub below: Vec<StackedPullRequest>,
+    pub more_below: bool,
+    /// Those whose base is the head branch asked about.
+    pub above: Vec<StackedPullRequest>,
+    pub more_above: bool,
+}
+
+/// The pull request a branch is in: the newest open one, else the newest
+/// merged one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchPullRequest {
+    pub number: u64,
+    pub title: String,
+    pub state: PullRequestState,
+    pub is_draft: bool,
+    pub review_decision: Option<ReviewDecision>,
+    pub checks: Option<ChecksState>,
 }
 
 /// What the base repository allows a merge to do.
@@ -219,6 +318,15 @@ pub struct PullRequestDetails {
     /// The base branch merges through a merge queue.
     pub is_merge_queue_enabled: bool,
     pub viewer_can_delete_head_ref: bool,
+    /// May edit the pull request, which covers marking it ready for review
+    /// and turning it back into a draft.
+    pub viewer_can_update: bool,
+    pub viewer_can_enable_auto_merge: bool,
+    pub viewer_can_disable_auto_merge: bool,
+    /// `None` when auto-merge is off.
+    pub auto_merge: Option<AutoMerge>,
+    /// `None` when it is not in a merge queue.
+    pub merge_queue_entry: Option<MergeQueueEntry>,
     /// `owner/name`; `None` when the head repository was deleted.
     pub head_repository: Option<String>,
     pub head_branch: Option<HeadBranch>,

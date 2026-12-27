@@ -1,3 +1,4 @@
+use i18n::{Message, mark, tr_message};
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,21 +17,19 @@ const DEVICECTL_TIMEOUT: Duration = Duration::from_secs(15);
 /// `udid` and the name are required; an entry without them is left out, and
 /// every other field may be missing.
 pub(crate) fn parse_devicectl_devices(json: &str) -> anyhow::Result<Vec<Device>> {
-    let root: Value = serde_json::from_str(json).context("could not read devicectl's output")?;
+    let root: Value =
+        serde_json::from_str(json).context(mark("could not read devicectl's output"))?;
     let outcome = root.pointer("/info/outcome").and_then(Value::as_str);
     if outcome != Some("success") {
-        bail!(
-            "devicectl reported {}",
-            outcome.map_or_else(
-                || "no outcome".to_string(),
-                |outcome| format!("\"{outcome}\"")
-            )
-        );
+        match outcome {
+            Some(outcome) => bail!(tr_message!("devicectl reported \"{outcome}\"", outcome)),
+            None => bail!(mark("devicectl reported no outcome")),
+        }
     }
     let entries = root
         .pointer("/result/devices")
         .and_then(Value::as_array)
-        .context("devicectl's output has no device list")?;
+        .context(mark("devicectl's output has no device list"))?;
     Ok(entries.iter().filter_map(physical_iphone).collect())
 }
 
@@ -44,9 +43,9 @@ fn physical_iphone(entry: &Value) -> Option<Device> {
         text("/connectionProperties/tunnelState"),
     ) {
         (Some("paired"), Some("connected")) => DeviceState::Running,
-        (Some("paired"), Some(_)) => DeviceState::Unusable("Not connected".to_string()),
-        (Some(_), Some(_)) => DeviceState::Unusable("Not paired".to_string()),
-        _ => DeviceState::Unusable("Unknown state".to_string()),
+        (Some("paired"), Some(_)) => DeviceState::Unusable(mark("Not connected").into()),
+        (Some(_), Some(_)) => DeviceState::Unusable(mark("Not paired").into()),
+        _ => DeviceState::Unusable(mark("Unknown state").into()),
     };
     let detail = text("/deviceProperties/osVersionNumber").map(|version| {
         let platform = text("/hardwareProperties/platform").unwrap_or("iOS");
@@ -77,7 +76,10 @@ pub(crate) async fn read_physical_iphones(
         Ok(folder) => folder,
         Err(error) => {
             return SectionState::Failed {
-                message: format!("could not make a folder for devicectl's output: {error}"),
+                message: tr_message!(
+                    "could not make a folder for devicectl's output: {error}",
+                    error
+                ),
             };
         }
     };
@@ -115,7 +117,7 @@ async fn list_in_folder(
         Ok(output) => output,
         Err(failure) => {
             return SectionState::Failed {
-                message: failure.to_string(),
+                message: failure.message(),
             };
         }
     };
@@ -125,26 +127,29 @@ async fn list_in_folder(
             .contains("unable to find utility \"devicectl\"")
         {
             return SectionState::ToolMissing {
-                tool: "devicectl".to_string(),
-                hint: "Physical iPhones need Xcode 15 or later.".to_string(),
+                tool: "devicectl".into(),
+                hint: mark("Physical iPhones need Xcode 15 or later.").into(),
             };
         }
         return SectionState::Failed {
-            message: format!("devicectl failed: {}", output.failure_message()),
+            message: tr_message!(
+                "devicectl failed: {message}",
+                message = output.failure_message()
+            ),
         };
     }
     let json = match json {
         Ok(json) => json,
         Err(error) => {
             return SectionState::Failed {
-                message: format!("devicectl wrote no device list: {error}"),
+                message: tr_message!("devicectl wrote no device list: {error}", error),
             };
         }
     };
     match parse_devicectl_devices(&json) {
         Ok(devices) => SectionState::Ready(devices),
         Err(error) => SectionState::Failed {
-            message: format!("{error:#}"),
+            message: Message::of(&error),
         },
     }
 }

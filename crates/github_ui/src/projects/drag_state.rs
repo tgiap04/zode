@@ -1,6 +1,7 @@
 //! Dragging a card to another column, or to another place in its column.
 
 use gpui::{Context, IntoElement, Render, SharedString, Window};
+use i18n::tr;
 use ui::prelude::*;
 
 use crate::projects::project_layout::ColumnKey;
@@ -136,8 +137,10 @@ impl ProjectsSection {
                     this.note_error(&error, cx);
                     this.note_write_error(&error);
                     let title = this.title_of(&item_id);
-                    this.move_message = Some(SharedString::from(format!(
-                        "Could not reorder “{title}”: {error}. Reading the project again."
+                    this.move_message = Some(SharedString::from(tr!(
+                        "Could not reorder “{title}”: {error}. Reading the project again.",
+                        title,
+                        error
                     )));
                     this.reread_project(cx);
                 })

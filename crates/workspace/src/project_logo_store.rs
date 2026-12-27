@@ -12,6 +12,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use fs::{CopyOptions, RemoveOptions};
 use gpui::{App, AppContext, Context, ImageSource, Task};
+use i18n::tr;
 use project::ProjectGroupKey;
 use util::ResultExt;
 
@@ -64,7 +65,10 @@ impl MultiWorkspace {
     ) -> Task<()> {
         let Some(extension) = logo_extension(&source) else {
             self.notify_project_logo_failure(
-                format!("{} is not an image Zode can draw", source.display()),
+                tr!(
+                    "{source} is not an image Zode can draw",
+                    source = source.display()
+                ),
                 cx,
             );
             return Task::ready(());

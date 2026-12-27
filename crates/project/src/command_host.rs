@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
+use i18n::tr_message;
 use parking_lot::RwLock;
 use remote::{Interactive, RemoteConnection, RemoteConnectionOptions};
 use util::command::{Command, CommandHost};
@@ -154,11 +155,12 @@ impl CommandHost for RemoteCommandHost {
         }
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
         let working_dir = cwd.map(|cwd| cwd.to_string_lossy().into_owned());
-        let connection = self
-            .connection
-            .read()
-            .clone()
-            .ok_or_else(|| anyhow!("{} is not connected", self.host_name))?;
+        let connection = self.connection.read().clone().ok_or_else(|| {
+            anyhow!(tr_message!(
+                "{host_name} is not connected",
+                host_name = self.host_name
+            ))
+        })?;
         let template = connection
             .build_command(
                 Some(program.to_string()),
@@ -168,7 +170,13 @@ impl CommandHost for RemoteCommandHost {
                 None,
                 Interactive::No,
             )
-            .with_context(|| format!("{program} cannot be run on {}", self.host_name))?;
+            .with_context(|| {
+                tr_message!(
+                    "{program} cannot be run on {host_name}",
+                    program,
+                    host_name = self.host_name
+                )
+            })?;
 
         let mut command = Command::new(&template.program);
         command.args(&template.args).envs(&template.env);
@@ -313,9 +321,9 @@ mod tests {
             interactive: Interactive,
         ) -> Result<CommandTemplate> {
             if self.refuse {
-                return Err(anyhow!(
+                return Err(anyhow!(i18n::mark(
                     "there is no local command that reaches another Zode"
-                ));
+                )));
             }
             self.built.lock().push(Built {
                 program,

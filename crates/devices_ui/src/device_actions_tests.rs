@@ -684,7 +684,7 @@ async fn a_running_stray_survives_a_refresh_that_cannot_list_its_avd(cx: &mut Te
         devices::SectionState::Ready(Vec::new()),
         devices::SectionState::ToolMissing {
             tool: "emulator".into(),
-            hint: String::new(),
+            hint: "".into(),
         },
         devices::SectionState::Unsupported {
             reason: String::new(),

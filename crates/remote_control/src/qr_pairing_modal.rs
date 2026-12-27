@@ -5,6 +5,7 @@
 //! code down, and the host refuses a proof made from it. While it is open the
 //! code is replaced as soon as it runs out, so the person never has to ask.
 
+use i18n::{t, tr};
 use std::time::Duration;
 
 use gpui::{
@@ -230,14 +231,14 @@ impl QrPairingModal {
                     .debug_selector(|| "remote-qr-confirm-code".into())
                     .items_center()
                     .child(
-                        Label::new("Confirmation code, if the phone asks for it")
+                        Label::new(t("Confirmation code, if the phone asks for it"))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
                     .child(code_boxes(confirm_code, cx)),
             )
             .child(
-                Label::new(format!("Expires in {}", remaining_text(remaining)))
+                Label::new(tr!("Expires in {time}", time = remaining_text(remaining)))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -261,7 +262,7 @@ impl QrPairingModal {
             )
             .when(action == NoticeAction::SignIn, |column| {
                 column.child(
-                    Button::new("remote-qr-sign-in", "Sign In\u{2026}").on_click(cx.listener(
+                    Button::new("remote-qr-sign-in", t("Sign In\u{2026}")).on_click(cx.listener(
                         |_, _, window, cx| {
                             window.dispatch_action(Box::new(zode_actions::account::SignIn), cx);
                             cx.emit(DismissEvent);
@@ -274,7 +275,7 @@ impl QrPairingModal {
                     // `Button` has no probe of its own, so it is wrapped for a
                     // test to find its bounds and click it.
                     div().debug_selector(|| "remote-qr-unlock".into()).child(
-                        Button::new("remote-qr-unlock", "Unlock Pairing").on_click(cx.listener(
+                        Button::new("remote-qr-unlock", t("Unlock Pairing")).on_click(cx.listener(
                             |this, _, _window, cx| {
                                 this.host.update(cx, |host, cx| host.unlock_pairing(cx));
                                 this.sync(cx);
@@ -291,16 +292,18 @@ impl QrPairingModal {
         let state = host.state().clone();
         if host.pairing_locked_out() {
             return self.render_notice(
-                "Pairing is locked after repeated failed attempts, so a phone cannot pair \
-                 right now. Only unlocking it here lets pairing start again."
-                    .to_string(),
+                t(
+                    "Pairing is locked after repeated failed attempts, so a phone cannot pair \
+                 right now. Only unlocking it here lets pairing start again.",
+                )
+                .to_string(),
                 NoticeAction::Unlock,
                 cx,
             );
         }
         if host.pending_pairing().is_some_and(|pending| pending.via_qr) {
             return self.render_notice(
-                "A phone that read this code is waiting for your answer, so no code is shown."
+                t("A phone that read this code is waiting for your answer, so no code is shown.")
                     .to_string(),
                 NoticeAction::None,
                 cx,
@@ -313,19 +316,24 @@ impl QrPairingModal {
         }
         match state {
             HostState::SignedOut => self.render_notice(
-                "Sign in to a Zode account to pair a phone: the phone and this Zode have to \
-                 be on the same account."
-                    .to_string(),
+                t(
+                    "Sign in to a Zode account to pair a phone: the phone and this Zode have to \
+                 be on the same account.",
+                )
+                .to_string(),
                 NoticeAction::SignIn,
                 cx,
             ),
             HostState::Halted(_) => self.render_notice(
-                problem_message(&state).unwrap_or_else(|| "Remote control stopped.".to_string()),
+                problem_message(&state).map_or_else(
+                    || t("Remote control stopped.").to_string(),
+                    |message| message.shown().to_string(),
+                ),
                 NoticeAction::None,
                 cx,
             ),
             HostState::Failed(reason) => self.render_notice(
-                format!("Remote control could not start: {reason}"),
+                tr!("Remote control could not start: {reason}", reason),
                 NoticeAction::None,
                 cx,
             ),
@@ -333,7 +341,7 @@ impl QrPairingModal {
             | HostState::Starting
             | HostState::Online
             | HostState::Reconnecting => self.render_notice(
-                "Getting the code ready\u{2026}".to_string(),
+                t("Getting the code ready\u{2026}").to_string(),
                 NoticeAction::None,
                 cx,
             ),
@@ -356,12 +364,12 @@ impl Render for QrPairingModal {
                 Modal::new("remote-qr-pairing", None)
                     .header(
                         ModalHeader::new()
-                            .child(Headline::new("Pair a Phone").size(HeadlineSize::Small)),
+                            .child(Headline::new(t("Pair a Phone")).size(HeadlineSize::Small)),
                     )
                     .section(
                         Section::new()
                             .child(
-                                Label::new("Scan with the Zode app on your phone")
+                                Label::new(t("Scan with the Zode app on your phone"))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
@@ -369,7 +377,7 @@ impl Render for QrPairingModal {
                     )
                     .footer(
                         ModalFooter::new().end_slot(
-                            Button::new("remote-qr-close", "Close")
+                            Button::new("remote-qr-close", t("Close"))
                                 .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(|_, _, _window, cx| cx.emit(DismissEvent))),
                         ),

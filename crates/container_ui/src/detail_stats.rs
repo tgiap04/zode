@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use container::{ContainerError, Resource, ResourceKind, Stats};
 use gpui::{AbsoluteLength, AnyElement, Entity, Pixels, ScrollHandle, Task};
+use i18n::{t, tr};
 use ui::design_metrics::container as metrics;
 use ui::{
     ColumnWidthConfig, ResizableColumnsState, Table, TableInteractionState, TableResizeBehavior,
@@ -206,7 +207,7 @@ impl ContainerPanel {
             // may be fine: keep the numbers, mark them old, keep polling -- more
             // slowly once it keeps failing.
             Err(error) => {
-                state.stale = Some(error.to_string());
+                state.stale = Some(error.shown());
                 state.failures += 1;
             }
         }
@@ -244,16 +245,16 @@ impl ContainerPanel {
         let body = if state.unavailable {
             crate::render::note(
                 Some(IconName::Info),
-                "This engine reports no metrics for it. A cluster needs a metrics server.",
+                t("This engine reports no metrics for it. A cluster needs a metrics server."),
             )
         } else if !state.answered {
-            crate::render::note(None, "Waiting for the first sample\u{2026}")
+            crate::render::note(None, t("Waiting for the first sample\u{2026}"))
         } else if compose {
             render_project_table(state)
         } else if state.latest.is_empty() {
             crate::render::note(
                 Some(IconName::Server),
-                "No sample for it -- metrics exist only while it is running.",
+                t("No sample for it -- metrics exist only while it is running."),
             )
         } else {
             render_single(state, panel, window, cx)
@@ -343,9 +344,12 @@ fn stale_banner(reason: &str, cx: &mut Context<ContainerPanel>) -> AnyElement {
                 .color(Color::Warning),
         )
         .child(
-            Label::new(format!("Out of date -- the last update failed: {reason}"))
-                .size(LabelSize::Small)
-                .color(Color::Warning),
+            Label::new(tr!(
+                "Out of date -- the last update failed: {reason}",
+                reason
+            ))
+            .size(LabelSize::Small)
+            .color(Color::Warning),
         )
         .into_any_element()
 }
@@ -469,7 +473,7 @@ fn render_project_table(state: &StatsState) -> AnyElement {
     if state.latest.is_empty() {
         return crate::render::note(
             Some(IconName::Server),
-            "No running containers in this project.",
+            t("No running containers in this project."),
         );
     }
     let Some((widths, scroll)) = state.table.clone() else {
@@ -504,7 +508,7 @@ fn render_project_table(state: &StatsState) -> AnyElement {
         .width_config(ColumnWidthConfig::Resizable(widths))
         .fill_last_column()
         .interactable(&scroll)
-        .header(vec!["Container", "CPU", "Memory", "Mem %"]);
+        .header(vec![t("Container"), t("CPU"), t("Memory"), t("Mem %")]);
     for stats in &state.latest {
         table = table.row(row(
             stats.name.clone(),
@@ -515,7 +519,7 @@ fn render_project_table(state: &StatsState) -> AnyElement {
         ));
     }
     table = table.row(row(
-        "Total".into(),
+        t("Total").into(),
         format!("{total_cpu:.1}%"),
         bytes_text(Some(total_memory)),
         String::new(),
@@ -601,44 +605,51 @@ pub(crate) fn stat_cards(stats: &Stats, cpu_count: Option<u32>) -> Vec<StatCard>
     // container passes; the bar then stops full.
     let cpus = f64::from(cpu_count.unwrap_or(1).max(1));
     let cpu = StatCard {
-        title: "CPU",
+        title: t("CPU"),
         value: percent_text(stats.cpu_percent),
-        detail: cpu_count.map_or_else(String::new, |count| format!("{count} vCPU")),
+        detail: cpu_count.map_or_else(String::new, |count| tr!("{count} vCPU", count)),
         bar: stats
             .cpu_percent
             .map(|percent| fraction(percent / (cpus * 100.0))),
     };
     let memory_detail = match (stats.memory_limit, memory_percent(stats)) {
         (Some(limit), Some(percent)) => {
-            format!("of {} \u{b7} {percent:.1}%", bytes_text(Some(limit)))
+            tr!(
+                "of {limit} \u{b7} {percent}%",
+                limit = bytes_text(Some(limit)),
+                percent = format!("{:.1}", percent)
+            )
         }
-        (Some(limit), None) => format!("of {}", bytes_text(Some(limit))),
+        (Some(limit), None) => tr!("of {limit}", limit = bytes_text(Some(limit))),
         (None, _) => String::new(),
     };
     let memory = StatCard {
-        title: "Memory",
+        title: t("Memory"),
         value: bytes_text(stats.memory_used),
         detail: memory_detail,
         bar: memory_percent(stats).map(|percent| fraction(percent / 100.0)),
     };
     let network = StatCard {
-        title: "Network I/O",
+        title: t("Network I/O"),
         value: format!("\u{2193} {}", bytes_text(stats.net_rx)),
-        detail: format!("\u{2191} {} sent", bytes_text(stats.net_tx)),
+        detail: tr!("\u{2191} {amount} sent", amount = bytes_text(stats.net_tx)),
         bar: None,
     };
     let block = StatCard {
-        title: "Block I/O",
+        title: t("Block I/O"),
         value: bytes_text(stats.block_read),
-        detail: format!("read \u{b7} write {}", bytes_text(stats.block_write)),
+        detail: tr!(
+            "read \u{b7} write {amount}",
+            amount = bytes_text(stats.block_write)
+        ),
         bar: None,
     };
     let pids = StatCard {
-        title: "PIDs",
+        title: t("PIDs"),
         value: stats
             .pids
             .map_or_else(|| "\u{2014}".to_string(), |pids| pids.to_string()),
-        detail: "processes".to_string(),
+        detail: t("processes").to_string(),
         bar: None,
     };
     vec![cpu, memory, network, block, pids]

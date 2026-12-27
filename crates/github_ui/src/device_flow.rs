@@ -10,6 +10,7 @@ use futures::future::{Either, select};
 use futures::{AsyncReadExt as _, FutureExt as _};
 use gpui::BackgroundExecutor;
 use http_client::{AsyncBody, HttpClient, RedirectPolicy, Request};
+use i18n::{Message, mark, tr_message};
 use serde::Deserialize;
 use url::Url;
 
@@ -65,25 +66,25 @@ pub enum DeviceFlowError {
     Expired,
     /// The OAuth App does not have device flow switched on.
     Disabled,
-    Unreachable(String),
-    Rejected(String),
+    Unreachable(Message),
+    Rejected(Message),
 }
 
+/// `{}` is English, for logs. `{:#}` is in the language of the interface, as in
+/// [`Message`].
 impl fmt::Display for DeviceFlowError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::AccessDenied => write!(formatter, "The sign-in was denied on GitHub."),
-            Self::Expired => write!(
-                formatter,
-                "The code expired before it was entered. Start again."
-            ),
-            Self::Disabled => write!(
-                formatter,
-                "Sign-in from Zode is not enabled for this GitHub app. Use the GitHub CLI instead."
-            ),
-            Self::Unreachable(detail) => write!(formatter, "Could not reach GitHub: {detail}"),
-            Self::Rejected(detail) => write!(formatter, "GitHub refused the sign-in: {detail}"),
-        }
+        let message: Message = match self {
+            Self::AccessDenied => mark("The sign-in was denied on GitHub.").into(),
+            Self::Expired => mark("The code expired before it was entered. Start again.").into(),
+            Self::Disabled => mark(
+                "Sign-in from Zode is not enabled for this GitHub app. Use the GitHub CLI instead.",
+            )
+            .into(),
+            Self::Unreachable(detail) => tr_message!("Could not reach GitHub: {detail}", detail),
+            Self::Rejected(detail) => tr_message!("GitHub refused the sign-in: {detail}", detail),
+        };
+        message.fmt(formatter)
     }
 }
 
@@ -127,20 +128,21 @@ pub async fn request_device_code(
     let body = form(&[("client_id", client_id), ("scope", SCOPES)]);
     let (status, answer) = post_form(http_client, DEVICE_CODE_URL, body, executor).await?;
     if let Some(error) = error_of(&answer) {
-        return Err(classify_error(&error).unwrap_or(DeviceFlowError::Rejected(error)));
+        return Err(classify_error(&error).unwrap_or(DeviceFlowError::Rejected(error.into())));
     }
     if !(200..300).contains(&status) {
-        return Err(DeviceFlowError::Unreachable(format!(
-            "GitHub answered HTTP {status}"
+        return Err(DeviceFlowError::Unreachable(tr_message!(
+            "GitHub answered HTTP {status}",
+            status
         )));
     }
     let answer: DeviceCodeAnswer = serde_json::from_str(&answer).map_err(|_| {
-        DeviceFlowError::Unreachable("GitHub's answer could not be read".to_string())
+        DeviceFlowError::Unreachable(mark("GitHub's answer could not be read").into())
     })?;
     // Opened in the browser by a button press, so it must be GitHub's page.
     if !is_github_page(&answer.verification_uri) {
         return Err(DeviceFlowError::Rejected(
-            "the verification page is not on github.com".to_string(),
+            mark("the verification page is not on github.com").into(),
         ));
     }
     Ok(DeviceCode {
@@ -204,10 +206,10 @@ fn widened(interval: Duration) -> Duration {
 fn unreadable_error(status: u16) -> DeviceFlowError {
     match status {
         400..=499 if status != 429 => {
-            DeviceFlowError::Rejected(format!("GitHub answered HTTP {status}"))
+            DeviceFlowError::Rejected(tr_message!("GitHub answered HTTP {status}", status))
         }
-        200..=299 => DeviceFlowError::Unreachable("GitHub's answer could not be read".to_string()),
-        _ => DeviceFlowError::Unreachable(format!("GitHub answered HTTP {status}")),
+        200..=299 => DeviceFlowError::Unreachable(mark("GitHub's answer could not be read").into()),
+        _ => DeviceFlowError::Unreachable(tr_message!("GitHub answered HTTP {status}", status)),
     }
 }
 
@@ -244,7 +246,7 @@ async fn poll_once(
             interval: answer.interval.map(Duration::from_secs),
         },
         Some(error) => PollOutcome::Failed(
-            classify_error(error).unwrap_or_else(|| DeviceFlowError::Rejected(error.to_string())),
+            classify_error(error).unwrap_or_else(|| DeviceFlowError::Rejected(error.into())),
         ),
         None => PollOutcome::Unreadable { status },
     }
@@ -304,7 +306,7 @@ async fn post_form(
         .header("Content-Type", "application/x-www-form-urlencoded")
         .header("User-Agent", "Zode")
         .body(AsyncBody::from(body))
-        .map_err(|_| DeviceFlowError::Unreachable("the request could not be built".into()))?;
+        .map_err(|_| DeviceFlowError::Unreachable(mark("the request could not be built").into()))?;
     request.extensions_mut().insert(RedirectPolicy::NoFollow);
 
     let exchange = async {
@@ -323,11 +325,11 @@ async fn post_form(
     match select(exchange.boxed(), executor.timer(REQUEST_TIMEOUT)).await {
         Either::Left((Ok(answer), _)) => Ok(answer),
         Either::Left((Err(_), _)) => Err(DeviceFlowError::Unreachable(
-            "the connection failed".to_string(),
+            mark("the connection failed").into(),
         )),
-        Either::Right(_) => Err(DeviceFlowError::Unreachable(format!(
-            "no answer within {} seconds",
-            REQUEST_TIMEOUT.as_secs()
+        Either::Right(_) => Err(DeviceFlowError::Unreachable(tr_message!(
+            "no answer within {seconds} seconds",
+            seconds = REQUEST_TIMEOUT.as_secs()
         ))),
     }
 }

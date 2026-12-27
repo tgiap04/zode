@@ -68,6 +68,7 @@ use gpui::{
     Subscription, Task, WeakEntity,
 };
 use http_client::HttpClient;
+use i18n::{Message, error_text, mark, tr_message};
 use itertools::Itertools as _;
 use language::{
     Bias, BinaryStatus, Buffer, BufferRow, BufferSnapshot, CachedLspAdapter, Capability, CodeLabel,
@@ -710,9 +711,9 @@ impl LocalLspStore {
                             adapter.name(),
                             BinaryStatus::Failed {
                                 error: if log.is_empty() {
-                                    format!("{err:#}")
+                                    error_text(&err)
                                 } else {
-                                    format!("{err:#}\n-- stderr --\n{log}")
+                                    format!("{}\n-- stderr --\n{log}", error_text(&err))
                                 },
                             },
                         );
@@ -1941,7 +1942,7 @@ impl LocalLspStore {
                         cx,
                     )
                     .await
-                    .context("Failed to format ranges via language server")?
+                    .context(mark("Failed to format ranges via language server"))?
                 } else {
                     zlog::trace!(logger => "formatting full");
                     Self::format_via_lsp(
@@ -2343,10 +2344,10 @@ impl LocalLspStore {
         let capabilities = &language_server.capabilities();
         let range_formatting_provider = capabilities.document_range_formatting_provider.as_ref();
         if range_formatting_provider == Some(&OneOf::Left(false)) {
-            anyhow::bail!(
-                "{} language server does not support range formatting",
-                language_server.name()
-            );
+            anyhow::bail!(tr_message!(
+                "{name} language server does not support range formatting",
+                name = language_server.name()
+            ));
         }
 
         let uri = file_path_to_lsp_url(abs_path)?;
@@ -2545,10 +2546,12 @@ impl LocalLspStore {
         let output = child.output().await?;
         anyhow::ensure!(
             output.status.success(),
-            "command failed with exit code {:?}:\nstdout: {}\nstderr: {}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
+            tr_message!(
+                "command failed with exit code {code}:\nstdout: {stdout}\nstderr: {stderr}",
+                code = format_args!("{:?}", output.status.code()),
+                stdout = String::from_utf8_lossy(&output.stdout),
+                stderr = String::from_utf8_lossy(&output.stderr)
+            )
         );
 
         let stdout = String::from_utf8(output.stdout)?;
@@ -5348,11 +5351,11 @@ impl LspStore {
             Ok(LspParamsOrResponse::Params(lsp_params)) => lsp_params,
             Ok(LspParamsOrResponse::Response(response)) => return Task::ready(Ok(response)),
             Err(err) => {
-                let message = format!(
-                    "{} via {} failed: {}",
-                    request.display_name(),
-                    language_server.name(),
-                    err
+                let message = tr_message!(
+                    "{request} via {server} failed: {error}",
+                    request = request.display_name(),
+                    server = language_server.name(),
+                    error = Message::of(&err)
                 );
                 // rust-analyzer likes to error with this when its still loading up
                 if !message.ends_with("content modified") {
@@ -5410,11 +5413,11 @@ impl LspStore {
             let result = lsp_request.await.into_response();
 
             let response = result.map_err(|err| {
-                let message = format!(
-                    "{} via {} failed: {}",
-                    request.display_name(),
-                    language_server.name(),
-                    err
+                let message = tr_message!(
+                    "{request} via {server} failed: {error}",
+                    request = request.display_name(),
+                    server = language_server.name(),
+                    error = Message::of(&err)
                 );
                 // rust-analyzer likes to error with this when its still loading up
                 if !message.ends_with("content modified") {
@@ -15348,7 +15351,7 @@ fn extend_formatting_transaction(
     buffer.handle.update(cx, |buffer, cx| {
         let last_transaction_id = buffer.peek_undo_stack().map(|t| t.transaction_id());
         if last_transaction_id != Some(formatting_transaction_id) {
-            anyhow::bail!("Buffer edited while formatting. Aborting")
+            anyhow::bail!(mark("Buffer edited while formatting. Aborting"))
         }
         buffer.start_transaction();
         operation(buffer, cx);
@@ -15404,7 +15407,10 @@ async fn hosted_binary_once_trusted(
                 Some(true) => break,
                 Some(false) => continue,
                 None => {
-                    anyhow::bail!("the worktree was not trusted, so {server_name} does not start")
+                    anyhow::bail!(tr_message!(
+                        "the worktree was not trusted, so {server_name} does not start",
+                        server_name
+                    ))
                 }
             }
         }

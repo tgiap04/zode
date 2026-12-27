@@ -1,4 +1,5 @@
 use super::*;
+use i18n::t;
 
 impl GitPanel {
     fn render_overflow_menu(
@@ -77,7 +78,7 @@ impl GitPanel {
                             })
                             .when(has_previous_commit, |this| {
                                 this.toggleable_entry(
-                                    "Amend",
+                                    t("Amend"),
                                     amend,
                                     IconPosition::Start,
                                     Some(Box::new(Amend)),
@@ -94,7 +95,7 @@ impl GitPanel {
                                 )
                             })
                             .toggleable_entry(
-                                "Signoff",
+                                t("Signoff"),
                                 signoff,
                                 IconPosition::Start,
                                 Some(Box::new(Signoff)),
@@ -108,15 +109,15 @@ impl GitPanel {
 
     pub fn configure_commit_button(&self, cx: &mut Context<Self>) -> (bool, &'static str) {
         if self.has_unstaged_conflicts() {
-            (false, "You must resolve conflicts before committing")
+            (false, t("You must resolve conflicts before committing"))
         } else if !self.has_staged_changes() && !self.has_tracked_changes() && !self.amend_pending {
-            (false, "No changes to commit")
+            (false, t("No changes to commit"))
         } else if self.pending_commit.is_some() {
-            (false, "Commit in progress")
+            (false, t("Commit in progress"))
         } else if !self.has_commit_message(cx) {
-            (false, "No commit message")
+            (false, t("No commit message"))
         } else if !self.has_write_access(cx) {
-            (false, "You do not have write access to this project")
+            (false, t("You do not have write access to this project"))
         } else {
             (true, self.commit_button_title())
         }
@@ -125,16 +126,16 @@ impl GitPanel {
     pub fn commit_button_title(&self) -> &'static str {
         if self.amend_pending {
             if self.has_staged_changes() {
-                "Amend"
+                t("Amend")
             } else if self.has_tracked_changes() {
-                "Amend Tracked"
+                t("Amend Tracked")
             } else {
-                "Amend"
+                t("Amend")
             }
         } else if self.has_staged_changes() {
-            "Commit"
+            t("Commit")
         } else {
-            "Commit Tracked"
+            t("Commit Tracked")
         }
     }
 
@@ -150,7 +151,7 @@ impl GitPanel {
             .pr_2()
             .justify_between()
             .child(
-                Label::panel_title("Source Control")
+                Label::panel_title(t("Source Control"))
                     .line_height_style(LineHeightStyle::UiLabel)
                     .single_line(),
             )
@@ -166,7 +167,7 @@ impl GitPanel {
                             .selected_icon(IconName::Minimize)
                             .tooltip(move |_, cx| {
                                 Tooltip::for_action(
-                                    if zoomed { "Zoom Out" } else { "Zoom In" },
+                                    if zoomed { t("Zoom Out") } else { t("Zoom In") },
                                     &ToggleZoom,
                                     cx,
                                 )
@@ -180,7 +181,7 @@ impl GitPanel {
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Muted)
                             .tooltip(Tooltip::for_action_title_in(
-                                "Close Panel",
+                                t("Close Panel"),
                                 &Close,
                                 &self.focus_handle,
                             ))
@@ -296,59 +297,63 @@ impl GitPanel {
         if !(expanded && has_rows) {
             self.repositories_drawn_height.clear();
         }
-        let section = PanelSection::new("git-panel-repositories-section", "Repositories", expanded)
-            .on_toggle(cx.listener(|this, _, _, cx| {
-                this.toggle_section(PanelSectionKind::Repositories, cx);
-            }))
-            .actions([div()
-                .debug_selector(|| "reload-repositories".into())
-                // A disabled button takes no mouse handlers of its own, so without this its press
-                // lands on the header and folds the section it was meant to refresh.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    IconButton::new("reload-repositories", IconName::RotateCw)
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Muted)
-                        .loading(reloading)
-                        .disabled(is_guest)
-                        .tooltip(Tooltip::text(if is_guest {
-                            "Reload is not available to guests"
-                        } else if reloading {
-                            "Reloading…"
-                        } else {
-                            "Reload Repositories"
-                        }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.reload_repositories(cx);
-                        })),
+        let section = PanelSection::new(
+            "git-panel-repositories-section",
+            t("Repositories"),
+            expanded,
+        )
+        .on_toggle(cx.listener(|this, _, _, cx| {
+            this.toggle_section(PanelSectionKind::Repositories, cx);
+        }))
+        .actions([div()
+            .debug_selector(|| "reload-repositories".into())
+            // A disabled button takes no mouse handlers of its own, so without this its press
+            // lands on the header and folds the section it was meant to refresh.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                IconButton::new("reload-repositories", IconName::RotateCw)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .loading(reloading)
+                    .disabled(is_guest)
+                    .tooltip(Tooltip::text(if is_guest {
+                        t("Reload is not available to guests")
+                    } else if reloading {
+                        t("Reloading…")
+                    } else {
+                        t("Reload Repositories")
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reload_repositories(cx);
+                    })),
+            )
+            .into_any_element()])
+        .map(|section| {
+            if rows.is_empty() {
+                section.child(self.render_no_repositories(cx).into_any_element())
+            } else {
+                // Capped and scrollable: until the user resizes it, the section takes its
+                // natural height so `Changes` keeps the rest, but a workspace with many
+                // repositories must not grow this list until `Changes` — the only shrinkable
+                // child — is squeezed to nothing.
+                section.child(
+                    v_flex()
+                        .id("repository-rows")
+                        .debug_selector(|| "repository-rows".into())
+                        .w_full()
+                        .px(px(REPOSITORY_LIST_INSET))
+                        .gap(px(REPOSITORY_LIST_GAP))
+                        .map(|this| match self.repositories_section_height {
+                            Some(height) => this.h(height),
+                            None => this.max_h(MAX_REPOSITORY_ROWS_HEIGHT),
+                        })
+                        .overflow_y_scroll()
+                        .child(self.repositories_drawn_height.measure())
+                        .children(rows)
+                        .into_any_element(),
                 )
-                .into_any_element()])
-            .map(|section| {
-                if rows.is_empty() {
-                    section.child(self.render_no_repositories(cx).into_any_element())
-                } else {
-                    // Capped and scrollable: until the user resizes it, the section takes its
-                    // natural height so `Changes` keeps the rest, but a workspace with many
-                    // repositories must not grow this list until `Changes` — the only shrinkable
-                    // child — is squeezed to nothing.
-                    section.child(
-                        v_flex()
-                            .id("repository-rows")
-                            .debug_selector(|| "repository-rows".into())
-                            .w_full()
-                            .px(px(REPOSITORY_LIST_INSET))
-                            .gap(px(REPOSITORY_LIST_GAP))
-                            .map(|this| match self.repositories_section_height {
-                                Some(height) => this.h(height),
-                                None => this.max_h(MAX_REPOSITORY_ROWS_HEIGHT),
-                            })
-                            .overflow_y_scroll()
-                            .child(self.repositories_drawn_height.measure())
-                            .children(rows)
-                            .into_any_element(),
-                    )
-                }
-            });
+            }
+        });
 
         // The handle goes under the section rather than through `PanelSection::fixed_height`, which
         // hangs it on the top edge: that edge borders the title row, which has nothing to give.
@@ -429,15 +434,15 @@ impl GitPanel {
             .gap_1p5()
             .justify_between()
             .child(
-                Label::new("No Git repositories")
+                Label::new(t("No Git repositories"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
             .when(worktree_count > 0, |this| {
                 this.child(
-                    panel_filled_button("Initialize Repository")
+                    panel_filled_button(t("Initialize Repository"))
                         .tooltip(Tooltip::for_action_title_in(
-                            "git init",
+                            t("git init"),
                             &git::Init,
                             &self.focus_handle,
                         ))
@@ -459,12 +464,12 @@ impl GitPanel {
         let (stage_icon, stage_tooltip, stage_action, stage) = if all_staged {
             (
                 IconName::Dash,
-                "Unstage All",
+                t("Unstage All"),
                 UnstageAll.boxed_clone(),
                 false,
             )
         } else {
-            (IconName::Plus, "Stage All", StageAll.boxed_clone(), true)
+            (IconName::Plus, t("Stage All"), StageAll.boxed_clone(), true)
         };
 
         vec![
@@ -486,7 +491,7 @@ impl GitPanel {
                 .icon_color(Color::Muted)
                 .disabled(!has_tracked_changes)
                 .tooltip(Tooltip::for_action_title_in(
-                    "Discard Tracked Changes",
+                    t("Discard Tracked Changes"),
                     &RestoreTrackedFiles,
                     &self.focus_handle,
                 ))

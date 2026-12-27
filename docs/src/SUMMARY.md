@@ -47,6 +47,7 @@
   - [Themes](./themes.md)
   - [Icon Themes](./icon-themes.md)
   - [Fonts & Visual Tweaks](./visual-customization.md)
+- [Interface Language](./interface-language.md)
 - [Keybindings](./key-bindings.md)
   - [Vim Mode](./vim.md)
   - [Helix Mode](./helix.md)
@@ -132,6 +133,7 @@
 
 - [Overview](./extensions.md)
 - [Installing Extensions](./extensions/installing-extensions.md)
+- [Panels and File Views](./extensions/extension-panels.md)
 - [Developing Extensions](./extensions/developing-extensions.md)
 - [Extension Capabilities](./extensions/capabilities.md)
 - [Language Extensions](./extensions/languages.md)
@@ -139,6 +141,7 @@
 - [Theme Extensions](./extensions/themes.md)
 - [Icon Theme Extensions](./extensions/icon-themes.md)
 - [Snippets Extensions](./extensions/snippets.md)
+- [Developing Panels and File Views](./extensions/developing-panels.md)
 
 # Coming From…
 
@@ -162,6 +165,7 @@
 - [Team sharing protocol](./team-sharing-protocol.md)
 - [Team sharing security](./team-sharing-security.md)
 - [Remote control](./remote-control.md)
+- [Zode without a screen](./serve.md)
 - [Remote control security](./remote-control-security.md)
 - [Remote control protocol](./remote-control-protocol.md)
 - [Roles](./roles.md)
@@ -177,7 +181,10 @@
 - [Devices](./devices.md)
 - [Browser](./browser.md)
 - [Translate](./translate.md)
+- [Dictation](./dictation.md)
 - [GitHub](./github.md)
+- [Jira and Linear](./jira-and-linear.md)
+- [GitLab, Bitbucket, Azure DevOps and Gitea](./code-hosts.md)
 
 # Developing Zode
 

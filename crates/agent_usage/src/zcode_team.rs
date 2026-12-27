@@ -2,6 +2,7 @@
 //! it spends from is looked up and remembered. Ported from Orca's
 //! `zcode-team-plan.ts` (MIT).
 
+use i18n::mark;
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -16,8 +17,10 @@ use crate::{
 };
 
 const TEAMS_PATH: &str = "/api/biz/customer/getCustomerInfo";
-const HINT: &str = "No personal GLM Coding Plan found for this key. If this is a Team Coding \
-                    Plan key, automatic team lookup did not return a Team project.";
+const HINT: &str = mark(
+    "No personal GLM Coding Plan found for this key. If this is a Team Coding \
+                    Plan key, automatic team lookup did not return a Team project.",
+);
 /// How long a project that answered is asked first.
 const FOUND_FOR: Duration = Duration::from_secs(30 * 60);
 /// How long a key with no project left to try is not looked up again.
@@ -183,7 +186,7 @@ pub(crate) async fn quota(session: &Session<'_>, memory: &TeamMemory) -> Result<
 /// The team projects of the key's account, `None` where the lookup was answered
 /// with no list.
 async fn listed_projects(session: &Session<'_>) -> Result<Option<Vec<Scope>>, Failure> {
-    let failed = || Failure::new(FailureKind::Network, "ZCode team lookup failed");
+    let failed = || Failure::new(FailureKind::Network, mark("ZCode team lookup failed"));
     let reply = match session.get(TEAMS_PATH, None).await {
         Ok(reply) => reply,
         Err(NoReply::TooLarge) => return Ok(None),
@@ -195,7 +198,7 @@ async fn listed_projects(session: &Session<'_>) -> Result<Option<Vec<Scope>>, Fa
         429 => {
             let limited = Failure::new(
                 FailureKind::RateLimited,
-                "ZCode team lookup rate limited (429)",
+                mark("ZCode team lookup rate limited (429)"),
             );
             return Err(waiting(limited, &reply));
         }

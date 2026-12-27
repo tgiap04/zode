@@ -7,6 +7,7 @@ use futures::channel::{
 use futures::future::LocalBoxFuture;
 use gpui::http_client::{Host, Url};
 use gpui::{AnyWindowHandle, App, AsyncApp, Bounds, Global, Pixels, Task};
+use i18n::mark;
 use std::rc::Rc;
 use std::sync::{
     Arc, Mutex, MutexGuard, OnceLock, PoisonError,
@@ -322,12 +323,16 @@ pub(crate) trait PageView {
 #[derive(Debug)]
 pub(crate) struct BrowserMissing;
 
+impl BrowserMissing {
+    pub(crate) const REASON: &str = mark(
+        "it needs Chrome, Chromium, Edge, Brave or Vivaldi. Install one, or name its program \
+         in the setting browser.chromium_path",
+    );
+}
+
 impl std::fmt::Display for BrowserMissing {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(
-            "it needs Chrome, Chromium, Edge, Brave or Vivaldi. Install one, or name its program \
-             in the setting browser.chromium_path",
-        )
+        formatter.write_str(Self::REASON)
     }
 }
 

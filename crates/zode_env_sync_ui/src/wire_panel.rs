@@ -2,6 +2,7 @@ use gpui::{
     App, ClipboardItem, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, WeakEntity,
     Window,
 };
+use i18n::{t, tr};
 use ui::{Modal, ModalFooter, ModalHeader, Section, Tooltip, prelude::*};
 use ui_input::InputField;
 use workspace::{ModalView, Workspace};
@@ -181,14 +182,12 @@ impl Render for WirePanel {
                                     .size(IconSize::Small)
                                     .color(Color::Muted),
                             )
-                            .headline("What leaves your machine")
-                            .description(format!(
-                                "Sending {stored_as}. This is the whole request body, and no part of the file is readable in it."
-                            )),
+                            .headline(t("What leaves your machine"))
+                            .description(tr!("Sending {stored_as}. This is the whole request body, and no part of the file is readable in it.", stored_as)),
                     )
                     .section(
                         Section::new()
-                            .meta("Stored as — also where a fetch writes it, on every machine")
+                            .meta(t("Stored as — also where a fetch writes it, on every machine"))
                             .child(if self.renaming {
                                 h_flex()
                                     .w_full()
@@ -196,7 +195,7 @@ impl Render for WirePanel {
                                     .items_center()
                                     .child(div().flex_1().child(self.name_input.clone()))
                                     .child(
-                                        Button::new("env-wire-rename-save", "Save")
+                                        Button::new("env-wire-rename-save", t("Save"))
                                             .style(ButtonStyle::Filled)
                                             .on_click(cx.listener(|this, _, _window, cx| {
                                                 this.commit_rename(cx)
@@ -217,7 +216,7 @@ impl Render for WirePanel {
                                         IconButton::new("env-wire-rename", IconName::Pencil)
                                             .icon_size(IconSize::Small)
                                             .tooltip(Tooltip::text(
-                                                "Rename it before it is sent. The name is stored in the catalogue, not in the ciphertext below",
+                                                t("Rename it before it is sent. The name is stored in the catalogue, not in the ciphertext below"),
                                             ))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.start_rename(window, cx)
@@ -228,7 +227,7 @@ impl Render for WirePanel {
                     )
                     .section(
                         Section::new()
-                            .meta("Envelope — everything the server can read")
+                            .meta(t("Envelope — everything the server can read"))
                             .child(block("env-wire-envelope", rems(11.)).child(
                                 Label::new(self.wire.envelope_json.clone())
                                     .size(LabelSize::Small)
@@ -237,9 +236,7 @@ impl Render for WirePanel {
                     )
                     .section(
                         Section::new()
-                            .meta(format!(
-                                "Ciphertext — {blob_length} characters of base64, and the only place your values are"
-                            ))
+                            .meta(tr!("Ciphertext — {blob_length} characters of base64, and the only place your values are", blob_length))
                             .child(block("env-wire-blob", rems(9.)).child(
                                 Label::new(self.wire.blob_base64.clone())
                                     .size(LabelSize::XSmall)
@@ -250,12 +247,12 @@ impl Render for WirePanel {
                     .footer(
                         ModalFooter::new()
                             .start_slot(
-                                Button::new("env-wire-copy", "Copy Ciphertext")
+                                Button::new("env-wire-copy", t("Copy Ciphertext"))
                                     .start_icon(
                                         Icon::new(IconName::Copy).size(IconSize::Small),
                                     )
                                     .tooltip(Tooltip::text(
-                                        "Copy it and compare against what a proxy captured",
+                                        t("Copy it and compare against what a proxy captured"),
                                     ))
                                     .on_click(cx.listener(|this, _, _window, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
@@ -267,7 +264,7 @@ impl Render for WirePanel {
                                 h_flex()
                                     .gap_1()
                                     .child(
-                                        Button::new("env-wire-cancel", "Do Not Send")
+                                        Button::new("env-wire-cancel", t("Do Not Send"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.session.update(cx, |session, cx| {
                                                     session.discard_prepared(cx)
@@ -276,7 +273,7 @@ impl Render for WirePanel {
                                             })),
                                     )
                                     .child(
-                                        Button::new("env-wire-send", "Send")
+                                        Button::new("env-wire-send", t("Send"))
                                             .style(ButtonStyle::Filled)
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.session.update(cx, |session, cx| {

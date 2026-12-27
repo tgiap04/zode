@@ -1,4 +1,5 @@
 use gpui::{Action, Context, Focusable as _, FontWeight, MouseButton, Pixels, Window};
+use i18n::{mark, translate};
 use ui::{ButtonLike, Tooltip, prelude::*};
 
 use crate::markdown_formatting::{BlockTemplate, Command, LinePrefix};
@@ -88,69 +89,84 @@ fn button_groups() -> [Vec<ToolbarButton>; 3] {
     let normal = FontWeight::NORMAL;
     [
         vec![
-            button("bold", Letter("B", bold), "Bold", ToolbarCommand::Bold),
-            button("italic", Italic("I"), "Italic", ToolbarCommand::Italic),
+            button(
+                "bold",
+                Letter("B", bold),
+                mark("Bold"),
+                ToolbarCommand::Bold,
+            ),
+            button(
+                "italic",
+                Italic("I"),
+                mark("Italic"),
+                ToolbarCommand::Italic,
+            ),
             button(
                 "strikethrough",
                 Struck("S"),
-                "Strikethrough",
+                mark("Strikethrough"),
                 ToolbarCommand::Strikethrough,
             ),
             button(
                 "code",
                 Icon(IconName::Code),
-                "Inline Code",
+                mark("Inline Code"),
                 ToolbarCommand::InlineCode,
             ),
-            button("link", Icon(IconName::Link), "Link", ToolbarCommand::Link),
+            button(
+                "link",
+                Icon(IconName::Link),
+                mark("Link"),
+                ToolbarCommand::Link,
+            ),
         ],
         vec![
             button(
                 "body",
                 Letter("¶", normal),
-                "Body Text",
+                mark("Body Text"),
                 Prefix(LinePrefix::Body),
             ),
             button(
                 "heading-1",
                 Letter("H1", bold),
-                "Heading 1",
+                mark("Heading 1"),
                 Prefix(LinePrefix::Heading(1)),
             ),
             button(
                 "heading-2",
                 Letter("H2", bold),
-                "Heading 2",
+                mark("Heading 2"),
                 Prefix(LinePrefix::Heading(2)),
             ),
             button(
                 "heading-3",
                 Letter("H3", bold),
-                "Heading 3",
+                mark("Heading 3"),
                 Prefix(LinePrefix::Heading(3)),
             ),
             button(
                 "bullet-list",
                 Icon(IconName::ListTree),
-                "Bulleted List",
+                mark("Bulleted List"),
                 Prefix(LinePrefix::Bullet),
             ),
             button(
                 "numbered-list",
                 Letter("1.", normal),
-                "Numbered List",
+                mark("Numbered List"),
                 Prefix(LinePrefix::Numbered),
             ),
             button(
                 "task-list",
                 Icon(IconName::ListTodo),
-                "Task List",
+                mark("Task List"),
                 Prefix(LinePrefix::Task),
             ),
             button(
                 "quote",
                 Icon(IconName::Quote),
-                "Quote",
+                mark("Quote"),
                 Prefix(LinePrefix::Quote),
             ),
         ],
@@ -158,25 +174,25 @@ fn button_groups() -> [Vec<ToolbarButton>; 3] {
             button(
                 "code-block",
                 Letter("{ }", normal),
-                "Insert Code Block",
+                mark("Insert Code Block"),
                 Insert(BlockTemplate::Code),
             ),
             button(
                 "table",
                 Icon(IconName::Table),
-                "Insert Table",
+                mark("Insert Table"),
                 Insert(BlockTemplate::Table),
             ),
             button(
                 "divider",
                 Icon(IconName::Dash),
-                "Insert Divider",
+                mark("Insert Divider"),
                 Insert(BlockTemplate::Divider),
             ),
             button(
                 "image",
                 Icon(IconName::Image),
-                "Insert Image",
+                mark("Insert Image"),
                 ToolbarCommand::Image,
             ),
         ],
@@ -273,12 +289,12 @@ impl MarkdownPreviewView {
                                             )
                                             .tooltip(move |_, cx| match command.action() {
                                                 Some(action) => Tooltip::for_action_in(
-                                                    tooltip,
+                                                    translate(tooltip),
                                                     action.as_ref(),
                                                     &tooltip_focus,
                                                     cx,
                                                 ),
-                                                None => Tooltip::simple(tooltip, cx),
+                                                None => Tooltip::simple(translate(tooltip), cx),
                                             })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 command.run(this, window, cx)

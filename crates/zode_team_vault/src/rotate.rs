@@ -8,6 +8,7 @@
 //! admins rotating at once: one wins, the other sees a 409 and carries on from
 //! the winner's state instead of rotating again.
 
+use i18n::mark;
 use zode_env_sync::EntryId;
 use zode_sync::sync::SyncContext;
 use zode_sync::to_blob;
@@ -85,7 +86,7 @@ pub fn rotation_envelopes(
     }
     if !includes_me {
         return Err(TeamCryptoError::Malformed(
-            "the member listing does not include this account".into(),
+            mark("the member listing does not include this account").into(),
         )
         .into());
     }

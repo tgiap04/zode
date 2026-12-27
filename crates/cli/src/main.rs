@@ -7,6 +7,8 @@
     allow(dead_code)
 )]
 
+mod control;
+
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use cli::{CliRequest, CliResponse, IpcHandshake, ipc::IpcOneShotServer};
@@ -14,7 +16,7 @@ use parking_lot::Mutex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     process::ExitStatus,
@@ -27,12 +29,16 @@ use walkdir::WalkDir;
 
 use std::io::IsTerminal;
 
+const NOT_RUNNING: &str = "Zode is not running. Start it, then run this again";
+
 const URL_PREFIX: [&'static str; 5] = ["zode://", "http://", "https://", "file://", "ssh://"];
 
 struct Detect;
 
 trait InstalledApp {
     fn zed_version_string(&self) -> String;
+    /// Hands `ipc_url` to the app that is running, and starts none.
+    fn send_to_running(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()>;
     fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()>;
     fn run_foreground(
         &self,
@@ -58,7 +64,11 @@ Examples:
           Open your project in Zode
     `zode -n path-to-file `
           Open file/folder in a new window",
-    after_help = "To read from stdin, append '-', e.g. 'ps axf | zode -'"
+    after_help = "To read from stdin, append '-', e.g. 'ps axf | zode -'
+
+To control the Zode that is running: `zode worktree`, `zode terminal`, `zode agent`
+and `zode automation` (see `zode agent --help`). A file or folder with one of
+those names opens as `zode ./name`."
 )]
 struct Args {
     /// Wait for all of the given paths to be opened/closed before exiting.
@@ -104,6 +114,15 @@ struct Args {
     /// Custom path to Zode.app or the zode binary
     #[arg(long = "zode")]
     zed: Option<PathBuf>,
+    /// Run Zode without a window, to be controlled from your paired devices.
+    ///
+    /// Needs no display, so it runs on a server or over SSH. The projects of
+    /// last time are opened, and the folders given. It runs until Ctrl-C.
+    #[arg(long, conflicts_with_all = [
+        "wait", "add", "new", "reuse", "existing", "classic", "version", "foreground",
+        "dev_server_token", "system_specs", "dev_container", "diff",
+    ])]
+    serve: bool,
     /// Run zode in dev-server mode
     #[arg(long)]
     dev_server_token: Option<String>,
@@ -117,7 +136,7 @@ struct Args {
     ///
     /// WARN: You should not fill in this field by hand.
     #[cfg(target_os = "windows")]
-    #[arg(long, value_name = "USER@DISTRO")]
+    #[arg(long, value_name = "USER@DISTRO", conflicts_with = "serve")]
     wsl: Option<String>,
     /// Not supported in Zode CLI, only supported on Zode binary
     /// Will attempt to give the correct command to run
@@ -138,7 +157,7 @@ struct Args {
         any(target_os = "linux", target_os = "macos"),
         not(feature = "no-bundled-uninstall")
     ))]
-    #[arg(long)]
+    #[arg(long, conflicts_with = "serve")]
     uninstall: bool,
 
     /// Used for SSH/Git password authentication, to remove the need for netcat as a dependency,
@@ -325,6 +344,132 @@ mod tests {
     }
 
     #[test]
+    fn opening_reads_as_it_always_has() {
+        fn parse(line: &[&str]) -> Args {
+            Args::try_parse_from(std::iter::once(&"zode").chain(line)).expect("parses")
+        }
+        let opened = |line: &[&str]| parse(line).paths_with_position;
+
+        for area in ["worktree", "terminal", "agent", "automation"] {
+            let folder = format!("./{area}");
+            assert_eq!(opened(&[&folder]), [folder.as_str()]);
+            for flag in ["-n", "-a", "-r", "-e", "-w", "--classic", "--foreground"] {
+                assert_eq!(opened(&[flag, area]), [area], "{flag} {area}");
+                assert_eq!(control::invocation(&[flag.into(), area.into()]), None);
+            }
+            assert_eq!(opened(&["src", area]), ["src", area]);
+            assert_eq!(control::invocation(&["src".into(), area.into()]), None);
+        }
+
+        assert!(parse(&["--wait", "a"]).wait);
+        assert!(parse(&["--add", "a"]).add);
+        assert!(parse(&["--new", "a"]).new);
+        assert!(parse(&["--reuse", "a"]).reuse);
+        assert!(parse(&["--existing", "a"]).existing);
+        assert!(parse(&["--classic", "a"]).classic);
+        let overridden = parse(&["-n", "-a"]);
+        assert!(overridden.add && !overridden.new);
+        assert_eq!(
+            parse(&["--user-data-dir", "/data"])
+                .user_data_dir
+                .as_deref(),
+            Some("/data")
+        );
+        assert!(parse(&["-v"]).version);
+        assert!(parse(&["--foreground"]).foreground);
+        assert_eq!(parse(&["--zode", "/app"]).zed, Some(PathBuf::from("/app")));
+        assert_eq!(
+            parse(&["--dev-server-token", "t"])
+                .dev_server_token
+                .as_deref(),
+            Some("t")
+        );
+        assert!(parse(&["--system-specs"]).system_specs);
+        assert!(parse(&["--dev-container", "a"]).dev_container);
+        assert_eq!(parse(&["--diff", "old", "new"]).diff, ["old", "new"]);
+        #[cfg(all(
+            any(target_os = "linux", target_os = "macos"),
+            not(feature = "no-bundled-uninstall")
+        ))]
+        assert!(parse(&["--uninstall"]).uninstall);
+        assert_eq!(parse(&["--askpass", "s"]).askpass.as_deref(), Some("s"));
+        assert_eq!(opened(&["-"]), ["-"]);
+        assert_eq!(
+            opened(&["a:1:2", "zode://settings"]),
+            ["a:1:2", "zode://settings"]
+        );
+        assert!(Args::try_parse_from(["zode", "--json"]).is_err());
+    }
+
+    #[test]
+    fn serving_hands_the_folders_to_the_app() {
+        let passed_on = |line: &[&str]| {
+            let args = Args::try_parse_from(std::iter::once(&"zode").chain(line)).expect("parses");
+            serve_arguments(&args).expect("can be served")
+        };
+        assert_eq!(passed_on(&["--serve"]), ["--serve"]);
+        assert_eq!(
+            passed_on(&["website", "--serve", "--user-data-dir", "my data", "../api"]),
+            [
+                "--serve",
+                "--user-data-dir",
+                "my data",
+                "--",
+                "website",
+                "../api"
+            ]
+        );
+        assert_eq!(
+            passed_on(&["--zode", "/app", "--serve", "--", "--wait"]),
+            ["--serve", "--", "--wait"]
+        );
+        assert_eq!(
+            passed_on(&["--serve", "./agent"]),
+            ["--serve", "--", "./agent"]
+        );
+    }
+
+    #[test]
+    fn serving_goes_with_nothing_that_needs_a_window() {
+        for line in [
+            &["--wait"][..],
+            &["--add"],
+            &["--new"],
+            &["--reuse"],
+            &["--existing"],
+            &["--classic"],
+            &["--version"],
+            &["--foreground"],
+            &["--dev-server-token", "t"],
+            &["--system-specs"],
+            &["--dev-container"],
+            &["--diff", "old", "new"],
+            #[cfg(target_os = "windows")]
+            &["--wsl", "Ubuntu"],
+            #[cfg(all(
+                any(target_os = "linux", target_os = "macos"),
+                not(feature = "no-bundled-uninstall")
+            ))]
+            &["--uninstall"],
+        ] {
+            let line = ["zode", "--serve"].iter().chain(line);
+            let error = Args::try_parse_from(line.clone()).expect_err("refused");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{line:?}"
+            );
+        }
+
+        for area in ["worktree", "terminal", "agent", "automation"] {
+            let args =
+                Args::try_parse_from(["zode", "--serve", area, "list"]).expect("reads as folders");
+            let error = serve_arguments(&args).expect_err("not a folder to serve");
+            assert!(error.to_string().contains(&format!("./{area}")), "{error}");
+        }
+    }
+
+    #[test]
     fn test_parse_non_existing_path() {
         // Absolute path
         let result = parse_path_with_position(path!("/non/existing/path.txt")).unwrap();
@@ -414,6 +559,55 @@ mod tests {
     }
 }
 
+/// What the app's own binary is given to run without a window.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn serve_arguments(args: &Args) -> Result<Vec<OsString>> {
+    let folders = &args.paths_with_position;
+    if let Some(first) = folders.first()
+        && control::is_area(first)
+    {
+        anyhow::bail!(
+            "--serve does not go with `zode {first}`. To open a folder of that name, write ./{first}"
+        );
+    }
+    let mut arguments = vec![OsString::from("--serve")];
+    if let Some(directory) = &args.user_data_dir {
+        arguments.push("--user-data-dir".into());
+        arguments.push(directory.into());
+    }
+    if !folders.is_empty() {
+        arguments.push("--".into());
+        arguments.extend(folders.iter().map(OsString::from));
+    }
+    Ok(arguments)
+}
+
+/// Becomes the app, which asks and answers at this terminal and is to get its
+/// signals.
+#[cfg(unix)]
+fn serve(args: &Args) -> Result<()> {
+    use std::os::unix::process::CommandExt as _;
+
+    let arguments = serve_arguments(args)?;
+    let given = app_path(args.zed.clone());
+    let app = Detect::detect(given.as_deref()).context("Bundle detection")?;
+    let path = app.path();
+    let error = std::process::Command::new(&path).args(arguments).exec();
+    Err(error).with_context(|| format!("starting {}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn serve(_args: &Args) -> Result<()> {
+    anyhow::bail!("--serve runs on Linux and macOS, not on Windows")
+}
+
+/// The app to talk to when `--zode` names `given`.
+fn app_path(given: Option<PathBuf>) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let given = flatpak::bin_if_no_escape(given);
+    given
+}
+
 fn parse_path_in_wsl(source: &str, wsl: &str) -> Result<String> {
     let mut source = PathWithPosition::parse_str(source);
 
@@ -480,6 +674,10 @@ fn main() -> Result<()> {
             return mac_os::spawn_channel_cli(channel, std::env::args().skip(2).collect());
         }
     }
+    let arguments: Vec<_> = env::args_os().skip(1).collect();
+    if let Some(invocation) = control::invocation(&arguments) {
+        return control::run(invocation);
+    }
     let args = Args::parse();
 
     // `zed --askpass` Makes zed operate in nc/netcat mode for use with askpass
@@ -488,16 +686,18 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if args.serve {
+        return serve(&args);
+    }
+
     // Set custom data directory before any path operations
     let user_data_dir = args.user_data_dir.clone();
     if let Some(dir) = &user_data_dir {
         paths::set_custom_data_dir(dir);
     }
 
-    #[cfg(target_os = "linux")]
-    let args = flatpak::set_bin_if_no_escape(args);
-
-    let app = Detect::detect(args.zed.as_deref()).context("Bundle detection")?;
+    let zed = app_path(args.zed.clone());
+    let app = Detect::detect(zed.as_deref()).context("Bundle detection")?;
 
     if args.version {
         println!("{}", app.zed_version_string());
@@ -875,6 +1075,16 @@ mod linux {
         }
     }
 
+    fn socket_path(user_data_dir: Option<&str>) -> PathBuf {
+        user_data_dir
+            .map(PathBuf::from)
+            .unwrap_or_else(|| paths::data_dir().clone())
+            .join(format!(
+                "zode-{}.sock",
+                *release_channel::RELEASE_CHANNEL_NAME
+            ))
+    }
+
     impl InstalledApp for App {
         fn zed_version_string(&self) -> String {
             format!(
@@ -893,15 +1103,20 @@ mod linux {
             )
         }
 
-        fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
-            let data_dir = user_data_dir
-                .map(PathBuf::from)
-                .unwrap_or_else(|| paths::data_dir().clone());
+        fn send_to_running(
+            &self,
+            ipc_url: String,
+            user_data_dir: Option<&str>,
+        ) -> anyhow::Result<()> {
+            let sock = UnixDatagram::unbound()?;
+            sock.connect(socket_path(user_data_dir))
+                .context(crate::NOT_RUNNING)?;
+            sock.send(ipc_url.as_bytes())?;
+            Ok(())
+        }
 
-            let sock_path = data_dir.join(format!(
-                "zode-{}.sock",
-                *release_channel::RELEASE_CHANNEL_NAME
-            ));
+        fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+            let sock_path = socket_path(user_data_dir);
             let sock = UnixDatagram::unbound()?;
             if sock.connect(&sock_path).is_err() {
                 self.boot_background(ipc_url, user_data_dir)?;
@@ -1036,12 +1251,12 @@ mod flatpak {
         }
     }
 
-    pub fn set_bin_if_no_escape(mut args: super::Args) -> super::Args {
+    pub fn bin_if_no_escape(mut given: Option<PathBuf>) -> Option<PathBuf> {
         if env::var(NO_ESCAPE_ENV_NAME).is_ok()
             && env::var("FLATPAK_ID").is_ok_and(|id| id.starts_with("io.github.tgiap04.zode"))
-            && args.zed.is_none()
+            && given.is_none()
         {
-            args.zed = Some("/app/libexec/zode-editor".into());
+            given = Some("/app/libexec/zode-editor".into());
             unsafe {
                 env::set_var(
                     "ZODE_UPDATE_EXPLANATION",
@@ -1049,7 +1264,7 @@ mod flatpak {
                 )
             };
         }
-        args
+        given
     }
 
     fn get_flatpak_dir() -> Option<PathBuf> {
@@ -1127,6 +1342,25 @@ mod windows {
 
     struct App(PathBuf);
 
+    fn write_to_running_instance(ipc_url: &str) -> anyhow::Result<()> {
+        unsafe {
+            let pipe = CreateFileW(
+                &HSTRING::from(format!("\\\\.\\pipe\\{}-Named-Pipe", app_identifier())),
+                GENERIC_WRITE.0,
+                FILE_SHARE_MODE::default(),
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES::default(),
+                None,
+            )?;
+            let message = ipc_url.as_bytes();
+            let mut bytes_written = 0;
+            WriteFile(pipe, Some(message), Some(&mut bytes_written), None)?;
+            CloseHandle(pipe)?;
+        }
+        Ok(())
+    }
+
     impl InstalledApp for App {
         fn zed_version_string(&self) -> String {
             format!(
@@ -1145,6 +1379,15 @@ mod windows {
             )
         }
 
+        fn send_to_running(
+            &self,
+            ipc_url: String,
+            _user_data_dir: Option<&str>,
+        ) -> anyhow::Result<()> {
+            anyhow::ensure!(!check_single_instance(), "{}", crate::NOT_RUNNING);
+            write_to_running_instance(&ipc_url)
+        }
+
         fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
             if check_single_instance() {
                 let mut cmd = std::process::Command::new(self.0.clone());
@@ -1154,21 +1397,7 @@ mod windows {
                 }
                 cmd.spawn()?;
             } else {
-                unsafe {
-                    let pipe = CreateFileW(
-                        &HSTRING::from(format!("\\\\.\\pipe\\{}-Named-Pipe", app_identifier())),
-                        GENERIC_WRITE.0,
-                        FILE_SHARE_MODE::default(),
-                        None,
-                        OPEN_EXISTING,
-                        FILE_FLAGS_AND_ATTRIBUTES::default(),
-                        None,
-                    )?;
-                    let message = ipc_url.as_bytes();
-                    let mut bytes_written = 0;
-                    WriteFile(pipe, Some(message), Some(&mut bytes_written), None)?;
-                    CloseHandle(pipe)?;
-                }
+                write_to_running_instance(&ipc_url)?;
             }
             Ok(())
         }
@@ -1304,6 +1533,30 @@ mod mac_os {
             format!("Zode {} – {}", self.version(), self.path().display(),)
         }
 
+        fn send_to_running(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+            let Self::App { app_bundle, .. } = self else {
+                anyhow::bail!(
+                    "A development build of Zode cannot be reached on macOS; \
+                     name a Zode.app with --zode"
+                );
+            };
+            // Launch Services would start an app that is not running.
+            let executable = app_bundle.join("Contents/MacOS/zode");
+            let listed = Command::new("/bin/ps")
+                .args(["-A", "-ww", "-o", "command="])
+                .output()
+                .context("listing the running programs")?;
+            anyhow::ensure!(
+                crate::control::runs_the_app(
+                    &String::from_utf8_lossy(&listed.stdout),
+                    &executable.to_string_lossy()
+                ),
+                "{} (looked for {executable:?})",
+                crate::NOT_RUNNING
+            );
+            self.launch(url, user_data_dir)
+        }
+
         fn launch(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
             match self {
                 Self::App { app_bundle, .. } => {
@@ -1436,7 +1689,15 @@ mod mac_os {
         }
         let app_path = String::from_utf8(app_path_output.stdout)?.trim().to_owned();
         let cli_path = format!("{app_path}/Contents/MacOS/cli");
-        Command::new(cli_path).args(leftover_args).spawn()?;
+        let serves = leftover_args.iter().any(|argument| argument == "--serve");
+        let mut command = Command::new(cli_path);
+        command.args(leftover_args);
+        if serves {
+            // The shell would take the terminal back if this one ended.
+            use std::os::unix::process::CommandExt as _;
+            return Err(command.exec().into());
+        }
+        command.spawn()?;
         Ok(())
     }
 }

@@ -5,6 +5,7 @@ use gpui::{
     DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, Render, ScrollHandle,
     Task, TextStyleRefinement, UnderlineStyle, WeakEntity, svg,
 };
+use i18n::{AnyError, error_text, t, tr};
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
 use parking_lot::Mutex;
 use project::project_settings::ProjectSettings;
@@ -163,10 +164,10 @@ impl Workspace {
 
     pub fn show_error<E>(&mut self, err: &E, cx: &mut Context<Self>)
     where
-        E: std::fmt::Debug + std::fmt::Display,
+        E: std::fmt::Debug + std::fmt::Display + 'static,
     {
         self.show_notification(workspace_error_notification_id(), cx, |cx| {
-            cx.new(|cx| ErrorMessagePrompt::new(format!("Error: {err}"), cx))
+            cx.new(|cx| ErrorMessagePrompt::new(tr!("Error: {err}", err = AnyError(err)), cx))
         });
     }
 
@@ -176,7 +177,7 @@ impl Workspace {
         self.show_notification(NotificationId::unique::<PortalError>(), cx, |cx| {
             cx.new(|cx| {
                 ErrorMessagePrompt::new(err.to_string(), cx).with_link_button(
-                    "See docs",
+                    t("See docs"),
                     "https://zodekit.com/docs/linux#i-cant-open-any-files",
                 )
             })
@@ -367,23 +368,23 @@ impl Render for LanguageServerPrompt {
                                             "copy-description",
                                             request.message.clone(),
                                         )
-                                        .tooltip_label("Copy Description"),
+                                        .tooltip_label(t("Copy Description")),
                                     )
                                     .child(
                                         IconButton::new(close_id, close_icon)
                                             .tooltip(move |_window, cx| {
                                                 if suppress {
                                                     Tooltip::with_meta(
-                                                        "Suppress",
+                                                        t("Suppress"),
                                                         Some(&SuppressNotification),
-                                                        "Click to close",
+                                                        t("Click to close"),
                                                         cx,
                                                     )
                                                 } else {
                                                     Tooltip::with_meta(
-                                                        "Close",
+                                                        t("Close"),
                                                         Some(&menu::Cancel),
-                                                        "Suppress with shift-click",
+                                                        t("Suppress with shift-click"),
                                                         cx,
                                                     )
                                                 }
@@ -535,7 +536,7 @@ impl Render for ErrorMessagePrompt {
                                     .gap_1()
                                     .child(
                                         CopyButton::new("copy-error-message", self.message.clone())
-                                            .tooltip_label("Copy Error Message"),
+                                            .tooltip_label(t("Copy Error Message")),
                                     )
                                     .child(
                                         ui::IconButton::new("close", ui::IconName::Close).on_click(
@@ -672,20 +673,20 @@ impl RenderOnce for NotificationFrame {
                                     .tooltip(move |_window, cx| {
                                         if suppress {
                                             Tooltip::with_meta(
-                                                "Suppress",
+                                                t("Suppress"),
                                                 Some(&SuppressNotification),
-                                                "Click to Close",
+                                                t("Click to Close"),
                                                 cx,
                                             )
                                         } else if show_suppress_button {
                                             Tooltip::with_meta(
-                                                "Close",
+                                                t("Close"),
                                                 Some(&menu::Cancel),
-                                                "Shift-click to Suppress",
+                                                t("Shift-click to Suppress"),
                                                 cx,
                                             )
                                         } else {
-                                            Tooltip::for_action("Close", &menu::Cancel, cx)
+                                            Tooltip::for_action(t("Close"), &menu::Cancel, cx)
                                         }
                                     })
                                     .on_click({
@@ -1134,7 +1135,7 @@ pub trait NotifyResultExt {
 
 impl<T, E> NotifyResultExt for std::result::Result<T, E>
 where
-    E: std::fmt::Debug + std::fmt::Display,
+    E: std::fmt::Debug + std::fmt::Display + 'static,
 {
     type Ok = T;
 
@@ -1170,8 +1171,8 @@ where
         match self {
             Ok(value) => Some(value),
             Err(err) => {
-                let message: SharedString = format!("Error: {err}").into();
-                log::error!("Showing error notification in app: {message}");
+                log::error!("Showing error notification in app: {err}");
+                let message: SharedString = tr!("Error: {err}", err = AnyError(&err)).into();
                 show_app_notification(workspace_error_notification_id(), cx, {
                     move |cx| {
                         cx.new({
@@ -1250,12 +1251,18 @@ where
             if let Err(err) = result.as_ref() {
                 log::error!("{err:#}");
                 if let Ok(prompt) = cx.update(|window, cx| {
-                    let mut display = format!("{err:#}");
+                    let mut display = error_text(err);
                     if !display.ends_with('\n') {
                         display.push('.');
                     }
                     let detail = f(err, window, cx).unwrap_or(display);
-                    window.prompt(PromptLevel::Critical, &msg, Some(&detail), &["Ok"], cx)
+                    window.prompt(
+                        PromptLevel::Critical,
+                        &msg,
+                        Some(&detail),
+                        &[gpui::PromptButton::ok(t("Ok"))],
+                        cx,
+                    )
                 }) {
                     prompt.await.ok();
                 }

@@ -33,6 +33,7 @@
 //! This module is designed to work with Jupyter message protocols,
 //! interpreting and displaying various types of Jupyter output.
 
+use i18n::{Message, mark, t, tr, tr_plural, translate};
 use std::cmp::Reverse;
 use std::iter;
 
@@ -179,24 +180,25 @@ pub enum Output {
 }
 
 /// The line for an output of a notebook's file that no part of is shown.
-pub(crate) const TOO_LARGE: &str = "This output is too large to show. It is kept in the file.";
+pub(crate) const TOO_LARGE: &str =
+    mark("This output is too large to show. It is kept in the file.");
 
 /// The line for an output that a newer Zode might show.
-pub(crate) const UNREADABLE: &str = "Zode can't show this output. It is kept in the file.";
+pub(crate) const UNREADABLE: &str = mark("Zode can't show this output. It is kept in the file.");
 
 const RICHER_FORM_NOT_SHOWN: &str =
-    "A richer form of this output is not shown. It is kept in the file.";
+    mark("A richer form of this output is not shown. It is kept in the file.");
 
 const BEGINNING_LEFT_OUT: &str =
-    "The beginning of this output is left out. It is kept in the file.";
+    mark("The beginning of this output is left out. It is kept in the file.");
 
 /// The line that stands for the outputs a cell has no room to draw.
 pub(crate) fn outputs_not_shown(count: usize) -> String {
-    if count == 1 {
-        "1 more output is not shown. It is kept in the file.".to_string()
-    } else {
-        format!("{count} more outputs are not shown. They are kept in the file.")
-    }
+    tr_plural!(
+        count,
+        "{count} more output is not shown. It is kept in the file.",
+        "{count} more outputs are not shown. They are kept in the file."
+    )
 }
 
 impl Output {
@@ -261,7 +263,7 @@ impl Output {
                     el.child(
                         IconButton::new(ElementId::Name("copy-output".into()), IconName::Copy)
                             .style(ButtonStyle::Transparent)
-                            .tooltip(Tooltip::text("Copy Output"))
+                            .tooltip(Tooltip::text(t("Copy Output")))
                             .on_click(move |_, window, cx| v.copy(window, cx)),
                     )
                 })
@@ -273,7 +275,7 @@ impl Output {
                             IconName::FileTextOutlined,
                         )
                         .style(ButtonStyle::Transparent)
-                        .tooltip(Tooltip::text("Open in Buffer"))
+                        .tooltip(Tooltip::text(t("Open in Buffer")))
                         .on_click({
                             let workspace = workspace.clone();
                             move |_, window, cx| {
@@ -287,7 +289,8 @@ impl Output {
                                             let mut multi_buffer =
                                                 MultiBuffer::singleton(buffer.clone(), cx);
 
-                                            multi_buffer.set_title("REPL Output".to_string(), cx);
+                                            multi_buffer
+                                                .set_title(t("REPL Output").to_string(), cx);
                                             multi_buffer
                                         });
 
@@ -421,7 +424,7 @@ impl Output {
                     .child(
                         // The text is put together when it is asked for, not on every frame.
                         CopyButton::new("copy-full-error", "")
-                            .tooltip_label("Copy Full Error")
+                            .tooltip_label(t("Copy Full Error"))
                             .custom_on_click({
                                 let error = err.clone();
                                 move |_, cx| {
@@ -437,7 +440,7 @@ impl Output {
                             IconName::FileTextOutlined,
                         )
                         .style(ButtonStyle::Transparent)
-                        .tooltip(Tooltip::text("Open Full Error in Buffer"))
+                        .tooltip(Tooltip::text(t("Open Full Error in Buffer")))
                         .on_click({
                             let error = err.clone();
                             move |_, window, cx| {
@@ -453,7 +456,7 @@ impl Output {
                                         let multibuffer = cx.new(|cx| {
                                             let mut multi_buffer =
                                                 MultiBuffer::singleton(buffer.clone(), cx);
-                                            multi_buffer.set_title("Full Error".to_string(), cx);
+                                            multi_buffer.set_title(t("Full Error").to_string(), cx);
                                             multi_buffer
                                         });
                                         Editor::for_multibuffer(multibuffer, None, window, cx)
@@ -548,7 +551,7 @@ impl Output {
         cx: &mut App,
     ) -> Self {
         Self::build(data, display_id, &mut OutputLimits::live(), window, cx)
-            .unwrap_or_else(|_| Output::Message("This output is too large to show.".to_string()))
+            .unwrap_or_else(|_| Output::Message(t("This output is too large to show.").to_string()))
     }
 
     /// Shows the richest representation. Of an output from a file, that is the
@@ -564,7 +567,7 @@ impl Output {
         let representations = Self::representations(data, limits);
         if representations.is_empty() {
             limits.take_drawn(COST_OF_OUTPUT)?;
-            return Ok(Output::Message("Unsupported media type".to_string()));
+            return Ok(Output::Message(t("Unsupported media type").to_string()));
         }
         Self::richest_of(&representations, display_id, limits, window, cx)
     }
@@ -618,7 +621,7 @@ impl Output {
             };
             match shown {
                 Ok(output) if is_richest => return Ok(output),
-                Ok(output) => return output.noted(RICHER_FORM_NOT_SHOWN, limits),
+                Ok(output) => return output.noted(translate(RICHER_FORM_NOT_SHOWN), limits),
                 Err(Refusal::CellFull) => refusal = Refusal::CellFull,
                 Err(Refusal::TooLarge) => {}
             }
@@ -683,7 +686,7 @@ impl Output {
                         content: cx.new(|_| json_view.limited_to(most_entries)),
                         display_id,
                     },
-                    Err(_) => Output::Message("Failed to parse JSON".to_string()),
+                    Err(_) => Output::Message(t("Failed to parse JSON").to_string()),
                 })
             }
             MimeType::Plain(text) => {
@@ -706,7 +709,7 @@ impl Output {
                             display_id,
                         })?;
                     if limits.is_from_file() {
-                        as_written.noted(RICHER_FORM_NOT_SHOWN, limits)
+                        as_written.noted(translate(RICHER_FORM_NOT_SHOWN), limits)
                     } else {
                         Ok(as_written)
                     }
@@ -771,7 +774,7 @@ impl Output {
                 display_id,
             },
             Ok(None) => return Err(Refusal::TooLarge),
-            Err(error) => Output::Message(format!("Failed to load image: {}", error)),
+            Err(error) => Output::Message(tr!("Failed to load image: {error}", error)),
         };
         limits.take_drawn(COST_OF_OUTPUT)?;
         Ok(output)
@@ -798,7 +801,7 @@ impl Output {
         }
         let output = output(cx.new(|_| terminal));
         if is_cut {
-            output.noted(BEGINNING_LEFT_OUT, limits)
+            output.noted(translate(BEGINNING_LEFT_OUT), limits)
         } else {
             Ok(output)
         }
@@ -840,7 +843,7 @@ impl Output {
         })?;
         match error {
             Output::ErrorOutput(_) if is_name_cut || is_value_cut => {
-                error.noted(BEGINNING_LEFT_OUT, limits)
+                error.noted(translate(BEGINNING_LEFT_OUT), limits)
             }
             error => Ok(error),
         }
@@ -859,7 +862,7 @@ impl Output {
             match build(output, limits) {
                 Ok(output) => shown.push(output),
                 Err(Refusal::TooLarge) if limits.take_drawn(COST_OF_OUTPUT).is_ok() => {
-                    shown.push(Output::Message(TOO_LARGE.to_string()));
+                    shown.push(Output::Message(translate(TOO_LARGE).to_string()));
                 }
                 Err(_) => {
                     let not_shown = outputs.len() - index;
@@ -883,7 +886,7 @@ pub enum ExecutionStatus {
     Finished,
     ShuttingDown,
     Shutdown,
-    KernelErrored(String),
+    KernelErrored(Message),
     Restarting,
 }
 
@@ -963,7 +966,11 @@ impl ExecutionView {
 
             let editor = cx.new(|cx| {
                 let mut editor = Editor::single_line(window, cx);
-                editor.set_placeholder_text("Type here and press Enter", window, cx);
+                editor.set_translated_placeholder_text(
+                    mark("Type here and press Enter"),
+                    window,
+                    cx,
+                );
                 if password {
                     editor.set_masked(true, cx);
                 }
@@ -1182,7 +1189,7 @@ impl ExecutionView {
 impl Render for ExecutionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = match &self.status {
-            ExecutionStatus::ConnectingToKernel => Label::new("Connecting to kernel...")
+            ExecutionStatus::ConnectingToKernel => Label::new(t("Connecting to kernel..."))
                 .color(Color::Muted)
                 .into_any_element(),
             ExecutionStatus::Executing => h_flex()
@@ -1193,34 +1200,36 @@ impl Render for ExecutionView {
                         .color(Color::Muted)
                         .with_rotate_animation(3),
                 )
-                .child(Label::new("Executing...").color(Color::Muted))
+                .child(Label::new(t("Executing...")).color(Color::Muted))
                 .into_any_element(),
             ExecutionStatus::Finished => Icon::new(IconName::Check)
                 .size(IconSize::Small)
                 .into_any_element(),
-            ExecutionStatus::Unknown => Label::new("Unknown status")
+            ExecutionStatus::Unknown => Label::new(t("Unknown status"))
                 .color(Color::Muted)
                 .into_any_element(),
-            ExecutionStatus::ShuttingDown => Label::new("Kernel shutting down...")
+            ExecutionStatus::ShuttingDown => Label::new(t("Kernel shutting down..."))
                 .color(Color::Muted)
                 .into_any_element(),
-            ExecutionStatus::Restarting => Label::new("Kernel restarting...")
+            ExecutionStatus::Restarting => Label::new(t("Kernel restarting..."))
                 .color(Color::Muted)
                 .into_any_element(),
-            ExecutionStatus::Shutdown => Label::new("Kernel shutdown")
+            ExecutionStatus::Shutdown => Label::new(t("Kernel shutdown"))
                 .color(Color::Muted)
                 .into_any_element(),
-            ExecutionStatus::Queued => Label::new("Queued...")
+            ExecutionStatus::Queued => Label::new(t("Queued..."))
                 .color(Color::Muted)
                 .into_any_element(),
-            ExecutionStatus::KernelErrored(error) => Label::new(format!("Kernel error: {}", error))
-                .color(Color::Error)
-                .into_any_element(),
+            ExecutionStatus::KernelErrored(error) => {
+                Label::new(tr!("Kernel error: {error}", error))
+                    .color(Color::Error)
+                    .into_any_element()
+            }
         };
 
         let pending_input_element = self.pending_input.as_ref().map(|pending_input| {
             let prompt_label = if pending_input.prompt.is_empty() {
-                "Input:".to_string()
+                t("Input:").to_string()
             } else {
                 pending_input.prompt.clone()
             };

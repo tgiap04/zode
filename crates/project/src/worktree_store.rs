@@ -16,6 +16,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EntityId, EventEmitter, Global, Task,
     WeakEntity,
 };
+use i18n::{Message, mark, tr_message};
 use itertools::Either;
 use postage::{prelude::Stream as _, watch};
 use rpc::{
@@ -1415,7 +1416,8 @@ impl WorktreeHandle {
 }
 
 /// What a remote project's file request says when its server predates it.
-pub const PRIVATE_FILE_SERVER_OUT_OF_DATE: &str = "Update the remote server to sync this file";
+pub const PRIVATE_FILE_SERVER_OUT_OF_DATE: &str =
+    mark("Update the remote server to sync this file");
 
 /// The largest private file read or written over the connection. An `.env`
 /// is a few kilobytes; anything near this is not one, and refusing it keeps a
@@ -1427,7 +1429,7 @@ const PRIVATE_FILE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Said after "the remote server did not answer within 30s;". A write that
 /// timed out may still land; trying again is safe, because the host refuses
 /// to replace a file that is no longer what was read.
-const PRIVATE_FILE_UNANSWERED: &str = "try again";
+const PRIVATE_FILE_UNANSWERED: &str = mark("try again");
 
 impl WorktreeStore {
     /// Lets the machine that opened this project read and write its private
@@ -1529,20 +1531,30 @@ impl WorktreeStore {
             Some((_, downstream_id)) if downstream_id == REMOTE_SERVER_PROJECT_ID
         );
         if !serves_its_owner || project_id != REMOTE_SERVER_PROJECT_ID {
-            bail!("private files are only served to the machine that opened this project");
+            bail!(mark(
+                "private files are only served to the machine that opened this project"
+            ));
         }
         let relative = RelPath::from_proto(path)
             .ok()
             .filter(|relative| !relative.is_empty())
             .filter(|_| !cfg!(windows) || names_a_path_inside_on_windows(path))
-            .with_context(|| format!("{path:?} does not name a file inside this project"))?;
+            .with_context(|| {
+                tr_message!(
+                    "{path} does not name a file inside this project",
+                    path = format_args!("{:?}", path)
+                )
+            })?;
         let worktree = self
             .worktree_for_id(WorktreeId::from_proto(worktree_id), cx)
             .context("worktree not found")?;
         let worktree = worktree.read(cx);
         let local = worktree.as_local().context("worktree not found")?;
         if !local.is_path_private(&relative) {
-            bail!("{} is not a private file", relative.as_unix_str());
+            bail!(tr_message!(
+                "{relative} is not a private file",
+                relative = relative.as_unix_str()
+            ));
         }
         Ok(PrivateFileLocation {
             root: worktree.abs_path().to_path_buf(),
@@ -1588,13 +1600,16 @@ impl RemotePrivateFile {
     /// Replaces the file, provided it is still what [`Self::load`] last saw.
     pub async fn write(&self, content: Vec<u8>) -> Result<()> {
         if content.len() > PRIVATE_FILE_MAX_BYTES {
-            bail!(
-                "this file is {} bytes; the limit is {PRIVATE_FILE_MAX_BYTES}",
-                content.len()
-            );
+            bail!(tr_message!(
+                "this file is {count} bytes; the limit is {private_file_max_bytes}",
+                count = content.len(),
+                private_file_max_bytes = PRIVATE_FILE_MAX_BYTES
+            ));
         }
         let Some(replaces_sha256) = self.loaded_sha256.lock().clone() else {
-            bail!("the file must be read, and so backed up, before it is replaced");
+            bail!(mark(
+                "the file must be read, and so backed up, before it is replaced"
+            ));
         };
         let written_sha256 = sha256(&content);
         let request = self.client.request(proto::WritePrivateFile {
@@ -1693,7 +1708,9 @@ impl PrivateFileLocation {
         let components = self.components();
         let content =
             util::fs::read_file_below(&self.root, &components, PRIVATE_FILE_MAX_BYTES as u64)
-                .map_err(|error| self.explain(error, "read"))?;
+                .map_err(|error| {
+                    self.explain(error, |shown| tr_message!("could not read {shown}", shown))
+                })?;
         log::debug!(
             "read private file {} ({} bytes)",
             self.relative.as_unix_str(),
@@ -1708,10 +1725,11 @@ impl PrivateFileLocation {
     /// server runs as, and detached from any hard link the old one shared.
     fn write(&self, content: &[u8], replaces_sha256: Option<&[u8]>) -> Result<()> {
         if content.len() > PRIVATE_FILE_MAX_BYTES {
-            bail!(
-                "this file is {} bytes; the limit is {PRIVATE_FILE_MAX_BYTES}",
-                content.len()
-            );
+            bail!(tr_message!(
+                "this file is {count} bytes; the limit is {private_file_max_bytes}",
+                count = content.len(),
+                private_file_max_bytes = PRIVATE_FILE_MAX_BYTES
+            ));
         }
         self.refuse_on_a_windows_drive()?;
         let shown = self.relative.as_unix_str();
@@ -1720,10 +1738,16 @@ impl PrivateFileLocation {
                 (None, None) => Ok(()),
                 (Some(current), Some(expected)) if sha256(current) == expected => Ok(()),
                 (None, Some(_)) => {
-                    bail!("{shown} was removed on the remote since it was read; pull again")
+                    bail!(tr_message!(
+                        "{shown} was removed on the remote since it was read; pull again",
+                        shown
+                    ))
                 }
                 (Some(_), _) => {
-                    bail!("{shown} changed on the remote since it was read; pull again")
+                    bail!(tr_message!(
+                        "{shown} changed on the remote since it was read; pull again",
+                        shown
+                    ))
                 }
             }
         };
@@ -1736,7 +1760,7 @@ impl PrivateFileLocation {
             still_as_read,
         )
         .map_err(|error| match error.downcast::<util::fs::FileBelowError>() {
-            Ok(error) => self.explain(error, "write"),
+            Ok(error) => self.explain(error, |shown| tr_message!("could not write {shown}", shown)),
             Err(refused) => refused,
         })?;
         log::debug!("wrote private file {shown} ({} bytes)", content.len());
@@ -1750,10 +1774,10 @@ impl PrivateFileLocation {
         if let Some(mounts) = &self.windows_drive_mounts
             && is_on_a_windows_drive(&canonical_or_as_is(&self.root), &canonical_or_as_is(mounts))
         {
-            bail!(
-                "{} lives on the Windows drive; open the project from the Linux filesystem",
-                self.relative.as_unix_str()
-            );
+            bail!(tr_message!(
+                "{relative} lives on the Windows drive; open the project from the Linux filesystem",
+                relative = self.relative.as_unix_str()
+            ));
         }
         Ok(())
     }
@@ -1762,21 +1786,30 @@ impl PrivateFileLocation {
         self.relative.components().collect()
     }
 
-    fn explain(&self, error: util::fs::FileBelowError, doing: &str) -> anyhow::Error {
+    fn explain(
+        &self,
+        error: util::fs::FileBelowError,
+        failed: fn(&str) -> Message,
+    ) -> anyhow::Error {
         use util::fs::FileBelowError;
 
         let shown = self.relative.as_unix_str();
         match error {
-            FileBelowError::Link => anyhow!(
-                "{shown} is a symbolic link, or inside one; only a regular file in this project is synced"
-            ),
-            FileBelowError::NotAFile => anyhow!("{shown} is not a regular file"),
+            FileBelowError::Link => anyhow!(tr_message!(
+                "{shown} is a symbolic link, or inside one; only a regular file in this project is synced",
+                shown
+            )),
+            FileBelowError::NotAFile => {
+                anyhow!(tr_message!("{shown} is not a regular file", shown))
+            }
             FileBelowError::TooLarge => {
-                anyhow!("{shown} is larger than {PRIVATE_FILE_MAX_BYTES} bytes")
+                anyhow!(tr_message!(
+                    "{shown} is larger than {private_file_max_bytes} bytes",
+                    shown,
+                    private_file_max_bytes = PRIVATE_FILE_MAX_BYTES
+                ))
             }
-            FileBelowError::Io(error) => {
-                anyhow!(error).context(format!("could not {doing} {shown}"))
-            }
+            FileBelowError::Io(error) => anyhow!(error).context(failed(&shown)),
         }
     }
 }

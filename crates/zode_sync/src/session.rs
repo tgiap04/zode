@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Task};
+use i18n::{mark, t, tr, tr_message};
 use zode_account::{Account, PlanLimit};
 
 use crate::artifact::Artifact;
@@ -159,7 +160,7 @@ impl SyncSession {
         // Whatever is held belongs to someone who is no longer signed in.
         self.hold_key(None, None);
         let Some(user_id) = signed_in_user_id(&self.account, cx) else {
-            return Task::ready(Err(anyhow::anyhow!("no account is signed in")));
+            return Task::ready(Err(anyhow::anyhow!(mark("no account is signed in"))));
         };
         let credentials = self.account.read(cx).credentials_provider();
         cx.spawn(async move |this, cx| {
@@ -170,7 +171,7 @@ impl SyncSession {
                 // offer to create one, which would strand data under a second
                 // key.
                 if signed_in_user_id(&this.account, cx).as_deref() != Some(user_id.as_str()) {
-                    anyhow::bail!("the account changed while the key was loading");
+                    anyhow::bail!(mark("the account changed while the key was loading"));
                 }
                 let loaded = found.map(|dek| this.hold_key(dek.map(Arc::new), Some(user_id)));
                 if this.dek.is_none() && this.status == SyncStatus::Idle {
@@ -197,7 +198,8 @@ impl SyncSession {
             .map(|user| user.id.to_string());
 
         cx.spawn(async move |this, cx| {
-            let user_id = user_id.ok_or_else(|| anyhow::anyhow!("no account is signed in"))?;
+            let user_id =
+                user_id.ok_or_else(|| anyhow::anyhow!(mark("no account is signed in")))?;
             let dek = Dek::generate()?;
             let phrase = recovery_key::encode(&dek);
 
@@ -229,7 +231,8 @@ impl SyncSession {
             .map(|user| user.id.to_string());
 
         cx.spawn(async move |this, cx| {
-            let user_id = user_id.ok_or_else(|| anyhow::anyhow!("no account is signed in"))?;
+            let user_id =
+                user_id.ok_or_else(|| anyhow::anyhow!(mark("no account is signed in")))?;
             let dek = recovery_key::decode(&phrase)?;
             keystore::write(&credentials, &user_id, &dek, cx).await?;
             _ = this.update(cx, |this, cx| {
@@ -261,9 +264,9 @@ impl SyncSession {
     /// is given the new recovery key.
     pub fn rotate_key(&mut self, cx: &mut Context<Self>) -> Task<anyhow::Result<KeyRotation>> {
         let Some(current) = self.key(cx) else {
-            return Task::ready(Err(anyhow::anyhow!(
+            return Task::ready(Err(anyhow::anyhow!(mark(
                 "this machine has no recovery key to replace"
-            )));
+            ))));
         };
         let credentials = self.account.read(cx).credentials_provider();
         let user_id = self
@@ -275,9 +278,9 @@ impl SyncSession {
         let account = self.account.clone();
 
         cx.spawn(async move |this, cx| {
-            let user_id = user_id.ok_or_else(|| anyhow::anyhow!("no account is signed in"))?;
+            let user_id = user_id.ok_or_else(|| anyhow::anyhow!(mark("no account is signed in")))?;
             let Some(context) = build_context(&account, cx).await else {
-                anyhow::bail!("this session could not be used — sign in again");
+                anyhow::bail!(mark("this session could not be used — sign in again"));
             };
 
             // An unfinished rotation of this key is continued, never restarted:
@@ -286,9 +289,7 @@ impl SyncSession {
             let pending = keystore::read_rotation(&credentials, &user_id, cx)
                 .await
                 .map_err(|error| {
-                    anyhow::anyhow!(
-                        "nothing was changed: the unfinished key replacement could not be read from the keychain ({error})"
-                    )
+                    anyhow::anyhow!(tr_message!("nothing was changed: the unfinished key replacement could not be read from the keychain ({error})", error))
                 })?;
             let (old, new) = match pending {
                 Some((old, new)) if old.kid() == current.kid() || new.kid() == current.kid() => {
@@ -299,9 +300,7 @@ impl SyncSession {
                     keystore::write_rotation(&credentials, &user_id, &current, &new, cx)
                         .await
                         .map_err(|error| {
-                            anyhow::anyhow!(
-                                "nothing was changed: the new key could not be kept in the keychain ({error})"
-                            )
+                            anyhow::anyhow!(tr_message!("nothing was changed: the new key could not be kept in the keychain ({error})", error))
                         })?;
                     (current, Arc::new(new))
                 }
@@ -336,15 +335,12 @@ impl SyncSession {
                         log::warn!("could not forget the finished key rotation: {error}");
                     }
                     _ = this.update(cx, |this, cx| {
-                        this.set_status(SyncStatus::Done("recovery key replaced".into()), cx)
+                        this.set_status(SyncStatus::Done(t("recovery key replaced").into()), cx)
                     });
                     return Ok(KeyRotation::Complete { phrase });
                 }
-                Ok(rotate::RotationOutcome::Interrupted { remaining }) => format!(
-                    "another machine wrote while the key was being replaced; {} item(s) still use the old key",
-                    remaining.len()
-                ),
-                Err(error) => error.to_string(),
+                Ok(rotate::RotationOutcome::Interrupted { remaining }) => tr!("another machine wrote while the key was being replaced; {count} item(s) still use the old key", count = remaining.len()),
+                Err(error) => format!("{error:#}"),
             };
             Ok(KeyRotation::Interrupted {
                 phrase,
@@ -361,7 +357,7 @@ impl SyncSession {
         let credentials = self.account.read(cx).credentials_provider();
         self.set_status(SyncStatus::NeedsKey, cx);
         let Some(user_id) = signed_in_user_id(&self.account, cx) else {
-            return Task::ready(Err(anyhow::anyhow!("no account is signed in")));
+            return Task::ready(Err(anyhow::anyhow!(mark("no account is signed in"))));
         };
         cx.spawn(async move |_, cx| {
             keystore::delete_rotation(&credentials, &user_id, cx).await?;
@@ -423,9 +419,9 @@ impl SyncSession {
         if pending.kind == Kind::Extensions {
             self.set_status(
                 SyncStatus::Done(
-                    format!(
-                        "{} extension(s) from your account are not installed here",
-                        self.missing_extensions.len()
+                    tr!(
+                        "{count} extension(s) from your account are not installed here",
+                        count = self.missing_extensions.len()
                     )
                     .into(),
                 ),
@@ -440,10 +436,16 @@ impl SyncSession {
         let result = sync::apply_remote(&artifact, &pending.remote, pending.revision, &state_path);
         match result {
             Ok(()) => self.set_status(
-                SyncStatus::Done(format!("{} replaced from the server", pending.kind).into()),
+                SyncStatus::Done(
+                    tr!(
+                        "{kind} replaced from the server",
+                        kind = pending.kind.label()
+                    )
+                    .into(),
+                ),
                 cx,
             ),
-            Err(error) => self.set_status(SyncStatus::Failed(error.to_string().into()), cx),
+            Err(error) => self.set_status(SyncStatus::Failed(format!("{error:#}").into()), cx),
         }
     }
 
@@ -569,11 +571,18 @@ impl SyncSession {
         cx: &mut Context<Self>,
     ) {
         match outcome {
-            Ok(PullOutcome::UpToDate) => {
-                self.set_status(SyncStatus::Done(format!("{kind} is up to date").into()), cx)
-            }
+            Ok(PullOutcome::UpToDate) => self.set_status(
+                SyncStatus::Done(tr!("{kind} is up to date", kind = kind.label()).into()),
+                cx,
+            ),
             Ok(PullOutcome::LocalOnly) => self.set_status(
-                SyncStatus::Done(format!("nothing has been pushed for {kind} yet").into()),
+                SyncStatus::Done(
+                    tr!(
+                        "nothing has been pushed for {kind} yet",
+                        kind = kind.label()
+                    )
+                    .into(),
+                ),
                 cx,
             ),
             Ok(PullOutcome::RemoteNewer(divergence)) => {
@@ -614,14 +623,18 @@ impl SyncSession {
         cx: &mut Context<Self>,
     ) {
         match outcome {
-            Ok(PushOutcome::Stored { .. }) => {
-                self.set_status(SyncStatus::Done(format!("{kind} pushed").into()), cx)
-            }
-            Ok(PushOutcome::UpToDate) => {
-                self.set_status(SyncStatus::Done(format!("{kind} is up to date").into()), cx)
-            }
+            Ok(PushOutcome::Stored { .. }) => self.set_status(
+                SyncStatus::Done(tr!("{kind} pushed", kind = kind.label()).into()),
+                cx,
+            ),
+            Ok(PushOutcome::UpToDate) => self.set_status(
+                SyncStatus::Done(tr!("{kind} is up to date", kind = kind.label()).into()),
+                cx,
+            ),
             Ok(PushOutcome::NothingToPush) => self.set_status(
-                SyncStatus::Done(format!("there is no local {kind} to push").into()),
+                SyncStatus::Done(
+                    tr!("there is no local {kind} to push", kind = kind.label()).into(),
+                ),
                 cx,
             ),
             Ok(PushOutcome::Conflict(divergence)) => {
@@ -649,7 +662,7 @@ impl SyncSession {
                 self.account
                     .update(cx, |account, cx| account.refresh_plan(cx));
             }
-            error => self.set_status(SyncStatus::Failed(error.to_string().into()), cx),
+            error => self.set_status(SyncStatus::Failed(format!("{error:#}").into()), cx),
         }
     }
 
@@ -690,7 +703,7 @@ fn signed_in_user_id(account: &Entity<Account>, cx: &App) -> Option<String> {
 }
 
 fn unavailable() -> SyncStatus {
-    SyncStatus::Failed("sign in again — this session could not be used".into())
+    SyncStatus::Failed(t("sign in again — this session could not be used").into())
 }
 
 async fn build_context(account: &Entity<Account>, cx: &mut gpui::AsyncApp) -> Option<SyncContext> {

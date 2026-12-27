@@ -5,7 +5,11 @@ use devices::{
     AppProject, Device, DeviceState, HostOs, PlannedRun, RunPlan, plan_app_run, plan_metro,
 };
 use futures::channel::oneshot;
-use gpui::{AppContext as _, AsyncWindowContext, Context, PromptLevel, SharedString, WeakEntity};
+use gpui::{
+    AppContext as _, AsyncWindowContext, Context, PromptButton, PromptLevel, SharedString,
+    WeakEntity,
+};
+use i18n::{error_text, mark, t, tr, translate};
 use task::SpawnInTerminal;
 
 use crate::device_actions::offers;
@@ -49,7 +53,7 @@ impl DevicesPanel {
         cx: &mut Context<Self>,
     ) -> Result<Vec<(RunKey, SpawnInTerminal, bool)>, String> {
         if !self.is_supported(cx) {
-            return Err(NOT_LOCAL.to_string());
+            return Err(translate(NOT_LOCAL).to_string());
         }
         self.ensure_trusted(&app.directory, cx)
             .map_err(|message| message.to_string())?;
@@ -69,13 +73,13 @@ impl DevicesPanel {
             if !self.active_runs.contains_key(&metro_key) {
                 self.run_count += 1;
                 let task = spawn_in_terminal(&metro, shell_kind, self.host.os(), self.run_count)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| error.message().shown().to_string())?;
                 tasks.push((metro_key, task, true));
             }
         }
         self.run_count += 1;
         let task = spawn_in_terminal(plan, shell_kind, self.host.os(), self.run_count)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.message().shown().to_string())?;
         tasks.push((key.clone(), task, plan.exclusive_per_project));
         Ok(tasks)
     }
@@ -100,9 +104,9 @@ pub(crate) async fn start(
             // The boot's own error is already on the row.
             Ok(false) => return Ok(()),
             Err(oneshot::Canceled) => {
-                return Err(format!(
-                    "{} did not finish starting, so the app was not run.",
-                    device.name
+                return Err(tr!(
+                    "{device} did not finish starting, so the app was not run.",
+                    device = device.name
                 ));
             }
         }
@@ -148,10 +152,10 @@ pub(crate) async fn start(
     .map_err(|error| error.to_string())?
     .map_err(|message| message.to_string())?;
     let app = fresh_app.ok_or_else(|| {
-        format!(
-            "{} is no longer found in {}.",
-            app.display_name,
-            app.directory.display()
+        tr!(
+            "{app} is no longer found in {folder}.",
+            app = app.display_name,
+            folder = app.directory.display()
         )
     })?;
     let planned = cx
@@ -171,7 +175,7 @@ pub(crate) async fn start(
             }
         })
         .await
-        .map_err(|refusal| refusal.to_string())?;
+        .map_err(|refusal| refusal.message().shown().to_string())?;
     let plan = match planned {
         PlannedRun::Ready(plan) => plan,
         PlannedRun::ChooseScheme(schemes) => {
@@ -205,7 +209,10 @@ pub(crate) async fn start(
                     PromptLevel::Warning,
                     &confirmation.message(),
                     None,
-                    &["Run", "Cancel"],
+                    &[
+                        PromptButton::new(t("Run")),
+                        PromptButton::cancel(t("Cancel")),
+                    ],
                     cx,
                 )
             })
@@ -224,7 +231,7 @@ pub(crate) async fn start(
         // still runs against whatever serves the port.
         metro = None;
         this.update(cx, |this, _| {
-            this.show_run_error(&device.key, METRO_PORT_TAKEN)
+            this.show_run_error(&device.key, translate(METRO_PORT_TAKEN))
         })
         .map_err(|error| error.to_string())?;
     }
@@ -241,7 +248,10 @@ pub(crate) async fn start(
         // the run itself cannot start; the user is told where it is.
         let failed = |message: String| {
             if metro_started {
-                format!("{message} Metro is still running in its own terminal.")
+                format!(
+                    "{message} {}",
+                    t("Metro is still running in its own terminal.")
+                )
             } else {
                 message
             }
@@ -253,9 +263,12 @@ pub(crate) async fn start(
         let spawned = cx
             .update(|window, cx| terminals.spawn(task, window, cx))
             .map_err(|error| failed(error.to_string()))?;
-        let terminal = spawned
-            .await
-            .map_err(|error| failed(format!("The terminal could not start the run: {error:#}")))?;
+        let terminal = spawned.await.map_err(|error| {
+            failed(tr!(
+                "The terminal could not start the run: {error}",
+                error = error_text(&error)
+            ))
+        })?;
         metro_started |= is_metro;
         let device_name = device.name.clone();
         this.update(cx, |this, _| {
@@ -274,9 +287,11 @@ pub(crate) async fn start(
 }
 
 const METRO_PORT: u16 = 8081;
-const METRO_PORT_TAKEN: &str = "Metro's port 8081 is already in use, so Zode did not start \
+const METRO_PORT_TAKEN: &str = mark(
+    "Metro's port 8081 is already in use, so Zode did not start \
      another Metro. The app loads from whatever serves that port: if it is another project's \
-     Metro, stop it there first.";
+     Metro, stop it there first.",
+);
 
 /// This project's own Metro holds the port too, and is simply reused.
 async fn metro_port_taken_by_another(

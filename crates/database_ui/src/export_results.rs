@@ -26,6 +26,7 @@ use futures::channel::mpsc;
 use futures::io::AsyncRead;
 use futures::{SinkExt as _, Stream};
 use gpui::{BackgroundExecutor, Context, Pixels, Point, SharedString, Task, Window};
+use i18n::{error_text, mark, t, tr, tr_message, tr_plural, translate};
 use settings::Settings as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -112,7 +113,9 @@ pub(crate) fn offered_export_scopes(kind: StatementKind) -> Vec<ExportScope> {
     scopes
 }
 
-const WRITE_EXPORT_NOTE: &str = "This statement changes data, so exporting every row would run it again for each page. Export the current page instead.";
+const WRITE_EXPORT_NOTE: &str = mark(
+    "This statement changes data, so exporting every row would run it again for each page. Export the current page instead.",
+);
 
 /// Whether reading a page after page of this result can repeat or skip rows,
 /// because nothing fixes the order they come in.
@@ -153,9 +156,9 @@ impl ChunkWriter {
                     .as_ref()
                     .is_some_and(|dialect| dialect.supports(Feature::WriteTemplates)))
         {
-            return Err(anyhow!(
+            return Err(anyhow!(mark(
                 "SQL INSERT needs a SQL table to write into; open one from the tree"
-            ));
+            )));
         }
         Ok(Self {
             format,
@@ -196,7 +199,7 @@ impl ChunkWriter {
                     .dialect
                     .as_ref()
                     .and_then(|dialect| insert_statements(dialect, table, result, &rows))
-                    .context("this result cannot be written as INSERT statements")?;
+                    .context(mark("this result cannot be written as INSERT statements"))?;
                 for statement in statements {
                     text.push_str(&statement);
                     text.push('\n');
@@ -415,7 +418,7 @@ impl DatabasePanel {
             return;
         }
         if !offered_export_scopes(page.kind).contains(&scope) {
-            self.fail_export(None, WRITE_EXPORT_NOTE.into(), cx);
+            self.fail_export(None, translate(WRITE_EXPORT_NOTE).into(), cx);
             return;
         }
         let stem = page
@@ -430,7 +433,7 @@ impl DatabasePanel {
             this.update(cx, |this, cx| match outcome {
                 Ok(Ok(Some(path))) => this.export_to(path, format, scope, cx),
                 Ok(Ok(None)) | Err(_) => {}
-                Ok(Err(error)) => this.fail_export(None, format!("{error:#}"), cx),
+                Ok(Err(error)) => this.fail_export(None, error_text(&error), cx),
             })
             .ok();
         }));
@@ -457,7 +460,7 @@ impl DatabasePanel {
             return;
         }
         if !offered_export_scopes(page.kind).contains(&scope) {
-            self.fail_export(Some(path), WRITE_EXPORT_NOTE.into(), cx);
+            self.fail_export(Some(path), translate(WRITE_EXPORT_NOTE).into(), cx);
             return;
         }
         // Found by identity now, not by the place it had when the page was
@@ -473,7 +476,7 @@ impl DatabasePanel {
         let Some(session) = session else {
             self.fail_export(
                 Some(path),
-                "The connection this result came from is closed".into(),
+                t("The connection this result came from is closed").into(),
                 cx,
             );
             return;
@@ -485,7 +488,7 @@ impl DatabasePanel {
         let writer = match ChunkWriter::new(format, index.and_then(|i| self.dialect(i)), table) {
             Ok(writer) => writer,
             Err(error) => {
-                self.fail_export(Some(path), format!("{error:#}"), cx);
+                self.fail_export(Some(path), error_text(&error), cx);
                 return;
             }
         };
@@ -495,12 +498,12 @@ impl DatabasePanel {
         let Ok(fs) = self.workspace.read_with(cx, |workspace, cx| {
             workspace.project().read(cx).fs().clone()
         }) else {
-            self.fail_export(Some(path), "The workspace is closed".into(), cx);
+            self.fail_export(Some(path), t("The workspace is closed").into(), cx);
             return;
         };
         let request_number = self.next_request_id();
         let Some(temp_path) = temp_path(&path, request_number) else {
-            self.fail_export(Some(path), "That is not the name of a file".into(), cx);
+            self.fail_export(Some(path), t("That is not the name of a file").into(), cx);
             return;
         };
 
@@ -549,7 +552,7 @@ impl DatabasePanel {
                 (Ok(ended), Ok(())) => publish(&*fs, &mut temp, &path, ended).await,
                 (read, written) => {
                     let message = match (written.err(), read.err()) {
-                        (Some(error), _) | (None, Some(error)) => format!("{error:#}"),
+                        (Some(error), _) | (None, Some(error)) => error_text(&error),
                         (None, None) => String::new(),
                     };
                     temp.discard().await;
@@ -612,8 +615,12 @@ impl DatabasePanel {
     fn finish_export(&mut self, status: ExportStatus, cx: &mut Context<Self>) {
         if let ExportStatus::Failed { path, message } = &status {
             let text = match path {
-                Some(path) => format!("Export to {} failed: {message}", path.display()),
-                None => format!("Export failed: {message}"),
+                Some(path) => tr!(
+                    "Export to {path} failed: {message}",
+                    path = path.display(),
+                    message
+                ),
+                None => tr!("Export failed: {message}", message),
             };
             self.workspace
                 .update(cx, |workspace, cx| {
@@ -665,9 +672,9 @@ impl DatabasePanel {
                 let (panel, formats) = (panel.clone(), formats.clone());
                 menu.submenu_with_icon(title, icon, move |mut submenu, _window, _cx| {
                     if unordered_note {
-                        submenu = submenu.header(
+                        submenu = submenu.header(t(
                             "Without ORDER BY, rows may repeat or be skipped between pages",
-                        );
+                        ));
                     }
                     for format in &formats {
                         let (panel, format) = (panel.clone(), *format);
@@ -687,11 +694,15 @@ impl DatabasePanel {
             };
             scopes.iter().fold(menu, |menu, scope| match scope {
                 ExportScope::CurrentPage => {
-                    submenu(menu, "Current Page as", IconName::File, *scope, false)
+                    submenu(menu, t("Current Page as"), IconName::File, *scope, false)
                 }
-                ExportScope::AllRows => {
-                    submenu(menu, "All Rows as", IconName::Download, *scope, unordered)
-                }
+                ExportScope::AllRows => submenu(
+                    menu,
+                    t("All Rows as"),
+                    IconName::Download,
+                    *scope,
+                    unordered,
+                ),
             })
         });
     }
@@ -704,11 +715,14 @@ impl DatabasePanel {
 
 /// What to add to the line when cells could not be written as they are.
 fn binary_note(count: u64) -> String {
-    match count {
-        0 => String::new(),
-        1 => ". 1 binary value was not exported".to_string(),
-        count => format!(". {count} binary values were not exported"),
+    if count == 0 {
+        return String::new();
     }
+    tr_plural!(
+        count,
+        ". 1 binary value was not exported",
+        ". {count} binary values were not exported"
+    )
 }
 
 fn describe_export(status: &ExportStatus) -> Option<(String, Color)> {
@@ -718,9 +732,9 @@ fn describe_export(status: &ExportStatus) -> Option<(String, Color)> {
             rows, cancelling, ..
         } => Some((
             if *cancelling {
-                format!("Stopping after {rows} rows…")
+                tr!("Stopping after {rows} rows…", rows)
             } else {
-                format!("Exported {rows} rows…")
+                tr!("Exported {rows} rows…", rows)
             },
             Color::Muted,
         )),
@@ -729,42 +743,51 @@ fn describe_export(status: &ExportStatus) -> Option<(String, Color)> {
             rows,
             capped,
             binary,
-        } => Some((
-            format!(
-                "Exported {rows} rows to {}{}{}",
-                path.display(),
-                if *capped {
-                    " (stopped at the export row limit)"
-                } else {
-                    ""
-                },
-                binary_note(*binary),
-            ),
-            if *binary > 0 {
-                Color::Warning
+        } => {
+            let path = path.display();
+            let mut text = if *capped {
+                tr!(
+                    "Exported {rows} rows to {path} (stopped at the export row limit)",
+                    rows,
+                    path
+                )
             } else {
-                Color::Success
-            },
-        )),
+                tr!("Exported {rows} rows to {path}", rows, path)
+            };
+            text.push_str(&binary_note(*binary));
+            Some((
+                text,
+                if *binary > 0 {
+                    Color::Warning
+                } else {
+                    Color::Success
+                },
+            ))
+        }
         ExportStatus::Cancelled { path, rows: 0, .. } => Some((
-            format!(
-                "Export cancelled; nothing was written to {}",
-                path.display()
+            tr!(
+                "Export cancelled; nothing was written to {path}",
+                path = path.display()
             ),
             Color::Warning,
         )),
         ExportStatus::Cancelled { path, rows, binary } => Some((
-            format!(
-                "Export cancelled after {rows} rows: {}{}",
-                path.display(),
-                binary_note(*binary)
+            tr!(
+                "Export cancelled after {rows} rows: {path}{binary}",
+                rows,
+                path = path.display(),
+                binary = binary_note(*binary)
             ),
             Color::Warning,
         )),
         ExportStatus::Failed { path, message } => Some((
             match path {
-                Some(path) => format!("Export to {} failed: {message}", path.display()),
-                None => format!("Export failed: {message}"),
+                Some(path) => tr!(
+                    "Export to {path} failed: {message}",
+                    path = path.display(),
+                    message
+                ),
+                None => tr!("Export failed: {message}", message),
             },
             Color::Error,
         )),
@@ -789,7 +812,12 @@ async fn publish(fs: &dyn Fs, temp: &mut TempFile, path: &Path, ended: Ended) ->
             },
         )
         .await
-        .with_context(|| format!("moving the finished export to {}", path.display()));
+        .with_context(|| {
+            tr_message!(
+                "moving the finished export to {path}",
+                path = path.display()
+            )
+        });
     match moved {
         Ok(()) => {
             temp.disarm();
@@ -799,7 +827,7 @@ async fn publish(fs: &dyn Fs, temp: &mut TempFile, path: &Path, ended: Ended) ->
             temp.discard().await;
             ExportStatus::Failed {
                 path: Some(path.to_path_buf()),
-                message: format!("{error:#}").into(),
+                message: error_text(&error).into(),
             }
         }
     }

@@ -11,6 +11,7 @@ use collections::HashMap;
 use futures::future::{BoxFuture, FutureExt as _, Shared};
 use futures::{AsyncReadExt as _, AsyncWriteExt as _, channel::mpsc};
 use http_client::{AsyncBody, HttpClient, Response, StatusCode};
+use i18n::{mark, tr_message};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -44,9 +45,6 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What to say to someone building Zode from source, who is the one person for
 /// whom "download it" is the wrong remedy.
-const DEVELOPMENT_REMEDY: &str = "In a development build, run `script/build-database-drivers` \
-     (or `make drivers`) instead";
-
 /// How far along an install is, for a progress bar that means something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallProgress {
@@ -242,17 +240,22 @@ impl DriverInstaller {
         let asset = manifest.find(id, target).with_context(|| {
             let published = manifest.targets_for(id);
             if published.is_empty() {
-                format!(
-                    "version {version} publishes no `{id}` driver. {DEVELOPMENT_REMEDY}, or \
-                     install the driver by hand into {}",
-                    self.root.display()
+                tr_message!(
+                    "version {version} publishes no `{id}` driver. In a development build, run `script/build-database-drivers` (or `make drivers`) instead, or \
+                     install the driver by hand into {folder}",
+                    version,
+                    id,
+                    folder = self.root.display()
                 )
             } else {
-                format!(
-                    "version {version} has no `{id}` driver for {target} (it publishes: {}). \
-                     {DEVELOPMENT_REMEDY}, or install the driver by hand into {}",
-                    published.join(", "),
-                    self.root.display()
+                tr_message!(
+                    "version {version} has no `{id}` driver for {target} (it publishes: {published}). \
+                     In a development build, run `script/build-database-drivers` (or `make drivers`) instead, or install the driver by hand into {folder}",
+                    version,
+                    id,
+                    target,
+                    published = published.join(", "),
+                    folder = self.root.display()
                 )
             }
         })?;
@@ -264,15 +267,19 @@ impl DriverInstaller {
         ensure_driver_speaks_our_protocol(id, asset)?;
         anyhow::ensure!(
             asset.size <= MAX_ARCHIVE_BYTES,
-            "the manifest says the `{id}` driver is {} bytes, more than the {MAX_ARCHIVE_BYTES} \
+            tr_message!(
+                "the manifest says the `{id}` driver is {size} bytes, more than the {max_archive_bytes} \
              Zode will download",
-            asset.size
+                id,
+                size = asset.size,
+                max_archive_bytes = MAX_ARCHIVE_BYTES
+            )
         );
 
         let directory = store::version_dir_in(&self.root, id, version);
         smol::fs::create_dir_all(directory.parent().unwrap_or(&self.root))
             .await
-            .with_context(|| format!("creating {}", self.root.display()))?;
+            .with_context(|| tr_message!("creating {root}", root = self.root.display()))?;
 
         // Downloaded beside where it will be unpacked, so nothing crosses a
         // filesystem boundary and the final move stays a rename. Named per
@@ -299,8 +306,13 @@ impl DriverInstaller {
         self.report(id, InstallProgress::Verifying);
         anyhow::ensure!(
             actual == expected,
-            "the downloaded `{id}` driver does not match the checksum the manifest publishes \
-             (expected {expected}, got {actual}); it has been discarded"
+            tr_message!(
+                "the downloaded `{id}` driver does not match the checksum the manifest publishes \
+             (expected {expected}, got {actual}); it has been discarded",
+                id,
+                expected,
+                actual
+            )
         );
 
         // Recorded before anything is unpacked, so that no driver of a version
@@ -347,18 +359,28 @@ impl DriverInstaller {
         // manifest just promised can be gone by the time it is asked for.
         anyhow::ensure!(
             response.status() != StatusCode::NOT_FOUND,
-            "the published `{id}` driver set changed while it was being downloaded (the server \
-             no longer has {url}); try again to install the current one"
+            tr_message!(
+                "the published `{id}` driver set changed while it was being downloaded (the server \
+             no longer has {url}); try again to install the current one",
+                id,
+                url
+            )
         );
         anyhow::ensure!(
             response.status().is_success(),
-            "downloading the `{id}` driver failed with status {}",
-            response.status()
+            tr_message!(
+                "downloading the `{id}` driver failed with status {status}",
+                id,
+                status = response.status()
+            )
         );
 
-        let mut file = smol::fs::File::create(destination)
-            .await
-            .with_context(|| format!("creating {}", destination.display()))?;
+        let mut file = smol::fs::File::create(destination).await.with_context(|| {
+            tr_message!(
+                "creating {destination}",
+                destination = destination.display()
+            )
+        })?;
         let total = (expected_size > 0).then_some(expected_size);
         let limit = total.unwrap_or(MAX_ARCHIVE_BYTES);
         let mut hasher = Sha256::new();
@@ -371,7 +393,9 @@ impl DriverInstaller {
                 .within_idle_timeout(
                     &stalled,
                     response.body_mut().read(&mut buffer).map(|read| {
-                        read.with_context(|| format!("reading the `{id}` driver from {url}"))
+                        read.with_context(|| {
+                            tr_message!("reading the `{id}` driver from {url}", id, url)
+                        })
                     }),
                 )
                 .await?;
@@ -381,13 +405,18 @@ impl DriverInstaller {
             received += read as u64;
             anyhow::ensure!(
                 received <= limit,
-                "the `{id}` driver download is larger than the {limit} bytes it was published \
-                 as; stopped at {received}"
+                tr_message!(
+                    "the `{id}` driver download is larger than the {limit} bytes it was published \
+                 as; stopped at {received}",
+                    id,
+                    limit,
+                    received
+                )
             );
             hasher.update(&buffer[..read]);
-            file.write_all(&buffer[..read])
-                .await
-                .with_context(|| format!("writing {}", destination.display()))?;
+            file.write_all(&buffer[..read]).await.with_context(|| {
+                tr_message!("writing {destination}", destination = destination.display())
+            })?;
             self.report(id, InstallProgress::Downloading { received, total });
         }
         file.flush().await?;
@@ -395,8 +424,13 @@ impl DriverInstaller {
         // reporting it as a checksum failure sent people after the wrong cause.
         anyhow::ensure!(
             total.is_none_or(|total| received == total),
-            "the download of the `{id}` driver was interrupted: {received} of {expected_size} \
-             bytes arrived"
+            tr_message!(
+                "the download of the `{id}` driver was interrupted: {received} of {expected_size} \
+             bytes arrived",
+                id,
+                received,
+                expected_size
+            )
         );
 
         Ok(hex(hasher.finalize().as_slice()))
@@ -424,9 +458,12 @@ impl DriverInstaller {
             .await?;
         anyhow::ensure!(
             response.status().is_success(),
-            "no driver manifest is published at {latest_url} (the server answered {}). \
-             {DEVELOPMENT_REMEDY}.",
-            response.status()
+            tr_message!(
+                "no driver manifest is published at {latest_url} (the server answered {status}). \
+             In a development build, run `script/build-database-drivers` (or `make drivers`) instead.",
+                latest_url,
+                status = response.status()
+            )
         );
         let latest = self
             .read_limited(
@@ -436,12 +473,15 @@ impl DriverInstaller {
             )
             .await?;
         let version = serde_json::from_slice::<Advertised>(&latest)
-            .context("the driver manifest is not the shape Zode expects")?
+            .context(mark("the driver manifest is not the shape Zode expects"))?
             .version;
         anyhow::ensure!(
             store::is_version(&version),
-            "the driver manifest names {version:?} as its version, which is not a published \
-             driver version (MAJOR.MINOR.PATCH, optionally followed by -prerelease)"
+            tr_message!(
+                "the driver manifest names {version} as its version, which is not a published \
+             driver version (MAJOR.MINOR.PATCH, optionally followed by -prerelease)",
+                version = format_args!("{:?}", version)
+            )
         );
 
         let signed_url = self.endpoint.asset_url(&version, SIGNED_MANIFEST_ASSET);
@@ -458,9 +498,12 @@ impl DriverInstaller {
         }
         anyhow::ensure!(
             response.status().is_success(),
-            "the signed driver manifest at {signed_url} could not be fetched (the server \
-             answered {})",
-            response.status()
+            tr_message!(
+                "the signed driver manifest at {signed_url} could not be fetched (the server \
+             answered {status})",
+                signed_url,
+                status = response.status()
+            )
         );
         let bundle = self
             .read_limited(
@@ -474,8 +517,11 @@ impl DriverInstaller {
             DriverManifest::parse(signature::verify_bundle(&bundle, &self.trusted_key)?)?;
         anyhow::ensure!(
             manifest.version == version,
-            "the signed driver manifest is for version {}, not the {version} that is published",
-            manifest.version
+            tr_message!(
+                "the signed driver manifest is for version {found}, not the {version} that is published",
+                found = manifest.version,
+                version
+            )
         );
         Ok(manifest)
     }
@@ -503,23 +549,32 @@ impl DriverInstaller {
             .await
             .map(|response| response.status());
         match still_published {
-            Ok(StatusCode::NOT_FOUND) => anyhow::anyhow!(
+            Ok(StatusCode::NOT_FOUND) => anyhow::anyhow!(tr_message!(
                 "the published driver set changed while it was being read (version {version} is \
-                 no longer on the server); try again to install the current one"
-            ),
-            Ok(status) if status.is_success() => anyhow::anyhow!(
+                 no longer on the server); try again to install the current one",
+                version
+            )),
+            Ok(status) if status.is_success() => anyhow::anyhow!(tr_message!(
                 "the drivers published as version {version} are not signed, and Zode will not \
                  run drivers it cannot verify (nothing at {signed_url}); publishing that release \
-                 again signs it. {DEVELOPMENT_REMEDY}."
-            ),
-            Ok(status) => anyhow::anyhow!(
+                 again signs it. In a development build, run `script/build-database-drivers` (or `make drivers`) instead.",
+                version,
+                signed_url
+            )),
+            Ok(status) => anyhow::anyhow!(tr_message!(
                 "there is no signed driver manifest at {signed_url}, and the server answered \
-                 {status} when asked whether version {version} is still published; try again"
-            ),
-            Err(error) => anyhow::anyhow!(
+                 {status} when asked whether version {version} is still published; try again",
+                signed_url,
+                status,
+                version
+            )),
+            Err(error) => anyhow::anyhow!(tr_message!(
                 "there is no signed driver manifest at {signed_url}, and whether version \
-                 {version} is still published could not be checked ({error:#}); try again"
-            ),
+                 {version} is still published could not be checked ({error}); try again",
+                signed_url,
+                version,
+                error = format_args!("{:#}", error)
+            )),
         }
     }
 
@@ -548,7 +603,7 @@ impl DriverInstaller {
                 .within_idle_timeout(
                     what,
                     body.read(&mut buffer)
-                        .map(|read| read.with_context(|| format!("reading {what}"))),
+                        .map(|read| read.with_context(|| tr_message!("reading {what}", what))),
                 )
                 .await?;
             if read == 0 {
@@ -557,8 +612,12 @@ impl DriverInstaller {
             bytes.extend_from_slice(&buffer[..read]);
             anyhow::ensure!(
                 bytes.len() as u64 <= limit,
-                "{what} is larger than {limit} bytes, which no manifest Zode publishes comes \
-                 close to; refusing to read it"
+                tr_message!(
+                    "{what} is larger than {limit} bytes, which no manifest Zode publishes comes \
+                 close to; refusing to read it",
+                    what,
+                    limit
+                )
             );
         }
     }
@@ -582,7 +641,11 @@ impl DriverInstaller {
         let timeout = self.idle_timeout;
         smol::future::or(step, async move {
             smol::Timer::after(timeout).await;
-            anyhow::bail!("{what} stalled: nothing arrived for {timeout:?}")
+            anyhow::bail!(tr_message!(
+                "{what} stalled: nothing arrived for {timeout}",
+                what,
+                timeout = format_args!("{:?}", timeout)
+            ))
         })
         .await
     }
@@ -615,16 +678,22 @@ fn ensure_driver_speaks_our_protocol(id: &str, asset: &DriverAsset) -> Result<()
         return Ok(());
     }
     if theirs > PROTOCOL_VERSION {
-        anyhow::bail!(
+        anyhow::bail!(tr_message!(
             "the published `{id}` driver speaks database protocol version {theirs}, but this \
-             build of Zode speaks {PROTOCOL_VERSION}. Update Zode to use it."
-        );
+             build of Zode speaks {protocol_version}. Update Zode to use it.",
+            id,
+            theirs,
+            protocol_version = PROTOCOL_VERSION
+        ));
     }
-    anyhow::bail!(
+    anyhow::bail!(tr_message!(
         "the published `{id}` driver speaks database protocol version {theirs}, older than the \
-         {PROTOCOL_VERSION} this build of Zode speaks, so no driver has been published for this \
-         version of Zode yet. If you build Zode from source, run `make drivers`."
-    );
+         {protocol_version} this build of Zode speaks, so no driver has been published for this \
+         version of Zode yet. If you build Zode from source, run `make drivers`.",
+        id,
+        theirs,
+        protocol_version = PROTOCOL_VERSION
+    ));
 }
 
 fn hex(bytes: &[u8]) -> String {

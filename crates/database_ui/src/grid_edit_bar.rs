@@ -6,6 +6,7 @@ use crate::database_panel::DatabasePanel;
 use crate::grid_editing::changes_label;
 use crate::query::QueryState;
 use gpui::Context;
+use i18n::{t, tr};
 use ui::{Tooltip, prelude::*};
 use zode_actions::database as actions;
 
@@ -29,12 +30,12 @@ impl DatabasePanel {
             .or_else(|| {
                 page.first_problem().map(|problem| match invalid {
                     0 => problem,
-                    1 => format!("1 invalid value — {problem}"),
-                    count => format!("{count} invalid values — first: {problem}"),
+                    1 => tr!("1 invalid value — {problem}", problem),
+                    count => tr!("{count} invalid values — first: {problem}", count, problem),
                 })
             });
         let label = if saving {
-            "Saving…".to_string()
+            t("Saving…").to_string()
         } else {
             changes_label(edits.staged.len())
         };
@@ -67,7 +68,7 @@ impl DatabasePanel {
                     div()
                         .debug_selector(|| "database-edit-preview".into())
                         .child(
-                            Button::new("database-edit-preview", "Preview SQL")
+                            Button::new("database-edit-preview", t("Preview SQL"))
                                 .size(ButtonSize::Compact)
                                 .disabled(saving)
                                 .on_click(cx.listener(|this, _event, window, cx| {
@@ -79,12 +80,12 @@ impl DatabasePanel {
                     div()
                         .debug_selector(|| "database-edit-discard".into())
                         .child(
-                            Button::new("database-edit-discard", "Discard")
+                            Button::new("database-edit-discard", t("Discard"))
                                 .size(ButtonSize::Compact)
                                 .disabled(saving)
                                 .tooltip(|_window, cx| {
                                     Tooltip::for_action(
-                                        "Discard Changes",
+                                        t("Discard Changes"),
                                         &actions::DiscardChanges,
                                         cx,
                                     )
@@ -96,15 +97,19 @@ impl DatabasePanel {
                 )
                 .child(
                     div().debug_selector(|| "database-edit-save".into()).child(
-                        Button::new("database-edit-save", "Save")
+                        Button::new("database-edit-save", t("Save"))
                             .size(ButtonSize::Compact)
                             .style(ButtonStyle::Filled)
                             .disabled(saving || invalid > 0)
                             .tooltip(move |_window, cx| {
                                 if invalid > 0 {
-                                    Tooltip::simple("Fix the invalid values first", cx)
+                                    Tooltip::simple(t("Fix the invalid values first"), cx)
                                 } else {
-                                    Tooltip::for_action("Save Changes", &actions::SaveChanges, cx)
+                                    Tooltip::for_action(
+                                        t("Save Changes"),
+                                        &actions::SaveChanges,
+                                        cx,
+                                    )
                                 }
                             })
                             .on_click(cx.listener(|this, _event, window, cx| {

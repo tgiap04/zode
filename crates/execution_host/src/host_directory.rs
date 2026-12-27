@@ -1,5 +1,6 @@
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, Entity, Task};
+use i18n::tr_message;
 use remote::{RelayConnectionOptions, RemoteClient, RemoteConnectionOptions};
 use remote_relay_client::{RelayHost, RelayInitiator};
 
@@ -36,7 +37,12 @@ impl HostDirectory for RelayHostDirectory {
             connecting
                 .await
                 .with_context(|| format!("connecting to {host_name}"))?
-                .ok_or_else(|| anyhow!("connecting to {host_name} was cancelled"))
+                .ok_or_else(|| {
+                    anyhow!(tr_message!(
+                        "connecting to {host_name} was cancelled",
+                        host_name
+                    ))
+                })
         })
     }
 }

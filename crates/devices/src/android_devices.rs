@@ -1,3 +1,4 @@
+use i18n::{Message, mark, tr_message};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -7,12 +8,15 @@ use crate::{Device, DeviceKey, DeviceKind, DeviceState};
 
 /// The reasons a physical Android row is unusable, said once so the panel can
 /// tell which guidance fits without parsing prose.
-pub const OFFLINE_REASON: &str = "Offline";
-pub const UNAUTHORIZED_REASON: &str = "Allow USB debugging on the device";
-pub const NO_PERMISSIONS_REASON: &str = "No permission to open the device; check its udev rules";
+pub const OFFLINE_REASON: &str = mark("Offline");
+pub const UNAUTHORIZED_REASON: &str = mark("Allow USB debugging on the device");
+pub const NO_PERMISSIONS_REASON: &str =
+    mark("No permission to open the device; check its udev rules");
 
-pub(crate) const ADB_MISMATCH_MESSAGE: &str = "Two different versions of adb are running. \
-     Use one Android SDK: point ANDROID_HOME at it and remove other copies of adb from PATH.";
+pub(crate) const ADB_MISMATCH_MESSAGE: &str = mark(
+    "Two different versions of adb are running. \
+     Use one Android SDK: point ANDROID_HOME at it and remove other copies of adb from PATH.",
+);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdbState {
@@ -131,13 +135,13 @@ fn usable_state(state: &AdbState) -> DeviceState {
     match state {
         AdbState::Device => DeviceState::Running,
         AdbState::Connecting | AdbState::Authorizing => DeviceState::Starting,
-        AdbState::Offline => DeviceState::Unusable(OFFLINE_REASON.to_string()),
-        AdbState::Unauthorized => DeviceState::Unusable(UNAUTHORIZED_REASON.to_string()),
-        AdbState::NoPermissions => DeviceState::Unusable(NO_PERMISSIONS_REASON.to_string()),
-        AdbState::Recovery => DeviceState::Unusable("In recovery mode".to_string()),
-        AdbState::Sideload => DeviceState::Unusable("In sideload mode".to_string()),
-        AdbState::Bootloader => DeviceState::Unusable("In the bootloader".to_string()),
-        AdbState::Other(state) => DeviceState::Unusable(state.clone()),
+        AdbState::Offline => DeviceState::Unusable(OFFLINE_REASON.into()),
+        AdbState::Unauthorized => DeviceState::Unusable(UNAUTHORIZED_REASON.into()),
+        AdbState::NoPermissions => DeviceState::Unusable(NO_PERMISSIONS_REASON.into()),
+        AdbState::Recovery => DeviceState::Unusable(mark("In recovery mode").into()),
+        AdbState::Sideload => DeviceState::Unusable(mark("In sideload mode").into()),
+        AdbState::Bootloader => DeviceState::Unusable(mark("In the bootloader").into()),
+        AdbState::Other(state) => DeviceState::Unusable(state.as_str().into()),
     }
 }
 
@@ -234,16 +238,19 @@ pub(crate) fn emulator_rows(
 pub(crate) async fn read_adb_devices(
     runner: &dyn ToolRunner,
     adb: &Path,
-) -> Result<Vec<AdbEntry>, String> {
+) -> Result<Vec<AdbEntry>, Message> {
     let output = runner
         .run(ToolInvocation::new(adb, ["devices", "-l"]))
         .await
-        .map_err(|failure| failure.to_string())?;
+        .map_err(|failure| failure.message())?;
     if is_adb_server_mismatch(&output.combined()) {
-        return Err(ADB_MISMATCH_MESSAGE.to_string());
+        return Err(ADB_MISMATCH_MESSAGE.into());
     }
     if !output.success() {
-        return Err(format!("adb failed: {}", output.failure_message()));
+        return Err(tr_message!(
+            "adb failed: {message}",
+            message = output.failure_message()
+        ));
     }
     Ok(parse_adb_devices(&output.stdout))
 }
@@ -251,15 +258,15 @@ pub(crate) async fn read_adb_devices(
 pub(crate) async fn read_avds(
     runner: &dyn ToolRunner,
     emulator: &Path,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Message> {
     let output = runner
         .run(ToolInvocation::new(emulator, ["-list-avds"]))
         .await
-        .map_err(|failure| failure.to_string())?;
+        .map_err(|failure| failure.message())?;
     if !output.success() {
-        return Err(format!(
-            "could not list the AVDs: {}",
-            output.failure_message()
+        return Err(tr_message!(
+            "could not list the AVDs: {message}",
+            message = output.failure_message()
         ));
     }
     Ok(parse_avd_list(&output.stdout))

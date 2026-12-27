@@ -153,6 +153,7 @@ fn evict_replace_id(map: &mut ReplaceIdMap, dbus_id: u32) {
 pub(crate) fn deliver_notification(
     state: &NotificationState,
     notification: Notification,
+    silent: bool,
     background_executor: BackgroundExecutor,
 ) {
     let replace_ids = state.replace_ids.clone();
@@ -176,6 +177,10 @@ pub(crate) fn deliver_notification(
             };
 
             let replaces_id = lookup_replaces_id(&replace_ids.lock(), &notification.id);
+            let mut hints = notification_hints(DESKTOP_ENTRY.get().map(String::as_str));
+            if silent {
+                hints.insert("suppress-sound", zbus::zvariant::Value::from(true));
+            }
             let dbus_id = match proxy
                 .notify(
                     "Zode",
@@ -184,7 +189,7 @@ pub(crate) fn deliver_notification(
                     &notification.title,
                     &notification.body,
                     &["default", "Open"],
-                    notification_hints(DESKTOP_ENTRY.get().map(String::as_str)),
+                    hints,
                     -1,
                 )
                 .await

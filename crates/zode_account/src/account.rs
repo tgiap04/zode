@@ -1,3 +1,4 @@
+use i18n::{Message, mark, tr_message};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -1029,14 +1030,14 @@ impl Account {
             // Anything that is not the server refusing the token keeps the
             // session: the safe direction to be wrong in. Logged by the caller,
             // which knows whether this is news.
-            Err(error) => Err(RefreshOutcome::Unreachable(error.to_string())),
+            Err(error) => Err(RefreshOutcome::Unreachable(error.message())),
         }
     }
 }
 
 enum RefreshOutcome {
     Rejected,
-    Unreachable(String),
+    Unreachable(Message),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1123,15 +1124,21 @@ async fn save_rotated_session(
 
 enum IdentityError {
     Unauthorized,
-    Unreachable(String),
+    Unreachable(Message),
+}
+
+impl IdentityError {
+    pub fn message(&self) -> Message {
+        match self {
+            Self::Unauthorized => mark("the session was rejected").into(),
+            Self::Unreachable(detail) => detail.clone(),
+        }
+    }
 }
 
 impl std::fmt::Display for IdentityError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unauthorized => write!(f, "the session was rejected"),
-            Self::Unreachable(detail) => write!(f, "{detail}"),
-        }
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 
@@ -1159,7 +1166,7 @@ async fn fetch_plan(
         return Ok(None);
     }
     if !response.status().is_success() {
-        anyhow::bail!("the account service answered {status}");
+        anyhow::bail!(tr_message!("the account service answered {status}", status));
     }
     let mut body = String::new();
     response.body_mut().read_to_string(&mut body).await?;
@@ -1177,11 +1184,11 @@ async fn fetch_identity(
         .header("Authorization", format!("Bearer {access_token}"))
         .body(AsyncBody::default())
         .map_err(|_| {
-            IdentityError::Unreachable("the identity request could not be built".into())
+            IdentityError::Unreachable(mark("the identity request could not be built").into())
         })?;
 
     let mut response = http_client.send(request).await.map_err(|_| {
-        IdentityError::Unreachable("the account service could not be reached".into())
+        IdentityError::Unreachable(mark("the account service could not be reached").into())
     })?;
 
     let status = response.status();
@@ -1189,21 +1196,21 @@ async fn fetch_identity(
         return Err(IdentityError::Unauthorized);
     }
     if !status.is_success() {
-        return Err(IdentityError::Unreachable(format!(
-            "the account service answered {}",
-            status.as_u16()
+        return Err(IdentityError::Unreachable(tr_message!(
+            "the account service answered {status}",
+            status = status.as_u16()
         )));
     }
 
     let mut body = String::new();
     if response.body_mut().read_to_string(&mut body).await.is_err() {
         return Err(IdentityError::Unreachable(
-            "the identity response could not be read".into(),
+            mark("the identity response could not be read").into(),
         ));
     }
 
     let parsed: MeResponse = serde_json::from_str(&body).map_err(|_| {
-        IdentityError::Unreachable("the identity response could not be parsed".into())
+        IdentityError::Unreachable(mark("the identity response could not be parsed").into())
     })?;
 
     Ok(AccountUser {

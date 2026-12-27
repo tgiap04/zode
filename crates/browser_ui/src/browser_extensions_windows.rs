@@ -5,6 +5,7 @@ use crate::browser_profiles::all_or_errors;
 use anyhow::{Context as _, Result};
 use browser_data::Extension;
 use futures::channel::oneshot;
+use i18n::{mark, tr_message};
 use webview2_com::{
     BrowserExtensionRemoveCompletedHandler, CoTaskMemPWSTR,
     Microsoft::Web::WebView2::Win32::{
@@ -31,7 +32,7 @@ pub(crate) fn runtime_version() -> Result<String> {
     let version = take_pwstr(version);
     // A preview channel's name follows the number.
     let number = version.split(' ').next().unwrap_or_default();
-    anyhow::ensure!(!number.is_empty(), "WebView2 gave no version");
+    anyhow::ensure!(!number.is_empty(), mark("WebView2 gave no version"));
     Ok(number.to_string())
 }
 
@@ -59,7 +60,9 @@ async fn sync_into(
     // SAFETY: a plain query of a live webview.
     let profile = unsafe { webview.cast::<ICoreWebView2_13>()?.Profile()? }
         .cast::<ICoreWebView2Profile7>()
-        .context("This version of the WebView2 runtime has no support for extensions")?;
+        .context(mark(
+            "This version of the WebView2 runtime has no support for extensions",
+        ))?;
     let mut present = Vec::new();
     let mut errors = Vec::new();
     for (id, extension) in installed(&profile).await? {
@@ -68,7 +71,7 @@ async fn sync_into(
         }
         if !wanted.iter().any(|wanted| wanted.id == id) {
             if let Err(error) = remove(&extension).await {
-                errors.push(error.context("The browser kept an extension"));
+                errors.push(error.context(mark("The browser kept an extension")));
             }
         } else if renewed != Some(id.as_str()) {
             present.push(id);
@@ -78,8 +81,10 @@ async fn sync_into(
         if !present.contains(&extension.id) {
             match add(&profile, extension).await {
                 Ok(()) => *added = true,
-                Err(error) => errors
-                    .push(error.context(format!("The browser did not take {}", extension.name))),
+                Err(error) => errors.push(error.context(tr_message!(
+                    "The browser did not take {name}",
+                    name = extension.name
+                ))),
             }
         }
     }

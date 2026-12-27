@@ -48,6 +48,11 @@ fn start(
             next_id: Rc::default(),
         });
         server.add_tool(tools::WaitFor(tabs.clone()));
+        server.add_tool(tools::ConsoleMessages(tabs.clone()));
+        server.add_tool(tools::NetworkRequests(tabs.clone()));
+        server.add_tool(tools::Tabs(tabs.clone()));
+        server.add_tool(tools::SwitchTab(tabs.clone()));
+        server.add_tool(tools::SetViewport(tabs.clone()));
         server.add_tool(tools::Close(tabs));
         let socket_path = server.socket_path().to_path_buf();
         let config_dir = socket_path

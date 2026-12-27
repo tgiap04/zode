@@ -12,6 +12,8 @@ mod test;
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 mod visual_test;
 
+mod windowless;
+
 #[cfg(all(
     feature = "screen-capture",
     any(target_os = "windows", target_os = "linux", target_os = "freebsd",)
@@ -44,7 +46,7 @@ use futures::channel::oneshot;
 #[cfg(any(test, feature = "test-support"))]
 use image::RgbaImage;
 use image::codecs::gif::GifDecoder;
-use image::{AnimationDecoder as _, Frame};
+use image::{AnimationDecoder, Frame, ImageDecoder};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use scheduler::Instant;
 pub use scheduler::RunnableMeta;
@@ -79,6 +81,8 @@ pub use test::{TestDispatcher, TestScreenCaptureSource, TestScreenCaptureStream}
 
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 pub use visual_test::VisualTestPlatform;
+
+pub use windowless::WindowlessPlatform;
 
 // TODO(jk): return an enum instead of a string
 /// Return which compositor we're guessing we'll use.
@@ -254,6 +258,23 @@ pub trait Platform: 'static {
         false
     }
 
+    /// Asks the OS not to sleep until the returned handle is dropped, while
+    /// still letting the display dim and turn off. `None` where the platform
+    /// cannot. [`crate::App::keep_system_awake`] refcounts callers, so at most
+    /// one call is outstanding here.
+    fn keep_system_awake(&self, _reason: &str) -> Option<SystemWakeLock> {
+        None
+    }
+
+    /// Whether [`Platform::keep_system_awake`] can ever succeed here.
+    fn can_keep_system_awake(&self) -> bool {
+        false
+    }
+
+    /// Shows `count` on the app's Dock icon, or clears the badge for zero.
+    /// Honored on macOS.
+    fn set_dock_badge(&self, _count: usize) {}
+
     /// Whether the machine is running from a battery rather than mains power.
     ///
     /// `None` means the question could not be answered -- a desktop with no
@@ -279,6 +300,12 @@ pub trait Platform: 'static {
     /// nothing, which is the correct behaviour for a platform that never
     /// implements this rather than a stand-in for one that hasn't yet.
     fn post_notification(&self, _notification: Notification) {}
+
+    /// [`Platform::post_notification`] without the OS's own sound. The default
+    /// posts as usual, which suits a platform whose notifications are silent.
+    fn post_silent_notification(&self, notification: Notification) {
+        self.post_notification(notification);
+    }
 
     /// Takes a notification posted under `id` back out of the OS notification
     /// centre, if it is still there. Must not block, like
@@ -479,6 +506,9 @@ impl Drop for DisplayWakeLock {
         }
     }
 }
+
+/// A request that the computer not sleep, withdrawn when this value is dropped.
+pub type SystemWakeLock = DisplayWakeLock;
 
 /// Metadata for a given [ScreenCaptureSource]
 #[derive(Clone)]
@@ -2286,6 +2316,61 @@ impl Hash for Image {
     }
 }
 
+/// The most memory the frames of one animated image may take. A few bytes of
+/// one can stand for a frame of any size.
+pub(crate) const MAX_ANIMATION_BYTES: u64 = 512 << 20;
+
+fn gif_frames(bytes: &[u8], max_bytes: u64) -> Result<SmallVec<[Frame; 1]>> {
+    animation_frames(GifDecoder::new(Cursor::new(bytes))?, "GIF", max_bytes)
+}
+
+/// The frames of an animation in BGRA, as many from the first as fit in
+/// `max_bytes`. `kind` is what messages call it.
+pub(crate) fn animation_frames<'a>(
+    mut decoder: impl AnimationDecoder<'a> + ImageDecoder,
+    kind: &str,
+    max_bytes: u64,
+) -> Result<SmallVec<[Frame; 1]>> {
+    let (width, height) = decoder.dimensions();
+    let bytes_per_frame = u64::from(width) * u64::from(height) * 4;
+    anyhow::ensure!(
+        bytes_per_frame <= max_bytes,
+        "{kind} of {width} \u{d7} {height} px is too large to decode"
+    );
+    // A frame of a GIF is decoded at its own size, which may be larger than the
+    // picture's, beside the picture so far and the one it is drawn into.
+    let mut limits = image::Limits::no_limits();
+    limits.max_alloc = Some(max_bytes + 2 * bytes_per_frame);
+    decoder.set_limits(limits)?;
+
+    let mut frames = SmallVec::new();
+    let mut decoded_bytes = 0;
+    for frame in decoder.into_frames() {
+        match frame {
+            Ok(mut frame) => {
+                // Convert from RGBA to BGRA.
+                for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+                frames.push(frame);
+                decoded_bytes += bytes_per_frame;
+                if decoded_bytes + bytes_per_frame > max_bytes {
+                    log::warn!("Leaving out any frames of a {kind} after {}", frames.len());
+                    break;
+                }
+            }
+            Err(err) => {
+                log::debug!("Skipping {kind} frame due to decode error: {err}");
+            }
+        }
+    }
+
+    if frames.is_empty() {
+        anyhow::bail!("{kind} could not be decoded: all frames failed");
+    }
+    Ok(frames)
+}
+
 impl Image {
     /// An empty image containing no data
     pub fn empty() -> Self {
@@ -2333,6 +2418,30 @@ impl Image {
         ImageSource::Image(self).remove_asset(cx);
     }
 
+    /// The width and height the image says it has, without decoding it.
+    pub fn dimensions(&self) -> Result<(u32, u32)> {
+        let format = match self.format {
+            ImageFormat::Svg => {
+                let options = usvg::Options {
+                    image_href_resolver: crate::svg_renderer::image_href_resolver(),
+                    ..Default::default()
+                };
+                let size = usvg::Tree::from_data(&self.bytes, &options)?.size();
+                return Ok((size.width().ceil() as u32, size.height().ceil() as u32));
+            }
+            ImageFormat::Png => image::ImageFormat::Png,
+            ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+            ImageFormat::Webp => image::ImageFormat::WebP,
+            ImageFormat::Gif => image::ImageFormat::Gif,
+            ImageFormat::Bmp => image::ImageFormat::Bmp,
+            ImageFormat::Tiff => image::ImageFormat::Tiff,
+            ImageFormat::Ico => image::ImageFormat::Ico,
+            ImageFormat::Pnm => image::ImageFormat::Pnm,
+        };
+        let reader = image::ImageReader::with_format(Cursor::new(&self.bytes), format);
+        Ok(reader.into_dimensions()?)
+    }
+
     /// Convert the clipboard image to an `ImageData` object.
     pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
         fn frames_for_image(
@@ -2350,31 +2459,7 @@ impl Image {
         }
 
         let frames = match self.format {
-            ImageFormat::Gif => {
-                let decoder = GifDecoder::new(Cursor::new(&self.bytes))?;
-                let mut frames = SmallVec::new();
-
-                for frame in decoder.into_frames() {
-                    match frame {
-                        Ok(mut frame) => {
-                            // Convert from RGBA to BGRA.
-                            for pixel in frame.buffer_mut().chunks_exact_mut(4) {
-                                pixel.swap(0, 2);
-                            }
-                            frames.push(frame);
-                        }
-                        Err(err) => {
-                            log::debug!("Skipping GIF frame due to decode error: {err}");
-                        }
-                    }
-                }
-
-                if frames.is_empty() {
-                    anyhow::bail!("GIF could not be decoded: all frames failed");
-                }
-
-                frames
-            }
+            ImageFormat::Gif => gif_frames(&self.bytes, MAX_ANIMATION_BYTES)?,
             ImageFormat::Png => frames_for_image(&self.bytes, image::ImageFormat::Png)?,
             ImageFormat::Jpeg => frames_for_image(&self.bytes, image::ImageFormat::Jpeg)?,
             ImageFormat::Webp => frames_for_image(&self.bytes, image::ImageFormat::WebP)?,
@@ -2467,7 +2552,7 @@ impl From<String> for ClipboardString {
 }
 
 #[cfg(test)]
-mod image_tests {
+pub(crate) mod image_tests {
     use super::*;
     use std::sync::Arc;
 
@@ -2487,6 +2572,99 @@ mod image_tests {
         for pixel in bytes.chunks_exact(4) {
             assert_eq!(pixel, &[0xF8, 0xBD, 0x38, 0xFF]);
         }
+    }
+
+    /// A GIF of `frames` frames, each 10 by 10 pixels.
+    pub(crate) fn gif(frames: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        let frame = Frame::new(RgbaImage::from_pixel(10, 10, image::Rgba([1, 2, 3, 255])));
+        encoder
+            .encode_frames(std::iter::repeat_n(frame, frames))
+            .unwrap();
+        drop(encoder);
+        bytes
+    }
+
+    /// An animated WebP of `width` by `height` pixels, with `frames` frames.
+    pub(crate) fn webp(frames: usize, width: u32, height: u32) -> Vec<u8> {
+        fn chunk(name: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut chunk = name.to_vec();
+            chunk.extend((data.len() as u32).to_le_bytes());
+            chunk.extend(data);
+            chunk.resize(chunk.len().next_multiple_of(2), 0);
+            chunk
+        }
+        let less_one = |length: u32| (length - 1).to_le_bytes()[..3].to_vec();
+
+        let mut still = Vec::new();
+        RgbaImage::from_pixel(10, 10, image::Rgba([1, 2, 3, 255]))
+            .write_with_encoder(image::codecs::webp::WebPEncoder::new_lossless(&mut still))
+            .unwrap();
+        let start = still.windows(4).position(|name| name == b"VP8L").unwrap();
+
+        // Flags: it is animated and has transparency.
+        let mut header = vec![0b0001_0010, 0, 0, 0];
+        header.extend(less_one(width));
+        header.extend(less_one(height));
+        let mut frame = vec![0; 6];
+        frame.extend(less_one(10));
+        frame.extend(less_one(10));
+        frame.extend([100, 0, 0, 0]);
+        frame.extend(&still[start..]);
+
+        let mut content = b"WEBP".to_vec();
+        content.extend(chunk(b"VP8X", &header));
+        content.extend(chunk(b"ANIM", &[0; 6]));
+        for _ in 0..frames {
+            content.extend(chunk(b"ANMF", &frame));
+        }
+        chunk(b"RIFF", &content)
+    }
+
+    #[test]
+    fn the_frames_of_a_webp_stop_at_the_memory_they_may_take() {
+        let bytes = webp(5, 10, 10);
+        let frames = |max_bytes| {
+            let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(&bytes)).unwrap();
+            animation_frames(decoder, "WebP", max_bytes)
+        };
+        assert_eq!(frames(2000).unwrap().len(), 5);
+        assert_eq!(frames(1999).unwrap().len(), 4);
+        assert!(frames(399).is_err());
+    }
+
+    #[test]
+    fn the_frames_of_a_gif_stop_at_the_memory_they_may_take() {
+        assert_eq!(gif_frames(&gif(5), 2000).unwrap().len(), 5);
+        assert_eq!(gif_frames(&gif(5), 1999).unwrap().len(), 4);
+        assert_eq!(gif_frames(&gif(5), 400).unwrap().len(), 1);
+        assert!(gif_frames(&gif(5), 399).is_err());
+    }
+
+    #[test]
+    fn a_tiny_gif_that_claims_to_be_huge_is_not_decoded() {
+        let mut bytes = gif(1);
+        // The width and height of the whole picture.
+        bytes[6..10].copy_from_slice(&[0xFF; 4]);
+        let image = Image::from_bytes(ImageFormat::Gif, bytes);
+        assert_eq!(image.dimensions().unwrap(), (65535, 65535));
+        let error = image
+            .to_image_data(SvgRenderer::new(Arc::new(())))
+            .unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+    }
+
+    #[test]
+    fn an_image_is_measured_without_decoding_it() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="90000" height="4"/>"#;
+        let svg = Image::from_bytes(ImageFormat::Svg, svg.to_vec());
+        assert_eq!(svg.dimensions().unwrap(), (90000, 4));
+        // The pixels it promises are not there.
+        let pnm = Image::from_bytes(ImageFormat::Pnm, b"P6\n7000 8000\n255\n".to_vec());
+        assert_eq!(pnm.dimensions().unwrap(), (7000, 8000));
+        let broken = Image::from_bytes(ImageFormat::Png, b"not a picture".to_vec());
+        assert!(broken.dimensions().is_err());
     }
 
     #[test]

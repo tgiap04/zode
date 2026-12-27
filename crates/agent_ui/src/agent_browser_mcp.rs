@@ -54,6 +54,7 @@ pub(crate) fn zode_server(name: &str, zode: &str, socket: &Path) -> McpServer {
         name: name.to_string(),
         enabled: true,
         disabled_agents: Default::default(),
+        signed_in: false,
         transport: McpTransport::Stdio {
             command: zode.to_string(),
             args: vec!["--nc".to_string(), socket.to_string_lossy().into_owned()],

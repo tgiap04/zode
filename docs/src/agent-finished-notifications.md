@@ -11,10 +11,19 @@ This is on by default:
 {
   "agent_finished_notification": {
     "enabled": true,
-    "quiet_period_ms": 12000
+    "quiet_period_ms": 12000,
+    "finished": true,
+    "needs_you": true,
+    "cli_ended": true,
+    "sound": "default",
+    "volume": 1.0,
+    "dock_badge": true
   }
 }
 ```
+
+The same settings are in the Settings window, on the Agents page under
+**Notifications**.
 
 ## The triggers
 
@@ -25,7 +34,9 @@ This is on by default:
 - **The agent's CLI process exits.** Independent of the others -- covers an
   agent that crashes, is killed, or ends its session outright.
 
-Each can fire on its own; none depends on another.
+Each can fire on its own; none depends on another. Each has its own switch:
+`finished`, `needs_you` and `cli_ended`. `"enabled": false` turns all three off
+whatever they say.
 
 ## Claude tabs: read from the transcript
 
@@ -88,6 +99,41 @@ slow model response, a long build, a large file read. Raising
 cannot be raised away entirely, because the underlying signal does not carry
 more information than this. If you are seeing notifications while an agent is
 clearly still going, raise the value rather than filing it as a bug.
+
+## Sound
+
+`sound` takes one of three things:
+
+- `"default"` leaves the sound to the operating system, which is what Zode did
+  before this setting. On macOS that is a silent banner.
+- `"none"` asks for silence.
+- A path to a sound file, such as `"~/Sounds/chime.wav"`. WAV, AIFF, MP3, FLAC
+  and Ogg Vorbis are played, up to 10 MB and for at most ten seconds. Zode plays
+  it itself and posts the notification without the system's sound. A file that
+  is missing or is not a sound falls back to `"default"`, with one warning in
+  the log.
+
+`volume` (`0.0` to `1.0`) applies to a sound file only; the operating system's
+own sound cannot be adjusted from here. A file is played only when a desktop
+notification is posted, and notifications arriving while one is still playing
+do not start it again.
+
+On Linux, silence depends on the notification daemon honoring the
+`suppress-sound` hint.
+
+## Dock badge
+
+On macOS, the Dock icon shows how many agent tabs are waiting for you: those
+with a permission dialog or a question on screen, and those that finished a turn
+you have not looked at yet. Looking at a finished tab takes it off the count;
+a question stays until it is answered.
+
+Only a tab that reports its turns is counted, which is a tracked Claude tab or an
+agent whose hooks report them. A tab on [the quiet
+period](#every-other-agent-the-quiet-period) is not.
+
+`"dock_badge": false` removes the badge, and so does `"enabled": false`. It does
+not depend on the notification permission. Other platforms have no badge.
 
 ## Not suppressed while Zode is focused
 

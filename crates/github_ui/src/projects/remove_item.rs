@@ -6,6 +6,7 @@ use gpui::{Context, SharedString};
 
 use crate::projects::project_layout::item_title;
 use crate::projects::projects_section::ProjectsSection;
+use i18n::{t, tr};
 
 impl ProjectsSection {
     pub fn pending_removal(&self) -> Option<&str> {
@@ -19,17 +20,27 @@ impl ProjectsSection {
         let title = item_title(item);
         let fate = match &item.content {
             ProjectItemContent::Issue { repository, .. } => {
-                format!("The issue is not deleted; it stays in {repository}.")
+                tr!(
+                    "The issue is not deleted; it stays in {repository}.",
+                    repository
+                )
             }
             ProjectItemContent::PullRequest { repository, .. } => {
-                format!("The pull request is not deleted; it stays in {repository}.")
+                tr!(
+                    "The pull request is not deleted; it stays in {repository}.",
+                    repository
+                )
             }
             ProjectItemContent::DraftIssue { .. } => {
-                "A draft lives only in the project, so it is deleted with it.".to_string()
+                t("A draft lives only in the project, so it is deleted with it.").to_string()
             }
-            ProjectItemContent::Redacted => "The item itself is not deleted.".to_string(),
+            ProjectItemContent::Redacted => t("The item itself is not deleted.").to_string(),
         };
-        Some(format!("Remove “{title}” from the project? {fate}"))
+        Some(tr!(
+            "Remove “{title}” from the project? {fate}",
+            title,
+            fate
+        ))
     }
 
     /// Asks first; nothing is sent until [`Self::confirm_remove_item`].
@@ -89,10 +100,16 @@ impl ProjectsSection {
                     // Another project may be shown by now, or the item read
                     // back in with it: only put it back where it is missing.
                     this.move_message = Some(SharedString::from(if same_project {
-                        format!("Could not remove “{title}”: {error}. It is back in the project.")
+                        tr!(
+                            "Could not remove “{title}”: {error}. It is back in the project.",
+                            title,
+                            error
+                        )
                     } else {
-                        format!(
-                            "Could not remove “{title}” from the project picked before: {error}."
+                        tr!(
+                            "Could not remove “{title}” from the project picked before: {error}.",
+                            title,
+                            error
                         )
                     }));
                     if same_project && !this.items.iter().any(|item| item.id == removed.id) {

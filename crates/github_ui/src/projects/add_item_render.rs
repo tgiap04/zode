@@ -1,6 +1,7 @@
 use editor::Editor;
 use github::ProjectFieldKind;
 use gpui::{AppContext as _, Context, Window};
+use i18n::{mark, t, tr};
 use ui::{Callout, ContextMenu, DropdownMenu, IconPosition, prelude::*};
 
 use crate::projects::projects_section::ProjectsSection;
@@ -21,7 +22,11 @@ impl ProjectsSection {
             .get_or_insert_with(|| {
                 cx.new(|cx| {
                     let mut editor = Editor::single_line(window, cx);
-                    editor.set_placeholder_text("#number or words, then Enter", window, cx);
+                    editor.set_translated_placeholder_text(
+                        mark("#number or words, then Enter"),
+                        window,
+                        cx,
+                    );
                     editor
                 })
             })
@@ -35,7 +40,7 @@ impl ProjectsSection {
                 .iter()
                 .find(|option| Some(&option.id) == picked.as_ref())
                 .map_or_else(
-                    || format!("No {}", field.name),
+                    || tr!("No {field}", field = field.name),
                     |option| option.name.clone(),
                 );
             let options = options.clone();
@@ -58,7 +63,7 @@ impl ProjectsSection {
                 }
                 let this = this.clone();
                 menu.separator()
-                    .entry(format!("No {}", field.name), None, move |_, cx| {
+                    .entry(tr!("No {field}", field = field.name), None, move |_, cx| {
                         this.update(cx, |this, cx| this.set_add_item_status(None, cx))
                             .ok();
                     })
@@ -70,9 +75,9 @@ impl ProjectsSection {
             ))
         });
         let status = if picker.adding {
-            Some(("Adding…".to_string(), Color::Muted))
+            Some((t("Adding…").to_string(), Color::Muted))
         } else if picker.searching {
-            Some(("Searching…".to_string(), Color::Muted))
+            Some((t("Searching…").to_string(), Color::Muted))
         } else {
             picker.message.as_ref().map(|message| {
                 (
@@ -88,9 +93,9 @@ impl ProjectsSection {
             .map(|(index, candidate)| {
                 let picked = candidate.clone();
                 let kind = if candidate.pull_request {
-                    "pull request"
+                    t("pull request")
                 } else {
-                    "issue"
+                    t("issue")
                 };
                 h_flex()
                     .id(("github-project-add-result", index))
@@ -134,7 +139,7 @@ impl ProjectsSection {
                         .gap_2()
                         .child(
                             div().flex_1().min_w_0().child(
-                                Label::new("Add an issue or pull request of this repository")
+                                Label::new(t("Add an issue or pull request of this repository"))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted)
                                     .single_line()
@@ -190,7 +195,7 @@ impl ProjectsSection {
                     h_flex()
                         .gap_1()
                         .child(
-                            Button::new("github-project-remove-yes", "Remove from project")
+                            Button::new("github-project-remove-yes", t("Remove from project"))
                                 .label_size(LabelSize::Small)
                                 .style(ButtonStyle::Filled)
                                 .on_click(
@@ -200,7 +205,7 @@ impl ProjectsSection {
                                 ),
                         )
                         .child(
-                            Button::new("github-project-remove-no", "Cancel")
+                            Button::new("github-project-remove-no", t("Cancel"))
                                 .label_size(LabelSize::Small)
                                 .on_click(
                                     cx.listener(|this, _, _window, cx| this.cancel_remove_item(cx)),

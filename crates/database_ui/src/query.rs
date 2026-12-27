@@ -7,6 +7,7 @@ use crate::sql_dialect::{Dialect, Feature, SortKey};
 use database::client::DriverError;
 use database::protocol::{Cell, ColumnDef, ErrorCode, ResultSet};
 use gpui::SharedString;
+use i18n::{error_text, mark, t, tr};
 
 /// What the result area is showing.
 pub(crate) enum QueryState {
@@ -272,18 +273,20 @@ impl TableBrowse {
 }
 
 /// What the pager says instead of "Next Page" over a page it will not turn.
-pub(crate) const WRITE_PAGE_NOTE: &str = "This statement changes data, so turning the page would run it again. Run it again from the editor if that is what you want.";
+pub(crate) const WRITE_PAGE_NOTE: &str = mark(
+    "This statement changes data, so turning the page would run it again. Run it again from the editor if that is what you want.",
+);
 
 impl Page {
     /// `1–200` / `201–250`, in ordinary counting rather than offsets.
     pub(crate) fn range_label(&self) -> String {
         if self.result.rows.is_empty() {
-            return "no rows".into();
+            return t("no rows").into();
         }
         let first = self.offset + 1;
         let last = self.offset + self.result.rows.len() as u64;
         if self.result.truncated {
-            format!("{first}–{last} of more")
+            tr!("{first}–{last} of more", first, last)
         } else {
             format!("{first}–{last}")
         }
@@ -340,7 +343,7 @@ impl QueryError {
             .downcast_ref::<DriverError>()
             .is_some_and(|error| error.code() == ErrorCode::ReadOnly);
         Self {
-            message: format!("{error:#}").into(),
+            message: error_text(&error).into(),
             read_only,
         }
     }

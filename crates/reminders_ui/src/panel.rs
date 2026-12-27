@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use gpui::{Context, Entity, FontWeight, IntoElement, Render, Subscription, Task, Window};
+use i18n::{t, tr};
 use reminders::{FocusPhase, FocusState, ReminderEvent, ReminderKind, ReminderStyle, Reminders};
 use settings::{RemindersContent, update_settings_file};
 use ui::{
@@ -81,9 +82,9 @@ fn step_field(field: &mut Option<u32>, shown: u32, up: bool) {
 
 fn reminder_name(kind: ReminderKind) -> &'static str {
     match kind {
-        ReminderKind::Water => "Drink water",
-        ReminderKind::EyeBreak => "Eye break",
-        ReminderKind::StandUp => "Stand up",
+        ReminderKind::Water => t("Drink water"),
+        ReminderKind::EyeBreak => t("Eye break"),
+        ReminderKind::StandUp => t("Stand up"),
     }
 }
 
@@ -246,7 +247,7 @@ impl RemindersPanel {
             )
             .child(
                 div().min_w(px(44.)).flex().justify_center().child(
-                    Label::new(format!("{value} min"))
+                    Label::new(tr!("{minutes} min", minutes = value))
                         .size(LabelSize::Small)
                         .weight(FontWeight::MEDIUM),
                 ),
@@ -262,11 +263,11 @@ impl RemindersPanel {
 
     fn header(&self, enabled: bool, cx: &App) -> impl IntoElement {
         let status: SharedString = if !enabled {
-            "Off".into()
+            t("Off").into()
         } else if self.paused(cx) {
-            "Reminders paused".into()
+            t("Reminders paused").into()
         } else {
-            "On".into()
+            t("On").into()
         };
         h_flex()
             .justify_between()
@@ -291,7 +292,7 @@ impl RemindersPanel {
                     )
                     .child(
                         v_flex()
-                            .child(Label::new("Reminders").weight(FontWeight::SEMIBOLD))
+                            .child(Label::new(t("Reminders")).weight(FontWeight::SEMIBOLD))
                             .child(
                                 Label::new(status)
                                     .size(LabelSize::XSmall)
@@ -334,11 +335,11 @@ impl RemindersPanel {
             Some(FocusState::Paused { .. })
         );
         let phase_name = match phase {
-            None => "Ready",
-            Some(FocusPhase::Focus) if paused => "Paused",
-            Some(FocusPhase::Focus) => "Focus",
-            Some(FocusPhase::ShortBreak) => "Short break",
-            Some(FocusPhase::LongBreak) => "Long break",
+            None => t("Ready"),
+            Some(FocusPhase::Focus) if paused => t("Paused"),
+            Some(FocusPhase::Focus) => t("Focus"),
+            Some(FocusPhase::ShortBreak) => t("Short break"),
+            Some(FocusPhase::LongBreak) => t("Long break"),
         };
         let rounds = timer.map(|timer| timer.rounds).unwrap_or(0);
         let rounds_total = settings
@@ -406,7 +407,7 @@ impl RemindersPanel {
             .size(ButtonSize::Large)
             .icon_size(IconSize::Small)
             .disabled(timer.is_none())
-            .tooltip(Tooltip::text("Start Over"))
+            .tooltip(Tooltip::text(t("Start Over")))
             .on_click({
                 let entity = entity.clone();
                 move |_, _, cx| entity.update(cx, |reminders, cx| reminders.reset_focus(cx))
@@ -422,11 +423,12 @@ impl RemindersPanel {
             .gap_3()
             .child(
                 v_flex()
-                    .child(Label::new("Focus timer").weight(FontWeight::SEMIBOLD))
+                    .child(Label::new(t("Focus timer")).weight(FontWeight::SEMIBOLD))
                     .child(
-                        Label::new(format!(
-                            "Round {} of {rounds_total}",
-                            rounds % rounds_total.max(1) + 1
+                        Label::new(tr!(
+                            "Round {round} of {rounds_total}",
+                            round = rounds % rounds_total.max(1) + 1,
+                            rounds_total
                         ))
                         .size(LabelSize::XSmall)
                         .color(Color::Muted),
@@ -453,7 +455,7 @@ impl RemindersPanel {
                         h_flex()
                             .gap_1()
                             .child(
-                                Label::new("Focus")
+                                Label::new(t("Focus"))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
@@ -483,7 +485,7 @@ impl RemindersPanel {
                         h_flex()
                             .gap_1()
                             .child(
-                                Label::new("Break")
+                                Label::new(t("Break"))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
@@ -533,9 +535,13 @@ impl RemindersPanel {
         let next_due = state.schedule().next_due(kind).filter(|_| enabled);
         let remaining = next_due.map(|due| due.saturating_duration_since(now));
         let detail: SharedString = match remaining {
-            Some(remaining) => format!("Next in {} min", remaining.as_secs().div_ceil(60)).into(),
-            None if enabled => "Press start".into(),
-            None => "Off".into(),
+            Some(remaining) => tr!(
+                "Next in {minutes} min",
+                minutes = remaining.as_secs().div_ceil(60)
+            )
+            .into(),
+            None if enabled => t("Press start").into(),
+            None => t("Off").into(),
         };
         let running = remaining.is_some();
         let entity = reminders.clone();
@@ -569,7 +575,7 @@ impl RemindersPanel {
             )
             .icon_size(IconSize::XSmall)
             .size(ButtonSize::Compact)
-            .tooltip(Tooltip::text("Start Over"))
+            .tooltip(Tooltip::text(t("Start Over")))
             .on_click(move |_, _, cx| {
                 entity.update(cx, |reminders, cx| reminders.start_reminder(kind, cx))
             });
@@ -687,7 +693,7 @@ impl RemindersPanel {
                     .px_1()
                     .justify_between()
                     .child(
-                        Label::new("REMINDERS")
+                        Label::new(t("REMINDERS"))
                             .size(LabelSize::XSmall)
                             .weight(FontWeight::SEMIBOLD)
                             .color(Color::Muted),
@@ -695,7 +701,7 @@ impl RemindersPanel {
                     .child(
                         Button::new(
                             "pause-reminders",
-                            if paused { "Resume" } else { "Pause 1 h" },
+                            if paused { t("Resume") } else { t("Pause 1 h") },
                         )
                         .label_size(LabelSize::XSmall)
                         .size(ButtonSize::Compact)
@@ -731,7 +737,7 @@ impl RemindersPanel {
             .gap_2()
             .child(
                 div().ml_1().child(
-                    Label::new("SHOW REMINDERS AS")
+                    Label::new(t("SHOW REMINDERS AS"))
                         .size(LabelSize::XSmall)
                         .weight(FontWeight::SEMIBOLD)
                         .color(Color::Muted),
@@ -741,13 +747,13 @@ impl RemindersPanel {
                 segmented_track_style(h_flex().gap_1(), cx)
                     .child(option(
                         "style-bubble",
-                        "Bubble",
+                        t("Bubble"),
                         IconName::ToolNotification,
                         ReminderStyle::Bubble,
                     ))
                     .child(option(
                         "style-system",
-                        "Notification",
+                        t("Notification"),
                         IconName::Envelope,
                         ReminderStyle::System,
                     )),
@@ -817,10 +823,10 @@ impl Render for RemindersPanel {
             _ => {
                 body = body.child(
                     self.card(cx).child(
-                        Label::new(
+                        Label::new(t(
                             "Turn on to get reminders to drink water, rest your eyes and stand \
                              up, and a focus timer.",
-                        )
+                        ))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                     ),

@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use i18n::mark;
 use ring::aead;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -13,9 +14,9 @@ use zeroize::{Zeroize as _, Zeroizing};
 const FORMAT_VERSION: u8 = 1;
 /// Authenticated with every file, so a vault cannot be passed off as another kind.
 const ASSOCIATED_DATA: &[u8] = b"zode browser passwords, version 1";
-const SAVE_FAILED: &str = "Could not save the passwords.";
+const SAVE_FAILED: &str = mark("Could not save the passwords.");
 const DAMAGED: &str =
-    "The saved passwords could not be opened. The file is damaged or its key has changed.";
+    mark("The saved passwords could not be opened. The file is damaged or its key has changed.");
 
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredLogin {
@@ -125,9 +126,10 @@ impl Vault {
 
     /// Replaces the password already saved for the same origin and username.
     pub fn save(&mut self, origin: &str, username: &str, password: &str) -> Result<()> {
-        let origin = origin_of(origin).context("Passwords can only be saved for web pages.")?;
+        let origin =
+            origin_of(origin).context(mark("Passwords can only be saved for web pages."))?;
         if password.is_empty() {
-            bail!("There is no password to save.");
+            bail!(mark("There is no password to save."));
         }
         self.change(|logins| {
             let mut known = places(logins);
@@ -140,7 +142,7 @@ impl Vault {
             let count = logins.len();
             logins.retain(|login| login.id != id);
             if logins.len() == count {
-                bail!("That password is no longer saved.");
+                bail!(mark("That password is no longer saved."));
             }
             Ok(())
         })
@@ -165,7 +167,9 @@ impl Vault {
             column(&["username", "login_username"]),
             column(&["password", "login_password"]),
         ) else {
-            bail!("That CSV file does not have url, username and password columns.");
+            bail!(mark(
+                "That CSV file does not have url, username and password columns."
+            ));
         };
 
         self.change(|logins| {
@@ -214,7 +218,7 @@ fn read(path: &Path, key: &[u8; 32]) -> Result<Vec<Login>> {
     match std::fs::read(path) {
         Ok(contents) => unseal(contents, key),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error).context("Could not read the saved passwords."),
+        Err(error) => Err(error).context(mark("Could not read the saved passwords.")),
     }
 }
 
@@ -256,7 +260,7 @@ fn upsert(
 
 fn cipher(key: &[u8; 32]) -> Result<aead::LessSafeKey> {
     let key = aead::UnboundKey::new(&aead::AES_256_GCM, key)
-        .map_err(|_| anyhow!("The password key cannot be used."))?;
+        .map_err(|_| anyhow!(mark("The password key cannot be used.")))?;
     Ok(aead::LessSafeKey::new(key))
 }
 
@@ -280,7 +284,7 @@ fn seal(path: &Path, key: &[u8; 32], logins: &[Login]) -> Result<()> {
             aead::Aad::from(ASSOCIATED_DATA),
             &mut *body,
         )
-        .map_err(|_| anyhow!("The passwords could not be encrypted."))?;
+        .map_err(|_| anyhow!(mark("The passwords could not be encrypted.")))?;
     let contents = [&[FORMAT_VERSION][..], &nonce, body.as_slice()].concat();
     crate::write_atomically(path, &contents)
 }
@@ -289,7 +293,9 @@ fn unseal(contents: Vec<u8>, key: &[u8; 32]) -> Result<Vec<Login>> {
     let mut contents = Zeroizing::new(contents);
     let (version, rest) = contents.split_first_mut().context(DAMAGED)?;
     if *version != FORMAT_VERSION {
-        bail!("The saved passwords are in a format this version of Zode does not know.");
+        bail!(mark(
+            "The saved passwords are in a format this version of Zode does not know."
+        ));
     }
     let (nonce, body) = rest
         .split_first_chunk_mut::<{ aead::NONCE_LEN }>()
@@ -356,7 +362,7 @@ fn parse_csv(text: &str) -> Result<Vec<Vec<Zeroizing<String>>>> {
         }
     }
     if quoted {
-        bail!("That CSV file ends inside a quoted value.");
+        bail!(mark("That CSV file ends inside a quoted value."));
     }
     record.push(field);
     records.push(record);

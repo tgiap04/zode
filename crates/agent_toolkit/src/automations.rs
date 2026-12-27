@@ -10,10 +10,13 @@ use std::{
 
 use anyhow::{Context as _, Result, bail, ensure};
 use chrono::{DateTime, Datelike as _, Duration, NaiveDate, NaiveDateTime, Timelike as _, Utc};
+use i18n::tr_message;
 use serde::{Deserialize, Serialize};
 
 /// Runs kept in the history, over every automation.
 const MAX_RUNS: usize = 200;
+/// The extension of the file a running Zode holds: see [`mark_running`].
+const MARK: &str = "zode";
 pub const DEFAULT_GRACE_MINUTES: u32 = 60;
 pub const MAX_GRACE_MINUTES: u32 = 24 * 60;
 /// New issues or pull requests one check starts agents for. A repository
@@ -54,21 +57,21 @@ impl FromStr for Cron {
         };
         let fields: Vec<&str> = expanded.split_whitespace().collect();
         let [minute, hour, day, month, weekday] = fields[..] else {
-            bail!(
+            bail!(i18n::mark(
                 "A schedule has five parts, such as \"0 9 * * 1-5\", or is hourly, daily, \
                  weekdays or weekly"
-            );
+            ));
         };
-        let mut weekdays = field(weekday, 0, 7, &WEEKDAYS, 0).context("day of week")?;
+        let mut weekdays = field(weekday, 0, 7, &WEEKDAYS, 0).context(i18n::mark("day of week"))?;
         if weekdays.remove(&7) {
             weekdays.insert(0);
         }
         let cron = Self {
             source: expanded.to_string(),
-            minutes: field(minute, 0, 59, &[], 0).context("minute")?,
-            hours: field(hour, 0, 23, &[], 0).context("hour")?,
-            days: field(day, 1, 31, &[], 0).context("day of month")?,
-            months: field(month, 1, 12, &MONTHS, 1).context("month")?,
+            minutes: field(minute, 0, 59, &[], 0).context(i18n::mark("minute"))?,
+            hours: field(hour, 0, 23, &[], 0).context(i18n::mark("hour"))?,
+            days: field(day, 1, 31, &[], 0).context(i18n::mark("day of month"))?,
+            months: field(month, 1, 12, &MONTHS, 1).context(i18n::mark("month"))?,
             weekdays,
             any_day: day.starts_with('*'),
             any_weekday: weekday.starts_with('*'),
@@ -81,7 +84,7 @@ impl FromStr for Cron {
                     .into()
             )
             .is_some(),
-            "No day matches that schedule"
+            i18n::mark("No day matches that schedule")
         );
         Ok(cron)
     }
@@ -115,13 +118,21 @@ fn field(text: &str, low: u32, high: u32, names: &[&str], first: u32) -> Result<
             .map(|index| index as u32 + first);
         let number = match named {
             Some(number) => number,
-            None => text
-                .parse()
-                .map_err(|_| anyhow::anyhow!("{text:?} is not a number"))?,
+            None => text.parse().map_err(|_| {
+                anyhow::anyhow!(tr_message!(
+                    "{text} is not a number",
+                    text = format_args!("{:?}", text)
+                ))
+            })?,
         };
         ensure!(
             (low..=high).contains(&number),
-            "{number} is not between {low} and {high}"
+            tr_message!(
+                "{number} is not between {low} and {high}",
+                number,
+                low,
+                high
+            )
         );
         Ok(number)
     };
@@ -133,7 +144,9 @@ fn field(text: &str, low: u32, high: u32, names: &[&str], first: u32) -> Result<
                 step.parse::<u32>()
                     .ok()
                     .filter(|step| *step > 0)
-                    .with_context(|| format!("{step:?} is not a step"))?,
+                    .with_context(|| {
+                        tr_message!("{step} is not a step", step = format_args!("{:?}", step))
+                    })?,
             ),
             None => (part, 1),
         };
@@ -144,7 +157,13 @@ fn field(text: &str, low: u32, high: u32, names: &[&str], first: u32) -> Result<
             None if part.contains('/') => (number(range)?, high),
             None => (number(range)?, number(range)?),
         };
-        ensure!(from <= to, "{range:?} runs backwards");
+        ensure!(
+            from <= to,
+            tr_message!(
+                "{range} runs backwards",
+                range = format_args!("{:?}", range)
+            )
+        );
         values.extend((from..=to).step_by(step as usize));
     }
     Ok(values)
@@ -232,6 +251,18 @@ pub struct Automation {
     pub project: PathBuf,
     pub prompt: String,
     pub trigger: Trigger,
+    /// Each run works in a new worktree of the project, which is never
+    /// removed by the automation.
+    #[serde(default)]
+    pub own_worktree: bool,
+    /// The branch those start from; the project's `HEAD` when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// For the agent's CLI to run on, in place of what the user set for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// A shell command run in the project first. Anything but success skips
     /// the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,12 +296,109 @@ pub enum RunStatus {
     },
 }
 
+/// The issue or pull request a run is about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    pub repo: String,
+    #[serde(default)]
+    pub pull_request: bool,
+    pub number: u64,
+    pub url: String,
+}
+
+/// What a run was started for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cause {
+    /// With Run Now or Run Again, rather than by the trigger.
+    pub by_hand: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<Item>,
+}
+
+/// How the agent of a run came to its end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "how", rename_all = "snake_case")]
+pub enum EndedHow {
+    Finished,
+    Failed {
+        reason: String,
+    },
+    /// Its tab or its CLI was closed before it finished a turn.
+    Closed,
+    /// The Zode that had its tab was quit.
+    WithZode,
+    /// Written by a later Zode.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct End {
+    #[serde(flatten)]
+    pub how: EndedHow,
+    /// Not known for one that ended with its Zode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunWorktree {
+    pub path: PathBuf,
+    pub branch: String,
+}
+
+/// Everything after `status` is left out by earlier versions of Zode, which
+/// read what they know and could not read a status they do not: what a run
+/// comes to after it started goes in [`Run::ended`], not in [`RunStatus`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub automation: String,
     pub at: DateTime<Utc>,
     #[serde(flatten)]
     pub status: RunStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The Zode that has the agent's tab: see [`mark_running`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<RunWorktree>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<End>,
+}
+
+impl Run {
+    pub fn new(automation: &str, at: DateTime<Utc>, status: RunStatus) -> Self {
+        Self {
+            automation: automation.to_string(),
+            at,
+            status,
+            id: None,
+            zode: None,
+            cause: None,
+            worktree: None,
+            session: None,
+            ended: None,
+        }
+    }
+
+    pub fn failed_or_skipped(&self) -> bool {
+        matches!(
+            self.status,
+            RunStatus::Failed { .. } | RunStatus::SkippedByPrecheck
+        ) || matches!(
+            self.ended,
+            Some(End {
+                how: EndedHow::Failed { .. },
+                ..
+            })
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +433,72 @@ pub fn change(file: &Path, change: impl FnOnce(&mut Automations)) -> Result<Auto
 /// kept. `None` while another Zode has it: two would run everything twice.
 pub fn claim(file: &Path) -> Result<Option<File>> {
     crate::store::try_lock(&file.with_extension("running"))
+}
+
+/// Held by a Zode for as long as it runs, so that another can tell whether
+/// the agents it noted as started are still in its tabs. Blocking.
+pub fn mark_running(file: &Path, zode: &str) -> Result<File> {
+    uuid::Uuid::parse_str(zode).with_context(|| format!("{zode:?} is no id of a Zode"))?;
+    let _changing = crate::store::lock(&file.with_extension("lock"))?;
+    crate::store::try_lock(&mark(file, zode))?.context("this Zode is marked as running already")
+}
+
+fn mark(file: &Path, zode: &str) -> PathBuf {
+    file.with_extension(format!("{zode}.{MARK}"))
+}
+
+/// Notes as ended with their Zode the runs left open by one that is gone.
+/// Blocking.
+pub fn end_left_open(file: &Path, own: &str) -> Result<()> {
+    let _changing = crate::store::lock(&file.with_extension("lock"))?;
+    remove_stale_marks(file)?;
+    let mut automations: Automations = crate::store::load(file)?;
+    let mut changed = false;
+    for run in &mut automations.runs {
+        let Some(zode) = run.zode.as_deref() else {
+            continue;
+        };
+        // What the file says is made into a path only when it is an id.
+        let is_running =
+            zode == own || (uuid::Uuid::parse_str(zode).is_ok() && mark(file, zode).exists());
+        if run.ended.is_none() && run.status == RunStatus::Started && !is_running {
+            run.ended = Some(End {
+                how: EndedHow::WithZode,
+                at: None,
+            });
+            changed = true;
+        }
+    }
+    if changed {
+        let _exclusive = crate::store::exclusive();
+        crate::store::save(file, &automations)?;
+    }
+    Ok(())
+}
+
+/// A mark that can be locked is one nobody holds any more.
+fn remove_stale_marks(file: &Path) -> Result<()> {
+    let (Some(directory), Some(stem)) = (file.parent(), file.file_stem()) else {
+        return Ok(());
+    };
+    let prefix = format!("{}.", stem.to_string_lossy());
+    let suffix = format!(".{MARK}");
+    for entry in std::fs::read_dir(directory)
+        .with_context(|| tr_message!("reading {directory}", directory = directory.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(&prefix) || !name.ends_with(&suffix) {
+            continue;
+        }
+        let path = entry.path();
+        if let Some(_held) = crate::store::try_lock(&path)? {
+            std::fs::remove_file(&path)
+                .with_context(|| tr_message!("removing {path}", path = path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// What a schedule calls for right now.
@@ -423,7 +617,39 @@ impl Automation {
     }
 
     pub fn saw(&mut self, number: u64) {
-        self.last_number = self.last_number.max(Some(number));
+        // Before the first look, which marks what is open then as seen, one
+        // run again by hand would have every later one taken for new.
+        if let Some(seen) = &mut self.last_number {
+            *seen = (*seen).max(number);
+        }
+    }
+
+    /// What running `run` once more is for and is to be told, when it failed
+    /// or was skipped and what it was about still belongs to the trigger.
+    pub fn again(&self, run: &Run) -> Option<(Cause, String)> {
+        if !run.failed_or_skipped() {
+            return None;
+        }
+        let item = run.cause.as_ref().and_then(|cause| cause.item.as_ref());
+        let prompt = match (&self.trigger, item) {
+            (Trigger::Schedule { .. }, None) => self.prompt.clone(),
+            (Trigger::NewIssue { repo }, Some(item))
+                if !item.pull_request && item.repo == *repo =>
+            {
+                self.prompt_for(item.number, &item.url)
+            }
+            (Trigger::NewPullRequest { repo }, Some(item))
+                if item.pull_request && item.repo == *repo =>
+            {
+                self.prompt_for(item.number, &item.url)
+            }
+            _ => return None,
+        };
+        let cause = Cause {
+            by_hand: true,
+            item: item.cloned(),
+        };
+        Some((cause, prompt))
     }
 
     /// The prompt for issue or pull request `number`, which is at `url`.
@@ -456,18 +682,17 @@ pub fn check_repo(repo: &str) -> Result<()> {
     ensure!(
         repo.split_once('/')
             .is_some_and(|(owner, name)| valid(owner) && valid(name)),
-        "{repo:?} is not a repository: give owner/name"
+        tr_message!(
+            "{repo} is not a repository: give owner/name",
+            repo = format_args!("{:?}", repo)
+        )
     );
     Ok(())
 }
 
 impl Automations {
-    pub fn record(&mut self, automation: &str, at: DateTime<Utc>, status: RunStatus) {
-        self.runs.push_back(Run {
-            automation: automation.to_string(),
-            at,
-            status,
-        });
+    pub fn record(&mut self, run: Run) {
+        self.runs.push_back(run);
         while self.runs.len() > MAX_RUNS {
             self.runs.pop_front();
         }
@@ -569,6 +794,10 @@ mod tests {
             project: "/p".into(),
             prompt: "Do it".into(),
             trigger,
+            own_worktree: false,
+            base: None,
+            model: None,
+            effort: None,
             precheck: None,
             enabled: true,
             grace_minutes: 30,
@@ -732,18 +961,18 @@ mod tests {
             ..Automations::default()
         };
         for minute in 0..MAX_RUNS as i64 + 5 {
-            automations.record(
+            automations.record(Run::new(
                 "a",
                 at("2026-12-22 00:00") + Duration::minutes(minute),
                 RunStatus::Started,
-            );
+            ));
         }
         assert_eq!(automations.runs.len(), MAX_RUNS);
-        automations.record(
+        automations.record(Run::new(
             "a",
             at("2026-12-23 00:00"),
             RunStatus::Failed { reason: "x".into() },
-        );
+        ));
         let stored = serde_json::to_vec(&automations).unwrap();
         assert_eq!(
             serde_json::from_slice::<Automations>(&stored).unwrap(),
@@ -802,5 +1031,255 @@ mod tests {
 
         drop(held);
         assert!(claim(&file).unwrap().is_some());
+    }
+
+    fn issue(repo: &str, number: u64) -> Cause {
+        Cause {
+            by_hand: false,
+            item: Some(Item {
+                repo: repo.into(),
+                pull_request: false,
+                number,
+                url: format!("https://github.com/{repo}/issues/{number}"),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_list_saved_before_loads_as_it_was() {
+        let saved = r#"{
+          "automations": [{
+            "id": "a", "name": "n", "agent": "claude-acp", "project": "/p", "prompt": "Do it",
+            "trigger": {"on": "schedule", "cron": "0 9 * * *"}, "enabled": true,
+            "grace_minutes": 30, "created_at": "2026-12-20T00:00:00Z"
+          }],
+          "runs": [
+            {"automation": "a", "at": "2026-12-21T09:00:00Z", "status": "started"},
+            {"automation": "a", "at": "2026-12-22T09:00:00Z", "status": "failed", "reason": "x"}
+          ]
+        }"#;
+        let list: Automations = serde_json::from_str(saved).unwrap();
+        assert_eq!(list.automations, [daily()]);
+        assert!(!list.automations[0].own_worktree);
+        assert_eq!(
+            list.runs[0],
+            Run::new("a", at("2026-12-21 09:00"), RunStatus::Started)
+        );
+        assert_eq!(
+            list.runs[1].status,
+            RunStatus::Failed { reason: "x".into() }
+        );
+        // And nothing is added to it by being written again.
+        let written = serde_json::to_value(&list).unwrap();
+        assert_eq!(
+            written["runs"][0],
+            serde_json::json!(
+                {"automation": "a", "at": "2026-12-21T09:00:00Z", "status": "started"}
+            )
+        );
+    }
+
+    /// The list as the version before this one reads it.
+    mod before {
+        use super::super::{RunStatus, Trigger};
+        use chrono::{DateTime, Utc};
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        pub struct Automation {
+            pub id: String,
+            pub trigger: Trigger,
+        }
+
+        #[derive(Deserialize)]
+        pub struct Run {
+            pub at: DateTime<Utc>,
+            #[serde(flatten)]
+            pub status: RunStatus,
+        }
+
+        #[derive(Deserialize)]
+        pub struct Automations {
+            pub automations: Vec<Automation>,
+            pub runs: Vec<Run>,
+        }
+    }
+
+    fn everything() -> Automations {
+        let mut with_all = daily();
+        with_all.own_worktree = true;
+        with_all.base = Some("main".into());
+        with_all.model = Some("opus".into());
+        with_all.effort = Some("high".into());
+        let ended = |how| {
+            let mut run = Run::new("a", at("2026-12-22 09:00"), RunStatus::Started);
+            run.id = Some("1".into());
+            run.zode = Some("2".into());
+            run.cause = Some(issue("me/app", 4));
+            run.worktree = Some(RunWorktree {
+                path: "/w".into(),
+                branch: "agent-n".into(),
+            });
+            run.session = Some("s".into());
+            run.ended = Some(End {
+                how,
+                at: Some(at("2026-12-22 09:05")),
+            });
+            run
+        };
+        Automations {
+            automations: vec![with_all],
+            runs: [
+                EndedHow::Finished,
+                EndedHow::Failed {
+                    reason: "boom".into(),
+                },
+                EndedHow::Closed,
+                EndedHow::WithZode,
+            ]
+            .map(ended)
+            .into(),
+        }
+    }
+
+    #[test]
+    fn a_list_written_now_loads_in_the_version_before() {
+        let written = serde_json::to_string(&everything()).unwrap();
+        let read: before::Automations = serde_json::from_str(&written).unwrap();
+        assert_eq!(read.automations[0].id, "a");
+        assert!(matches!(
+            read.automations[0].trigger,
+            Trigger::Schedule { .. }
+        ));
+        assert_eq!(read.runs.len(), 4);
+        assert!(
+            read.runs
+                .iter()
+                .all(|run| run.status == RunStatus::Started && run.at == at("2026-12-22 09:00"))
+        );
+        assert_eq!(
+            serde_json::from_str::<Automations>(&written).unwrap(),
+            everything()
+        );
+        // One written by a later version.
+        let later = written.replace("with_zode", "something_new");
+        let read: Automations = serde_json::from_str(&later).unwrap();
+        assert_eq!(read.runs[3].ended.as_ref().unwrap().how, EndedHow::Unknown);
+    }
+
+    #[test]
+    fn only_a_run_that_came_to_nothing_is_run_again_and_for_the_same_item() {
+        let failed = || RunStatus::Failed { reason: "x".into() };
+        let run = |status, cause| {
+            let mut run = Run::new("a", at("2026-12-22 09:00"), status);
+            run.cause = cause;
+            run
+        };
+        let by_hand = Cause {
+            by_hand: true,
+            item: None,
+        };
+        // A schedule's, one from before causes were kept included.
+        for status in [failed(), RunStatus::SkippedByPrecheck] {
+            assert_eq!(
+                daily().again(&run(status, None)),
+                Some((by_hand.clone(), "Do it".to_string()))
+            );
+        }
+        for status in [RunStatus::Started, RunStatus::Missed] {
+            assert_eq!(daily().again(&run(status, None)), None);
+        }
+        let mut agent_failed = run(RunStatus::Started, None);
+        agent_failed.ended = Some(End {
+            how: EndedHow::Failed { reason: "x".into() },
+            at: None,
+        });
+        assert!(daily().again(&agent_failed).is_some());
+        agent_failed.ended = Some(End {
+            how: EndedHow::Closed,
+            at: None,
+        });
+        assert_eq!(daily().again(&agent_failed), None);
+
+        let mut issues = automation(Trigger::NewIssue {
+            repo: "me/app".into(),
+        });
+        issues.prompt = "Fix #{{number}}".into();
+        let (cause, prompt) = issues
+            .again(&run(failed(), Some(issue("me/app", 4))))
+            .expect("the same issue, with the prompt as it is now");
+        assert_eq!(prompt, "Fix #4");
+        assert!(cause.by_hand);
+        assert_eq!(cause.item, issue("me/app", 4).item);
+        // No item, another repository's, or a pull request: nothing to run it on.
+        assert_eq!(issues.again(&run(failed(), None)), None);
+        assert_eq!(issues.again(&run(failed(), Some(by_hand))), None);
+        assert_eq!(
+            issues.again(&run(failed(), Some(issue("me/other", 4)))),
+            None
+        );
+        let pulls = automation(Trigger::NewPullRequest {
+            repo: "me/app".into(),
+        });
+        assert_eq!(pulls.again(&run(failed(), Some(issue("me/app", 4)))), None);
+        assert_eq!(
+            daily().again(&run(failed(), Some(issue("me/app", 4)))),
+            None
+        );
+    }
+
+    #[test]
+    fn what_a_zode_that_is_gone_left_open_is_ended_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("automations.json");
+        let [alive, gone, own] = std::array::from_fn(|_| uuid::Uuid::new_v4().to_string());
+        let open = |zode: &str| {
+            let mut run = Run::new("a", at("2026-12-22 09:00"), RunStatus::Started);
+            run.zode = Some(zode.into());
+            run
+        };
+        let held = mark_running(&file, &alive).unwrap();
+        drop(mark_running(&file, &gone).unwrap());
+        change(&file, |list| {
+            for zode in [&alive, &gone, &own, "../../etc"] {
+                list.record(open(zode));
+            }
+            // From before runs said which Zode, which nothing is known of.
+            list.record(Run::new("a", at("2026-12-22 09:00"), RunStatus::Started));
+        })
+        .unwrap();
+        let ends = || -> Vec<Option<EndedHow>> {
+            let runs = read(&file).unwrap().runs;
+            runs.into_iter()
+                .map(|run| run.ended.map(|end| end.how))
+                .collect()
+        };
+        end_left_open(&file, &own).unwrap();
+        let ended = Some(EndedHow::WithZode);
+        assert_eq!(ends(), [None, ended.clone(), None, ended.clone(), None]);
+        drop(held);
+        end_left_open(&file, &own).unwrap();
+        assert_eq!(ends(), [ended.clone(), ended.clone(), None, ended, None]);
+        // The marks of those that are gone do not pile up.
+        let marks = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().ends_with(".zode")
+            })
+            .count();
+        assert_eq!(marks, 0);
+    }
+
+    #[test]
+    fn an_issue_seen_again_before_the_first_look_moves_nothing() {
+        let mut issues = automation(Trigger::NewIssue {
+            repo: "me/app".into(),
+        });
+        issues.saw(4);
+        assert_eq!(issues.last_number, None);
+        issues.last_number = Some(9);
+        issues.saw(4);
+        assert_eq!(issues.last_number, Some(9));
     }
 }

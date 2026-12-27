@@ -30,6 +30,7 @@ use gpui::{
     WeakEntity, Window, actions, anchored, deferred, div, hsla, linear_color_stop, linear_gradient,
     point, px, size, transparent_white, uniform_list,
 };
+use i18n::{t, tr, tr_plural};
 use language::DiagnosticSeverity;
 use menu::{Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use notifications::status_toast::StatusToast;
@@ -989,17 +990,14 @@ impl ProjectPanel {
                                     true,
                                     window, cx,
                                 )
-                                .detach_and_prompt_err("Failed to open file", window, cx, move |e, _, _| {
+                                .detach_and_prompt_err(t("Failed to open file"), window, cx, move |e, _, _| {
                                     match e.error_code() {
                                         ErrorCode::Disconnected => if is_via_ssh {
-                                            Some("Disconnected from SSH host".to_string())
+                                            Some(t("Disconnected from SSH host").to_string())
                                         } else {
-                                            Some("Disconnected from remote project".to_string())
+                                            Some(t("Disconnected from remote project").to_string())
                                         },
-                                        ErrorCode::UnsharedItem => Some(format!(
-                                            "{} is not shared by the host. This could be because it has been marked as `private`",
-                                            file_path.display(path_style)
-                                        )),
+                                        ErrorCode::UnsharedItem => Some(tr!("{path_style} is not shared by the host. This could be because it has been marked as `private`", path_style = file_path.display(path_style))),
                                         // See note in worktree.rs where this error originates. Returning Some in this case prevents
                                         // the error popup from saying "Try Again", which is a red herring in this case
                                         ErrorCode::Internal if e.to_string().contains("File is too large to load") => Some(e.to_string()),
@@ -1218,11 +1216,11 @@ impl ProjectPanel {
                     let menu = style_explorer_menu(menu);
                     if is_read_only {
                         menu.when(is_dir, |menu| {
-                            menu.action("Search Inside", Box::new(NewSearchInDirectory))
+                            menu.action(t("Search Inside"), Box::new(NewSearchInDirectory))
                         })
                     } else {
-                        menu.action("New File", Box::new(NewFile))
-                            .action("New Folder", Box::new(NewDirectory))
+                        menu.action(t("New File"), Box::new(NewFile))
+                            .action(t("New Folder"), Box::new(NewDirectory))
                             .separator()
                             .when(is_local, |menu| {
                                 menu.action(
@@ -1231,27 +1229,27 @@ impl ProjectPanel {
                                 )
                             })
                             .when(is_local, |menu| {
-                                menu.action("Open in Default App", Box::new(OpenWithSystem))
+                                menu.action(t("Open in Default App"), Box::new(OpenWithSystem))
                             })
-                            .action("Open in Terminal", Box::new(OpenInTerminal))
+                            .action(t("Open in Terminal"), Box::new(OpenInTerminal))
                             .when(is_dir, |menu| {
                                 menu.separator()
-                                    .action("Find in Folder…", Box::new(NewSearchInDirectory))
+                                    .action(t("Find in Folder…"), Box::new(NewSearchInDirectory))
                             })
                             .when(is_unfoldable, |menu| {
-                                menu.action("Unfold Directory", Box::new(UnfoldDirectory))
+                                menu.action(t("Unfold Directory"), Box::new(UnfoldDirectory))
                             })
                             .when(is_foldable, |menu| {
-                                menu.action("Fold Directory", Box::new(FoldDirectory))
+                                menu.action(t("Fold Directory"), Box::new(FoldDirectory))
                             })
                             .when(should_show_compare, |menu| {
                                 menu.separator()
-                                    .action("Compare Marked Files", Box::new(CompareMarkedFiles))
+                                    .action(t("Compare Marked Files"), Box::new(CompareMarkedFiles))
                             })
                             .when_some(env_file_path.clone(), |menu, abs_path| {
                                 let panel = entity.clone();
                                 menu.separator()
-                                    .entry("Send to Your Account\u{2026}", None, {
+                                    .entry(t("Send to Your Account\u{2026}"), None, {
                                         let panel = panel.clone();
                                         let abs_path = abs_path.clone();
                                         move |window, cx| {
@@ -1264,7 +1262,7 @@ impl ProjectPanel {
                                             )
                                         }
                                     })
-                                    .entry("Fetch From Your Account\u{2026}", None, {
+                                    .entry(t("Fetch From Your Account\u{2026}"), None, {
                                         move |window, cx| {
                                             open_env_file_then(
                                                 panel.clone(),
@@ -1277,73 +1275,77 @@ impl ProjectPanel {
                                     })
                             })
                             .separator()
-                            .action("Cut", Box::new(Cut))
-                            .action("Copy", Box::new(Copy))
-                            .action("Duplicate", Box::new(Duplicate))
+                            .action(t("Cut"), Box::new(Cut))
+                            .action(t("Copy"), Box::new(Copy))
+                            .action(t("Duplicate"), Box::new(Duplicate))
                             // TODO: Paste should always be visible, cbut disabled when clipboard is empty
-                            .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
+                            .action_disabled_when(
+                                !has_pasteable_content,
+                                t("Paste"),
+                                Box::new(Paste),
+                            )
                             .when(cx.has_flag::<ProjectPanelUndoRedoFeatureFlag>(), |menu| {
                                 menu.action_disabled_when(
                                     !self.undo_manager.can_undo(),
-                                    "Undo",
+                                    t("Undo"),
                                     Box::new(Undo),
                                 )
                                 .action_disabled_when(
                                     !self.undo_manager.can_redo(),
-                                    "Redo",
+                                    t("Redo"),
                                     Box::new(Redo),
                                 )
                             })
                             .when(is_remote, |menu| {
                                 menu.separator()
-                                    .action("Download...", Box::new(DownloadFromRemote))
+                                    .action(t("Download..."), Box::new(DownloadFromRemote))
                             })
                             .separator()
-                            .action("Copy Path", Box::new(zode_actions::workspace::CopyPath))
+                            .action(t("Copy Path"), Box::new(zode_actions::workspace::CopyPath))
                             .action(
-                                "Copy Relative Path",
+                                t("Copy Relative Path"),
                                 Box::new(zode_actions::workspace::CopyRelativePath),
                             )
                             .when(!is_dir && self.has_git_changes(entry_id), |menu| {
                                 menu.separator().action(
-                                    "Restore File",
+                                    t("Restore File"),
                                     Box::new(git::RestoreFile { skip_prompt: false }),
                                 )
                             })
                             .when(has_git_repo, |menu| {
                                 menu.separator()
-                                    .action("View File History", Box::new(git::FileHistory))
+                                    .action(t("View File History"), Box::new(git::FileHistory))
                             })
                             .when(!should_hide_rename, |menu| {
-                                menu.separator().action("Rename", Box::new(Rename))
+                                menu.separator().action(t("Rename"), Box::new(Rename))
                             })
                             .when(!is_root && !is_remote, |menu| {
-                                menu.action("Trash", Box::new(Trash { skip_prompt: false }))
+                                menu.action(t("Trash"), Box::new(Trash { skip_prompt: false }))
                                     .destructive_entry()
                             })
                             .when(!is_root, |menu| {
-                                menu.action("Delete", Box::new(Delete { skip_prompt: false }))
+                                menu.action(t("Delete"), Box::new(Delete { skip_prompt: false }))
                                     .destructive_entry()
                             })
                             .when(!is_collab && is_root, |menu| {
                                 menu.separator()
                                     .action(
-                                        "Add Folders to Project…",
+                                        t("Add Folders to Project…"),
                                         Box::new(workspace::AddFolderToProject),
                                     )
-                                    .action("Remove from Project", Box::new(RemoveFromProject))
+                                    .action(t("Remove from Project"), Box::new(RemoveFromProject))
                                     .destructive_entry()
                             })
                             .when(is_dir && !is_root, |menu| {
                                 menu.separator().action(
-                                    "Collapse All",
+                                    t("Collapse All"),
                                     Box::new(CollapseSelectedEntryAndChildren),
                                 )
                             })
                             .when(is_dir && is_root, |menu| {
                                 let entity = entity.clone();
                                 menu.separator().item(
-                                    ContextMenuEntry::new("Collapse All").handler(
+                                    ContextMenuEntry::new(t("Collapse All")).handler(
                                         move |window, cx| {
                                             entity.update(cx, |this, cx| {
                                                 this.collapse_all_for_root(window, cx);
@@ -1357,7 +1359,7 @@ impl ProjectPanel {
                                 let menu = if is_dir { menu } else { menu.separator() };
                                 menu.action_disabled_when(
                                     is_collab,
-                                    "Reload",
+                                    t("Reload"),
                                     Box::new(ReloadWorktree),
                                 )
                             })
@@ -1846,8 +1848,9 @@ impl ProjectPanel {
         let filename = self.filename_editor.read(cx).text(cx);
         if !filename.is_empty() {
             if filename.is_empty() {
-                edit_state.validation_state =
-                    ValidationState::Error("File or directory name cannot be empty.".to_string());
+                edit_state.validation_state = ValidationState::Error(
+                    t("File or directory name cannot be empty.").to_string(),
+                );
                 cx.notify();
                 return;
             }
@@ -1855,7 +1858,8 @@ impl ProjectPanel {
             let trimmed_filename = filename.trim();
             if trimmed_filename != filename {
                 edit_state.validation_state = ValidationState::Warning(
-                    "File or directory name contains leading or trailing whitespace.".to_string(),
+                    t("File or directory name contains leading or trailing whitespace.")
+                        .to_string(),
                 );
                 cx.notify();
                 return;
@@ -1864,7 +1868,8 @@ impl ProjectPanel {
 
             let Ok(filename) = RelPath::unix(trimmed_filename) else {
                 edit_state.validation_state = ValidationState::Warning(
-                    "File or directory name contains leading or trailing whitespace.".to_string(),
+                    t("File or directory name contains leading or trailing whitespace.")
+                        .to_string(),
                 );
                 cx.notify();
                 return;
@@ -1895,9 +1900,9 @@ impl ProjectPanel {
                     }
                 };
                 if already_exists {
-                    edit_state.validation_state = ValidationState::Error(format!(
-                        "File or directory '{}' already exists at location. Please choose a different name.",
-                        filename.as_unix_str()
+                    edit_state.validation_state = ValidationState::Error(tr!(
+                        "File or directory '{as_unix_str}' already exists at location. Please choose a different name.",
+                        as_unix_str = filename.as_unix_str()
                     ));
                     cx.notify();
                     return;
@@ -2396,8 +2401,17 @@ impl ProjectPanel {
             let file_name = entry.path.file_name()?.to_string();
 
             let answer = if !action.skip_prompt {
-                let prompt = format!("Discard changes to {}?", file_name);
-                Some(window.prompt(PromptLevel::Info, &prompt, None, &["Restore", "Cancel"], cx))
+                let prompt = tr!("Discard changes to {file_name}?", file_name);
+                Some(window.prompt(
+                    PromptLevel::Info,
+                    &prompt,
+                    None,
+                    &[
+                        gpui::PromptButton::new(t("Restore")),
+                        gpui::PromptButton::cancel(t("Cancel")),
+                    ],
+                    cx,
+                ))
             } else {
                 None
             };
@@ -2418,7 +2432,7 @@ impl ProjectPanel {
                 if let Err(e) = task.await {
                     panel
                         .update(cx, |panel, cx| {
-                            let message = format!("Failed to restore {}: {}", file_name, e);
+                            let message = tr!("Failed to restore {file_name}: {e}", file_name, e);
                             let toast = StatusToast::new(message, cx, |this, _| {
                                 this.icon(
                                     Icon::new(IconName::XCircle)
@@ -2496,21 +2510,20 @@ impl ProjectPanel {
                 return None;
             }
             let answer = if !skip_prompt {
-                let operation = if trash { "Trash" } else { "Delete" };
-                let message_start = if trash {
-                    "Do you want to trash"
-                } else {
-                    "Are you sure you want to permanently delete"
-                };
+                let operation = if trash { t("Trash") } else { t("Delete") };
                 let prompt = match file_paths.first() {
                     Some((_, _, path)) if file_paths.len() == 1 => {
-                        let unsaved_warning = if dirty_buffers > 0 {
-                            "\n\nIt has unsaved changes, which will be lost."
+                        let question = if trash {
+                            tr!("Do you want to trash {path}?", path)
                         } else {
-                            ""
+                            tr!("Are you sure you want to permanently delete {path}?", path)
                         };
-
-                        format!("{message_start} {path}?{unsaved_warning}")
+                        if dirty_buffers > 0 {
+                            let warning = t("It has unsaved changes, which will be lost.");
+                            format!("{question}\n\n{warning}")
+                        } else {
+                            question
+                        }
                     }
                     _ => {
                         const CUTOFF_POINT: usize = 10;
@@ -2522,38 +2535,46 @@ impl ProjectPanel {
                                 .take(CUTOFF_POINT)
                                 .collect::<Vec<_>>();
                             paths.truncate(CUTOFF_POINT);
-                            if truncated_path_counts == 1 {
-                                paths.push(".. 1 file not shown".into());
-                            } else {
-                                paths.push(format!(".. {} files not shown", truncated_path_counts));
-                            }
+                            paths.push(tr_plural!(
+                                truncated_path_counts,
+                                ".. 1 file not shown",
+                                ".. {count} files not shown"
+                            ));
                             paths
                         } else {
                             file_paths.iter().map(|(_, _, path)| path.clone()).collect()
                         };
-                        let unsaved_warning = if dirty_buffers == 0 {
-                            String::new()
-                        } else if dirty_buffers == 1 {
-                            "\n\n1 of these has unsaved changes, which will be lost.".to_string()
+                        let count = file_paths.len();
+                        let question = if trash {
+                            tr!("Do you want to trash the following {count} files?", count)
                         } else {
-                            format!(
-                                "\n\n{dirty_buffers} of these have unsaved changes, which will be lost."
+                            tr!(
+                                "Are you sure you want to permanently delete the following {count} files?",
+                                count
                             )
                         };
-
-                        format!(
-                            "{message_start} the following {} files?\n{}{unsaved_warning}",
-                            file_paths.len(),
-                            names.join("\n")
-                        )
+                        let names = names.join("\n");
+                        if dirty_buffers == 0 {
+                            format!("{question}\n{names}")
+                        } else {
+                            let warning = tr_plural!(
+                                dirty_buffers,
+                                "1 of these has unsaved changes, which will be lost.",
+                                "{count} of these have unsaved changes, which will be lost."
+                            );
+                            format!("{question}\n{names}\n\n{warning}")
+                        }
                     }
                 };
-                let detail = (!trash).then_some("This cannot be undone.");
+                let detail = (!trash).then_some(t("This cannot be undone."));
                 Some(window.prompt(
                     PromptLevel::Info,
                     &prompt,
                     detail,
-                    &[operation, "Cancel"],
+                    &[
+                        gpui::PromptButton::new(operation),
+                        gpui::PromptButton::cancel(t("Cancel")),
+                    ],
                     cx,
                 ))
             } else {
@@ -3456,7 +3477,7 @@ impl ProjectPanel {
             directories: true,
             multiple: false,
             show_hidden: false,
-            prompt: Some("Download".into()),
+            prompt: Some(t("Download").into()),
         });
 
         let fs = self.fs.clone();
@@ -3471,7 +3492,7 @@ impl ProjectPanel {
                             workspace.show_toast(
                                 workspace::Toast::new(
                                     notification_id.clone(),
-                                    format!("Downloading 0/{} files...", total_files),
+                                    tr!("Downloading 0/{total_files} files...", total_files),
                                 ),
                                 cx,
                             );
@@ -3487,9 +3508,9 @@ impl ProjectPanel {
                                 workspace.show_toast(
                                     workspace::Toast::new(
                                         notification_id.clone(),
-                                        format!(
-                                            "Downloading {}/{} files...",
-                                            index + 1,
+                                        tr!(
+                                            "Downloading {index}/{total_files} files...",
+                                            index = index + 1,
                                             total_files
                                         ),
                                     ),
@@ -3524,7 +3545,7 @@ impl ProjectPanel {
                             workspace.show_toast(
                                 workspace::Toast::new(
                                     notification_id.clone(),
-                                    format!("Downloaded {} files", total_files),
+                                    tr!("Downloaded {total_files} files", total_files),
                                 ),
                                 cx,
                             );
@@ -4533,12 +4554,8 @@ impl ProjectPanel {
         cx.spawn_in(window, async move |this, cx| {
             async move {
                 for (filename, original_path) in &paths_to_replace {
-                    let prompt_message = format!(
-                        concat!(
-                            "A file or folder with name {} ",
-                            "already exists in the destination folder. ",
-                            "Do you want to replace it?"
-                        ),
+                    let prompt_message = tr!(
+                        "A file or folder with name {filename} already exists in the destination folder. Do you want to replace it?",
                         filename
                     );
                     let answer = cx
@@ -4547,7 +4564,10 @@ impl ProjectPanel {
                                 PromptLevel::Info,
                                 &prompt_message,
                                 None,
-                                &["Replace", "Cancel"],
+                                &[
+                                    gpui::PromptButton::new(t("Replace")),
+                                    gpui::PromptButton::cancel(t("Cancel")),
+                                ],
                                 cx,
                             )
                         })?
@@ -5969,7 +5989,7 @@ impl ProjectPanel {
                                         Tooltip::with_meta(
                                             path.to_string(),
                                             None,
-                                            "Symbolic Link",
+                                            t("Symbolic Link"),
                                             cx,
                                         )
                                     })
@@ -5995,11 +6015,11 @@ impl ProjectPanel {
                                         .loading(is_reloading)
                                         .disabled(is_collab)
                                         .tooltip(Tooltip::text(if is_collab {
-                                            "Reload is not available to guests"
+                                            t("Reload is not available to guests")
                                         } else if is_reloading {
-                                            "Reloading…"
+                                            t("Reloading…")
                                         } else {
-                                            "Reload from Disk"
+                                            t("Reload from Disk")
                                         }))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.reload_worktree(worktree_id, cx);
@@ -7432,7 +7452,7 @@ impl Render for ProjectPanel {
                 .gap_1()
                 .track_focus(&self.focus_handle(cx))
                 .child(
-                    Button::new("open_project", "Open Project")
+                    Button::new("open_project", t("Open Project"))
                         .full_width()
                         .key_binding(KeyBinding::for_action_in(
                             &workspace::Open::default(),
@@ -7459,7 +7479,7 @@ impl Render for ProjectPanel {
                         .child(Divider::horizontal()),
                 )
                 .child(
-                    Button::new("clone_repo", "Clone Repository")
+                    Button::new("clone_repo", t("Clone Repository"))
                         .full_width()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.workspace
@@ -7519,7 +7539,10 @@ impl Render for DraggedProjectEntryView {
                     .bg(cx.theme().colors().background)
                     .map(|this| {
                         if self.selections.len() > 1 && self.selections.contains(&self.selection) {
-                            this.child(Label::new(format!("{} entries", self.selections.len())))
+                            this.child(Label::new(tr!(
+                                "{count} entries",
+                                count = self.selections.len()
+                            )))
                         } else {
                             this.child(if let Some(icon) = &self.icon {
                                 div().child(Icon::from_path(icon.clone()))
@@ -7570,11 +7593,11 @@ impl Panel for ProjectPanel {
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Project Panel")
+        Some(t("Project Panel"))
     }
 
     fn header_title(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Explorer")
+        Some(t("Explorer"))
     }
 
     fn toggle_action(&self) -> Box<dyn Action> {

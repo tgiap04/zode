@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Context as _;
+use i18n::{Message, mark, tr_message};
 use serde::Deserialize;
 
 use crate::host::{ToolFailure, ToolInvocation, ToolOutput, ToolRunner};
@@ -63,7 +64,7 @@ fn simulators_with_runtimes(
     runtime_list: &RuntimeList,
 ) -> anyhow::Result<Vec<Device>> {
     let device_list: DeviceList =
-        serde_json::from_str(devices_json).context("could not read the simulator list")?;
+        serde_json::from_str(devices_json).context(mark("could not read the simulator list"))?;
     let runtime_names: HashMap<&str, &str> = runtime_list
         .runtimes
         .iter()
@@ -132,20 +133,20 @@ fn simulator_state(state: &str) -> DeviceState {
             {
                 DeviceState::Starting
             } else {
-                DeviceState::Unusable(other.to_string())
+                DeviceState::Unusable(other.into())
             }
         }
     }
 }
 
 pub(crate) async fn check_xcode(runner: &dyn ToolRunner) -> Result<(), SectionState> {
-    const INSTALL_XCODE: &str = "Install Xcode from the App Store and open it once.";
+    const INSTALL_XCODE: &str = mark("Install Xcode from the App Store and open it once.");
     let output = match runner.run(ToolInvocation::new(XCODE_SELECT, ["-p"])).await {
         Ok(output) => output,
         Err(ToolFailure::NotFound(_)) => return Err(xcode_missing(INSTALL_XCODE)),
         Err(failure) => {
             return Err(SectionState::Failed {
-                message: failure.to_string(),
+                message: failure.message(),
             });
         }
     };
@@ -157,18 +158,18 @@ pub(crate) async fn check_xcode(runner: &dyn ToolRunner) -> Result<(), SectionSt
         .trim_end_matches('/')
         .ends_with("/CommandLineTools")
     {
-        return Err(xcode_missing(
+        return Err(xcode_missing(mark(
             "Only the Command Line Tools are selected. Install Xcode, then run \
              `sudo xcode-select -s /Applications/Xcode.app`.",
-        ));
+        )));
     }
     Ok(())
 }
 
 fn xcode_missing(hint: &str) -> SectionState {
     SectionState::ToolMissing {
-        tool: "Xcode".to_string(),
-        hint: hint.to_string(),
+        tool: "Xcode".into(),
+        hint: hint.into(),
     }
 }
 
@@ -204,7 +205,7 @@ pub(crate) async fn read_simulators(runner: &dyn ToolRunner) -> SectionState {
         Ok(runtime_list) => runtime_list,
         Err(error) => {
             return SectionState::Failed {
-                message: format!("could not read the runtime list: {error}"),
+                message: tr_message!("could not read the runtime list: {error}", error),
             };
         }
     };
@@ -214,14 +215,14 @@ pub(crate) async fn read_simulators(runner: &dyn ToolRunner) -> SectionState {
         .any(|runtime| runtime.identifier.starts_with(IOS_RUNTIME_PREFIX))
     {
         return SectionState::ToolMissing {
-            tool: "iOS Simulator runtime".to_string(),
-            hint: "Install an iOS runtime in Xcode → Settings → Components.".to_string(),
+            tool: mark("iOS Simulator runtime").into(),
+            hint: mark("Install an iOS runtime in Xcode → Settings → Components.").into(),
         };
     }
     match simulators_with_runtimes(&devices, &runtime_list) {
         Ok(devices) => SectionState::Ready(devices),
         Err(error) => SectionState::Failed {
-            message: format!("{error:#}"),
+            message: Message::of(&error),
         },
     }
 }
@@ -232,7 +233,7 @@ pub(crate) async fn read_simulators(runner: &dyn ToolRunner) -> SectionState {
 pub(crate) async fn read_simulator(
     runner: &dyn ToolRunner,
     udid: &str,
-) -> Result<Option<Device>, String> {
+) -> Result<Option<Device>, Message> {
     let output = run_simctl(
         runner,
         ToolInvocation::new(
@@ -243,16 +244,19 @@ pub(crate) async fn read_simulator(
     .await;
     let devices = successful_stdout(output)?;
     let devices = simulators_with_runtimes(&devices, &RuntimeList::default())
-        .map_err(|error| format!("{error:#}"))?;
+        .map_err(|error| Message::of(&error))?;
     Ok(devices
         .into_iter()
         .find(|device| device.key == DeviceKey::Simulator(udid.to_string())))
 }
 
-fn successful_stdout(result: Result<ToolOutput, ToolFailure>) -> Result<String, String> {
+fn successful_stdout(result: Result<ToolOutput, ToolFailure>) -> Result<String, Message> {
     match result {
         Ok(output) if output.success() => Ok(output.stdout),
-        Ok(output) => Err(format!("simctl failed: {}", output.failure_message())),
-        Err(failure) => Err(failure.to_string()),
+        Ok(output) => Err(tr_message!(
+            "simctl failed: {message}",
+            message = output.failure_message()
+        )),
+        Err(failure) => Err(failure.message()),
     }
 }

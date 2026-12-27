@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{ClipboardItem, Entity, Window};
+use i18n::{mark, t, tr};
 use project::git_store::RepositoryId;
 use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use workspace::{MultiWorkspace, NewCenterTerminal};
@@ -15,6 +16,9 @@ use workspace::{MultiWorkspace, NewCenterTerminal};
 use crate::branch_panel::checkout_deletion;
 use crate::branch_panel::panel::BranchPanel;
 use crate::branch_panel::tree::worktree_label;
+
+/// The toast saying what a checkout takes on disk.
+struct CheckoutSize;
 
 impl BranchPanel {
     pub(crate) fn checkout_context_menu(
@@ -30,6 +34,12 @@ impl BranchPanel {
         // The repository's own checkout is not something git will remove, and
         // offering it would be offering to fail.
         let can_delete = !worktree.is_main;
+        // A checkout on another machine is not on the disk that would be read.
+        let can_measure = !worktree.is_prunable
+            && self
+                .workspace
+                .upgrade()
+                .is_some_and(|workspace| workspace.read(cx).project().read(cx).is_local());
         let label = worktree_label(worktree);
         let worktree = worktree.clone();
         // Read here rather than inside the builder: the builder closure gets no
@@ -54,6 +64,9 @@ impl BranchPanel {
             let path_for_reload = path.clone();
             let remove = panel.clone();
             let path_for_remove = path.clone();
+            let measured = panel.clone();
+            let path_for_size = path.clone();
+            let label_for_size = label.clone();
             let label = label.clone();
 
             // Starting an agent switches to the checkout first, because an
@@ -67,7 +80,7 @@ impl BranchPanel {
                 let start = panel.clone();
                 let worktree = worktree.clone();
                 menu = menu.item(
-                    ContextMenuEntry::new(format!("New {}", builtin.display_name))
+                    ContextMenuEntry::new(tr!("New {agent}", agent = builtin.display_name))
                         .icon(agent_ui::agent_icon(builtin.id))
                         .icon_position(IconPosition::Start)
                         .icon_color(Color::Custom(agent_ui::agent_color(builtin.id)))
@@ -92,7 +105,7 @@ impl BranchPanel {
             let path_for_bypass = path.clone();
             let menu = menu.when(bypass_available, |menu| {
                 menu.item(
-                    ContextMenuEntry::new("Run Agents Without Permission Prompts")
+                    ContextMenuEntry::new(t("Run Agents Without Permission Prompts"))
                         .toggleable(IconPosition::Start, bypass_on)
                         .handler(move |window, cx| {
                             bypass.update(cx, |panel, cx| {
@@ -111,7 +124,7 @@ impl BranchPanel {
             // shown under this card. Offered even when the card shows none, which is
             // exactly when a session started outside Zode is most likely to be missing.
             let menu = menu.item(
-                ContextMenuEntry::new("Reload Agent Sessions")
+                ContextMenuEntry::new(t("Reload Agent Sessions"))
                     .icon(IconName::RotateCw)
                     .icon_position(IconPosition::Start)
                     .handler(move |_, cx| {
@@ -129,7 +142,7 @@ impl BranchPanel {
 
             let menu = menu
                 .item(
-                    ContextMenuEntry::new(if pinned { "Unpin" } else { "Pin to Top" })
+                    ContextMenuEntry::new(if pinned { t("Unpin") } else { t("Pin to Top") })
                         .icon(IconName::Pin)
                         .icon_position(IconPosition::Start)
                         .handler(move |_, cx| {
@@ -137,7 +150,7 @@ impl BranchPanel {
                         }),
                 )
                 .item(
-                    ContextMenuEntry::new("Copy Path")
+                    ContextMenuEntry::new(t("Copy Path"))
                         .icon(IconName::Copy)
                         .icon_position(IconPosition::Start)
                         .handler(move |_, cx| {
@@ -161,7 +174,7 @@ impl BranchPanel {
                 // switched away from. The dock is for the terminal belonging to
                 // the checkout the workspace is already open at.
                 .item(
-                    ContextMenuEntry::new("Open in Terminal")
+                    ContextMenuEntry::new(t("Open in Terminal"))
                         .icon(IconName::Terminal)
                         .icon_position(IconPosition::Start)
                         .handler(move |window, cx| {
@@ -179,8 +192,26 @@ impl BranchPanel {
                         }),
                 );
 
+            let menu = menu.when(can_measure, |menu| {
+                menu.item(
+                    ContextMenuEntry::new(t("Show Size"))
+                        .icon(IconName::Info)
+                        .icon_position(IconPosition::Start)
+                        .handler(move |window, cx| {
+                            measured.update(cx, |panel, cx| {
+                                panel.show_checkout_size(
+                                    path_for_size.clone(),
+                                    label_for_size.clone(),
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }),
+                )
+            });
+
             menu.separator().item(
-                ContextMenuEntry::new("Delete Worktree\u{2026}")
+                ContextMenuEntry::new(t("Delete Worktree\u{2026}"))
                     .icon(IconName::Trash)
                     .icon_position(IconPosition::Start)
                     .icon_color(Color::Error)
@@ -293,17 +324,20 @@ impl BranchPanel {
 
         // Three clauses, and the middle one is the one readers get wrong: the
         // scope is the checkout, but the agent's reach is the whole machine.
-        let detail = format!(
-            "{}\n\nAgents started in this checkout will not ask before they act.\n\nThey still run as you, with your credentials and your network access -- this limits where the setting applies, not what an agent can reach.\n\nOther checkouts are unaffected.",
-            path.display()
+        let detail = tr!(
+            "{path}\n\nAgents started in this checkout will not ask before they act.\n\nThey still run as you, with your credentials and your network access -- this limits where the setting applies, not what an agent can reach.\n\nOther checkouts are unaffected.",
+            path = path.display()
         );
         let prompt = window.prompt(
             gpui::PromptLevel::Warning,
-            "Run agents here without permission prompts?",
+            t("Run agents here without permission prompts?"),
             Some(&detail),
             // Cancel second, so a stray Return does not switch off a safety
             // control.
-            &["Enable", "Cancel"],
+            &[
+                gpui::PromptButton::new(t("Enable")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
 
@@ -342,6 +376,45 @@ impl BranchPanel {
     /// `pub(crate)` so `lifecycle::tests` can drive it directly without going
     /// through the menu's click handler, which only exists to plumb the
     /// entry's own arguments through.
+    pub(crate) fn show_checkout_size(
+        &mut self,
+        path: PathBuf,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let fs = workspace.read(cx).project().read(cx).fs().clone();
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let what: SharedString = label.clone().into();
+            let Some(sizes) =
+                crate::worktree_size::measure(&workspace, fs, vec![path], what, cx).await
+            else {
+                return;
+            };
+            let Some(size) = sizes.first() else {
+                return;
+            };
+            let message = tr!("{label} takes {size}", label, size = size.label());
+            // The window may have closed, and then there is nobody to tell.
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.show_toast(
+                        workspace::Toast::new(
+                            workspace::notifications::NotificationId::unique::<CheckoutSize>(),
+                            message,
+                        ),
+                        cx,
+                    );
+                })
+                .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn confirm_delete_checkout(
         &mut self,
         id: RepositoryId,
@@ -393,6 +466,12 @@ impl BranchPanel {
             &other_live_worktrees,
         );
 
+        let worktrees = self
+            .repos
+            .iter()
+            .find(|repo| repo.id == id)
+            .map(|repo| repo.worktrees.to_vec())
+            .unwrap_or_default();
         let branch = self
             .repos
             .iter()
@@ -402,10 +481,10 @@ impl BranchPanel {
             .map(str::to_string);
         let detail = checkout_deletion::confirm_detail(&label, &path, branch.as_deref(), &plan);
         let choices = checkout_deletion::confirm_choices(&plan, branch.is_some());
-        let buttons: Vec<&str> = choices.iter().map(|(label, _)| *label).collect();
+        let buttons = checkout_deletion::prompt_buttons(&choices);
         let prompt = window.prompt(
             gpui::PromptLevel::Warning,
-            "Delete this worktree?",
+            t("Delete this worktree?"),
             Some(&detail),
             &buttons,
             cx,
@@ -424,10 +503,22 @@ impl BranchPanel {
                 return;
             };
 
-            let receiver = repo.update(cx, |repo, _| repo.remove_worktree(path.clone(), false));
-            // The channel closing means the repository went away mid-delete;
-            // there is nothing to report and nothing to retry.
-            let Ok(result) = receiver.await else { return };
+            let may_go =
+                crate::delete_hook::before_removal(&panel_workspace, &repo, &path, &worktrees, cx)
+                    .await;
+            let result = match may_go {
+                Ok(None) => return,
+                Ok(Some(_removal)) => {
+                    let receiver =
+                        repo.update(cx, |repo, _| repo.remove_worktree(path.clone(), false));
+                    // The channel closing means the repository went away
+                    // mid-delete; there is nothing to report and nothing to
+                    // retry.
+                    let Ok(result) = receiver.await else { return };
+                    result
+                }
+                Err(refusal) => Err(refusal),
+            };
 
             // Only once the worktree is gone: git refuses to delete a branch
             // still checked out anywhere, and `-d` keeps one holding commits
@@ -439,7 +530,7 @@ impl BranchPanel {
                 let receiver = repo.update(cx, |repo, _| repo.delete_branch(false, branch));
                 let deleted = receiver
                     .await
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("the repository went away")));
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!(mark("the repository went away"))));
                 panel
                     .update_in(cx, |panel, window, cx| {
                         panel.report_failure(

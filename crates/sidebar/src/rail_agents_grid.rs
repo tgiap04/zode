@@ -6,6 +6,7 @@ use gpui::{
     Action, App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, Pixels, Point, Subscription, WeakEntity, Window, anchored, deferred,
 };
+use i18n::t;
 use settings::RailAgentMode;
 use ui::{ContextMenu, Tooltip, prelude::*};
 
@@ -110,9 +111,9 @@ impl AgentsGrid {
         let colors = cx.theme().colors();
         let can_skip = crate::rail_agents::has_bypass_flag(tile.agent);
         let meta = if can_skip {
-            "Right-click for a new session, with or without permission prompts"
+            t("Right-click for a new session, with or without permission prompts")
         } else {
-            "Right-click for a new session"
+            t("Right-click for a new session")
         };
         let label = tile.label;
         div()
@@ -185,7 +186,7 @@ impl Render for AgentsGrid {
             .p_2()
             .gap_2()
             .child(
-                Label::new("Agents")
+                Label::new(t("Agents"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -197,11 +198,11 @@ impl Render for AgentsGrid {
                     .justify_between()
                     .child(
                         div().debug_selector(|| DASHBOARD_SELECTOR.into()).child(
-                            Button::new("rail-agents-dashboard", "Dashboard")
+                            Button::new("rail-agents-dashboard", t("Dashboard"))
                                 .start_icon(Icon::new(IconName::LayoutGrid).size(IconSize::Small))
                                 .label_size(LabelSize::Small)
                                 .tooltip(Tooltip::text(
-                                    "Every open agent, by what it needs from you",
+                                    t("Every open agent, by what it needs from you"),
                                 ))
                                 .on_click(cx.listener(|_, _, window, cx| {
                                     window.dispatch_action(
@@ -214,11 +215,11 @@ impl Render for AgentsGrid {
                     )
                     .child(
                         div().debug_selector(|| MANAGE_SELECTOR.into()).child(
-                            Button::new("rail-agents-manage", "Manage")
+                            Button::new("rail-agents-manage", t("Manage"))
                                 .start_icon(Icon::new(IconName::Sliders).size(IconSize::Small))
                                 .label_size(LabelSize::Small)
                                 .tooltip(Tooltip::text(
-                                    "Accounts, more agents, MCP servers, skills, costs and automations",
+                                    t("Accounts, more agents, MCP servers, skills, costs and automations"),
                                 ))
                                 .on_click(cx.listener(|_, _, window, cx| {
                                     window.dispatch_action(

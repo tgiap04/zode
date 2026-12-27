@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, Context, DismissEvent, Entity, Focusable as _, IntoElement as _,
     ParentElement as _, Pixels, Point, Subscription, Window,
 };
+use i18n::{t, tr};
 use ui::ContextMenu;
 
 use crate::projects::project_layout::{ColumnKey, board_columns};
@@ -80,18 +81,21 @@ impl ProjectsSection {
                 })
             };
             for (key, name) in targets {
-                let label = format!("Move to {}", reveal_hidden_characters(&name));
+                let label = tr!("Move to {column}", column = reveal_hidden_characters(&name));
                 menu = move_to(menu, label, key);
             }
             if let Some(field_name) = clears {
                 menu = menu.separator();
-                let label = format!("Clear {}", reveal_hidden_characters(&field_name));
+                let label = tr!(
+                    "Clear {field_name}",
+                    field_name = reveal_hidden_characters(&field_name)
+                );
                 menu = move_to(menu, label, ColumnKey::NoValue);
             }
             let this = this.clone();
             let item_id = menu_item.clone();
             menu.separator()
-                .entry("Remove from project…", None, move |_, cx| {
+                .entry(t("Remove from project…"), None, move |_, cx| {
                     this.update(cx, |this, cx| this.request_remove_item(&item_id, cx))
                         .ok();
                 })

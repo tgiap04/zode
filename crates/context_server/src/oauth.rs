@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use futures::AsyncReadExt as _;
 use futures::channel::mpsc;
-use http_client::{AsyncBody, HttpClient, Request};
+use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request};
 use parking_lot::Mutex as SyncMutex;
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,7 @@ pub const CIMD_URL: &str = "https://zodekit.com/oauth/client-metadata.json";
 /// OAuth endpoints carry sensitive material (authorization codes, PKCE
 /// verifiers, tokens) and must use TLS. Plain HTTP is only permitted for
 /// loopback addresses, per RFC 8252 Section 8.3.
-fn require_https_or_loopback(url: &Url) -> Result<()> {
+pub(crate) fn require_https_or_loopback(url: &Url) -> Result<()> {
     if url.scheme() == "https" {
         return Ok(());
     }
@@ -73,7 +73,7 @@ fn require_https_or_loopback(url: &Url) -> Result<()> {
 /// **Known limitation:** Domain-name URLs that resolve to private IPs are *not*
 /// blocked here — full mitigation requires resolver-level validation (e.g. a
 /// custom `Resolve` implementation). This function only blocks IP-literal URLs.
-fn validate_oauth_url(url: &Url) -> Result<()> {
+pub(crate) fn validate_oauth_url(url: &Url) -> Result<()> {
     require_https_or_loopback(url)?;
 
     if let Some(host) = url.host() {
@@ -677,7 +677,7 @@ pub fn dcr_registration_body(redirect_uri: &str) -> serde_json::Value {
     serde_json::json!({
         "client_name": "Zode",
         "redirect_uris": [redirect_uri],
-        "grant_types": ["authorization_code"],
+        "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
         "token_endpoint_auth_method": "none"
     })
@@ -872,6 +872,7 @@ pub async fn perform_dcr(
         .uri(registration_endpoint.as_str())
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
+        .follow_redirects(RedirectPolicy::NoFollow)
         .body(AsyncBody::from(body_bytes))?;
 
     let mut response = http_client.send(request).await?;
@@ -929,6 +930,38 @@ pub async fn refresh_tokens(
     post_token_request(http_client, token_endpoint, &params).await
 }
 
+/// The codes of RFC 6749 Section 5.2 and RFC 8707 Section 2.
+const KNOWN_TOKEN_ERRORS: [&str; 7] = [
+    "invalid_request",
+    "invalid_client",
+    "invalid_grant",
+    "unauthorized_client",
+    "unsupported_grant_type",
+    "invalid_scope",
+    "invalid_target",
+];
+
+/// A token endpoint said no. What else it said is left out: a server may repeat
+/// the token it was sent.
+#[derive(Debug)]
+pub struct TokenRefused {
+    pub status: u16,
+    /// The OAuth error code, such as `invalid_grant`.
+    pub code: Option<String>,
+}
+
+impl std::fmt::Display for TokenRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "token request failed with status {}", self.status)?;
+        match &self.code {
+            Some(code) => write!(f, ": {code}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for TokenRefused {}
+
 /// POST form-encoded parameters to a token endpoint and parse the response.
 async fn post_token_request(
     http_client: &Arc<dyn HttpClient>,
@@ -946,6 +979,7 @@ async fn post_token_request(
         .uri(token_endpoint.as_str())
         .header("Content-Type", "application/x-www-form-urlencoded")
         .header("Accept", "application/json")
+        .follow_redirects(RedirectPolicy::NoFollow)
         .body(AsyncBody::from(body.into_bytes()))?;
 
     let mut response = http_client.send(request).await?;
@@ -953,11 +987,15 @@ async fn post_token_request(
     if !response.status().is_success() {
         let mut error_body = String::new();
         response.body_mut().read_to_string(&mut error_body).await?;
-        bail!(
-            "token request failed with status {}: {}",
-            response.status(),
-            error_body
-        );
+        let code = serde_json::from_str::<serde_json::Value>(&error_body)
+            .ok()
+            .and_then(|body| Some(body.get("error")?.as_str()?.to_string()))
+            .filter(|code| KNOWN_TOKEN_ERRORS.contains(&code.as_str()));
+        return Err(TokenRefused {
+            status: response.status().as_u16(),
+            code,
+        }
+        .into());
     }
 
     let mut response_body = String::new();
@@ -966,8 +1004,9 @@ async fn post_token_request(
         .read_to_string(&mut response_body)
         .await?;
 
-    let token_response: TokenResponse =
-        serde_json::from_str(&response_body).context("failed to parse token response")?;
+    // The parser's own words can quote what it was given.
+    let token_response: TokenResponse = serde_json::from_str(&response_body)
+        .map_err(|_| anyhow!("failed to parse token response"))?;
 
     Ok(token_response.into_tokens())
 }
@@ -1109,14 +1148,14 @@ pub async fn start_callback_server() -> Result<(
                 Ok(_) => (
                     200,
                     "<html><body><h1>Authorization successful</h1>\
-                     <p>You can close this tab and return to Zed.</p></body></html>",
+                     <p>You can close this tab and return to Zode.</p></body></html>",
                 ),
                 Err(err) => {
                     log::error!("OAuth callback error: {}", err);
                     (
                         400,
                         "<html><body><h1>Authorization failed</h1>\
-                         <p>Something went wrong. Please try again from Zed.</p></body></html>",
+                         <p>Something went wrong. Please try again from Zode.</p></body></html>",
                     )
                 }
             };
@@ -1932,7 +1971,10 @@ mod tests {
         let body = dcr_registration_body("http://127.0.0.1:12345/callback");
         assert_eq!(body["client_name"], "Zode");
         assert_eq!(body["redirect_uris"][0], "http://127.0.0.1:12345/callback");
-        assert_eq!(body["grant_types"][0], "authorization_code");
+        assert_eq!(
+            body["grant_types"],
+            serde_json::json!(["authorization_code", "refresh_token"])
+        );
         assert_eq!(body["response_types"][0], "code");
         assert_eq!(body["token_endpoint_auth_method"], "none");
     }
@@ -2492,6 +2534,59 @@ mod tests {
 
             assert!(result.is_err());
             assert!(result.unwrap_err().to_string().contains("400"));
+        });
+    }
+
+    #[test]
+    fn test_a_refused_token_request_repeats_nothing_the_server_said() {
+        smol::block_on(async {
+            for (body, code) in [
+                (
+                    r#"{"error":"invalid_grant","error_description":"old_refresh_token is spent"}"#,
+                    Some("invalid_grant"),
+                ),
+                (r#"{"error":"old_refresh_token is spent"}"#, None),
+                ("old_refresh_token", None),
+            ] {
+                let client = make_fake_http_client(move |_| {
+                    Box::pin(async move { json_response(400, body) })
+                });
+                let error = refresh_tokens(
+                    &client,
+                    &Url::parse("https://auth.example.com/token").unwrap(),
+                    "old_refresh_token",
+                    "client",
+                    "https://mcp.example.com",
+                )
+                .await
+                .unwrap_err();
+                assert!(!format!("{error:#} {error:?}").contains("old_refresh_token"));
+                let refused = error.downcast_ref::<TokenRefused>().unwrap();
+                assert_eq!(refused.status, 400);
+                assert_eq!(refused.code.as_deref(), code);
+            }
+        });
+    }
+
+    #[test]
+    fn test_what_carries_a_secret_follows_no_redirect() {
+        smol::block_on(async {
+            let client = make_fake_http_client(|request| {
+                Box::pin(async move {
+                    assert_eq!(
+                        request.extensions().get::<RedirectPolicy>(),
+                        Some(&RedirectPolicy::NoFollow)
+                    );
+                    json_response(200, r#"{"access_token":"a","client_id":"c"}"#)
+                })
+            });
+            let endpoint = Url::parse("https://auth.example.com/token").unwrap();
+            refresh_tokens(&client, &endpoint, "r", "c", "https://mcp.example.com")
+                .await
+                .unwrap();
+            perform_dcr(&client, &endpoint, "http://127.0.0.1:1/callback")
+                .await
+                .unwrap();
         });
     }
 

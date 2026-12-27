@@ -4,6 +4,7 @@
 //! The server's messages cross with their file URIs rewritten each way, and a
 //! file an answer points at that exists only there is copied here first.
 
+use i18n::{mark, tr_message};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -45,26 +46,27 @@ pub fn launch_language_server(
     cx: &mut App,
 ) -> Task<Result<HostedLanguageServerStreams>> {
     let Some(hosts) = ExecutionHosts::try_global(cx) else {
-        return Task::ready(Err(anyhow::anyhow!(
+        return Task::ready(Err(anyhow::anyhow!(mark(
             "running on another machine is not available"
-        )));
+        ))));
     };
     let Some(project) = hosts
         .read(cx)
         .project_for_worktree(&worktree, cx)
         .filter(|project| project.read(cx).is_local())
     else {
-        return Task::ready(Err(anyhow::anyhow!(
-            "no open project has {} to run {server_name} for",
-            worktree.display()
-        )));
+        return Task::ready(Err(anyhow::anyhow!(tr_message!(
+            "no open project has {worktree} to run {server_name} for",
+            worktree = worktree.display(),
+            server_name
+        ))));
     };
     let session = hosts.update(cx, |hosts, cx| hosts.session(&project, &host, cx));
     cx.spawn(async move |cx| {
         let session = session.await?;
         cx.update(|cx| session.update(cx, |session, cx| session.ensure_synced(cx)))
             .await
-            .context("copying the project's files")?;
+            .context(mark("copying the project's files"))?;
         let (mappings, processes, client, cache_root, fs, lease) = cx.update(|cx| {
             session.update(cx, |session, cx| {
                 let style = session.path_style(cx);
@@ -98,7 +100,7 @@ pub fn launch_language_server(
         let cwd = mappings
             .iter()
             .find_map(|mapping| mapping.to_remote(&worktree))
-            .context("the worktree has no copy there")?;
+            .context(mark("the worktree has no copy there"))?;
         let process = processes
             .update(cx, |processes, cx| {
                 processes.spawn(

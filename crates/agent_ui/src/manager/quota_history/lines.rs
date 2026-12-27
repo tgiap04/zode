@@ -3,6 +3,7 @@
 
 use agent_usage::{ReadingPoint, ReadingSeries};
 use gpui::SharedString;
+use i18n::tr;
 
 pub(super) const DAYS: i64 = 14;
 const RANGE_SECONDS: i64 = DAYS * 24 * 60 * 60;
@@ -69,7 +70,7 @@ pub(super) fn last_value(line: &Line, now: i64) -> Option<String> {
     let ReadingPoint(_, used, resets_at) = line.points.last()?;
     resets_at
         .is_none_or(|resets_at| resets_at > now)
-        .then(|| format!("{used}% used"))
+        .then(|| tr!("{used}% used", used))
 }
 
 /// The unbroken stretches of a line, as corners in a box `width` by `height`

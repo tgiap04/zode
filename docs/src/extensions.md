@@ -8,6 +8,7 @@ description: "Extend Zode with themes, language support, AI tools, and more thro
 Zode lets you add new functionality using user-defined extensions.
 
 - [Installing Extensions](./extensions/installing-extensions.md)
+- [Panels and File Views](./extensions/extension-panels.md)
 - [Extension Capabilities](./extensions/capabilities.md)
 - [Developing Extensions](./extensions/developing-extensions.md)
   - [Developing Language Extensions](./extensions/languages.md)
@@ -15,6 +16,7 @@ Zode lets you add new functionality using user-defined extensions.
   - [Themes (not loaded)](./extensions/themes.md)
   - [Icon Themes (not loaded)](./extensions/icon-themes.md)
   - [Developing Snippets](./extensions/snippets.md)
+  - [Developing Panels and File Views](./extensions/developing-panels.md)
 
 ## Agent-server extensions are not supported
 

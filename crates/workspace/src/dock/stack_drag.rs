@@ -22,6 +22,7 @@ use gpui::{
     AnyElement, Axis, Context, Div, DragMoveEvent, EntityId, IntoElement, ParentElement, Render,
     SharedString, Stateful, Styled, Window, px,
 };
+use i18n::t;
 use std::sync::Arc;
 use ui::{IconButton, IconName, Tab, Tooltip, prelude::*};
 
@@ -132,7 +133,7 @@ impl Dock {
             .child(
                 IconButton::new(("hide-stacked-panel", panel_id), IconName::Close)
                     .icon_size(IconSize::Small)
-                    .tooltip(move |_window, cx| Tooltip::simple("Hide Panel", cx))
+                    .tooltip(move |_window, cx| Tooltip::simple(t("Hide Panel"), cx))
                     .on_click(cx.listener(move |dock, _, window, cx| {
                         dock.hide_panel_by_id(panel_id, window, cx);
                     })),

@@ -4,6 +4,7 @@
 use std::{fmt, slice::from_ref};
 
 use gpui::{ClipboardItem, Context, ElementId, Window};
+use i18n::{t, tr};
 use text::BufferSnapshot;
 use util::ResultExt as _;
 use workspace::{Toast, item::ItemEvent, notifications::NotificationId};
@@ -39,15 +40,15 @@ pub(crate) enum WriteFailure {
 impl fmt::Display for WriteFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            WriteFailure::ReadOnly => "the file is read-only",
-            WriteFailure::RowChanged => "the row was changed elsewhere",
-            WriteFailure::ColumnsChanged => "the columns were changed elsewhere",
-            WriteFailure::RowGone => "the row is no longer there",
-            WriteFailure::UnterminatedQuote => "a quote in that row is never closed",
+            WriteFailure::ReadOnly => t("the file is read-only"),
+            WriteFailure::RowChanged => t("the row was changed elsewhere"),
+            WriteFailure::ColumnsChanged => t("the columns were changed elsewhere"),
+            WriteFailure::RowGone => t("the row is no longer there"),
+            WriteFailure::UnterminatedQuote => t("a quote in that row is never closed"),
             WriteFailure::DelimiterWouldChange => {
-                "the file would then be opened with another delimiter"
+                t("the file would then be opened with another delimiter")
             }
-            WriteFailure::RowsSorted => "rows cannot be moved while the table is sorted",
+            WriteFailure::RowsSorted => t("rows cannot be moved while the table is sorted"),
         })
     }
 }
@@ -377,15 +378,19 @@ impl CsvPreviewView {
                 let shown = util::truncate_and_trailoff(&typed, SHOWN_VALUE_CHARACTERS);
                 Toast::new(
                     id,
-                    format!("The cell was not written: {failure}. You typed: {shown}"),
+                    tr!(
+                        "The cell was not written: {failure}. You typed: {shown}",
+                        failure,
+                        shown
+                    ),
                 )
-                .on_click("Copy Value", move |_, cx| {
+                .on_click(t("Copy Value"), move |_, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(typed.clone()));
                 })
             }
             None => Toast::new(
                 NotificationId::unique::<UnwrittenChange>(),
-                format!("The table changed nothing: {failure}."),
+                tr!("The table changed nothing: {failure}.", failure),
             ),
         };
         let workspace = self.workspace.clone();

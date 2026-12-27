@@ -3,6 +3,9 @@ pub mod mappings;
 pub use alacritty_terminal;
 
 mod agent_image_hints;
+#[cfg(test)]
+mod kept_terminal_tests;
+mod keyboard_protocol;
 mod predictive_echo;
 mod pty_info;
 mod terminal_color_scheme;
@@ -67,12 +70,12 @@ use mappings::mouse::{
 
 use collections::{HashMap, VecDeque};
 use futures::StreamExt;
-pub use pty_info::ProcessInfo;
 use pty_info::{ProcessIdGetter, PtyProcessInfo};
+pub use pty_info::{ProcessInfo, running_process};
 use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore};
 use smol::channel::{Receiver, Sender};
-use task::{HideStrategy, Shell, SpawnInTerminal};
+use task::{HideStrategy, Shell, ShellKind, SpawnInTerminal};
 use terminal_hyperlinks::RegexSearches;
 use terminal_settings::{AlternateScroll, CursorShape, TerminalSettings};
 use theme::Theme;
@@ -102,13 +105,16 @@ use gpui::{
     Rgba, ScrollWheelEvent, Size, Task, TouchPhase, Window, actions, black, px,
 };
 
-use crate::mappings::{colors::to_alac_rgb, keys::to_esc_str};
+use crate::mappings::colors::to_alac_rgb;
 
 actions!(
     terminal,
     [
         /// Clears the terminal screen.
         Clear,
+        /// Leaves the mouse, paste, screen and keyboard modes a program left the
+        /// terminal in, without ending it or losing the scrollback.
+        ResetTerminal,
         /// Copies selected text to the clipboard.
         Copy,
         /// Pastes from the clipboard.
@@ -539,6 +545,7 @@ impl TerminalBuilder {
         let config = Config {
             scrolling_history,
             default_cursor_style,
+            kitty_keyboard: true,
             ..Config::default()
         };
 
@@ -554,7 +561,23 @@ impl TerminalBuilder {
         let term = Arc::new(FairMutex::new(term));
 
         let terminal_type_is_remote = matches!(terminal_type, TerminalType::RemoteBacked { .. });
+        let kept = options
+            .local_process
+            .as_ref()
+            .and_then(|process| Some((process.pid, process.kept.as_ref()?)));
+        let kept_process =
+            kept.map(|(pid, kept)| Arc::new(PtyProcessInfo::reported(pid, kept.foreground)));
+        let shell = kept.map_or(Shell::System, |(_, kept)| {
+            Shell::Program(kept.shell_program.clone())
+        });
+        #[cfg(windows)]
+        let shell_program = kept.map(|(_, kept)| {
+            Self::resolve_path(&kept.shell_program)
+                .log_err()
+                .unwrap_or(kept.shell_program.clone())
+        });
         let terminal = Terminal {
+            kept_process,
             task: options.task,
             terminal_type,
             completion_tx: options.completion_tx,
@@ -593,10 +616,10 @@ impl TerminalBuilder {
             last_hyperlink_search_position: None,
             mouse_down_hyperlink: None,
             #[cfg(windows)]
-            shell_program: None,
+            shell_program,
             activation_script: Vec::new(),
             template: CopyTemplate {
-                shell: Shell::System,
+                shell,
                 env: HashMap::default(),
                 cursor_shape,
                 alternate_scroll,
@@ -610,6 +633,7 @@ impl TerminalBuilder {
             last_input_at: None,
             unsent_input: UnsentInput::default(),
             last_enter_at: None,
+            pressed_keys: Vec::new(),
             event_loop_task: Task::ready(Ok(())),
             background_executor: background_executor.clone(),
             path_style,
@@ -763,6 +787,7 @@ impl TerminalBuilder {
             let config = Config {
                 scrolling_history,
                 default_cursor_style,
+                kitty_keyboard: true,
                 ..Config::default()
             };
 
@@ -852,6 +877,7 @@ impl TerminalBuilder {
                 ),
                 replaying: Arc::default(),
                 local_process: None,
+                kept_process: None,
                 vi_mode_enabled: false,
                 is_remote_terminal,
                 last_mouse_move_time: Instant::now(),
@@ -879,6 +905,7 @@ impl TerminalBuilder {
                 last_input_at: None,
                 unsent_input: UnsentInput::default(),
                 last_enter_at: None,
+                pressed_keys: Vec::new(),
                 event_loop_task: Task::ready(Ok(())),
                 background_executor,
                 path_style,
@@ -893,31 +920,14 @@ impl TerminalBuilder {
                 input_log: Vec::new(),
             };
 
-            if !activation_script.is_empty() && no_task {
-                for activation_script in activation_script {
-                    terminal.write_to_pty(activation_script.into_bytes());
-                    // Simulate enter key press
-                    // NOTE(PowerShell): using `\r\n` will put PowerShell in a continuation mode (infamous >> character)
-                    // and generally mess up the rendering.
-                    terminal.write_to_pty(b"\x0d");
-                }
-                // In order to clear the screen at this point, we have two options:
-                // 1. We can send a shell-specific command such as "clear" or "cls"
-                // 2. We can "echo" a marker message that we will then catch when handling a Wakeup event
-                //    and clear the screen using `terminal.clear()` method
-                // We cannot issue a `terminal.clear()` command at this point as alacritty is evented
-                // and while we have sent the activation script to the pty, it will be executed asynchronously.
-                // Therefore, we somehow need to wait for the activation script to finish executing before we
-                // can proceed with clearing the screen.
-                terminal.write_to_pty(shell_kind.clear_screen_command().as_bytes());
-                // Simulate enter key press
-                terminal.write_to_pty(b"\x0d");
-            }
-
-            Ok(TerminalBuilder {
+            let builder = TerminalBuilder {
                 terminal,
                 events_rx,
-            })
+            };
+            if no_task {
+                builder.type_activation_script(activation_script, shell_kind);
+            }
+            Ok(builder)
         };
         // the thread we spawn things on has an effect on signal handling
         if !cfg!(target_os = "windows") {
@@ -927,7 +937,61 @@ impl TerminalBuilder {
         }
     }
 
+    /// Types into a shell that just started what activates its environment.
+    pub fn type_activation_script(&self, activation_script: Vec<String>, shell_kind: ShellKind) {
+        if activation_script.is_empty() {
+            return;
+        }
+        let terminal = &self.terminal;
+        for activation_script in activation_script {
+            terminal.write_to_pty(activation_script.into_bytes());
+            // Simulate enter key press
+            // NOTE(PowerShell): using `\r\n` will put PowerShell in a continuation mode (infamous >> character)
+            // and generally mess up the rendering.
+            terminal.write_to_pty(b"\x0d");
+        }
+        // In order to clear the screen at this point, we have two options:
+        // 1. We can send a shell-specific command such as "clear" or "cls"
+        // 2. We can "echo" a marker message that we will then catch when handling a Wakeup event
+        //    and clear the screen using `terminal.clear()` method
+        // We cannot issue a `terminal.clear()` command at this point as alacritty is evented
+        // and while we have sent the activation script to the pty, it will be executed asynchronously.
+        // Therefore, we somehow need to wait for the activation script to finish executing before we
+        // can proceed with clearing the screen.
+        terminal.write_to_pty(shell_kind.clear_screen_command().as_bytes());
+        // Simulate enter key press
+        terminal.write_to_pty(b"\x0d");
+    }
+
+    /// Reads what runs in a kept terminal, so that its tab has its title and
+    /// its folder from the start. Blocking.
+    pub fn read_kept_process(&self) {
+        if let Some(process) = &self.terminal.kept_process {
+            process.load();
+        }
+    }
+
+    /// [`Terminal::replay_size`] before there is a terminal to show.
+    pub fn replay_size(&mut self, columns: u16, rows: u16) {
+        self.terminal.replay_size(columns, rows);
+    }
+
+    /// [`Terminal::replay_output`] before there is a terminal to show, so that
+    /// a long history can be drawn on a background thread.
+    pub fn replay_output(&mut self, bytes: &[u8]) {
+        self.terminal.replaying.store(true, Ordering::Relaxed);
+        // A synchronized update left open is watched once subscribed.
+        self.terminal.draw_remote_output(bytes);
+        self.terminal.replaying.store(false, Ordering::Relaxed);
+    }
+
     pub fn subscribe(mut self, cx: &mut Context<Terminal>) -> Terminal {
+        let open_sync = self
+            .terminal
+            .remote_parser
+            .as_ref()
+            .and_then(|parser| parser.sync_timeout().sync_timeout());
+        self.terminal.watch_remote_sync(open_sync, cx);
         //Event loop
         self.terminal.event_loop_task = cx.spawn(async move |terminal, cx| {
             while let Some(event) = self.events_rx.next().await {
@@ -1148,6 +1212,9 @@ pub enum RemoteTerminalCommand {
     },
     /// The terminal wants the remote process gone: a task was cancelled.
     Close,
+    /// The user reset a kept terminal: whoever replays its output later is to
+    /// draw this too. It is not for the program.
+    Reset(Vec<u8>),
 }
 
 #[derive(Default)]
@@ -1166,6 +1233,22 @@ pub struct LocalProcess {
     pub working_directory: Option<PathBuf>,
     pub path_hyperlink_regexes: Vec<String>,
     pub path_hyperlink_timeout_ms: u64,
+    /// Set for an ordinary terminal, whose title and folder follow what runs
+    /// in it.
+    pub kept: Option<KeptTerminal>,
+}
+
+/// An ordinary terminal that another process keeps running, so that it outlives
+/// the app.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeptTerminal {
+    /// What it is found by again.
+    pub id: String,
+    pub shell_program: String,
+    pub foreground: Option<u32>,
+    /// Whether it was started for a tab that has yet to be there. Should that
+    /// not come to be, nobody would ever end it.
+    pub awaits_tab: bool,
 }
 
 #[derive(Default)]
@@ -1426,6 +1509,8 @@ pub struct Terminal {
     vi_mode_enabled: bool,
     is_remote_terminal: bool,
     local_process: Option<LocalProcess>,
+    /// What runs in a terminal that [`LocalProcess::kept`] is set for.
+    kept_process: Option<Arc<PtyProcessInfo>>,
     /// Shared with the emulator's listener; see [`Terminal::replay_output`].
     replaying: Arc<AtomicBool>,
     last_mouse_move_time: Instant,
@@ -1469,6 +1554,8 @@ pub struct Terminal {
     last_input_at: Option<Instant>,
     unsent_input: UnsentInput,
     last_enter_at: Option<Instant>,
+    /// Keys down whose release the program asked to hear of.
+    pressed_keys: Vec<String>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
     background_executor: BackgroundExecutor,
     path_style: PathStyle,
@@ -2179,23 +2266,30 @@ impl Terminal {
     /// multi-byte character: the parser carries its state to the next call.
     /// A snapshot that starts with a full reset is fed the same way.
     pub fn feed_remote_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        // Images are decoded here, before the terminal is locked.
-        let text = self.filter_images(bytes);
-        let parser = self.remote_parser.get_or_insert_with(RemoteParser::new);
-        let sync_deadline = {
-            let mut term = self.term.lock();
-            if self.local_process.is_some() {
-                self.remote_tap_slot.observe(bytes);
-            }
-            parser.advance(&mut *term, &text);
-            if let Some(filter) = self.remote_image_filter.as_mut() {
-                filter.parsed(&mut *term, parser.sync_bytes_count());
-            }
-            parser.sync_timeout().sync_timeout()
-        };
+        let sync_deadline = self.draw_remote_output(bytes);
         self.watch_remote_sync(sync_deadline, cx);
         self.record_pty_output();
         cx.emit(Event::Wakeup);
+        if let Some(process) = &self.kept_process {
+            process.emit_title_changed_if_changed(cx);
+        }
+    }
+
+    /// Parses `bytes` into the grid; returns when a synchronized update they
+    /// left open is to be given up.
+    fn draw_remote_output(&mut self, bytes: &[u8]) -> Option<Instant> {
+        // Images are decoded here, before the terminal is locked.
+        let text = self.filter_images(bytes);
+        let parser = self.remote_parser.get_or_insert_with(RemoteParser::new);
+        let mut term = self.term.lock();
+        if self.local_process.is_some() {
+            self.remote_tap_slot.observe(bytes);
+        }
+        parser.advance(&mut *term, &text);
+        if let Some(filter) = self.remote_image_filter.as_mut() {
+            filter.parsed(&mut *term, parser.sync_bytes_count());
+        }
+        parser.sync_timeout().sync_timeout()
     }
 
     /// What the parser is to be handed in place of `bytes`. Once it has been,
@@ -2221,6 +2315,62 @@ impl Terminal {
         self.feed_remote_output(bytes, cx);
         self.replaying.store(false, Ordering::Relaxed);
         self.recent_pty_output.clear();
+    }
+
+    /// Has what is replayed next wrapped as it was on a screen of this size.
+    /// The process already has it, or had, so it is not told.
+    pub fn replay_size(&mut self, columns: u16, rows: u16) {
+        let mut bounds = TerminalBounds::default();
+        bounds.bounds.size.width = bounds.cell_width * f32::from(columns.max(1));
+        bounds.bounds.size.height = bounds.line_height * f32::from(rows.max(1));
+        self.last_content.terminal_bounds = bounds;
+        self.images.set_metrics(cell_metrics(&bounds));
+        self.term.lock().resize(bounds);
+    }
+
+    /// The id this terminal is kept running under, when it outlives the app.
+    pub fn kept_id(&self) -> Option<&str> {
+        let kept = self.local_process.as_ref()?.kept.as_ref()?;
+        Some(&kept.id)
+    }
+
+    pub fn has_tab(&mut self) {
+        if let Some(process) = &mut self.local_process
+            && let Some(kept) = &mut process.kept
+        {
+            kept.awaits_tab = false;
+        }
+    }
+
+    /// Ends a kept terminal's process, which dropping the terminal does not.
+    pub fn end_kept(&self) {
+        if self.kept_id().is_some()
+            && let TerminalType::RemoteBacked { commands } = &self.terminal_type
+        {
+            self.send_remote_command(commands, RemoteTerminalCommand::Close);
+        }
+    }
+
+    /// Takes over a shell that ran before this terminal was there. Its end is
+    /// the user's doing whatever its exit code, and not a failure to start.
+    pub fn continue_kept(&mut self) {
+        self.keyboard_input_sent = true;
+    }
+
+    pub fn kept_foreground_changed(&mut self, pid: u32, cx: &mut Context<Self>) {
+        if let Some(process) = &self.kept_process {
+            process.report(pid, cx);
+        }
+    }
+
+    /// Prints a line of Zode's own, which no process wrote.
+    pub fn say(&mut self, line: &str, cx: &mut Context<Self>) {
+        let start = if self.term.lock().grid().cursor.point.column.0 > 0 {
+            "\n"
+        } else {
+            ""
+        };
+        self.write_output(format!("{start}\x1b[2m[{line}]\x1b[0m\n").as_bytes(), cx);
     }
 
     /// While a synchronized update is open the parser holds every byte back
@@ -2295,6 +2445,12 @@ impl Terminal {
     }
 
     pub fn input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
+        self.send_input(input.into(), None);
+    }
+
+    /// Writes what the user typed. `meaning` is what it types for a program
+    /// that asked for no keyboard protocol, where that is not what is sent.
+    fn send_input(&mut self, input: Cow<'static, [u8]>, meaning: Option<Cow<'static, [u8]>>) {
         self.events
             .push_back(InternalEvent::Scroll(AlacScroll::Bottom));
         self.events.push_back(InternalEvent::SetSelection(None));
@@ -2304,9 +2460,9 @@ impl Terminal {
         // Once the user has typed or pasted, the key is about their own
         // input, not the program's copy from before it.
         self.program_copy = None;
-        let input = input.into();
-        self.unsent_input.on_input(&input);
-        if is_enter(&input) {
+        let meant = meaning.as_deref().unwrap_or(&input);
+        self.unsent_input.on_input(meant);
+        if is_enter(meant) {
             self.last_enter_at = self.last_input_at;
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -2314,7 +2470,7 @@ impl Terminal {
 
         if let Some(predictive_echo) = self.predictive_echo.as_mut() {
             let row = CursorRow::of(&self.term.lock_unfair());
-            predictive_echo.on_input(&input, row.as_ref(), self.background_executor.now());
+            predictive_echo.on_input(meant, row.as_ref(), self.background_executor.now());
         }
 
         self.write_to_pty(input);
@@ -2615,22 +2771,7 @@ impl Terminal {
     }
 
     pub fn try_keystroke(&mut self, keystroke: &Keystroke, option_as_meta: bool) -> bool {
-        if self.vi_mode_enabled {
-            self.vi_motion(keystroke);
-            return true;
-        }
-
-        // Keep default terminal behavior
-        let esc = to_esc_str(keystroke, &self.last_content.mode, option_as_meta);
-        if let Some(esc) = esc {
-            match esc {
-                Cow::Borrowed(string) => self.input(string.as_bytes()),
-                Cow::Owned(string) => self.input(string.into_bytes()),
-            };
-            true
-        } else {
-            false
-        }
+        self.try_key_press(keystroke, false, option_as_meta)
     }
 
     pub fn try_modifiers_change(
@@ -2866,6 +3007,8 @@ impl Terminal {
     }
 
     pub fn focus_out(&mut self) {
+        // Keys still held are let go where this terminal cannot hear it.
+        self.pressed_keys.clear();
         if self.last_content.mode.contains(TermMode::FOCUS_IN_OUT) {
             self.write_to_pty("\x1b[O".as_bytes());
         }
@@ -3297,10 +3440,14 @@ impl Terminal {
                 .read()
                 .as_ref()
                 .map(|process| process.cwd.clone()),
-            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => self
-                .local_process
-                .as_ref()
-                .and_then(|process| process.working_directory.clone()),
+            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => {
+                let running = self
+                    .kept_process
+                    .as_ref()
+                    .and_then(|process| Some(process.current.read().as_ref()?.cwd.clone()))
+                    .filter(|cwd| !cwd.as_os_str().is_empty());
+                running.or_else(|| self.local_process.as_ref()?.working_directory.clone())
+            }
         }
     }
 
@@ -3318,8 +3465,8 @@ impl Terminal {
                 .title_override
                 .as_ref()
                 .map(|title_override| title_override.to_string())
-                .unwrap_or_else(|| match &self.terminal_type {
-                    TerminalType::Pty { info, .. } => info
+                .unwrap_or_else(|| match self.process_info() {
+                    Some(info) => info
                         .current
                         .read()
                         .as_ref()
@@ -3351,9 +3498,7 @@ impl Terminal {
                             format!("{process_file} — {process_name}")
                         })
                         .unwrap_or_else(|| "Terminal".to_string()),
-                    TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => {
-                        "Terminal".to_string()
-                    }
+                    None => "Terminal".to_string(),
                 }),
         }
     }
@@ -3378,10 +3523,19 @@ impl Terminal {
         }
     }
 
-    pub fn pid(&self) -> Option<sysinfo::Pid> {
+    fn process_info(&self) -> Option<&Arc<PtyProcessInfo>> {
         match &self.terminal_type {
-            TerminalType::Pty { info, .. } => info.pid(),
-            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => self
+            TerminalType::Pty { info, .. } => Some(info),
+            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => {
+                self.kept_process.as_ref()
+            }
+        }
+    }
+
+    pub fn pid(&self) -> Option<sysinfo::Pid> {
+        match self.process_info() {
+            Some(info) => info.pid(),
+            None => self
                 .local_process
                 .as_ref()
                 .map(|process| sysinfo::Pid::from_u32(process.pid)),
@@ -3391,17 +3545,11 @@ impl Terminal {
     /// The program in the foreground of this terminal, as last read. `None` for
     /// a terminal with no process on this machine.
     pub fn foreground_process(&self) -> Option<ProcessInfo> {
-        match &self.terminal_type {
-            TerminalType::Pty { info, .. } => info.current.read().clone(),
-            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => None,
-        }
+        self.process_info()?.current.read().clone()
     }
 
     pub fn pid_getter(&self) -> Option<&ProcessIdGetter> {
-        match &self.terminal_type {
-            TerminalType::Pty { info, .. } => Some(info.pid_getter()),
-            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => None,
-        }
+        Some(self.process_info()?.pid_getter())
     }
 
     fn note_scroll_sent_to_pty(&mut self) {
@@ -3647,6 +3795,13 @@ unsafe fn append_text_to_term(term: &mut Term<ZodeListener>, text_lines: &[&str]
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        let kept = self
+            .local_process
+            .as_ref()
+            .and_then(|process| process.kept.as_ref());
+        if kept.is_some_and(|kept| kept.awaits_tab) {
+            self.end_kept();
+        }
         if let TerminalType::Pty { pty_tx, info } =
             std::mem::replace(&mut self.terminal_type, TerminalType::DisplayOnly)
         {

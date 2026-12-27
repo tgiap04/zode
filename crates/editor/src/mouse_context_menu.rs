@@ -225,6 +225,9 @@ pub fn deploy_context_menu(
         let evaluate_selection = window.is_action_available(&EvaluateSelectedText, cx);
         let run_to_cursor = window.is_action_available(&RunToCursor, cx);
         let format_selections = window.is_action_available(&FormatSelections, cx);
+        let send_to_agent = has_selections
+            && !editor.is_masked(cx)
+            && window.is_action_available(&zode_actions::agent::SendSelectionToAgent, cx);
         let is_markdown = editor
             .buffer()
             .read(cx)
@@ -285,6 +288,12 @@ pub fn deploy_context_menu(
                 .action("Copy", Box::new(Copy))
                 .action("Copy and Trim", Box::new(CopyAndTrim))
                 .action("Paste", Box::new(Paste))
+                .when(send_to_agent, |builder| {
+                    builder.action(
+                        "Send Selection to Agent",
+                        Box::new(zode_actions::agent::SendSelectionToAgent),
+                    )
+                })
                 .separator()
                 .action_disabled_when(
                     !has_reveal_target,

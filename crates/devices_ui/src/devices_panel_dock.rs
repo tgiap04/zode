@@ -1,4 +1,5 @@
 use gpui::{App, Context, EventEmitter, FocusHandle, Focusable, Pixels, Window};
+use i18n::t;
 use settings::Settings as _;
 use ui::IconName;
 use workspace::dock::{DockPosition, Panel, PanelEvent};
@@ -51,12 +52,12 @@ impl Panel for DevicesPanel {
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Devices")
+        Some(t("Devices"))
     }
 
     /// Drawn by the dock in its own header strip, beside the panel buttons.
     fn header_title(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Devices")
+        Some(t("Devices"))
     }
 
     fn toggle_action(&self) -> Box<dyn gpui::Action> {

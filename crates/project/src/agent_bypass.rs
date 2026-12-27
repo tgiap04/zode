@@ -36,7 +36,7 @@ pub enum BypassCheck {
     Absent { flag: &'static str, binary: PathBuf },
     /// No answer could be obtained. Not the same as `Absent`, and reported
     /// differently, but it refuses just the same.
-    Unprobed { reason: String },
+    Unprobed { reason: i18n::Message },
 }
 
 /// Both streams, merged.

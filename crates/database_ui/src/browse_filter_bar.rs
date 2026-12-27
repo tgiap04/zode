@@ -12,6 +12,7 @@ use crate::query::{Filter, FilterOp, QueryState, TableBrowse, ValueKind};
 use crate::sql_dialect::{Dialect, Feature};
 use database::protocol::{Cell, ResultSet};
 use gpui::{ClickEvent, Context, Entity, Pixels, Point, WeakEntity, Window};
+use i18n::t;
 use settings::Settings as _;
 use ui::{ContextMenu, Tooltip, prelude::*};
 use ui_input::InputField;
@@ -148,7 +149,7 @@ impl BrowseFilterBar {
 }
 
 fn new_input(window: &mut Window, cx: &mut App) -> Entity<InputField> {
-    cx.new(|cx| InputField::new(window, cx, "Value"))
+    cx.new(|cx| InputField::new(window, cx, t("Value")))
 }
 
 impl DatabasePanel {
@@ -397,7 +398,7 @@ impl DatabasePanel {
                     h_flex()
                         .gap_1()
                         .child(
-                            Button::new("database-filter-add", "Add Filter")
+                            Button::new("database-filter-add", t("Add Filter"))
                                 .size(ButtonSize::Compact)
                                 .on_click(cx.listener(|this, _event, window, cx| {
                                     this.add_filter_row(window, cx);
@@ -405,17 +406,17 @@ impl DatabasePanel {
                         )
                         .child(div().flex_1())
                         .child(
-                            Button::new("database-filter-clear", "Clear")
+                            Button::new("database-filter-clear", t("Clear"))
                                 .size(ButtonSize::Compact)
                                 .on_click(cx.listener(|this, _event, window, cx| {
                                     this.clear_filters(window, cx);
                                 })),
                         )
                         .child(
-                            Button::new("database-filter-apply", "Apply")
+                            Button::new("database-filter-apply", t("Apply"))
                                 .size(ButtonSize::Compact)
                                 .style(ButtonStyle::Filled)
-                                .tooltip(|_window, cx| Tooltip::simple("Apply (Enter)", cx))
+                                .tooltip(|_window, cx| Tooltip::simple(t("Apply (Enter)"), cx))
                                 .on_click(cx.listener(|this, _event, window, cx| {
                                     this.apply_filters(window, cx);
                                 })),
@@ -491,7 +492,7 @@ impl DatabasePanel {
             .child(
                 IconButton::new(("database-filter-remove", index), IconName::Close)
                     .icon_size(IconSize::Small)
-                    .tooltip(|_window, cx| Tooltip::simple("Remove Filter", cx))
+                    .tooltip(|_window, cx| Tooltip::simple(t("Remove Filter"), cx))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.remove_filter_row(index, cx);
                     })),

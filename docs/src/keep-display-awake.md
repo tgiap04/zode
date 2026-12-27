@@ -85,6 +85,31 @@ granted or you turn the switch off, so a session bus that is not answering yet
 at login is picked up without a restart. The warning in the log is written on
 the first refusal only.
 
+## Keeping only the computer awake
+
+If agents should go on working while the screen turns off, turn the automatic
+display switch off and this one on:
+
+```json [settings]
+{
+  "keep_display_awake": false,
+  "keep_system_awake": true
+}
+```
+
+While an agent is producing output, Zode asks the operating system not to sleep
+and leaves the display free to dim, turn off and lock. It follows the same rules
+as the display hold, with two differences: only agent tabs count, not terminals,
+and nothing is held while the display is, since a lit display already keeps the
+computer awake. It lets go about a minute after the last agent goes quiet, on
+battery, and when Zode quits.
+
+macOS takes a `PreventUserIdleSystemSleep` assertion and Windows
+`ES_SYSTEM_REQUIRED`. Linux has no such hold here yet, so the setting does
+nothing there. It is off by default, and can be flipped from the eye icon's menu
+(**Keep Computer Awake While an Agent Works, Display Off**) or on the Agents
+page of the Settings window.
+
 ## The status bar switch
 
 There is an eye icon on the status bar. It is lit while the display is being
@@ -97,6 +122,10 @@ switches and one line saying what is actually happening:
 | Nothing is producing output     | Nothing to hold it for                                       |
 | Paused - running on battery     | Something is producing output, but the machine is on battery |
 | The system refused the request  | Everything says yes and the OS still said no                 |
+
+With [only the computer](#keeping-only-the-computer-awake) to be kept awake, the
+line can also read "The computer is kept awake; the display may turn off" or "No
+agent is working".
 
 The line exists because three of those four states are the same dimmed icon.
 The tooltip names the tab responsible when there is one — an agent's label or

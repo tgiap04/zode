@@ -47,6 +47,19 @@ pub(crate) mod documents {
         include_str!("graphql_documents/close_pull_request.graphql");
     pub const REOPEN_PULL_REQUEST: &str =
         include_str!("graphql_documents/reopen_pull_request.graphql");
+    pub const MARK_PULL_REQUEST_READY: &str =
+        include_str!("graphql_documents/mark_pull_request_ready.graphql");
+    pub const CONVERT_PULL_REQUEST_TO_DRAFT: &str =
+        include_str!("graphql_documents/convert_pull_request_to_draft.graphql");
+    pub const ENABLE_AUTO_MERGE: &str = include_str!("graphql_documents/enable_auto_merge.graphql");
+    pub const DISABLE_AUTO_MERGE: &str =
+        include_str!("graphql_documents/disable_auto_merge.graphql");
+    pub const ENQUEUE_PULL_REQUEST: &str =
+        include_str!("graphql_documents/enqueue_pull_request.graphql");
+    pub const DEQUEUE_PULL_REQUEST: &str =
+        include_str!("graphql_documents/dequeue_pull_request.graphql");
+    pub const PULL_REQUEST_STACK: &str =
+        include_str!("graphql_documents/pull_request_stack.graphql");
     pub const DELETE_BRANCH_AT: &str = include_str!("graphql_documents/delete_branch_at.graphql");
     pub const PULL_REQUEST_REVIEW_THREADS: &str =
         include_str!("graphql_documents/pull_request_review_threads.graphql");
@@ -59,6 +72,10 @@ pub(crate) mod documents {
     pub const SUBJECT_REACTIONS: &str = include_str!("graphql_documents/subject_reactions.graphql");
     pub const ADD_REACTION: &str = include_str!("graphql_documents/add_reaction.graphql");
     pub const REMOVE_REACTION: &str = include_str!("graphql_documents/remove_reaction.graphql");
+    pub const MARK_FILE_AS_VIEWED: &str =
+        include_str!("graphql_documents/mark_file_as_viewed.graphql");
+    pub const UNMARK_FILE_AS_VIEWED: &str =
+        include_str!("graphql_documents/unmark_file_as_viewed.graphql");
     pub const REPOSITORY_ASSIGNABLE_USERS: &str =
         include_str!("graphql_documents/repository_assignable_users.graphql");
 }

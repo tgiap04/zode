@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use git::repository::Branch;
 use gpui::{AnyElement, ClickEvent};
+use i18n::tr;
 use project::git_store::RepositoryId;
 use ui::{Disclosure, Tooltip, prelude::*};
 
@@ -30,7 +31,7 @@ impl BranchPanel {
             .gap_1()
             .child(Disclosure::new(("branches-disclosure", ix), expanded))
             .child(
-                Label::new(format!("Branches · {count}"))
+                Label::new(tr!("Branches · {count}", count))
                     .size(LabelSize::XSmall)
                     .color(Color::Muted),
             )
@@ -61,7 +62,7 @@ impl BranchPanel {
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
                 )
             });
-        let tooltip = SharedString::from(format!("Switch this checkout to {name}"));
+        let tooltip = SharedString::from(tr!("Switch this checkout to {name}", name));
         let switch_to = name.clone();
         let menu_for = name.clone();
         let is_pinned = self.branch_is_pinned(id, &name, cx);

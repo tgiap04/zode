@@ -33,9 +33,18 @@ mod remote_control_settings;
 mod remote_host;
 mod session_history;
 mod session_router;
+mod terminal_console;
 mod terminal_mirror;
 mod terminal_owners;
 mod trusted_devices_modal;
+mod workspace_changes;
+mod workspace_files;
+mod workspace_git;
+mod workspace_pull_request;
+mod workspace_push;
+mod workspace_service;
+mod workspace_usage;
+mod workspace_writes;
 
 #[cfg(test)]
 mod file_browse_tests;
@@ -51,10 +60,14 @@ mod project_place_tests;
 mod remote_control_tests;
 #[cfg(test)]
 mod session_history_tests;
+#[cfg(test)]
+mod workspace_service_tests;
 
+use i18n::{Message, mark, tr_message};
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Window, actions};
+use futures::channel::mpsc::UnboundedReceiver;
+use gpui::{App, AppContext as _, Context, Entity, Window, actions};
 use remote_relay_client::{RelayTransport, WebSocketTransport};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, Workspace};
@@ -67,6 +80,7 @@ pub use indicator::RemoteControlIndicator;
 pub use pairing_flow::PendingDecision;
 pub use remote_control_settings::RemoteControlSettings;
 pub use remote_host::{HostState, QrPairing, RemoteHost, RemoteHostEvent, SessionInfo};
+use terminal_console::TerminalConsole;
 pub use terminal_mirror::{TerminalMirror, TerminalMirrorEvent};
 
 actions!(
@@ -126,15 +140,19 @@ fn save_enabled(enabled: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let failure = match written.await {
             Ok(Ok(())) => return,
-            Ok(Err(error)) => format!("{error:#}"),
-            Err(_cancelled) => "the settings update was dropped".to_string(),
+            Ok(Err(error)) => Message::of(&error),
+            Err(_cancelled) => mark("the settings update was dropped").into(),
         };
         let problem = if enabled {
-            format!("Remote control could not be turned on in your settings: {failure}")
+            tr_message!(
+                "Remote control could not be turned on in your settings: {failure}",
+                failure
+            )
         } else {
-            format!(
+            tr_message!(
                 "Remote control is off for now, but turning it off could not be saved \
-                 to your settings: {failure}"
+                 to your settings: {failure}",
+                failure
             )
         };
         if let Some(host) = cx.update(|cx| RemoteHost::global(cx)) {
@@ -150,17 +168,41 @@ pub fn init(cx: &mut App) {
     if RemoteHost::global(cx).is_some() {
         return;
     }
+    if let Some((host, _)) = create_host_for_account(cx) {
+        show_in_windows(&host, cx);
+    }
+}
+
+/// Starts the feature for a Zode that is served from a terminal, in place of
+/// [`init`]: it is on whatever the setting says, and what a window would show
+/// or ask goes through `say` and `lines`, the lines typed at that terminal.
+/// `lines` is `None` when nobody is at it, and ends when they leave.
+pub fn init_from_terminal(
+    lines: Option<UnboundedReceiver<String>>,
+    say: impl Fn(&str) + 'static,
+    cx: &mut App,
+) {
+    let Some((host, account)) = create_host_for_account(cx) else {
+        return;
+    };
+    let console =
+        cx.new(|cx| TerminalConsole::new(host.clone(), account, lines, Box::new(say), cx));
+    terminal_console::keep(console, cx);
+    host.update(cx, |host, cx| host.turn_on_for_this_run(cx));
+}
+
+fn create_host_for_account(cx: &mut App) -> Option<(Entity<RemoteHost>, Entity<Account>)> {
     let Some(account) = Account::global(cx) else {
         log::warn!("remote control needs the account, which is not set up");
-        return;
+        return None;
     };
     let agents = cx.new(AgentMirror::new);
     let terminals = cx.new(TerminalMirror::new);
     let files = cx.new(FileBrowser::new);
     let environment = HostEnvironment::from_account(&account, cx);
     let app_version = release_channel::AppVersion::global(cx).to_string();
-    install(
-        account,
+    let host = create_host(
+        account.clone(),
         environment,
         Arc::new(WebSocketTransport),
         agents,
@@ -169,20 +211,46 @@ pub fn init(cx: &mut App) {
         app_version,
         cx,
     );
+    Some((host, account))
 }
 
-/// Makes the host the app's: it is switched off when Zode quits, and every
-/// window gets its status bar item and its actions.
+/// What [`init`] does, with everything it reaches handed in.
+#[cfg(test)]
 fn install(
-    account: gpui::Entity<Account>,
+    account: Entity<Account>,
     environment: HostEnvironment,
     transport: Arc<dyn RelayTransport>,
-    agents: gpui::Entity<AgentMirror>,
-    terminals: gpui::Entity<TerminalMirror>,
-    files: Option<gpui::Entity<FileBrowser>>,
+    agents: Entity<AgentMirror>,
+    terminals: Entity<TerminalMirror>,
+    files: Option<Entity<FileBrowser>>,
     app_version: String,
     cx: &mut App,
-) -> gpui::Entity<RemoteHost> {
+) -> Entity<RemoteHost> {
+    let host = create_host(
+        account,
+        environment,
+        transport,
+        agents,
+        terminals,
+        files,
+        app_version,
+        cx,
+    );
+    show_in_windows(&host, cx);
+    host
+}
+
+/// Makes the host the app's: it is switched off when Zode quits.
+fn create_host(
+    account: Entity<Account>,
+    environment: HostEnvironment,
+    transport: Arc<dyn RelayTransport>,
+    agents: Entity<AgentMirror>,
+    terminals: Entity<TerminalMirror>,
+    files: Option<Entity<FileBrowser>>,
+    app_version: String,
+    cx: &mut App,
+) -> Entity<RemoteHost> {
     let host = cx.new(|cx| {
         RemoteHost::new(
             account,
@@ -198,6 +266,11 @@ fn install(
     host.update(cx, |host, _| host.set_sessions_available(true));
     RemoteHost::set_global(host.clone(), cx);
     turn_off_when_zode_quits(host.clone(), cx);
+    host
+}
+
+/// Gives every window the status bar item and the actions.
+fn show_in_windows(host: &Entity<RemoteHost>, cx: &mut App) {
     route_pairing_notification_clicks(cx);
 
     cx.observe_new({
@@ -210,7 +283,6 @@ fn install(
         }
     })
     .detach();
-    host
 }
 
 /// A click on the notification that says a device wants to pair. The
@@ -259,7 +331,7 @@ fn open_pairing_question_from_anywhere(cx: &mut App) {
 /// Quitting is turning remote control off. Quitting does not run the destructors
 /// that would otherwise do it, and a project server left running outlives Zode
 /// along with every terminal a device started in it.
-fn turn_off_when_zode_quits(host: gpui::Entity<RemoteHost>, cx: &mut App) {
+fn turn_off_when_zode_quits(host: Entity<RemoteHost>, cx: &mut App) {
     cx.on_app_quit(move |cx| {
         host.update(cx, |host, cx| host.turn_off(cx));
         async {}
@@ -269,7 +341,7 @@ fn turn_off_when_zode_quits(host: gpui::Entity<RemoteHost>, cx: &mut App) {
 
 fn register_workspace(
     workspace: &mut Workspace,
-    host: &gpui::Entity<RemoteHost>,
+    host: &Entity<RemoteHost>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {

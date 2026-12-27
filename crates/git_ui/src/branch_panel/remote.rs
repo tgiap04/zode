@@ -8,11 +8,13 @@
 use askpass::AskPassDelegate;
 use git::repository::FetchOptions;
 use gpui::{Entity, Task, Window};
+use i18n::{mark, tr};
 use project::git_store::{Repository, RepositoryId};
 use ui::prelude::*;
 
 use crate::askpass_modal::AskPassModal;
 use crate::branch_panel::panel::BranchPanel;
+use crate::push_destination::{self, PushDestination};
 use crate::remote_output::{RemoteAction, show_remote_output};
 
 /// The network operations the repository menu offers. One in-flight slot per
@@ -168,9 +170,9 @@ impl BranchPanel {
     ) -> Task<anyhow::Result<()>> {
         let askpass = self.askpass("git pull", window, cx);
         let Some((branch, remote)) = self.upstream_of(&repo, cx) else {
-            return Task::ready(Err(anyhow::anyhow!(
+            return Task::ready(Err(anyhow::anyhow!(mark(
                 "This branch has no upstream to pull from."
-            )));
+            ))));
         };
         cx.spawn(async move |_, cx| {
             repo.update(cx, |repo, cx| {
@@ -222,9 +224,9 @@ impl BranchPanel {
                 Some(git::repository::PushOptions::SetUpstream),
             ),
             PushTarget::Undecidable { remotes } if remotes.is_empty() => {
-                return Some(Task::ready(Err(anyhow::anyhow!(
+                return Some(Task::ready(Err(anyhow::anyhow!(mark(
                     "This repository has no remote to push to."
-                ))));
+                )))));
             }
             PushTarget::Undecidable { remotes } => {
                 let chosen = self.ask_which_remote(&remotes, &name, window, cx);
@@ -266,15 +268,24 @@ impl BranchPanel {
         };
 
         let workspace = self.workspace.clone();
-        Some(cx.spawn(async move |panel, cx| {
-            let (branch_name, remote_name) = (name.clone(), remote.clone());
+        Some(cx.spawn_in(window, async move |panel, cx| {
+            let planned = PushDestination {
+                remote,
+                branch: remote_branch,
+                options,
+            };
+            let Some(destination) = push_destination::confirm(&repo, &name, planned, cx).await?
+            else {
+                return Ok(());
+            };
+            let (branch_name, remote_name) = (name.clone(), destination.remote.clone());
             let output = repo
                 .update(cx, |repo, cx| {
                     repo.push(
                         name.into(),
-                        remote_branch.into(),
-                        remote.into(),
-                        options,
+                        destination.branch.into(),
+                        destination.remote.into(),
+                        destination.options,
                         askpass,
                         cx,
                     )
@@ -309,7 +320,7 @@ impl BranchPanel {
         let labels: Vec<&str> = remotes.iter().map(String::as_str).collect();
         let answer = window.prompt(
             gpui::PromptLevel::Info,
-            &format!("Publish {branch} to which remote?"),
+            &tr!("Publish {branch} to which remote?", branch),
             None,
             &labels,
             cx,

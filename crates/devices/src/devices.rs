@@ -3,9 +3,12 @@
 //! runs behind [`ToolRunner`] and [`HostSystem`], so the whole crate can be
 //! tested against scripted output.
 
+use i18n::{Message, mark};
+
 mod actions;
 mod android_devices;
 mod android_sdk;
+mod control;
 mod detached_spawn;
 mod device_windows;
 #[cfg(target_os = "macos")]
@@ -26,6 +29,7 @@ mod run_app_cli_frameworks;
 mod run_app_detect;
 mod run_app_native;
 mod run_app_xcode;
+mod screen_tree;
 mod tracking;
 
 #[cfg(test)]
@@ -34,6 +38,8 @@ mod actions_tests;
 mod android_devices_tests;
 #[cfg(test)]
 mod android_sdk_tests;
+#[cfg(test)]
+mod control_tests;
 #[cfg(test)]
 mod device_windows_tests;
 #[cfg(test)]
@@ -71,6 +77,12 @@ pub use android_devices::{
     parse_adb_devices, parse_avd_list,
 };
 pub use android_sdk::{AndroidSdk, locate_android_sdk};
+pub use control::{
+    DEFAULT_LOG_LINES, DEFAULT_LOG_MINUTES, DeviceButton, DeviceLink, MAX_LOG_LINES,
+    MAX_LOG_MINUTES, MAX_SCREENSHOT_BYTES, MAX_TYPED_TEXT_CHARS, Screenshot, VirtualDevice,
+    describe_screen, discover_virtual, find_virtual_device, install_app, launch_app, press_button,
+    read_app_log, screenshot, swipe, tap, type_text,
+};
 pub use device_windows::{
     DeviceWindows, UnsupportedDeviceWindows, WindowAccess, WindowError, WindowFrame, WindowTarget,
     is_emulator_for_avd, system_device_windows, title_matches,
@@ -105,6 +117,7 @@ pub use run_app_detect::{
     MAX_PROJECT_FILE_BYTES, detect_app_projects, detect_app_projects_excluding,
 };
 pub use run_app_native::plan_app_run;
+pub use screen_tree::{ScreenTree, parse_screen_tree};
 pub use tracking::{ProbeResult, TrackTarget, TrackingVerdict, probe, tracking_verdict};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -130,7 +143,7 @@ pub enum DeviceState {
     Starting,
     Running,
     Stopping,
-    Unusable(String),
+    Unusable(Message),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,9 +168,9 @@ pub struct Device {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SectionState {
     Ready(Vec<Device>),
-    ToolMissing { tool: String, hint: String },
+    ToolMissing { tool: Message, hint: Message },
     Unsupported { reason: String },
-    Failed { message: String },
+    Failed { message: Message },
 }
 
 impl SectionState {
@@ -232,8 +245,8 @@ async fn discover_android(
 ) -> (SectionState, SectionState) {
     let Some(sdk) = locate_android_sdk(host) else {
         let missing = SectionState::ToolMissing {
-            tool: "Android SDK".to_string(),
-            hint: "Install Android Studio, or set ANDROID_HOME to your SDK.".to_string(),
+            tool: mark("Android SDK").into(),
+            hint: mark("Install Android Studio, or set ANDROID_HOME to your SDK.").into(),
         };
         return (missing.clone(), missing);
     };
@@ -257,8 +270,8 @@ async fn discover_android(
     let physical = SectionState::Ready(android_devices::physical_devices(&entries));
     let emulators = match avds {
         None => SectionState::ToolMissing {
-            tool: "Android Emulator".to_string(),
-            hint: "Install \"Android Emulator\" from the Android Studio SDK Manager.".to_string(),
+            tool: mark("Android Emulator").into(),
+            hint: mark("Install \"Android Emulator\" from the Android Studio SDK Manager.").into(),
         },
         Some(Err(message)) => SectionState::Failed { message },
         Some(Ok(avds)) => {

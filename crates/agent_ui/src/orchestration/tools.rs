@@ -16,7 +16,7 @@ use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, WeakEntity};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{change, describe_mail, find_tab, ledger, plans, tab_id};
+use super::{ModelChoice, change, describe_mail, find_tab, ledger, plans, tab_id};
 use crate::{
     agent_view::{AgentView, LaunchAndTurns, checkout_around},
     agents_settings::AgentsSettings,
@@ -198,8 +198,8 @@ fn waits_for(task: &WorkerTask) -> String {
 /// `task` in one line, without what it reported.
 fn describe_briefly(task: &WorkerTask, cx: &App) -> String {
     match &task.outcome {
-        Outcome::Succeeded { .. } => with_state(task, "done".to_string()),
-        Outcome::Failed { .. } => with_state(task, "could not do it".to_string()),
+        Outcome::Succeeded { .. } => with_state(task, "done".to_string(), cx),
+        Outcome::Failed { .. } => with_state(task, "could not do it".to_string(), cx),
         _ => describe(task, cx),
     }
 }
@@ -216,10 +216,16 @@ fn describe(task: &WorkerTask, cx: &App) -> String {
         Outcome::Stopped => "stopped".to_string(),
         Outcome::Skipped { reason } => format!("never started, because {reason}"),
     };
-    with_state(task, state)
+    with_state(task, state, cx)
 }
 
-fn with_state(task: &WorkerTask, state: String) -> String {
+fn with_state(task: &WorkerTask, state: String, cx: &App) -> String {
+    let model = super::model_of(task.id, cx)
+        .map(|model| format!(", {model}"))
+        .unwrap_or_default();
+    let retried = super::retried_as(task.id, cx)
+        .map(|next| format!(", tried again as task {next}"))
+        .unwrap_or_default();
     let place = task
         .worktree
         .as_ref()
@@ -232,7 +238,7 @@ fn with_state(task: &WorkerTask, state: String) -> String {
         })
         .unwrap_or_default();
     format!(
-        "Task {} ({}, {}{place}): {state}",
+        "Task {} ({}, {}{model}{retried}{place}): {state}",
         task.id, task.title, task.agent
     )
 }
@@ -309,7 +315,7 @@ async fn installed_agents(
     Ok(installed)
 }
 
-/// Start another coding agent in a tab of its own on a task you give it, and return the task's number. It does not see your conversation, so the task must say everything it needs. With after or only_if the agent is started by itself once those are met, and is given the reports of the tasks it waited for: plan the whole chain up front instead of waiting between steps. Agents that edit files at the same time need a worktree each, or must not touch the same files. It asks the user for permission as usual. Follow with wait.
+/// Start another coding agent in a tab of its own on a task you give it, on a model and effort of your choice, and return the task's number. It does not see your conversation, so the task must say everything it needs. With after or only_if the agent is started by itself once those are met, and is given the reports of the tasks it waited for: plan the whole chain up front instead of waiting between steps. Agents that edit files at the same time need a worktree each, or must not touch the same files. It asks the user for permission as usual. Follow with wait.
 #[derive(Deserialize, JsonSchema)]
 pub(super) struct StartAgentInput {
     /// The id of the agent to start, from list_agents.
@@ -330,6 +336,12 @@ pub(super) struct StartAgentInput {
     /// Give it a Git worktree of its own: a new branch from your last commit in a new folder. Changes you have not committed are not in it. Its branch is yours to merge afterwards, and nothing is deleted. Leave out for what the user has set.
     #[serde(default)]
     worktree: Option<bool>,
+    /// The model to run it on, by a name its own CLI knows. Leave out for what the user has set. Refused for an agent whose CLI cannot be given one.
+    #[serde(default)]
+    model: Option<String>,
+    /// How hard it is to think. Claude Code takes low, medium, high, xhigh or max; Codex those, minimal, ultra and persistent; GitHub Copilot those of Claude Code, none and minimal; OpenCode takes none at all. Leave out for what the user has set.
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -356,12 +368,14 @@ impl McpServerTool for StartAgent {
     async fn run(&self, input: StartAgentInput, cx: &mut AsyncApp) -> Result<ToolResponse<()>> {
         self.0.ensure_on(cx)?;
         orchestration::check_length(&input.task)?;
+        let model = ModelChoice::new(&input.agent, input.model, input.effort)?;
         let installed = installed_agents(&self.0, cx).await?;
         ensure!(
             installed.iter().any(|(id, _)| *id == input.agent),
             "{:?} is not one of the agents list_agents names",
             input.agent
         );
+        ensure_takes_model(&self.0, &input.agent, &model, cx).await?;
         let (workspace, own_directory, roots, is_local) =
             self.0.view.read_with(cx, |view, cx| {
                 let roots: Vec<PathBuf> = view
@@ -424,47 +438,60 @@ impl McpServerTool for StartAgent {
             workspace,
             window: self.0.window,
             agent: input.agent.clone(),
-            title: title.clone(),
+            title,
             task: input.task,
             directory,
             own_worktree,
+            model,
+            worktree: None,
+            retried_as: None,
         };
         let coordinator = self.0.view.upgrade().context("Your tab was closed")?;
-        // The plan goes in with the task: what it waits for may be there now.
-        let (task, waits) = cx.update(|cx| -> Result<_> {
-            let orchestration = super::orchestration(cx);
-            let task = orchestration.ledger.start(
-                self.0.id(),
-                &input.agent,
-                &title,
-                input.after,
-                only_if,
-            )?;
-            let waits = orchestration
-                .ledger
-                .task(self.0.id(), task)
-                .is_ok_and(|task| task.outcome == Outcome::Waiting);
-            if waits {
-                orchestration.plans.insert(task, plan.clone());
-            }
-            super::watch_coordinator(&coordinator, cx);
-            if waits {
-                change(cx, |_| {});
-            }
-            Ok((task, waits))
-        })?;
+        let after = input.after;
+        let (task, waits) = cx.update(|cx| give_out(&coordinator, plan, after, only_if, cx))?;
         if waits {
-            let state = self
-                .0
-                .look(cx, |ledger| ledger.task(self.0.id(), task).cloned())?;
-            let state = cx.update(|cx| describe(&state, cx));
-            return text(format!("Planned.\n{state}"));
+            return planned(&self.0, task, cx);
         }
         let place = if own_worktree {
             " It gets a worktree of its own; wait says on which branch."
         } else {
             ""
         };
+        text(format!(
+            "Starting task {task}.{place} Call wait to get its result, or go on with other work \
+             first.{}",
+            self.0.has_to_wait(cx)
+        ))
+    }
+}
+
+/// Records a task by `plan` and starts its agent, unless something holds it
+/// back. Returns its number and whether that is so.
+fn give_out(
+    coordinator: &Entity<AgentView>,
+    plan: plans::Plan,
+    after: Vec<u64>,
+    only_if: Option<Condition>,
+    cx: &mut App,
+) -> Result<(u64, bool)> {
+    let orchestration = super::orchestration(cx);
+    let task =
+        orchestration
+            .ledger
+            .start(plan.coordinator, &plan.agent, &plan.title, after, only_if)?;
+    let waits = orchestration
+        .ledger
+        .task(plan.coordinator, task)
+        .is_ok_and(|task| task.outcome == Outcome::Waiting);
+    if let Some(worktree) = &plan.worktree {
+        orchestration.ledger.set_worktree(task, worktree.clone());
+    }
+    // The plan goes in with the task: what it waits for may be there now.
+    orchestration.plans.insert(task, plan.clone());
+    super::watch_coordinator(coordinator, cx);
+    if waits {
+        change(cx, |_| {});
+    } else {
         // Not waited for: a checkout can take longer than a client waits for a
         // tool, and the client would then have the agent started twice.
         cx.spawn(async move |cx| {
@@ -473,12 +500,49 @@ impl McpServerTool for StartAgent {
             }
         })
         .detach();
-        text(format!(
-            "Starting task {task}.{place} Call wait to get its result, or go on with other work \
-             first.{}",
-            self.0.has_to_wait(cx)
-        ))
     }
+    Ok((task, waits))
+}
+
+/// The answer for a task that was not started at once.
+fn planned(caller: &Caller, task: u64, cx: &mut AsyncApp) -> Result<ToolResponse<()>> {
+    let state = caller.look(cx, |ledger| ledger.task(caller.id(), task).cloned())?;
+    let state = cx.update(|cx| describe(&state, cx));
+    text(format!("Planned.\n{state}"))
+}
+
+/// Refuses a model the installed CLI has no flag for, which for OpenCode
+/// depends on its version.
+async fn ensure_takes_model(
+    caller: &Caller,
+    agent: &str,
+    model: &ModelChoice,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    if agent != project::OPENCODE_AGENT_ID || !model.names_a_model() {
+        return Ok(());
+    }
+    let store = caller.view.read_with(cx, |view, cx| {
+        view.project().read(cx).agent_server_store().clone()
+    })?;
+    let id = project::AgentId::new(agent.to_string());
+    let binary = store
+        .update(cx, |store, cx| store.resolve_agent_binary(&id, cx))
+        .await?;
+    let project::AgentBinary::Found(binary) = binary else {
+        anyhow::bail!("OpenCode is not installed");
+    };
+    let version = store
+        .update(cx, |store, cx| store.opencode_version(&id, &binary, cx))
+        .await;
+    let has_service = version
+        .and_then(|version| crate::agent_browser_launch::opencode_version_has_service(&version))
+        .context(
+            "Zode cannot tell which version of OpenCode is installed, so not whether it would \
+             use a model: leave model out",
+        )?;
+    model.launch_args(agent, has_service)?;
+    Ok(())
 }
 
 /// Ask the user to decide something, such as whether to go ahead or which way to take, and return the question's number. It does not stop you: give the number to start_agent as only_if to hold a task back until it is answered, or call wait to get the answer. Only the user can answer. For what you can settle yourself, do not ask.
@@ -1011,6 +1075,62 @@ impl McpServerTool for StopAgent {
     }
 }
 
+/// Try again a task of yours that failed, ended without a report, was stopped or was skipped: a new agent gets the same task, folder, worktree, model and effort, under a new number, which this returns. It counts against the same limit of agents at once. Tasks that waited for the old one were skipped when it did not succeed and stay skipped; retry each of those after this one, and it waits for the new try. The earlier agent's tab stays open: do not have both edit the same files.
+#[derive(Deserialize, JsonSchema)]
+pub(super) struct RetryAgentInput {
+    /// The number of the task to try again.
+    task: u64,
+    /// What to do differently this time. It is added to the task.
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct RetryAgent(pub(super) Caller);
+
+impl McpServerTool for RetryAgent {
+    type Input = RetryAgentInput;
+    type Output = ();
+    const NAME: &'static str = "retry_agent";
+
+    fn annotations(&self) -> ToolAnnotations {
+        annotations("Try a task again", false)
+    }
+
+    async fn run(&self, input: RetryAgentInput, cx: &mut AsyncApp) -> Result<ToolResponse<()>> {
+        self.0.ensure_on(cx)?;
+        settle_failed_starts(&self.0, cx);
+        let earlier = input.task;
+        let agent = self.0.look(cx, |ledger| {
+            anyhow::Ok(ledger.task(self.0.id(), earlier)?.agent.clone())
+        })?;
+        let installed = installed_agents(&self.0, cx).await?;
+        ensure!(
+            installed.iter().any(|(id, _)| *id == agent),
+            "{agent:?} is not installed any more"
+        );
+        let coordinator = self.0.view.upgrade().context("Your tab was closed")?;
+        // In one update: two calls must not both try it again.
+        let (task, waits) = cx.update(|cx| -> Result<_> {
+            let (plan, after, only_if) =
+                plans::again(self.0.id(), earlier, input.note.as_deref(), cx)?;
+            let (task, waits) = give_out(&coordinator, plan, after, only_if, cx)?;
+            if let Some(kept) = super::orchestration(cx).plans.get_mut(&earlier) {
+                kept.retried_as = Some(task);
+            }
+            Ok((task, waits))
+        })?;
+        if waits {
+            return planned(&self.0, task, cx);
+        }
+        text(format!(
+            "Starting task {task}, which tries task {earlier} again. Call wait to get its \
+             result, or go on with other work first.{}",
+            self.0.has_to_wait(cx)
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,6 +1205,7 @@ mod tests {
 
     mod with_tabs {
         use super::*;
+        use fs::Fs as _;
         use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
         use project::{FakeFs, Project};
         use settings::SettingsStore;
@@ -1099,7 +1220,8 @@ mod tests {
             project: Entity<Project>,
             boss: Entity<AgentView>,
             caller: Caller,
-            _bin: tempfile::TempDir,
+            fs: std::sync::Arc<FakeFs>,
+            bin: tempfile::TempDir,
         }
 
         fn turn_on(on: bool, cx: &mut VisualTestContext) {
@@ -1152,7 +1274,7 @@ mod tests {
             });
             let fs = FakeFs::new(cx.executor());
             fs.insert_tree(path!("/test"), files).await;
-            let project = Project::test(fs, [path!("/test").as_ref()], cx).await;
+            let project = Project::test(fs.clone(), [path!("/test").as_ref()], cx).await;
             let bin = tempfile::tempdir().unwrap();
             let program = if cfg!(windows) {
                 "claude.exe"
@@ -1188,7 +1310,8 @@ mod tests {
                 project,
                 boss,
                 caller,
-                _bin: bin,
+                fs,
+                bin,
             };
             (team, cx)
         }
@@ -1238,7 +1361,355 @@ mod tests {
                 after: Vec::new(),
                 only_if: None,
                 worktree: Some(worktree),
+                model: None,
+                effort: None,
             }
+        }
+
+        fn start_on(model: Option<&str>, effort: Option<&str>) -> StartAgentInput {
+            StartAgentInput {
+                model: model.map(str::to_string),
+                effort: effort.map(str::to_string),
+                ..start(false, None)
+            }
+        }
+
+        fn retry(task: u64, note: Option<&str>) -> RetryAgentInput {
+            RetryAgentInput {
+                task,
+                note: note.map(str::to_string),
+            }
+        }
+
+        /// A CLI that is a shell script.
+        #[cfg(unix)]
+        fn install(team: &Team, program: &str, script: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let path = team.bin.path().join(program);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        fn latest_task(cx: &mut VisualTestContext) -> WorkerTask {
+            cx.update(|_, cx| crate::orchestration::tasks(cx).pop().unwrap())
+        }
+
+        fn task_numbered(id: u64, cx: &mut VisualTestContext) -> WorkerTask {
+            cx.update(|_, cx| {
+                let tasks = crate::orchestration::tasks(cx);
+                tasks.into_iter().find(|task| task.id == id).unwrap()
+            })
+        }
+
+        /// Starts a task of the boss's and has its start fail before a tab is
+        /// opened, with its plan kept as for any other.
+        async fn fail_to_start(
+            team: &Team,
+            input: StartAgentInput,
+            cx: &mut VisualTestContext,
+        ) -> u64 {
+            call(StartAgent(team.caller.clone()), input, cx)
+                .await
+                .unwrap();
+            let task = latest_task(cx).id;
+            turn_on(false, cx);
+            cx.run_until_parked();
+            turn_on(true, cx);
+            assert!(matches!(outcome(task, cx), Outcome::Failed { .. }));
+            task
+        }
+
+        #[cfg(unix)]
+        #[gpui::test]
+        async fn a_worker_is_launched_with_its_model_and_effort(cx: &mut TestAppContext) {
+            let (team, cx) = team(cx).await;
+            cx.executor().allow_parking();
+            let program = install(
+                &team,
+                "claude",
+                "case \" $* \" in *\" --model \"*) printf '%s\\n' \"$@\" > \"$0.tmp\" \
+                 && mv \"$0.tmp\" \"$0.args\" ;; esac\nexec sleep 5",
+            );
+            let started = call(
+                StartAgent(team.caller.clone()),
+                start_on(Some("claude-opus-4-1[1m]"), Some("high")),
+                cx,
+            )
+            .await
+            .unwrap();
+            assert!(started.starts_with("Starting task"), "{started}");
+            let written = program.with_extension("args");
+            for _ in 0..1000 {
+                cx.run_until_parked();
+                if written.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let task = latest_task(cx);
+            let arguments = std::fs::read_to_string(&written)
+                .unwrap_or_else(|error| panic!("never launched: {error}; {:?}", task.outcome));
+            let arguments: Vec<&str> = arguments.lines().collect();
+            let at = arguments
+                .iter()
+                .position(|argument| *argument == "--model")
+                .unwrap();
+            assert_eq!(
+                arguments.get(at..at + 4),
+                Some(&["--model", "claude-opus-4-1[1m]", "--effort", "high"][..]),
+                "{arguments:?}"
+            );
+        }
+
+        #[cfg(unix)]
+        #[gpui::test]
+        async fn a_model_the_cli_cannot_take_starts_nothing(cx: &mut TestAppContext) {
+            let (team, cx) = team(cx).await;
+            cx.executor().allow_parking();
+            install(&team, "opencode", "echo 2.6.4");
+            let on = |model: Option<&str>, effort: Option<&str>| StartAgentInput {
+                agent: "opencode".into(),
+                ..start_on(model, effort)
+            };
+            for (input, said) in [
+                (on(Some("anthropic/opus"), None), "OpenCode 2"),
+                (on(None, Some("high")), "no launch flag for effort"),
+                (start_on(Some("--yolo"), None), "start with"),
+                (start_on(None, Some("minimal")), "low, medium"),
+            ] {
+                let refused = call(StartAgent(team.caller.clone()), input, cx).await;
+                let refused = refused.unwrap_err().to_string();
+                assert!(refused.contains(said), "{refused}");
+            }
+            assert!(cx.update(|_, cx| crate::orchestration::tasks(cx).is_empty()));
+        }
+
+        #[cfg(unix)]
+        #[gpui::test]
+        async fn a_model_is_taken_by_an_opencode_that_has_the_flag(cx: &mut TestAppContext) {
+            let (team, cx) = team(cx).await;
+            cx.executor().allow_parking();
+            install(&team, "opencode", "echo 1.14.20");
+            let input = StartAgentInput {
+                agent: "opencode".into(),
+                ..start_on(Some("anthropic/opus"), None)
+            };
+            let started = call(StartAgent(team.caller.clone()), input, cx).await;
+            assert!(started.unwrap().starts_with("Starting task"));
+            turn_on(false, cx);
+            cx.run_until_parked();
+        }
+
+        #[gpui::test]
+        async fn a_task_that_waits_keeps_its_model(cx: &mut TestAppContext) {
+            let (team, cx) = team(cx).await;
+            cx.executor().allow_parking();
+            let (before, _worker) = give_task(&team, cx);
+            let input = StartAgentInput {
+                after: vec![before],
+                ..start_on(Some("opus"), Some("high"))
+            };
+            let planned = call(StartAgent(team.caller.clone()), input, cx)
+                .await
+                .unwrap();
+            assert!(planned.contains("model opus, effort high"), "{planned}");
+            let task = latest_task(cx).id;
+            let model = cx.update(|_, cx| crate::orchestration::model_of(task, cx));
+            assert_eq!(model.as_deref(), Some("model opus, effort high"));
+        }
+
+        #[gpui::test]
+        async fn only_a_task_that_did_not_succeed_is_tried_again(cx: &mut TestAppContext) {
+            let (team, cx) = team(cx).await;
+            cx.executor().allow_parking();
+            let refused = async |input, cx: &mut VisualTestContext| {
+                let tool = RetryAgent(team.caller.clone());
+                call(tool, input, cx).await.unwrap_err().to_string()
+            };
+            let (running, worker) = give_task(&team, cx);
+            let said = refused(retry(running, None), cx).await;
+            assert!(said.contains("still running"), "{said}");
+            cx.update(|_, cx| {
+                let worker = tab_id(worker.entity_id());
+                change(cx, |ledger| ledger.report(worker, true, "ok")).unwrap();
+            });
+            let said = refused(retry(running, None), cx).await;
+            assert!(said.contains("succeeded"), "{said}");
+            let (before, _worker) = give_task(&team, cx);
+            let input = StartAgentInput {
+                after: vec![before],
+                ..start(false, None)
+            };
+            call(StartAgent(team.caller.clone()), input, cx)
+                .await
+                .unwrap();
+            let waiting = latest_task(cx).id;
+            let said = refused(retry(waiting, None), cx).await;
+            assert!(said.contains("not started yet"), "{said}");
+            let said = refused(retry(999, None), cx).await;
+            assert!(said.contains("no agent with task 999"), "{said}");
+            turn_on(false, cx);
+            let said = refused(retry(waiting, None), cx).await;
+            assert!(said.contains("turned this off"), "{said}");
+        }
+
+        #[gpui::test]
+        async fn a_retry_is_the_same_task_with_the_note_added(cx: &mut TestAppContext) {
+            let (team, cx) = team(cx).await;
+            cx.executor().allow_parking();
+            let first = fail_to_start(&team, start_on(Some("opus"), None), cx).await;
+            let said = call(
+                RetryAgent(team.caller.clone()),
+                retry(first, Some("Read the tests first.")),
+                cx,
+            )
+            .await
+            .unwrap();
+            let second = latest_task(cx);
+            assert!(second.id > first);
+            assert!(said.contains(&format!("task {}", second.id)), "{said}");
+            assert_eq!(second.outcome, Outcome::Running);
+            assert_eq!(
+                (second.agent.as_str(), second.title.as_str()),
+                ("claude-acp", "look")
+            );
+            let plan = cx
+                .update(|_, cx| crate::orchestration::orchestration(cx).plans[&second.id].clone());
+            assert!(plan.task.starts_with("look around"), "{}", plan.task);
+            assert!(
+                plan.task.ends_with("Read the tests first."),
+                "{}",
+                plan.task
+            );
+            let model = cx.update(|_, cx| crate::orchestration::model_of(second.id, cx));
+            assert_eq!(model.as_deref(), Some("model opus"));
+            assert_eq!(
+                cx.update(|_, cx| crate::orchestration::retried_as(first, cx)),
+                Some(second.id)
+            );
+            let again = call(RetryAgent(team.caller.clone()), retry(first, None), cx).await;
+            let again = again.unwrap_err().to_string();
+            assert!(again.contains(&format!("as task {}", second.id)), "{again}");
+            turn_on(false, cx);
+            cx.run_until_parked();
+        }
+
+        #[gpui::test]
+        async fn what_waited_is_tried_again_after_what_it_waited_for(cx: &mut TestAppContext) {
+            let (team, cx) = team(cx).await;
+            cx.executor().allow_parking();
+            let after = |task| StartAgentInput {
+                after: vec![task],
+                ..start(false, None)
+            };
+            // Nothing is launched while everything waits for this one.
+            let (gate, _worker) = give_task(&team, cx);
+            call(StartAgent(team.caller.clone()), after(gate), cx)
+                .await
+                .unwrap();
+            let first = latest_task(cx).id;
+            call(StartAgent(team.caller.clone()), after(first), cx)
+                .await
+                .unwrap();
+            let dependent = latest_task(cx).id;
+            call(
+                StopAgent(team.caller.clone()),
+                StopAgentInput { task: first },
+                cx,
+            )
+            .await
+            .unwrap();
+            assert!(matches!(outcome(dependent, cx), Outcome::Skipped { .. }));
+
+            let tool = || RetryAgent(team.caller.clone());
+            let early = call(tool(), retry(dependent, None), cx).await;
+            let early = early.unwrap_err().to_string();
+            assert!(
+                early.contains(&format!("retry task {first} first")),
+                "{early}"
+            );
+
+            call(tool(), retry(first, None), cx).await.unwrap();
+            let again = latest_task(cx).id;
+            assert!(
+                matches!(outcome(dependent, cx), Outcome::Skipped { .. }),
+                "what was skipped stays so"
+            );
+            let said = call(tool(), retry(dependent, None), cx).await.unwrap();
+            let followed = latest_task(cx);
+            assert_eq!(followed.after, [again]);
+            assert_eq!(followed.outcome, Outcome::Waiting);
+            assert!(said.starts_with("Planned."), "{said}");
+        }
+
+        #[gpui::test]
+        async fn a_retry_needs_room_like_any_other_start(cx: &mut TestAppContext) {
+            let (team, cx) = team(cx).await;
+            cx.executor().allow_parking();
+            let first = fail_to_start(&team, start(false, None), cx).await;
+            let busy: Vec<_> = (0..agent_toolkit::orchestration::MAX_RUNNING_PER_AGENT)
+                .map(|_| give_task(&team, cx))
+                .collect();
+            let refused = call(RetryAgent(team.caller.clone()), retry(first, None), cx).await;
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains("agents running"), "{refused}");
+            assert_eq!(
+                cx.update(|_, cx| crate::orchestration::retried_as(first, cx)),
+                None
+            );
+            assert_eq!(latest_task(cx).id, busy.last().unwrap().0);
+        }
+
+        #[gpui::test]
+        async fn a_retry_works_in_the_same_worktree(cx: &mut TestAppContext) {
+            let (team, cx) = team_in(serde_json::json!({ ".git": {} }), cx).await;
+            cx.executor().allow_parking();
+            cx.run_until_parked();
+            let stop = |task, cx: &mut VisualTestContext| {
+                let tool = StopAgent(team.caller.clone());
+                let mut cx = cx.to_async();
+                async move { tool.run(StopAgentInput { task }, &mut cx).await.map(|_| ()) }
+            };
+            call(StartAgent(team.caller.clone()), start(true, None), cx)
+                .await
+                .unwrap();
+            let first = latest_task(cx).id;
+            // Its checkout is still made.
+            stop(first, cx).await.unwrap();
+            cx.run_until_parked();
+            let worktree = task_numbered(first, cx).worktree.unwrap();
+
+            let tool = || RetryAgent(team.caller.clone());
+            call(tool(), retry(first, None), cx).await.unwrap();
+            let second = latest_task(cx);
+            assert_eq!(second.worktree.as_ref(), Some(&worktree));
+            stop(second.id, cx).await.unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                task_numbered(second.id, cx).worktree.as_ref(),
+                Some(&worktree)
+            );
+
+            team.fs
+                .remove_dir(
+                    &worktree.path,
+                    fs::RemoveOptions {
+                        recursive: true,
+                        ignore_if_not_exists: false,
+                    },
+                )
+                .await
+                .unwrap();
+            cx.run_until_parked();
+            call(tool(), retry(second.id, None), cx).await.unwrap();
+            let third = latest_task(cx).id;
+            cx.run_until_parked();
+            let Outcome::Failed { report } = outcome(third, cx) else {
+                panic!("{:?}", outcome(third, cx));
+            };
+            assert!(report.contains("worktree"), "{report}");
         }
 
         #[gpui::test]

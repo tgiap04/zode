@@ -2,12 +2,13 @@
 //! each in a checkout of its own when asked for.
 
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use agent_toolkit::orchestration::{self, TabId, Worktree};
-use anyhow::{Context as _, Result};
+use agent_toolkit::orchestration::{self, Condition, Outcome, TabId, Worktree};
+use anyhow::{Context as _, Result, bail, ensure};
 use futures::{FutureExt as _, select_biased};
 use git::repository::CreateWorktreeTarget;
 use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, WeakEntity};
@@ -15,14 +16,15 @@ use project::{git_store::Repository, project_settings::ProjectSettings};
 use settings::Settings as _;
 use workspace::Workspace;
 
-use super::{Orchestration, change, ledger, settle_failed_start, tab_id};
+use super::{ModelChoice, Orchestration, change, ledger, settle_failed_start, tab_id};
 use crate::{
     agents_settings::AgentsSettings, checkout_notes::CheckoutNotesStore,
     permission_bypass::BypassHost,
 };
 
-/// How many names are tried for a new branch before giving up.
-const MAX_BRANCH_NAMES: usize = 100;
+/// How many names are tried for a new branch before giving up. An automation
+/// makes one at every run, and nothing deletes them for the user.
+const MAX_BRANCH_NAMES: usize = 100_000;
 const MAX_SLUG_CHARS: usize = 40;
 /// Minutes for a large repository, and an end for a Git that hangs.
 const CHECKOUT_WITHIN: Duration = Duration::from_secs(10 * 60);
@@ -38,19 +40,101 @@ pub(super) struct Plan {
     pub(super) task: String,
     pub(super) directory: Option<PathBuf>,
     pub(super) own_worktree: bool,
+    pub(super) model: ModelChoice,
+    /// The checkout made for this task or for an earlier try of it, which a
+    /// further try works in again.
+    pub(super) worktree: Option<Worktree>,
+    /// The task that tries this one again, once there is one.
+    pub(super) retried_as: Option<u64>,
 }
 
-/// A checkout made for a task, and the repository it belongs to, which is
+/// A checkout made for an agent, and the repository it belongs to, which is
 /// asked for further ones branching off it.
 #[derive(Clone)]
-pub(super) struct Checkout {
-    pub(super) worktree: Worktree,
+pub(crate) struct Checkout {
+    pub(crate) worktree: Worktree,
     pub(super) repository: WeakEntity<Repository>,
+}
+
+/// What it takes to try `task` again: what it was given, what it has to wait
+/// for now, and what the user has to have decided.
+pub(super) fn again(
+    coordinator: TabId,
+    task: u64,
+    note: Option<&str>,
+    cx: &App,
+) -> Result<(Plan, Vec<u64>, Option<Condition>)> {
+    let orchestration = cx
+        .try_global::<Orchestration>()
+        .context("You started no agent yet")?;
+    let earlier = orchestration.ledger.task(coordinator, task)?;
+    match earlier.outcome {
+        Outcome::Running => bail!("Task {task} is still running; end it with stop_agent first"),
+        Outcome::Waiting => bail!("Task {task} has not started yet"),
+        Outcome::Succeeded { .. } => {
+            bail!("Task {task} succeeded; give a further task with start_agent")
+        }
+        Outcome::Failed { .. } | Outcome::Ended | Outcome::Stopped | Outcome::Skipped { .. } => {}
+    }
+    // Its checkout may not be there yet, and another would be made.
+    ensure!(
+        !orchestration.starting.contains(&task),
+        "Task {task} is still being stopped; try again in a moment"
+    );
+    let mut plan = orchestration.plans.get(&task).cloned().with_context(|| {
+        format!("What task {task} was given is no longer known; start it anew with start_agent")
+    })?;
+    if let Some(next) = plan.retried_as {
+        bail!("Task {task} was tried again already, as task {next}; retry that one");
+    }
+    let after: Vec<u64> = earlier
+        .after
+        .iter()
+        .map(|id| latest_try(&orchestration.plans, *id))
+        .collect();
+    for id in &after {
+        let before = orchestration
+            .ledger
+            .task(coordinator, *id)
+            .with_context(|| {
+                format!("Task {task} waited for task {id}, which is no longer known")
+            })?;
+        ensure!(
+            !before.outcome.settled() || matches!(before.outcome, Outcome::Succeeded { .. }),
+            "Task {task} waited for task {id}, which did not succeed: retry task {id} first"
+        );
+    }
+    if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
+        plan.task = format!(
+            "{}\n\nThis was tried before. What to do differently this time:\n{note}",
+            plan.task
+        );
+        orchestration::check_length(&plan.task)?;
+    }
+    Ok((plan, after, earlier.only_if.clone()))
+}
+
+fn latest_try(plans: &HashMap<u64, Plan>, mut task: u64) -> u64 {
+    // A later try has a higher number, so this ends.
+    while let Some(next) = plans
+        .get(&task)
+        .and_then(|plan| plan.retried_as)
+        .filter(|next| *next > task)
+    {
+        task = next;
+    }
+    task
 }
 
 /// Starts `task`'s agent. The task fails when that does.
 pub(super) async fn start(task: u64, plan: Plan, cx: &mut AsyncApp) -> Result<()> {
+    let on_its_way = cx.update(|cx| {
+        super::orchestration(cx).starting.insert(task);
+        crate::automations::OnItsWay::note(cx)
+    });
     let started = try_start(task, plan, cx).await;
+    drop(on_its_way);
+    cx.update(|cx| super::orchestration(cx).starting.remove(&task));
     if let Err(error) = &started {
         cx.update(|cx| settle_failed_start(task, &format!("{error:#}"), cx));
     }
@@ -66,8 +150,23 @@ async fn try_start(task: u64, plan: Plan, cx: &mut AsyncApp) -> Result<()> {
     let mut directory = plan.directory.clone();
     if plan.own_worktree {
         let (worktree, inside) = make_worktree(task, &plan, cx).await?;
-        directory = Some(inside);
-        cx.update(|cx| change(cx, |ledger| ledger.set_worktree(task, worktree)));
+        directory = Some(inside.clone());
+        cx.update(|cx| {
+            if let Some(kept) = super::orchestration(cx).plans.get_mut(&task) {
+                kept.directory = Some(inside);
+                kept.own_worktree = false;
+                kept.worktree = Some(worktree.clone());
+            }
+            change(cx, |ledger| ledger.set_worktree(task, worktree))
+        });
+    } else if let Some(worktree) = &plan.worktree {
+        // A terminal given a folder that is not there starts somewhere else.
+        let inside = directory.as_deref().unwrap_or(&worktree.path);
+        ensure!(
+            exists(inside, &plan.workspace, cx).await,
+            "The worktree it was tried in is gone: {}",
+            worktree.path.display()
+        );
     }
     if !plan.own_worktree {
         // Agents it starts in turn are to know the checkout they are in.
@@ -89,6 +188,7 @@ async fn try_start(task: u64, plan: Plan, cx: &mut AsyncApp) -> Result<()> {
                 &plan.title,
                 directory,
                 prompt,
+                plan.model.clone(),
                 cx,
             )
             .await
@@ -132,9 +232,11 @@ fn is_wanted(task: u64, cx: &mut AsyncApp) -> bool {
 /// The checkout made for a task that `directory` is in.
 fn checkout_around(directory: Option<&Path>, cx: &App) -> Option<Checkout> {
     let directory = directory?;
-    cx.try_global::<Orchestration>()?
+    let orchestration = cx.try_global::<Orchestration>()?;
+    orchestration
         .checkouts
         .values()
+        .chain(orchestration.tab_checkouts.values())
         .filter(|checkout| directory.starts_with(&checkout.worktree.path))
         .max_by_key(|checkout| checkout.worktree.path.components().count())
         .cloned()
@@ -147,6 +249,16 @@ fn head_of_linked_worktree(path: &Path) -> Option<String> {
     let directory = link.trim().strip_prefix("gitdir:")?.trim();
     let name = Path::new(directory).file_name()?.to_str()?;
     Some(format!("worktrees/{name}/HEAD"))
+}
+
+/// What a new checkout starts from, and the folder it is to stand in for.
+struct BranchPoint {
+    repository: Entity<Repository>,
+    /// What the new branch starts at; `None` for `HEAD`.
+    from: Option<String>,
+    /// The root of the checkout `directory` is in.
+    root: PathBuf,
+    directory: Option<PathBuf>,
 }
 
 /// A new branch from where the coordinator stands, checked out on its own.
@@ -185,7 +297,79 @@ async fn make_worktree(task: u64, plan: &Plan, cx: &mut AsyncApp) -> Result<(Wor
             (repository, None, root)
         }
     };
-    let taken: Vec<String> = repository
+    let at = BranchPoint {
+        repository,
+        from,
+        root,
+        directory: plan.directory.clone(),
+    };
+    let (checkout, inside) = add_worktree(&plan.workspace, at, &plan.title, cx).await?;
+    let worktree = checkout.worktree.clone();
+    cx.update(|cx| super::orchestration(cx).checkouts.insert(task, checkout));
+    Ok((worktree, inside))
+}
+
+/// A new checkout of the repository `project` is in, on a new branch named
+/// after `title`, from its `HEAD` or from the branch `base`. Returns it with
+/// the folder in it that matches `project`.
+pub(crate) async fn add_project_worktree(
+    workspace: &WeakEntity<Workspace>,
+    project: &Path,
+    base: Option<&str>,
+    title: &str,
+    cx: &mut AsyncApp,
+) -> Result<(Checkout, PathBuf)> {
+    // A project opened just now does not know its repositories yet.
+    workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.project().read(cx).wait_for_initial_scan(cx)
+        })?
+        .await;
+    let (repository, root) = workspace
+        .read_with(cx, |workspace, cx| {
+            repository_around(workspace, Some(project), cx)
+        })?
+        .context("A worktree needs a Git repository, and this folder is in none")?;
+    let from = match base {
+        None => None,
+        Some(base) => {
+            let branches = repository
+                .update(cx, |repository, _| repository.branches())
+                .await??;
+            let branch = branches
+                .iter()
+                .find(|branch| branch.name() == base)
+                .with_context(|| format!("There is no branch {base}"))?;
+            // By its commit where that is known: a branch made from a remote
+            // one by name would track it, and a push could go there.
+            Some(match &branch.most_recent_commit {
+                Some(commit) => commit.sha.to_string(),
+                None => branch.ref_name.to_string(),
+            })
+        }
+    };
+    let at = BranchPoint {
+        repository,
+        from,
+        root,
+        directory: Some(project.to_path_buf()),
+    };
+    add_worktree(workspace, at, title, cx).await
+}
+
+async fn add_worktree(
+    workspace: &WeakEntity<Workspace>,
+    at: BranchPoint,
+    title: &str,
+    cx: &mut AsyncApp,
+) -> Result<(Checkout, PathBuf)> {
+    let BranchPoint {
+        repository,
+        from,
+        root,
+        directory,
+    } = at;
+    let taken: HashSet<String> = repository
         .update(cx, |repository, _| repository.branches())
         .await??
         .iter()
@@ -194,7 +378,7 @@ async fn make_worktree(task: u64, plan: &Plan, cx: &mut AsyncApp) -> Result<(Wor
     let (branch, path) = cx.update(|cx| -> Result<_> {
         let setting = &ProjectSettings::get_global(cx).git.worktree_directory;
         let repository = repository.read(cx);
-        for branch in branch_names(&plan.title) {
+        for branch in branch_names(title) {
             if taken.contains(&branch) {
                 continue;
             }
@@ -233,25 +417,18 @@ async fn make_worktree(task: u64, plan: &Plan, cx: &mut AsyncApp) -> Result<(Wor
             path.display()
         )
     })?;
-    let host = plan.workspace.read_with(cx, |workspace, cx| {
+    let host = workspace.read_with(cx, |workspace, cx| {
         BypassHost::for_project(workspace.project().read(cx), cx)
     });
     if let Ok(Some(host)) = host {
         cx.update(|cx| {
             let anchor = repository.read(cx).original_repo_abs_path.clone();
             CheckoutNotesStore::global(cx).update(cx, |notes, cx| {
-                notes.start(
-                    &host,
-                    &path,
-                    &anchor,
-                    |notes| notes.set_note(&plan.title),
-                    cx,
-                )
+                notes.start(&host, &path, &anchor, |notes| notes.set_note(title), cx)
             });
         });
     }
-    let inside = plan
-        .directory
+    let inside = directory
         .as_deref()
         .and_then(|directory| directory.strip_prefix(&root).ok())
         // An untracked folder is not in the new checkout.
@@ -262,17 +439,16 @@ async fn make_worktree(task: u64, plan: &Plan, cx: &mut AsyncApp) -> Result<(Wor
         worktree: worktree.clone(),
         repository: repository.downgrade(),
     };
-    cx.update(|cx| super::orchestration(cx).checkouts.insert(task, checkout));
-    let inside = if inside == worktree.path || exists(&inside, plan, cx).await {
+    let inside = if inside == worktree.path || exists(&inside, workspace, cx).await {
         inside
     } else {
-        worktree.path.clone()
+        worktree.path
     };
-    Ok((worktree, inside))
+    Ok((checkout, inside))
 }
 
-async fn exists(directory: &Path, plan: &Plan, cx: &mut AsyncApp) -> bool {
-    let found = plan.workspace.read_with(cx, |workspace, cx| {
+async fn exists(directory: &Path, workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> bool {
+    let found = workspace.read_with(cx, |workspace, cx| {
         workspace
             .project()
             .read(cx)
@@ -287,8 +463,10 @@ async fn exists(directory: &Path, plan: &Plan, cx: &mut AsyncApp) -> bool {
 /// The checkout made for a task that the agent in `tab` works in, if any.
 pub(super) fn checkout_of(tab: TabId, cx: &App) -> Option<Checkout> {
     let orchestration = cx.try_global::<Orchestration>()?;
-    let task = orchestration.ledger.task_of(tab)?.id;
-    orchestration.checkouts.get(&task).cloned()
+    match orchestration.ledger.task_of(tab) {
+        Some(task) => orchestration.checkouts.get(&task.id).cloned(),
+        None => orchestration.tab_checkouts.get(&tab).cloned(),
+    }
 }
 
 /// The innermost repository of the project around `directory`, and its root.
@@ -366,5 +544,6 @@ mod tests {
         assert_eq!(first(""), "agent-task");
         assert!(first(&"x".repeat(500)).len() < 60);
         assert_eq!(branch_names("a").nth(1).unwrap(), "agent-a-2");
+        assert_eq!(branch_names("a").nth(999).unwrap(), "agent-a-1000");
     }
 }

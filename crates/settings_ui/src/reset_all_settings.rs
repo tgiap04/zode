@@ -5,6 +5,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use gpui::{
     App, AppContext as _, AsyncApp, DismissEvent, PromptButton, PromptLevel, SharedString, Window,
 };
+use i18n::{mark, t, tr, tr_message, translate};
 use settings::SettingsStore;
 use std::{
     path::{Path, PathBuf},
@@ -39,23 +40,31 @@ pub async fn reset_user_settings(
     settings_path: &Path,
     now: NaiveDateTime,
 ) -> Result<Option<PathBuf>> {
-    let directory = settings_path
-        .parent()
-        .with_context(|| format!("{settings_path:?} has no parent directory"))?;
+    let directory = settings_path.parent().with_context(|| {
+        tr_message!(
+            "{settings_path} has no parent directory",
+            settings_path = format_args!("{:?}", settings_path)
+        )
+    })?;
     let defaults = settings::initial_user_settings_content().into_owned();
 
     let (target, backup) = if fs.is_file(settings_path).await {
         // Write through a symlinked settings.json instead of replacing the link.
-        let target = fs
-            .canonicalize(settings_path)
-            .await
-            .with_context(|| format!("Failed to resolve {settings_path:?}"))?;
+        let target = fs.canonicalize(settings_path).await.with_context(|| {
+            tr_message!(
+                "Failed to resolve {settings_path}",
+                settings_path = format_args!("{:?}", settings_path)
+            )
+        })?;
         let backup = back_up(fs.as_ref(), &target, directory, now).await?;
         (target, Some(backup))
     } else {
-        fs.create_dir(directory)
-            .await
-            .with_context(|| format!("Failed to create {directory:?}"))?;
+        fs.create_dir(directory).await.with_context(|| {
+            tr_message!(
+                "Failed to create {directory}",
+                directory = format_args!("{:?}", directory)
+            )
+        })?;
         (settings_path.to_path_buf(), None)
     };
 
@@ -68,8 +77,12 @@ pub async fn reset_user_settings(
                 .await
                 .log_err();
         }
-        return Err(error)
-            .with_context(|| format!("Failed to write default settings to {target:?}"));
+        return Err(error).with_context(|| {
+            tr_message!(
+                "Failed to write default settings to {target}",
+                target = format_args!("{:?}", target)
+            )
+        });
     }
 
     // The reset has already happened; failing it over housekeeping would
@@ -99,7 +112,12 @@ async fn back_up(
         if !fs.is_file(&candidate).await {
             fs.copy_file(source, &candidate, CopyOptions::default())
                 .await
-                .with_context(|| format!("Failed to back up settings to {candidate:?}"))?;
+                .with_context(|| {
+                    tr_message!(
+                        "Failed to back up settings to {candidate}",
+                        candidate = format_args!("{:?}", candidate)
+                    )
+                })?;
             return Ok(candidate);
         }
         attempt += 1;
@@ -127,10 +145,12 @@ fn backup_sort_key(file_name: &str) -> Option<(NaiveDateTime, u32)> {
 /// or time zone can put before every older backup, so "oldest" cannot be trusted
 /// to exclude the copy that was just made.
 async fn prune_backups(fs: &dyn Fs, directory: &Path, protected: Option<&Path>) -> Result<()> {
-    let mut entries = fs
-        .read_dir(directory)
-        .await
-        .with_context(|| format!("Failed to list {directory:?}"))?;
+    let mut entries = fs.read_dir(directory).await.with_context(|| {
+        tr_message!(
+            "Failed to list {directory}",
+            directory = format_args!("{:?}", directory)
+        )
+    })?;
     let mut backups = Vec::new();
     let mut protected_count = 0;
     while let Some(entry) = entries.next().await {
@@ -159,7 +179,12 @@ async fn prune_backups(fs: &dyn Fs, directory: &Path, protected: Option<&Path>) 
             },
         )
         .await
-        .with_context(|| format!("Failed to remove old backup {path:?}"))?;
+        .with_context(|| {
+            tr_message!(
+                "Failed to remove old backup {path}",
+                path = format_args!("{:?}", path)
+            )
+        })?;
     }
     Ok(())
 }
@@ -179,23 +204,24 @@ pub fn confirm_and_reset_all_settings(
     cx: &mut App,
 ) {
     let directory = settings_path.parent().unwrap_or(&settings_path);
-    let detail = format!(
+    let detail = tr!(
         "Your whole settings file goes back to the defaults. Your keymap, tasks and project \
          settings are not touched.\n\nA copy of the current file is saved first, as \
-         {}\n(at most {BACKUPS_KEPT} copies are kept; the oldest are deleted).",
-        directory
+         {file}\n(at most {count} copies are kept; the oldest are deleted).",
+        file = directory
             .join(format!("{BACKUP_PREFIX}YYYYMMDD-HHMMSS{BACKUP_SUFFIX}"))
-            .display()
+            .display(),
+        count = BACKUPS_KEPT
     );
     // Cancel goes first: the first button is what Return picks, and a reset
     // must not be one keystroke away.
     let buttons = [
-        PromptButton::cancel(CANCEL_BUTTON),
-        PromptButton::new(RESET_BUTTON),
+        PromptButton::cancel(translate(CANCEL_BUTTON)),
+        PromptButton::new(translate(RESET_BUTTON)),
     ];
     let answer = window.prompt(
         PromptLevel::Warning,
-        "Reset all settings?",
+        t("Reset all settings?"),
         Some(&detail),
         &buttons,
         cx,
@@ -217,9 +243,11 @@ pub fn confirm_and_reset_all_settings(
                     .boxed_local()
                 })
         });
-        let outcome = queued
-            .await
-            .unwrap_or_else(|_| Err(anyhow!("the settings store closed before the reset ran")));
+        let outcome = queued.await.unwrap_or_else(|_| {
+            Err(anyhow!(mark(
+                "the settings store closed before the reset ran"
+            )))
+        });
         cx.update(|cx| match outcome {
             Ok(backup) => show_reset_notice(backup, cx),
             Err(error) => show_reset_failure(&error, cx),
@@ -228,8 +256,8 @@ pub fn confirm_and_reset_all_settings(
     .detach();
 }
 
-pub const RESET_BUTTON: &str = "Reset All Settings";
-pub const CANCEL_BUTTON: &str = "Cancel";
+pub const RESET_BUTTON: &str = mark("Reset All Settings");
+pub const CANCEL_BUTTON: &str = mark("Cancel");
 const RESET_ANSWER: usize = 1;
 
 // The file watcher would pick the new content up too; applying it here keeps
@@ -243,8 +271,12 @@ fn reload_defaults(cx: &AsyncApp) {
 
 fn show_reset_notice(backup: Option<PathBuf>, cx: &mut App) {
     let message: SharedString = match &backup {
-        Some(path) => format!("Settings reset to defaults. Backup: {}", path.display()).into(),
-        None => "Settings reset to defaults.".into(),
+        Some(path) => tr!(
+            "Settings reset to defaults. Backup: {path}",
+            path = path.display()
+        )
+        .into(),
+        None => t("Settings reset to defaults.").into(),
     };
     show_app_notification(NotificationId::unique::<ResetAllSettingsNotice>(), cx, {
         move |cx| {
@@ -255,7 +287,7 @@ fn show_reset_notice(backup: Option<PathBuf>, cx: &mut App) {
                     return notice;
                 };
                 notice
-                    .primary_message("Open Backup")
+                    .primary_message(t("Open Backup"))
                     .primary_icon(IconName::File)
                     .primary_on_click(move |_, cx| {
                         let app_state = workspace::AppState::global(cx);
@@ -275,7 +307,10 @@ fn show_reset_notice(backup: Option<PathBuf>, cx: &mut App) {
 
 fn show_reset_failure(error: &anyhow::Error, cx: &mut App) {
     log::error!("Failed to reset settings: {error:#}");
-    let message = format!("Settings were not reset: {error:#}");
+    let message = tr!(
+        "Settings were not reset: {error}",
+        error = format!("{:#}", error)
+    );
     show_app_notification(NotificationId::unique::<ResetAllSettingsNotice>(), cx, {
         move |cx| cx.new(|cx| ErrorMessagePrompt::new(message.clone(), cx))
     });

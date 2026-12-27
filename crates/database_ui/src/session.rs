@@ -10,6 +10,7 @@ use database::protocol::{
 use database::registry::DriverDescriptor;
 use database::transport::{StdioTransport, Transport};
 use gpui::{App, AsyncApp, Task};
+use i18n::{Message, tr_message};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -52,17 +53,20 @@ pub struct Session {
 /// probe the dialog runs and the connection the tree opens. It names the
 /// remedy for each of the two ways to be here -- an install that has not
 /// downloaded this driver yet, and a checkout that has not built one.
-pub fn not_installed(driver: &str) -> String {
-    format!(
+pub fn not_installed(driver: &str) -> Message {
+    tr_message!(
         "the `{driver}` driver is not installed -- download it from the connection dialog, \
-         or in a development build run `script/build-database-drivers`"
+         or in a development build run `script/build-database-drivers`",
+        driver
     )
 }
 
 /// The same, for a driver that is not installed on a remote host.
-pub fn not_installed_on(driver: &str, host: &str) -> String {
-    format!(
-        "the `{driver}` driver is not installed on {host} -- download it from the connection dialog"
+pub fn not_installed_on(driver: &str, host: &str) -> Message {
+    tr_message!(
+        "the `{driver}` driver is not installed on {host} -- download it from the connection dialog",
+        driver,
+        host
     )
 }
 
@@ -88,9 +92,7 @@ pub(crate) async fn start_driver(
             // A local command host would run the host's path on this machine.
             anyhow::ensure!(
                 command_host.remote_name().is_some(),
-                "the command host for {} does not reach it: it runs commands on this machine",
-                remote.host_name()
-            );
+                tr_message!("the command host for {host_name} does not reach it: it runs commands on this machine", host_name = remote.host_name()));
             let program = binary.executable.to_string_lossy();
             let args: Vec<&str> = binary.args.iter().map(String::as_str).collect();
             let env: Vec<(&str, &str)> = binary
@@ -106,15 +108,18 @@ pub(crate) async fn start_driver(
     // Names the path it actually tried. The driver being absent altogether is
     // a different sentence, said above -- conflating the two is what left
     // "never installed" looking like the driver's own error.
-    .with_context(|| {
-        format!(
-            "could not start the `{}` driver at {}{}",
-            descriptor.id,
-            binary.executable.display(),
-            host.host_name()
-                .map(|host_name| format!(" on {host_name}"))
-                .unwrap_or_default()
-        )
+    .with_context(|| match host.host_name() {
+        Some(host_name) => tr_message!(
+            "could not start the `{driver}` driver at {path} on {host_name}",
+            driver = descriptor.id,
+            path = binary.executable.display(),
+            host_name
+        ),
+        None => tr_message!(
+            "could not start the `{driver}` driver at {path}",
+            driver = descriptor.id,
+            path = binary.executable.display()
+        ),
     })?;
     Ok(Arc::new(transport))
 }
@@ -165,7 +170,7 @@ impl Session {
                 secret,
             })
             .await
-            .with_context(|| format!("connecting to `{}`", config.name))?;
+            .with_context(|| tr_message!("connecting to `{name}`", name = config.name))?;
 
         Ok(Self {
             id: SessionId::next(),

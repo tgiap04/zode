@@ -450,6 +450,20 @@ A font size from `6` to `100` pixels (inclusive)
 The `left_padding` and `right_padding` options define the relative width of the
 left and right padding of the central pane from the workspace when the centered layout mode is activated. Valid values range is from `0` to `0.4`.
 
+## CLI
+
+- Description: What the `zode` command may do besides opening files. With `allow_control`, `zode worktree`, `zode terminal`, `zode agent` and `zode automation` act on the running Zode, and so can any program that runs them, an agent in a tab included. Read from your own settings only, never from a project's. See [Controlling the Running Zode](./cli.md#controlling-the-running-zode).
+- Setting: `cli`
+- Default:
+
+```json [settings]
+{
+  "cli": {
+    "allow_control": false
+  }
+}
+```
+
 ## Close on File Delete
 
 - Description: Whether to automatically close editor tabs when their corresponding files are deleted from disk.
@@ -544,6 +558,24 @@ See [Git documentation](../git.md#diff-view-styles) for more details.
 **Options**
 
 `boolean` values
+
+## Dictation
+
+- Description: How speech is turned into text for the focused field. See [Dictation](../dictation.md).
+- Setting: `dictation`
+- Default:
+
+```json [settings]
+{
+  "dictation": {
+    "engine": "automatic",
+    "language": "",
+    "microphone": "",
+    "service_address": "",
+    "service_model": "whisper-1"
+  }
+}
+```
 
 ## Direnv Integration
 
@@ -2474,6 +2506,16 @@ Example:
 
 `boolean` values
 
+## Keep System Awake
+
+- Description: Whether to keep the computer from sleeping while an agent is producing output, leaving the display free to turn off. Has no effect while the display is being kept awake, and is released on battery. macOS and Windows. See [Keeping only the computer awake](../keep-display-awake.md#keeping-only-the-computer-awake).
+- Setting: `keep_system_awake`
+- Default: `false`
+
+**Options**
+
+`boolean` values
+
 ## Agent Finished Notification
 
 - Description: Whether to post an OS notification when an agent finishes answering, is waiting for your approval, or its CLI exits -- posted regardless of window focus. For a Claude tab with a tracked session, "finished answering" comes from the end of the turn in its transcript and the approval notification from its permission dialog. For every other agent, `quiet_period_ms` is how long it must stay quiet after its last output before "finished answering" fires; it is a debounce, not a guarantee, since an agent can legitimately pause longer than this while running a tool or waiting on a model. Floored at 2000ms. See [Agent Finished Notifications](../agent-finished-notifications.md) for the trade-off, the platform table, and how to turn it off.
@@ -2484,7 +2526,13 @@ Example:
 {
   "agent_finished_notification": {
     "enabled": true,
-    "quiet_period_ms": 12000
+    "quiet_period_ms": 12000,
+    "finished": true,
+    "needs_you": true,
+    "cli_ended": true,
+    "sound": "default",
+    "volume": 1.0,
+    "dock_badge": true
   }
 }
 ```
@@ -2493,6 +2541,10 @@ Example:
 
 - `enabled`: `boolean`
 - `quiet_period_ms`: positive `integer` milliseconds, floored at `2000`
+- `finished`, `needs_you`, `cli_ended`: `boolean`, one for each kind of notification
+- `sound`: `"default"`, `"none"`, or the path of a WAV, AIFF, MP3, FLAC or Ogg Vorbis file
+- `volume`: `0.0` to `1.0`, for a sound file
+- `dock_badge`: `boolean`, the count on the macOS Dock icon
 
 ## Agents
 
@@ -3362,6 +3414,17 @@ List of `string` glob patterns
 **Options**
 
 `boolean` values
+
+## Offer Port Forwarding
+
+- Description: Whether to offer to forward a port that a program starts listening on on an SSH or container host. Nothing is forwarded without being asked for. An entry of `ssh_connections` can set its own. See [Ports list](../remote-development.md#ports-list).
+- Setting: `offer_port_forwarding`
+- Default: `"ask"`
+
+**Options**
+
+1. `"ask"`: offer each new port once, in a notification with a Forward button
+2. `"never"`: never offer; the ports list still shows them
 
 ## Redact Private Values
 
@@ -4684,6 +4747,20 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 }
 ```
 
+### Terminal: Keep Running
+
+- Description: Experimental. Whether terminals in local projects go on when Zode is quit, along with what runs in them, and are shown again when it is next opened. Applies to terminals opened afterwards. See [Terminals That Keep Running](../terminal.md#terminals-that-keep-running).
+- Setting: `keep_running`
+- Default: `false`
+
+```json [settings]
+{
+  "terminal": {
+    "keep_running": true
+  }
+}
+```
+
 ### Terminal: Predictive Echo
 
 - Description: Draws what is typed at once, before the far side of a slow terminal (ssh, a remote project) echoes it, and corrects it when the echo arrives. See [Predictive Echo](../terminal.md#predictive-echo).
@@ -5470,6 +5547,20 @@ You can define these in user or project settings; project settings are merged on
 }
 ```
 
+## Devices
+
+- Description: What agents may do with simulators and emulators. With `agent_tools`, an agent in a local project gets tools that picture a running device, install and open an app and read its log, and on Android tap and type. See [Devices](../devices.md).
+- Setting: `devices`
+- Default:
+
+```json [settings]
+{
+  "devices": {
+    "agent_tools": false
+  }
+}
+```
+
 ## Devices Panel
 
 - Description: Customize the Devices panel, which lists iOS simulators, Android emulators and physical devices. See [Devices](../devices.md).
@@ -5708,6 +5799,40 @@ For example, to use `Nerd Font` as a fallback, add the following to your setting
 **Options**
 
 `integer` values between `100` and `900`
+
+## UI Language
+
+- Description: The language of Zode's own texts: menus, panels, dialogs and settings. What has no translation shows in English.
+- Setting: `ui_language`
+- Default: `"system"`
+
+**Options**
+
+1. Use the language of the operating system, or English when Zode does not have it:
+
+```json [settings]
+{
+  "ui_language": "system"
+}
+```
+
+2. Always use English:
+
+```json [settings]
+{
+  "ui_language": "en"
+}
+```
+
+3. Always use Vietnamese:
+
+```json [settings]
+{
+  "ui_language": "vi"
+}
+```
+
+See [Interface Language](../interface-language.md) for what is translated and how to add a language.
 
 ## Settings Profiles
 

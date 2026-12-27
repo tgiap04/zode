@@ -609,17 +609,15 @@ impl GitBlame {
                 cx.notify();
                 if !all_errors.is_empty() {
                     this.project.update(cx, |_, cx| {
-                        let all_errors = all_errors
-                            .into_iter()
-                            .map(|e| format!("{e:#}"))
-                            .dedup()
-                            .collect::<Vec<_>>();
-                        let all_errors = all_errors.join(", ");
+                        let all_errors = i18n::Message::separated(
+                            all_errors.iter().map(i18n::Message::of).dedup(),
+                            ", ",
+                        );
                         if this.user_triggered {
                             log::error!("failed to get git blame data: {all_errors}");
                             cx.emit(project::Event::Toast {
                                 notification_id: "git-blame".into(),
-                                message: all_errors,
+                                message: all_errors.shown().to_string(),
                                 link: None,
                             });
                         } else {

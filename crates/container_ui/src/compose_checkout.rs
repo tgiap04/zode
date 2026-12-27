@@ -13,6 +13,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use i18n::{error_text, t, tr};
 use util::command::{CommandHost, Stdio};
 
 /// Why a git step did not go through, in git's own words.
@@ -33,7 +34,14 @@ impl fmt::Display for GitFailure {
         // them; naming them again here keeps them visible if the message is cut.
         if !self.conflicting_files.is_empty() && !self.message.contains(&self.conflicting_files[0])
         {
-            write!(f, "\nIn the way: {}", self.conflicting_files.join(", "))?;
+            write!(
+                f,
+                "\n{}",
+                tr!(
+                    "In the way: {files}",
+                    files = self.conflicting_files.join(", ")
+                )
+            )?;
         }
         Ok(())
     }
@@ -56,7 +64,10 @@ impl CheckoutState {
         match self {
             CheckoutState::Branch(name) => name.clone(),
             CheckoutState::Detached { short_sha, names } if names.is_empty() => {
-                format!("{short_sha} \u{b7} no branch points here (deleted?)")
+                tr!(
+                    "{short_sha} \u{b7} no branch points here (deleted?)",
+                    short_sha
+                )
             }
             CheckoutState::Detached { short_sha, names } => {
                 format!("{short_sha} \u{b7} {}", names.join(", "))
@@ -126,8 +137,8 @@ impl Target {
 
     pub(crate) fn kind_label(&self) -> &'static str {
         match self {
-            Target::RemoteBranch { .. } => "Remote branch",
-            Target::Worktree { .. } => "Worktree",
+            Target::RemoteBranch { .. } => t("Remote branch"),
+            Target::Worktree { .. } => t("Worktree"),
         }
     }
 
@@ -194,21 +205,21 @@ async fn run_git(host: &dyn CommandHost, root: &Path, args: &[&str]) -> Result<G
     }
     let mut command = host
         .command("git", &words, &env, None)
-        .map_err(|error| format!("{error:#}"))?;
+        .map_err(|error| error_text(&error))?;
     command
         .stdin(Stdio::null())
         // Dropping the future (a closed dialog, a timeout) must stop git, not
         // leave a fetch running against the network.
         .kill_on_drop(true);
     let not_installed = || match host.remote_name() {
-        Some(host) => format!("git is not installed on {host}"),
-        None => "git is not installed".to_string(),
+        Some(host) => tr!("git is not installed on {host}", host),
+        None => t("git is not installed").to_string(),
     };
     let output = command.output().await.map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             not_installed()
         } else {
-            format!("could not run git: {error}")
+            tr!("could not run git: {error}", error)
         }
     })?;
     // Through a remote host's wrapper a missing `git` is `env`'s 127, since the
@@ -250,7 +261,11 @@ async fn git(
         said
     };
     Err(failure(if said.is_empty() {
-        format!("git {step} exited with {:?}", output.code)
+        tr!(
+            "git {step} exited with {code}",
+            step,
+            code = format!("{:?}", output.code)
+        )
     } else {
         said.to_string()
     }))
@@ -297,7 +312,11 @@ fn failure(step: &'static str, message: String, code: Option<i32>) -> GitFailure
     GitFailure {
         step,
         message: if message.is_empty() {
-            format!("git {step} exited with {code:?}")
+            tr!(
+                "git {step} exited with {code}",
+                step,
+                code = format!("{:?}", code)
+            )
         } else {
             message
         },
@@ -373,7 +392,7 @@ fn names_pointing_at_head(refnames: &str) -> Vec<String> {
         names("refs/heads/"),
         names("refs/tags/")
             .into_iter()
-            .map(|tag| format!("tag {tag}"))
+            .map(|tag| tr!("tag {tag}", tag))
             .collect(),
     ]
     .into_iter()
@@ -468,7 +487,7 @@ pub(crate) async fn within(
         Either::Left((outcome, _)) => outcome,
         Either::Right(((), _)) => Err(GitFailure {
             step: what,
-            message: "timed out".to_string(),
+            message: t("timed out").to_string(),
             conflicting_files: Vec::new(),
         }),
     }
@@ -573,9 +592,9 @@ pub(crate) async fn switch(
     if !resolved.success() || commit.is_empty() {
         return Err(GitFailure {
             step: "switch",
-            message: format!(
-                "{} no longer exists. It may have been deleted on the remote.",
-                target.title()
+            message: tr!(
+                "{title} no longer exists. It may have been deleted on the remote.",
+                title = target.title()
             ),
             conflicting_files: Vec::new(),
         });

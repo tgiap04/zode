@@ -13,6 +13,7 @@ use futures::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use crate::install::store;
+use i18n::{mark, tr_message};
 
 /// Refuses an `entry` that is not exactly the driver's own executable name.
 ///
@@ -30,8 +31,12 @@ use crate::install::store;
 fn ensure_entry_is_the_executable(entry: &str, executable_name: &str) -> Result<()> {
     anyhow::ensure!(
         entry == executable_name,
-        "the driver manifest names {entry:?} as the executable inside the archive, but a driver \
-         is installed as {executable_name:?}; refusing to unpack"
+        tr_message!(
+            "the driver manifest names {entry} as the executable inside the archive, but a driver \
+         is installed as {executable_name}; refusing to unpack",
+            entry = format_args!("{:?}", entry),
+            executable_name = format_args!("{:?}", executable_name)
+        )
     );
     Ok(())
 }
@@ -69,10 +74,10 @@ async fn unpack_and_publish(
     // A staging directory left by a previous attempt that died mid-unpack must
     // not contribute files to this one.
     store::ignore_not_found(smol::fs::remove_dir_all(staging).await)
-        .with_context(|| format!("clearing {}", staging.display()))?;
+        .with_context(|| tr_message!("clearing {staging}", staging = staging.display()))?;
     smol::fs::create_dir_all(staging)
         .await
-        .with_context(|| format!("creating {}", staging.display()))?;
+        .with_context(|| tr_message!("creating {staging}", staging = staging.display()))?;
 
     unpack(archive, staging).await?;
 
@@ -82,12 +87,20 @@ async fn unpack_and_publish(
     let unpacked = staging.join(entry);
     match smol::fs::symlink_metadata(&unpacked).await {
         Ok(metadata) if metadata.file_type().is_file() => {}
-        Ok(_) => anyhow::bail!("{entry} in the downloaded archive is not a regular file"),
+        Ok(_) => anyhow::bail!(tr_message!(
+            "{entry} in the downloaded archive is not a regular file",
+            entry
+        )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            anyhow::bail!("the downloaded archive does not contain {entry}")
+            anyhow::bail!(tr_message!(
+                "the downloaded archive does not contain {entry}",
+                entry
+            ))
         }
         Err(error) => {
-            return Err(error).with_context(|| format!("inspecting {}", unpacked.display()));
+            return Err(error).with_context(|| {
+                tr_message!("inspecting {unpacked}", unpacked = unpacked.display())
+            });
         }
     }
     store::make_executable(&unpacked)?;
@@ -95,12 +108,16 @@ async fn unpack_and_publish(
 
     // The rename is what publishes the install, so it is the last thing done
     // and it moves a directory that is already complete.
-    store::ignore_not_found(smol::fs::remove_dir_all(destination).await)
-        .with_context(|| format!("replacing the install at {}", destination.display()))?;
+    store::ignore_not_found(smol::fs::remove_dir_all(destination).await).with_context(|| {
+        tr_message!(
+            "replacing the install at {destination}",
+            destination = destination.display()
+        )
+    })?;
     if let Some(parent) = destination.parent() {
         smol::fs::create_dir_all(parent)
             .await
-            .with_context(|| format!("creating {}", parent.display()))?;
+            .with_context(|| tr_message!("creating {parent}", parent = parent.display()))?;
     }
     let installed = destination.join(executable_name);
     if let Err(error) = smol::fs::rename(staging, destination).await {
@@ -142,7 +159,12 @@ async fn mark_installed(directory: &Path) -> Result<()> {
         .create_new(true)
         .open(&path)
         .await
-        .with_context(|| format!("marking {} as installed by Zode", directory.display()))?;
+        .with_context(|| {
+            tr_message!(
+                "marking {directory} as installed by Zode",
+                directory = directory.display()
+            )
+        })?;
     marker.write_all(b"installed by Zode\n").await?;
     marker.flush().await?;
     Ok(())
@@ -163,12 +185,12 @@ async fn discard_staging(staging: &Path) {
 async fn unpack(archive: &Path, into: &Path) -> Result<()> {
     let file = smol::fs::File::open(archive)
         .await
-        .with_context(|| format!("opening {}", archive.display()))?;
+        .with_context(|| tr_message!("opening {archive}", archive = archive.display()))?;
     let decompressed = GzipDecoder::new(BufReader::new(file));
     Archive::new(decompressed)
         .unpack(into)
         .await
-        .context("the downloaded archive could not be unpacked")?;
+        .context(mark("the downloaded archive could not be unpacked"))?;
     Ok(())
 }
 

@@ -25,6 +25,7 @@ mod rail_browser;
 mod rail_container;
 mod rail_database;
 mod rail_github;
+mod rail_issues;
 mod rail_item;
 mod rail_panels;
 #[cfg(test)]
@@ -43,6 +44,7 @@ use gpui::{
     App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, ListState, Pixels,
     Subscription, Window, actions, px,
 };
+use i18n::mark;
 use project::ProjectGroupKey;
 use recent_projects::sidebar_recent_projects::SidebarRecentProjects;
 use ui::{ContextMenu, PopoverMenuHandle, prelude::*};
@@ -64,6 +66,8 @@ actions!(
 /// computed from the current world state, compute it in the rebuild.
 pub struct Sidebar {
     pub(crate) multi_workspace: gpui::WeakEntity<MultiWorkspace>,
+    issue_connections: Entity<issue_trackers_ui::Connections>,
+    review_connections: Entity<code_hosts_ui::Connections>,
     width: Pixels,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) filter_editor: Entity<editor::Editor>,
@@ -124,7 +128,7 @@ impl Sidebar {
 
         let filter_editor = cx.new(|cx| {
             let mut editor = editor::Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search…", window, cx);
+            editor.set_translated_placeholder_text(mark("Search…"), window, cx);
             editor
         });
 
@@ -158,6 +162,11 @@ impl Sidebar {
 
         // `hidden_rail_buttons` decides which rail buttons are drawn.
         subscriptions.push(cx.observe_global::<settings::SettingsStore>(|_, cx| cx.notify()));
+        // The Issues button comes with the first connection and goes with the last.
+        let issue_connections = issue_trackers_ui::Connections::global(cx);
+        subscriptions.push(cx.observe(&issue_connections, |_, _, cx| cx.notify()));
+        let review_connections = code_hosts_ui::Connections::global(cx);
+        subscriptions.push(cx.observe(&review_connections, |_, _, cx| cx.notify()));
 
         cx.defer_in(window, move |this, _window, cx| {
             this.update_entries(cx);
@@ -165,6 +174,8 @@ impl Sidebar {
 
         Self {
             multi_workspace: multi_workspace.downgrade(),
+            issue_connections,
+            review_connections,
             width: DEFAULT_WIDTH,
             focus_handle,
             filter_editor,

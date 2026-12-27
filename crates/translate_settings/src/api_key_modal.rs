@@ -8,6 +8,7 @@ use gpui::{
     App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString, Task,
     Window,
 };
+use i18n::{error_text, mark, t, tr, translate};
 use settings::Settings as _;
 use translate::{
     ProviderKind, TranslateRequest, TranslateSettings, delete_api_key, provider_display_name,
@@ -20,8 +21,8 @@ use workspace::{DismissDecision, ModalView};
 const TEST_TEXT: &str = "Hello";
 const TEST_FROM: &str = "en";
 const TEST_TO: &str = "vi";
-pub(crate) const TEST_BUTTON_LABEL: &str = "Test Saved Key";
-const TEST_WITHOUT_KEY_LABEL: &str = "Test";
+pub(crate) const TEST_BUTTON_LABEL: &str = mark("Test Saved Key");
+const TEST_WITHOUT_KEY_LABEL: &str = mark("Test");
 
 #[derive(Clone, Debug, PartialEq)]
 enum StoredKey {
@@ -70,9 +71,9 @@ impl ApiKeyModal {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let provider = TranslateSettings::get_global(cx).provider;
         let placeholder = if provider_requires_api_key(provider) {
-            "Paste the API key"
+            mark("Paste the API key")
         } else {
-            "Paste the API key (optional for local servers)"
+            mark("Paste the API key (optional for local servers)")
         };
         let key_input = new_key_input(placeholder, window, cx);
 
@@ -99,7 +100,7 @@ impl ApiKeyModal {
                 Ok(None) => StoredKey::Absent,
                 Err(error) => {
                     log::warn!("could not read the translation API key: {error:#}");
-                    StoredKey::Unreadable(format!("{error:#}").into())
+                    StoredKey::Unreadable(error_text(&error).into())
                 }
             };
             this.update(cx, |this, cx| {
@@ -156,7 +157,7 @@ impl ApiKeyModal {
                         this.notice = Some(Notice::Saved);
                     }
                     Err(error) => {
-                        this.notice = Some(Notice::Failed(format!("{error:#}").into()));
+                        this.notice = Some(Notice::Failed(error_text(&error).into()));
                     }
                 }
                 cx.notify();
@@ -184,7 +185,11 @@ impl ApiKeyModal {
                     }
                     Err(error) => {
                         this.notice = Some(Notice::Failed(
-                            format!("Could not remove the key: {error:#}").into(),
+                            tr!(
+                                "Could not remove the key: {error}",
+                                error = error_text(&error)
+                            )
+                            .into(),
                         ));
                     }
                 }
@@ -203,7 +208,7 @@ impl ApiKeyModal {
         self.test_task = Some(cx.spawn(async move |this, cx| {
             let outcome = match translation.await {
                 Ok(text) => TestOutcome::Translated(text.into()),
-                Err(error) => TestOutcome::Failed(error.to_string().into()),
+                Err(error) => TestOutcome::Failed(format!("{error:#}").into()),
             };
             this.update(cx, |this, cx| {
                 this.test_outcome = Some(outcome);
@@ -220,9 +225,9 @@ impl ApiKeyModal {
 
     pub(crate) fn test_button_label(&self) -> &'static str {
         if self.shows_key_controls() {
-            TEST_BUTTON_LABEL
+            translate(TEST_BUTTON_LABEL)
         } else {
-            TEST_WITHOUT_KEY_LABEL
+            translate(TEST_WITHOUT_KEY_LABEL)
         }
     }
 
@@ -238,31 +243,38 @@ impl ApiKeyModal {
 
     pub(crate) fn status_line(&self) -> (SharedString, Color) {
         match &self.notice {
-            Some(Notice::Saved) => ("Key saved in the system keychain.".into(), Color::Success),
-            Some(Notice::Removed) => ("Key removed from the system keychain.".into(), Color::Muted),
+            Some(Notice::Saved) => (
+                t("Key saved in the system keychain.").into(),
+                Color::Success,
+            ),
+            Some(Notice::Removed) => (
+                t("Key removed from the system keychain.").into(),
+                Color::Muted,
+            ),
             Some(Notice::Failed(message)) => (message.clone(), Color::Error),
-            None if self.is_writing() => ("Updating the system keychain…".into(), Color::Muted),
+            None if self.is_writing() => (t("Updating the system keychain…").into(), Color::Muted),
             None => match &self.stored_key {
-                StoredKey::Checking => ("Checking the system keychain…".into(), Color::Muted),
+                StoredKey::Checking => (t("Checking the system keychain…").into(), Color::Muted),
                 StoredKey::Unreadable(message) => (
-                    format!("Could not read the system keychain: {message}").into(),
+                    tr!("Could not read the system keychain: {message}", message).into(),
                     Color::Error,
                 ),
                 StoredKey::Present => (
-                    "A key is saved in the system keychain. Paste a new one to replace it.".into(),
+                    t("A key is saved in the system keychain. Paste a new one to replace it.")
+                        .into(),
                     Color::Muted,
                 ),
                 StoredKey::Absent if provider_requires_api_key(self.provider) => {
-                    ("No key saved yet.".into(), Color::Warning)
+                    (t("No key saved yet.").into(), Color::Warning)
                 }
                 StoredKey::Absent => (
-                    "No key saved. Local servers such as Ollama or LM Studio need none.".into(),
+                    t("No key saved. Local servers such as Ollama or LM Studio need none.").into(),
                     Color::Muted,
                 ),
                 StoredKey::NotUsed => (
-                    format!(
-                        "{} needs no API key. Use Test to check that it answers.",
-                        provider_display_name(self.provider)
+                    tr!(
+                        "{provider} needs no API key. Use Test to check that it answers.",
+                        provider = translate(provider_display_name(self.provider))
                     )
                     .into(),
                     Color::Muted,
@@ -275,7 +287,7 @@ impl ApiKeyModal {
         let outcome = self.test_outcome.as_ref()?;
         let (label, color) = match outcome {
             TestOutcome::Running => (
-                SharedString::from(format!("Translating \"{TEST_TEXT}\"…")),
+                SharedString::from(tr!("Translating \"{text}\"…", text = TEST_TEXT)),
                 Color::Muted,
             ),
             TestOutcome::Translated(text) => (
@@ -317,7 +329,7 @@ impl Focusable for ApiKeyModal {
 
 impl Render for ApiKeyModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let provider_name = provider_display_name(self.provider);
+        let provider_name = translate(provider_display_name(self.provider));
         let (status, status_color) = self.status_line();
         let writing = self.is_writing();
         let can_remove = self.stored_key == StoredKey::Present && !writing;
@@ -325,18 +337,20 @@ impl Render for ApiKeyModal {
         let shows_key_controls = self.shows_key_controls();
         let (headline, description, test_tooltip) = if shows_key_controls {
             (
-                format!("{provider_name} API Key"),
-                "Stored in the system keychain, never in settings.json. \
-                 Change the provider in Settings → Translate.",
-                "Translates \"Hello\" with the key already saved in the keychain. \
+                tr!("{provider} API Key", provider = provider_name),
+                t("Stored in the system keychain, never in settings.json. \
+                 Change the provider in Settings → Translate."),
+                t(
+                    "Translates \"Hello\" with the key already saved in the keychain. \
                  Save a new key first to test it.",
+                ),
             )
         } else {
             (
                 provider_name.to_string(),
-                "No API key is needed for this provider. \
-                 Change the provider in Settings → Translate.",
-                "Translates \"Hello\" with this provider.",
+                t("No API key is needed for this provider. \
+                 Change the provider in Settings → Translate."),
+                t("Translates \"Hello\" with this provider."),
             )
         };
 
@@ -380,14 +394,14 @@ impl Render for ApiKeyModal {
                                     h_flex()
                                         .gap_1()
                                         .child(
-                                            Button::new("translate-api-key-remove", "Remove")
+                                            Button::new("translate-api-key-remove", t("Remove"))
                                                 .disabled(!can_remove)
                                                 .on_click(
                                                     cx.listener(|this, _, _, cx| this.remove(cx)),
                                                 ),
                                         )
                                         .child(
-                                            Button::new("translate-api-key-save", "Save")
+                                            Button::new("translate-api-key-save", t("Save"))
                                                 .style(ButtonStyle::Filled)
                                                 .disabled(writing)
                                                 .key_binding(
@@ -414,7 +428,7 @@ fn new_key_input(
     window: &mut Window,
     cx: &mut Context<ApiKeyModal>,
 ) -> Entity<InputField> {
-    cx.new(|cx| InputField::new(window, cx, placeholder).masked(true))
+    cx.new(|cx| InputField::new(window, cx, translate(placeholder)).masked(true))
 }
 
 fn test_request() -> TranslateRequest {

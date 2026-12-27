@@ -4,6 +4,7 @@
 //! else, or a picture that fails to load, shows the account's initials.
 
 use gpui::{AnyElement, App, Pixels, SharedUri, img, px};
+use i18n::tr;
 use ui::{brand_text_secondary, prelude::*};
 use url::Url;
 
@@ -119,7 +120,7 @@ pub(crate) fn render_author_tag(
         .min_w_0()
         .max_w(px(AUTHOR_TAG_MAX_WIDTH))
         .gap(px(5.))
-        .tooltip(ui::Tooltip::text(format!("Opened by @{login}")))
+        .tooltip(ui::Tooltip::text(tr!("Opened by @{login}", login)))
         .child(render_avatar(&login, None, avatar_url, px(16.), cx))
         .child(
             Label::new(format!("@{login}"))
@@ -171,7 +172,7 @@ pub(crate) fn render_people(
             .min_w_0()
             .max_w(max_width)
             .gap_1()
-            .tooltip(ui::Tooltip::text(format!("Assigned to {names}")))
+            .tooltip(ui::Tooltip::text(tr!("Assigned to {names}", names)))
             .child(render_facepile(people, 3, px(16.), cx))
             .child(
                 Label::new(people_label(&logins))

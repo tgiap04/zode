@@ -3,6 +3,7 @@
 
 use agent_usage::{DEEPSEEK_AGENT_ID, UsageSource};
 use gpui::{AnyElement, Context, Entity, SharedString};
+use i18n::{t, tr};
 use ui::prelude::*;
 
 use super::{
@@ -77,10 +78,10 @@ pub(super) fn secrets(
         rows.push(
             div()
                 .debug_selector(|| "usage-plain-file".into())
-                .child(muted(
+                .child(muted(t(
                     "This is a dev build: what you save here is kept as plain text in the file \
                      development_credentials in Zode's config folder.",
-                ))
+                )))
                 .into_any_element(),
         );
     }
@@ -91,8 +92,9 @@ pub(super) fn secrets(
 pub(super) fn usage_row(usage: Option<&UsageSource>, cx: &App) -> Option<Div> {
     let usage = usage?;
     if let Some(switch) = usage.switched_off() {
-        return Some(form().child(muted(format!(
-            "“{switch}” is off in the status bar's right-click menu, so nothing is read."
+        return Some(form().child(muted(tr!(
+            "“{switch}” is off in the status bar's right-click menu, so nothing is read.",
+            switch = i18n::translated(switch).unwrap_or(switch)
         ))));
     }
     agent_usage::usage_source_block(usage, cx).map(|block| form().child(block))
@@ -103,42 +105,46 @@ impl UsageSources {
         let usage = agent_usage::usage_source(DEEPSEEK_AGENT_ID, cx);
         let (title, detail) = if self.deepseek_key.read(cx).is_saved() {
             (
-                "API key saved",
-                "Stored locally and sent only to api.deepseek.com for balance checks. Takes \
+                t("API key saved"),
+                t(
+                    "Stored locally and sent only to api.deepseek.com for balance checks. Takes \
                  priority over DEEPSEEK_API_KEY.",
+                ),
             )
         } else if self.facts.variable_set {
             (
-                "Using DEEPSEEK_API_KEY from environment",
-                "Zode reads DEEPSEEK_API_KEY from this computer’s environment. Save a key below \
+                t("Using DEEPSEEK_API_KEY from environment"),
+                t(
+                    "Zode reads DEEPSEEK_API_KEY from this computer’s environment. Save a key below \
                  to override it.",
+                ),
             )
         } else {
             (
-                "No DeepSeek API key linked",
-                "Save a DeepSeek API key below, or set DEEPSEEK_API_KEY in your environment.",
+                t("No DeepSeek API key linked"),
+                t("Save a DeepSeek API key below, or set DEEPSEEK_API_KEY in your environment."),
             )
         };
         let actions = vec![
             link(
                 "deepseek-get-key",
-                "Get API key",
+                t("Get API key"),
                 "https://platform.deepseek.com/api_keys",
             ),
-            refresh(DEEPSEEK_AGENT_ID, "Refresh balance", usage.as_ref()),
+            refresh(DEEPSEEK_AGENT_ID, t("Refresh balance"), usage.as_ref()),
         ];
         let body = form()
             .child(standing(title, detail))
             .children(secrets(self.facts.plain_file, [self.deepseek_key.clone()]))
-            .child(muted(
+            .child(muted(t(
                 "Used read-only against GET api.deepseek.com/user/balance to show your remaining \
                  USD or CNY balance.",
-            ));
+            )));
         let rows = [
             header(
                 IconName::AiDeepseek,
-                "DeepSeek API",
-                "Track your DeepSeek API prepaid balance in the status bar.",
+                t("DeepSeek API"),
+                t("Track your DeepSeek API prepaid balance in the status bar."),
                 actions,
             ),
             body,

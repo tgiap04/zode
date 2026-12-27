@@ -4,6 +4,7 @@
 //! each: how long old numbers stay is [`crate::usage_result_policy`], and what
 //! the screen says is [`crate::usage_status_copy`].
 
+use i18n::Message;
 use std::{num::NonZeroU64, time::Duration};
 
 use chrono::{DateTime, Utc};
@@ -100,7 +101,7 @@ pub enum FailureKind {
 pub struct Failure {
     pub kind: FailureKind,
     /// The provider's own words: fixed text or an HTTP status, never a token.
-    pub message: SharedString,
+    pub message: Box<Message>,
     /// The earliest time worth asking again, when the server named one.
     pub retry_at: Option<DateTime<Utc>>,
     /// The agent bills an API key, which has no plan quota.
@@ -120,10 +121,14 @@ pub struct Failure {
 }
 
 impl Failure {
-    pub fn new(kind: FailureKind, message: impl Into<SharedString>) -> Self {
+    pub fn new(kind: FailureKind, message: impl Into<Message>) -> Self {
+        let message = message.into();
         Self {
             kind,
-            message: usage_outside_text::message(message.into()),
+            message: Box::new(Message::new(
+                usage_outside_text::message(message.to_string().into()).into(),
+                usage_outside_text::message(message.shown().to_string().into()).into(),
+            )),
             retry_at: None,
             api_key_billing: false,
             host: None,

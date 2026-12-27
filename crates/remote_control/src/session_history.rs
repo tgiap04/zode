@@ -17,6 +17,7 @@
 //! the two async entry points, [`list`] and [`resume`], only gather what those
 //! functions need from the running app.
 
+use i18n::{t, tr};
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -47,6 +48,7 @@ use workspace::{
 };
 use worktree::WorktreeSettings;
 
+use crate::hosting::shown_device_name;
 use crate::{
     agent_mirror::AgentMirror,
     file_browse::{self, BrowseError},
@@ -222,6 +224,10 @@ pub(crate) fn wire_agent(agent: AgentKind) -> &'static str {
         AgentKind::Copilot => "copilot",
         AgentKind::OpenCode => "opencode",
         AgentKind::Antigravity => "antigravity",
+        AgentKind::Gemini => "gemini",
+        AgentKind::Cursor => "cursor",
+        AgentKind::Droid => "droid",
+        AgentKind::Kimi => "kimi",
     }
 }
 
@@ -676,19 +682,22 @@ pub(crate) fn session_replies(
 pub(crate) fn resume_toast(device_name: &str, fork: bool, title: &str) -> String {
     let device_name = toast_device_name(device_name);
     let title = match title.trim() {
-        "" => "Untitled".to_string(),
+        "" => t("Untitled").to_string(),
         title => clip(title, MAX_TOAST_TITLE_CHARS),
     };
-    let did = if fork { "forked" } else { "resumed" };
-    format!("{device_name} {did} “{title}”")
+    if fork {
+        tr!("{device_name} forked “{title}”", device_name, title)
+    } else {
+        tr!("{device_name} resumed “{title}”", device_name, title)
+    }
 }
 
 /// A device's name as a notice on this screen spells it. A device names
 /// itself, so the name is cut short like anything else it sends.
 pub(crate) fn toast_device_name(device_name: &str) -> String {
     match device_name.trim() {
-        "" => "A device".to_string(),
-        name => clip(name, MAX_TOAST_DEVICE_CHARS),
+        "" => t("A device").to_string(),
+        name => clip(shown_device_name(name), MAX_TOAST_DEVICE_CHARS),
     }
 }
 

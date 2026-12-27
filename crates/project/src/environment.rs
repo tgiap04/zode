@@ -1,5 +1,6 @@
 use anyhow::{Context as _, bail};
 use futures::{FutureExt, StreamExt as _, channel::mpsc, future::Shared};
+use i18n::{mark, tr_message};
 use language::Buffer;
 use remote::RemoteClient;
 use rpc::proto::{self, REMOTE_SERVER_PROJECT_ID};
@@ -405,7 +406,7 @@ async fn load_directory_shell_environment(
     // even if direnv direct mode is enabled.
     let direnv_environment = match load_direnv {
         DirenvSettings::ShellHook => None,
-        DirenvSettings::Disabled => bail!("direnv integration is disabled"),
+        DirenvSettings::Disabled => bail!(mark("direnv integration is disabled")),
         // Note: direnv is not available on Windows, so we skip direnv processing
         // and just return the shell environment
         DirenvSettings::Direct if cfg!(target_os = "windows") => None,
@@ -450,11 +451,11 @@ async fn load_direnv_environment(
         .context("running direnv")?;
 
     if !direnv_output.status.success() {
-        bail!(
-            "Loading direnv environment failed ({}), stderr: {}",
-            direnv_output.status,
-            String::from_utf8_lossy(&direnv_output.stderr)
-        );
+        bail!(tr_message!(
+            "Loading direnv environment failed ({status}), stderr: {stderr}",
+            status = direnv_output.status,
+            stderr = String::from_utf8_lossy(&direnv_output.stderr)
+        ));
     }
 
     let output = String::from_utf8_lossy(&direnv_output.stdout);

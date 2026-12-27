@@ -1,5 +1,6 @@
 use github::ReviewThread;
 use gpui::{Context, IntoElement, Window, px};
+use i18n::{t, tr, tr_plural};
 use time::OffsetDateTime;
 use ui::{design_metrics::github as metrics, prelude::*};
 
@@ -26,10 +27,7 @@ pub(super) fn thread_place(thread: &ReviewThread) -> String {
 }
 
 fn comment_count(count: u64) -> String {
-    match count {
-        1 => "1 comment".to_string(),
-        count => format!("{count} comments"),
-    }
+    tr_plural!(count, "{count} comment", "{count} comments")
 }
 
 fn button_id(what: &str, thread: &ReviewThread) -> SharedString {
@@ -63,12 +61,12 @@ impl PullRequestDetailView {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(Label::new("Review threads").size(LabelSize::Small))
+                        .child(Label::new(t("Review threads")).size(LabelSize::Small))
                         .map(|title| {
                             if threads.shown.is_empty() && threads.loading {
-                                title.child(muted("Loading…"))
+                                title.child(muted(t("Loading…")))
                             } else {
-                                title.child(muted(format!("{unresolved} unresolved")))
+                                title.child(muted(tr!("{unresolved} unresolved", unresolved)))
                             }
                         }),
                 )
@@ -76,7 +74,7 @@ impl PullRequestDetailView {
                 .when_some(threads.error.as_ref(), |column, error| {
                     column.child(callout(
                         Severity::Warning,
-                        format!("Could not read the review threads: {error}"),
+                        tr!("Could not read the review threads: {error}", error),
                     ))
                 })
                 .when(threads.next_cursor.is_some(), |column| {
@@ -84,9 +82,9 @@ impl PullRequestDetailView {
                         Button::new(
                             "github-pr-more-review-threads",
                             if threads.loading {
-                                "Loading…"
+                                t("Loading…")
                             } else {
-                                "Load more review threads"
+                                t("Load more review threads")
                             },
                         )
                         .disabled(threads.loading)
@@ -161,10 +159,10 @@ impl PullRequestDetailView {
                 ),
             )
             .when(thread.is_outdated, |strip| {
-                strip.child(render_soft_pill("Outdated", Tone::Muted, cx))
+                strip.child(render_soft_pill(t("Outdated"), Tone::Muted, cx))
             })
             .when(thread.is_resolved, |strip| {
-                strip.child(render_soft_pill("Resolved", Tone::Success, cx))
+                strip.child(render_soft_pill(t("Resolved"), Tone::Success, cx))
             })
             .child(muted(comment_count(thread.comments_total)))
             .into_any_element()
@@ -212,7 +210,7 @@ impl PullRequestDetailView {
             .p(px(12.))
             .children(comments)
             .when(left_out > 0, |column| {
-                column.child(muted(format!("and {left_out} more on GitHub")))
+                column.child(muted(tr!("and {left_out} more on GitHub", left_out)))
             })
             .child(self.render_thread_actions(thread, controls, window, cx))
             .when_some(error, |column, error| {
@@ -244,7 +242,7 @@ impl PullRequestDetailView {
             .when(thread.viewer_can_reply, |row| {
                 row.child(footer_secondary_button(
                     button_id("reply", thread),
-                    "Reply",
+                    t("Reply"),
                     self.session_ended(cx),
                     cx.listener(move |this, _, window, cx| {
                         this.start_reply(&thread_id, window, cx)
@@ -269,10 +267,10 @@ impl PullRequestDetailView {
         };
         let busy = controls.is_some_and(|controls| controls.resolving.is_some());
         let label = match (resolve, busy) {
-            (true, false) => "Resolve",
-            (true, true) => "Resolving…",
-            (false, false) => "Unresolve",
-            (false, true) => "Unresolving…",
+            (true, false) => t("Resolve"),
+            (true, true) => t("Resolving…"),
+            (false, false) => t("Unresolve"),
+            (false, true) => t("Unresolving…"),
         };
         let thread_id = thread.id.clone();
         allowed.then(|| {
@@ -297,13 +295,13 @@ impl PullRequestDetailView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focused = reply.composer.read(cx).is_editing_focused(window, cx);
-        let cancel = footer_secondary_button(button_id("cancel", thread), "Cancel", false, {
+        let cancel = footer_secondary_button(button_id("cancel", thread), t("Cancel"), false, {
             let thread_id = thread.id.clone();
             cx.listener(move |this, _, _window, cx| this.close_reply(&thread_id, cx))
         });
         let send = footer_primary_button(
             button_id("send", thread),
-            if sending { "Sending…" } else { "Reply" },
+            if sending { t("Sending…") } else { t("Reply") },
             sending || self.session_ended(cx),
             {
                 let thread_id = thread.id.clone();
@@ -317,7 +315,7 @@ impl PullRequestDetailView {
             .into_any_element();
         let card = render_composer_card(
             reply.composer.clone(),
-            render_composer_footer("Markdown supported", Some(secondary), send, cx),
+            render_composer_footer(t("Markdown supported"), Some(secondary), send, cx),
             focused,
             cx,
         );

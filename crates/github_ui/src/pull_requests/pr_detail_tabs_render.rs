@@ -1,20 +1,19 @@
-//! The pages of a pull request's tab beside the conversation: its commits,
-//! its checks and its changed files.
+//! The pages of a pull request's tab beside the conversation: its commits
+//! and its checks.
 
 use github::PullRequestDetails;
 use gpui::px;
+use i18n::{t, tr, tr_plural};
 use ui::{Tooltip, prelude::*};
 
 use crate::detail_ui::card_frame;
 use crate::issues::updated_label;
 use crate::pull_requests::check_link::check_link_host;
 use crate::pull_requests::pr_detail_view::PullRequestDetailView;
-use crate::pull_requests::pr_labels::{
-    check_duration_label, check_label, file_change_label, login_label, short_oid,
-};
+use crate::pull_requests::pr_labels::{check_duration_label, check_label, login_label, short_oid};
 use crate::untrusted_text::reveal_hidden_characters;
 
-fn muted(text: impl Into<SharedString>) -> Label {
+pub(super) fn muted(text: impl Into<SharedString>) -> Label {
     Label::new(text).size(LabelSize::Small).color(Color::Muted)
 }
 
@@ -33,9 +32,9 @@ fn list_card(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn more_on_github(total: u64, shown: usize) -> Option<Label> {
+pub(super) fn more_on_github(total: u64, shown: usize) -> Option<Label> {
     let more = total.saturating_sub(shown as u64);
-    (more > 0).then(|| muted(format!("and {more} more on GitHub")))
+    (more > 0).then(|| muted(tr!("and {more} more on GitHub", more)))
 }
 
 impl PullRequestDetailView {
@@ -83,7 +82,9 @@ impl PullRequestDetailView {
         v_flex()
             .w_full()
             .gap_2()
-            .when(rows.is_empty(), |column| column.child(muted("No commits.")))
+            .when(rows.is_empty(), |column| {
+                column.child(muted(t("No commits.")))
+            })
             .when(!rows.is_empty(), |column| column.child(list_card(rows, cx)))
             .children(more_on_github(details.commits_total, details.commits.len()))
             .into_any_element()
@@ -115,9 +116,12 @@ impl PullRequestDetailView {
                     .children(check_duration_label(check).map(muted))
                     .when_some(url, |row, url| {
                         row.child(
-                            Button::new(("github-pr-check-link", index), "Details")
+                            Button::new(("github-pr-check-link", index), t("Details"))
                                 .label_size(LabelSize::XSmall)
-                                .tooltip(Tooltip::text(format!("Opens {}", check_link_host(&url))))
+                                .tooltip(Tooltip::text(tr!(
+                                    "Opens {url}",
+                                    url = check_link_host(&url)
+                                )))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_check_details(&url, window, cx)
                                 })),
@@ -137,20 +141,18 @@ impl PullRequestDetailView {
                         Button::new(
                             "github-pr-fix-checks",
                             if fixing {
-                                "Reading Logs\u{2026}"
+                                t("Reading Logs\u{2026}")
                             } else {
-                                "Fix with Agent"
+                                t("Fix with Agent")
                             },
                         )
                         .start_icon(Icon::new(IconName::Sparkle).size(IconSize::Small))
                         .label_size(LabelSize::Small)
                         .disabled(fixing)
-                        .tooltip(Tooltip::text(format!(
-                            "Puts the {} failing check{} and the end of {} logs at this project's \
-                             running agent, for you to read over and send",
+                        .tooltip(Tooltip::text(tr_plural!(
                             failed.min(super::fix_checks_with_agent::MAX_CHECKS),
-                            if failed == 1 { "" } else { "s" },
-                            if failed == 1 { "its" } else { "their" },
+                            "Puts the {count} failing check and the end of its logs at this project's running agent, for you to read over and send",
+                            "Puts the {count} failing checks and the end of their logs at this project's running agent, for you to read over and send"
                         )))
                         .on_click(
                             cx.listener(|this, _, window, cx| {
@@ -160,52 +162,9 @@ impl PullRequestDetailView {
                     ),
                 )
             })
-            .when(rows.is_empty(), |column| column.child(muted("No checks.")))
+            .when(rows.is_empty(), |column| column.child(muted(t("No checks."))))
             .when(!rows.is_empty(), |column| column.child(list_card(rows, cx)))
             .children(more_on_github(details.checks_total, details.checks.len()))
-            .into_any_element()
-    }
-
-    pub(crate) fn render_files_page(&self, details: &PullRequestDetails, cx: &App) -> AnyElement {
-        let rows = details
-            .files
-            .iter()
-            .map(|file| {
-                h_flex()
-                    .gap_3()
-                    .child(
-                        Label::new(format!("+{}", file.additions))
-                            .size(LabelSize::Small)
-                            .buffer_font(cx)
-                            .color(Color::Success),
-                    )
-                    .child(
-                        Label::new(format!("−{}", file.deletions))
-                            .size(LabelSize::Small)
-                            .buffer_font(cx)
-                            .color(Color::Error),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Label::new(reveal_hidden_characters(&file.path).into_owned())
-                                .size(LabelSize::Small)
-                                .buffer_font(cx)
-                                .single_line()
-                                .truncate(),
-                        ),
-                    )
-                    .child(muted(file_change_label(file.change)))
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
-        v_flex()
-            .w_full()
-            .gap_2()
-            .when(rows.is_empty(), |column| {
-                column.child(muted("No changed files."))
-            })
-            .when(!rows.is_empty(), |column| column.child(list_card(rows, cx)))
-            .children(more_on_github(details.files_total, details.files.len()))
             .into_any_element()
     }
 }

@@ -2,6 +2,7 @@
 //! of labels or a tree of sub-issues is not cut at the first page and a
 //! cursor that never moves on cannot keep the read going.
 
+use i18n::tr;
 use std::collections::HashSet;
 
 use github::{GithubFuture, GithubResult, Page};
@@ -53,13 +54,18 @@ pub(crate) async fn read_pages<T>(
 /// What a menu of labels or milestones says when GitHub has more than were
 /// read, naming how many it holds.
 pub(crate) fn options_note(labels: Option<usize>, milestones: Option<usize>) -> Option<String> {
-    let (what, shown) = match (labels, milestones) {
-        (Some(labels), Some(_)) => ("labels and milestones", labels),
-        (Some(labels), None) => ("labels", labels),
-        (None, Some(milestones)) => ("milestones", milestones),
+    Some(match (labels, milestones) {
+        (Some(count), Some(_)) => tr!(
+            "Showing the first {count} labels and milestones; GitHub has more.",
+            count
+        ),
+        (Some(count), None) => tr!("Showing the first {count} labels; GitHub has more.", count),
+        (None, Some(count)) => {
+            tr!(
+                "Showing the first {count} milestones; GitHub has more.",
+                count
+            )
+        }
         (None, None) => return None,
-    };
-    Some(format!(
-        "Showing the first {shown} {what}; GitHub has more."
-    ))
+    })
 }

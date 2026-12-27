@@ -16,16 +16,18 @@ use browser_data::{
 };
 use futures::lock::Mutex;
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, SharedString, Task, Window};
+use i18n::{Message, error_text, mark};
 use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::{
+    browser_history::{self, KeptHistory},
     browser_passwords,
     browser_view::{BLANK_URL, page_creation_turn},
     page_view::{PageEvents, PageOptions, PageView, page_view_factory},
 };
 
-pub(crate) const REMOVED: &str = "This browser profile was removed.";
+pub(crate) const REMOVED: &str = mark("This browser profile was removed.");
 /// A removed profile's files are in use until the browser of its last page has
 /// ended. What is left after this many tries waits for the next start.
 const REMOVAL_ATTEMPTS: usize = 40;
@@ -47,6 +49,7 @@ pub(crate) struct BrowserProfiles {
     /// Pages now open: a profile's cookies and extensions are reached through
     /// any page of it.
     pages: Vec<(ProfileId, Weak<dyn PageView>)>,
+    pub(crate) history: KeptHistory,
 }
 
 struct GlobalBrowserProfiles(Entity<BrowserProfiles>);
@@ -62,12 +65,13 @@ pub(crate) fn init(folder: Option<PathBuf>, cx: &mut App) {
         Some(Ok(profiles)) => (profiles, None),
         Some(Err(error)) => {
             log::error!("reading the browser's profiles: {error:#}");
-            (Profiles::default(), Some(format!("{error:#}").into()))
+            (Profiles::default(), Some(error_text(&error).into()))
         }
         None => (Profiles::default(), None),
     };
     let store = cx.new(|_| BrowserProfiles {
         profiles,
+        history: KeptHistory::new(folder.clone()),
         folder,
         problem,
         turn: Arc::default(),
@@ -76,6 +80,8 @@ pub(crate) fn init(folder: Option<PathBuf>, cx: &mut App) {
     });
     cx.set_global(GlobalBrowserProfiles(store.clone()));
     store.update(cx, |store, cx| {
+        cx.on_app_quit(|store, cx| store.history.write_waiting(cx))
+            .detach();
         let unfinished: Vec<_> = store.profiles.removed().cloned().collect();
         for profile in unfinished {
             store.delete_data(profile, cx).detach();
@@ -135,11 +141,15 @@ impl BrowserProfiles {
     pub(crate) fn name(&self, id: &ProfileId) -> SharedString {
         self.profiles
             .get(id)
-            .map_or_else(SharedString::default, |profile| profile.name.into())
+            .map_or_else(SharedString::default, |profile| shown_name(profile).into())
     }
 
     pub(crate) fn all(&self) -> Vec<Profile> {
-        self.profiles.all()
+        let mut profiles = self.profiles.all();
+        for profile in &mut profiles {
+            profile.name = shown_name(profile.clone());
+        }
+        profiles
     }
 
     /// Changes the list and keeps it, or leaves it as it was.
@@ -242,10 +252,14 @@ impl BrowserProfiles {
             return Task::ready(());
         };
         let vault = browser_passwords::vault_file(&folder, &profile);
+        let history = browser_history::history_file(&folder, &profile);
+        self.history.forget(&profile);
         let kept = [
             data_directory(&folder, &profile),
             extensions_folder(&folder, &profile),
             vault.with_added_extension("lock"),
+            history.with_added_extension("lock"),
+            history,
         ];
         cx.spawn(async move |this, cx| {
             let mut problem = None;
@@ -366,13 +380,24 @@ impl BrowserProfiles {
     }
 }
 
+/// Only the default profile has a name that is not the user's own.
+fn shown_name(profile: Profile) -> String {
+    if profile.id.is_default() {
+        i18n::translated(&profile.name).map_or(profile.name, str::to_string)
+    } else {
+        profile.name
+    }
+}
+
 fn extensions_folder(folder: &Path, profile: &ProfileId) -> PathBuf {
     folder.join("browser-extensions").join(profile.as_str())
 }
 
 /// Shown for an extension that is there and cannot be described.
-const UNREADABLE: &str = "Its files could not be read, so what it can reach is not known. \
-    Remove it and add it again.";
+const UNREADABLE: &str = mark(
+    "Its files could not be read, so what it can reach is not known. \
+    Remove it and add it again.",
+);
 
 /// Leaves out what an installation that was cut short may have left behind.
 fn installed_extensions(folder: &Path) -> std::io::Result<Vec<Extension>> {
@@ -400,7 +425,7 @@ fn installed_extensions(folder: &Path) -> std::io::Result<Vec<Extension>> {
                     name: id.clone(),
                     id,
                     version: String::new(),
-                    description: UNREADABLE.into(),
+                    description: i18n::translate(UNREADABLE).into(),
                     permissions: Vec::new(),
                     sites: Vec::new(),
                     optional: Vec::new(),
@@ -470,7 +495,7 @@ pub(crate) fn page_of(
         }
         let factory = cx
             .update(|_, cx| page_view_factory(cx))?
-            .context("The in-IDE browser is not available on this system.")?;
+            .context(mark("The in-IDE browser is not available on this system."))?;
         let extensions = store
             .update(cx, |store, cx| store.read_extensions(&profile, cx))
             .await;
@@ -528,7 +553,7 @@ pub(crate) fn apply_extensions(
         let extensions = store
             .update(cx, |store, cx| store.read_extensions(&profile, cx))
             .await
-            .context("The profile's extensions could not be read.")?;
+            .context(mark("The profile's extensions could not be read."))?;
         // With none open, the next page takes them on as it is made.
         match store.read_with(cx, |store, _| store.open_page(&profile)) {
             Some(page) => page.sync_extensions(extensions, renewed).await,
@@ -543,8 +568,7 @@ pub(crate) fn all_or_errors(errors: Vec<anyhow::Error>) -> Result<()> {
     if errors.is_empty() {
         return Ok(());
     }
-    let errors: Vec<_> = errors.iter().map(|error| format!("{error:#}")).collect();
-    anyhow::bail!(errors.join(". "))
+    anyhow::bail!(Message::joined(&errors, ". "))
 }
 
 #[cfg(test)]

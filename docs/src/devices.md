@@ -129,6 +129,35 @@ A run runs the project's own code: the Gradle wrapper (which can download Gradle
 
 Stopping the task or closing its tab stops the command line tool, not always the app. To close the app itself, run `adb -s <serial> shell am force-stop <application id>` for Android, or `xcrun simctl terminate <simulator> <bundle id>` for a simulator.
 
+## Agents on your devices
+
+With `devices.agent_tools` on (**Device Tools For Agents** in the Settings Editor), an agent tab in a local project gets tools for the running simulators and emulators, so the agent can try the app it is working on. The setting is off by default. Claude Code, Codex, Copilot CLI and OpenCode take these tools. An agent gets them when it starts, so restart one that is already running. Turning the setting off stops the tools at once, in running agents too.
+
+| What the agent can do                            | Android emulator | iOS simulator |
+| ------------------------------------------------ | ---------------- | ------------- |
+| Take a screenshot                                | Yes              | Yes           |
+| Read what is on screen, with references to tap   | Yes              | No            |
+| Tap, swipe, type, press home or back, rotate     | Yes              | No            |
+| Install your app, open an app, read an app's log | Yes              | Yes           |
+
+- Xcode has no command that taps, swipes, types, presses a button or reads the screen of a simulator, so the agent cannot do those on iOS. Zode installs no other tool for it.
+- Typing is printable ASCII, without line breaks.
+- An install takes an `.apk`, or a `.app` built for the simulator, from inside a folder of the open project that you have trusted. A build elsewhere, for example in an agent's own worktree that is not open, is refused.
+- Only apps that were installed on the device are opened, not the system's own.
+- A log is the newest lines of one app. For an Android app that is not running, it is what the crash log holds of it.
+
+What the agent sees, screenshots, screen text and logs, goes to its model's provider like anything else it reads. Do not stay signed in with real accounts on a device you let an agent use.
+
+### Which devices an agent may use
+
+- A simulator or emulator your project started, with **Boot** or **Run** in this panel, is allowed without a question. Zode forgets this when it sees the device shut down, or quits.
+- For any other running device, Zode asks, for example _Let Claude Code use Pixel 8?_, once per device and agent tab. **Allow** lets that tab use it, **Don't Allow** refuses it for that tab, and **Not Now** refuses it for ten minutes: until then that tab's calls for the device are turned down without a question, and the agent is told you declined.
+- A physical phone is never offered. An agent cannot boot, shut down, erase or delete a device.
+
+While an agent may use a device, the top of the panel says so, for example _Claude Code is using Pixel 8_, with **Take away**. Pressing it stops the command that is running for the agent, and that tab is not asked again. To give the device back, restart the agent.
+
+These limits are on these tools. An agent that may run commands in a terminal can still call `adb` or `simctl` itself, as far as its own permission prompts let it.
+
 ## Limits
 
 - The devices are not embedded in Zode; they open in their own windows, which Zode hides and brings back as you switch projects on macOS.
@@ -145,6 +174,7 @@ Stopping the task or closing its tab stops the command line tool, not always the
 | `devices_panel.default_width`          | `320`   | The width of the panel when it first opens.                                 |
 | `devices_panel.follow_project`         | `true`  | Hide the device windows of other projects when you switch projects (macOS). |
 | `devices_panel.pause_hidden_emulators` | `false` | Also pause an emulator while it is hidden.                                  |
+| `devices.agent_tools`                  | `false` | Give agents tools for simulators and emulators.                             |
 
 See [All Settings](./reference/all-settings.md) for how to change them.
 

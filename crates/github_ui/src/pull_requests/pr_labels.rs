@@ -4,6 +4,7 @@ use github::{
     CheckState, ChecksState, FileChange, PullRequest, PullRequestCheck, PullRequestState,
     ReviewDecision, ReviewState,
 };
+use i18n::{t, tr};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use ui::{Color, IconName};
@@ -16,7 +17,7 @@ pub fn checks_label(checks: ChecksState) -> (&'static str, Color) {
     match checks {
         ChecksState::Passing => ("✓", Color::Success),
         ChecksState::Failing => ("✗", Color::Error),
-        ChecksState::Running => ("running", Color::Warning),
+        ChecksState::Running => (t("running"), Color::Warning),
     }
 }
 
@@ -24,35 +25,35 @@ pub fn check_label(state: CheckState) -> (&'static str, Color) {
     match state {
         CheckState::Passed => ("✓", Color::Success),
         CheckState::Failed => ("✗", Color::Error),
-        CheckState::Running => ("running", Color::Warning),
-        CheckState::Skipped => ("skipped", Color::Muted),
+        CheckState::Running => (t("running"), Color::Warning),
+        CheckState::Skipped => (t("skipped"), Color::Muted),
     }
 }
 
 pub fn review_decision_label(decision: ReviewDecision) -> (&'static str, Color) {
     match decision {
-        ReviewDecision::Approved => ("Approved", Color::Success),
-        ReviewDecision::ChangesRequested => ("Changes requested", Color::Error),
-        ReviewDecision::ReviewRequired => ("Review required", Color::Warning),
+        ReviewDecision::Approved => (t("Approved"), Color::Success),
+        ReviewDecision::ChangesRequested => (t("Changes requested"), Color::Error),
+        ReviewDecision::ReviewRequired => (t("Review required"), Color::Warning),
     }
 }
 
 pub fn review_state_label(state: ReviewState) -> (&'static str, Color) {
     match state {
-        ReviewState::Approved => ("approved", Color::Success),
-        ReviewState::ChangesRequested => ("requested changes", Color::Error),
-        ReviewState::Commented => ("commented", Color::Muted),
-        ReviewState::Dismissed => ("dismissed", Color::Muted),
-        ReviewState::Pending => ("pending", Color::Muted),
+        ReviewState::Approved => (t("approved"), Color::Success),
+        ReviewState::ChangesRequested => (t("requested changes"), Color::Error),
+        ReviewState::Commented => (t("commented"), Color::Muted),
+        ReviewState::Dismissed => (t("dismissed"), Color::Muted),
+        ReviewState::Pending => (t("pending"), Color::Muted),
     }
 }
 
 pub fn state_label(pull_request: &PullRequest) -> (&'static str, Color) {
     match pull_request.state {
-        PullRequestState::Open if pull_request.is_draft => ("Draft", Color::Muted),
-        PullRequestState::Open => ("Open", Color::Success),
-        PullRequestState::Closed => ("Closed", Color::Error),
-        PullRequestState::Merged => ("Merged", Color::Accent),
+        PullRequestState::Open if pull_request.is_draft => (t("Draft"), Color::Muted),
+        PullRequestState::Open => (t("Open"), Color::Success),
+        PullRequestState::Closed => (t("Closed"), Color::Error),
+        PullRequestState::Merged => (t("Merged"), Color::Accent),
     }
 }
 
@@ -93,18 +94,9 @@ impl StateAction {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Close => "Close pull request",
-            Self::Reopen => "Reopen",
+            Self::Close => t("Close pull request"),
+            Self::Reopen => t("Reopen"),
         }
-    }
-}
-
-/// `1 commit`, `3 commits`.
-pub fn commits_phrase(count: u64) -> String {
-    if count == 1 {
-        "1 commit".to_string()
-    } else {
-        format!("{count} commits")
     }
 }
 
@@ -119,7 +111,7 @@ pub fn checks_progress(checks: &[PullRequestCheck], total: u64) -> Option<String
         .iter()
         .filter(|check| check.state == CheckState::Passed)
         .count();
-    Some(format!("{passed}/{total} checks"))
+    Some(tr!("{passed}/{total} checks", passed, total))
 }
 
 /// `41s`, `2m 41s`, `1h 02m`; nothing for a run that has not finished or
@@ -165,7 +157,7 @@ pub fn branches_label(pull_request: &PullRequest) -> String {
 }
 
 pub fn login_label(login: Option<&str>) -> String {
-    login.map_or("a deleted account".to_string(), |login| {
+    login.map_or(t("a deleted account").to_string(), |login| {
         format!("@{}", reveal_hidden_characters(login))
     })
 }
@@ -252,10 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn commits_are_counted_in_the_singular_too() {
-        assert_eq!(commits_phrase(1), "1 commit");
-        assert_eq!(commits_phrase(0), "0 commits");
-        assert_eq!(commits_phrase(12), "12 commits");
+    fn commit_ids_are_shortened() {
         assert_eq!(short_oid("abc"), "abc");
         assert_eq!(short_oid("0123456789abcdef"), "0123456789ab");
     }

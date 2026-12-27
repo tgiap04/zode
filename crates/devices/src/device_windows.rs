@@ -1,6 +1,7 @@
 //! Hiding and restoring the desktop windows of simulators and emulators, so a
 //! device can stay running while its project is out of sight.
 
+use i18n::{Message, mark};
 use std::fmt;
 use std::sync::Arc;
 
@@ -64,23 +65,27 @@ pub enum WindowError {
     /// Two windows carry the same title, so either could be the device's.
     Ambiguous,
     NeedsAccess,
-    Failed(String),
+    Failed(Message),
+}
+
+impl WindowError {
+    pub fn message(&self) -> Message {
+        match self {
+            Self::NotFound => mark("the device has no window of its own").into(),
+            Self::Ambiguous => {
+                mark("two devices share this name, so its window is left as is").into()
+            }
+            Self::NeedsAccess => {
+                mark("Zode needs Accessibility permission to hide this window").into()
+            }
+            Self::Failed(message) => message.clone(),
+        }
+    }
 }
 
 impl fmt::Display for WindowError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotFound => write!(formatter, "the device has no window of its own"),
-            Self::Ambiguous => write!(
-                formatter,
-                "two devices share this name, so its window is left as is"
-            ),
-            Self::NeedsAccess => write!(
-                formatter,
-                "Zode needs Accessibility permission to hide this window"
-            ),
-            Self::Failed(message) => write!(formatter, "{message}"),
-        }
+        self.message().fmt(formatter)
     }
 }
 

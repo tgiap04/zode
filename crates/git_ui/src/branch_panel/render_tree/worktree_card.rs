@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use git::repository::Worktree as GitWorktree;
 use gpui::{AnyElement, ClickEvent};
+use i18n::t;
 use project::git_store::RepositoryId;
 use ui::{
     Chip, CommonAnimationExt as _, Indicator, Tooltip, brand_border_hover, brand_raised_highlight,
@@ -178,13 +179,13 @@ impl BranchPanel {
                                     div()
                                         .debug_selector(|| "worktree-path-missing".into())
                                         .child(
-                                            Chip::new("Path missing")
+                                            Chip::new(t("Path missing"))
                                                 .label_size(LabelSize::XSmall)
                                                 .label_color(Color::Error)
                                                 .bg_color(gpui::transparent_black())
                                                 .border_color(cx.theme().status().error_border)
                                                 .tooltip(Tooltip::text(
-                                                    "Git cannot find this checkout on disk. `git worktree prune` removes the entry.",
+                                                    t("Git cannot find this checkout on disk. `git worktree prune` removes the entry."),
                                                 )),
                                         ),
                                 )
@@ -204,6 +205,7 @@ impl BranchPanel {
                             .color(Color::Muted)
                             .truncate(),
                     )
+                    .children(self.render_card_pull_request(ix, id, worktree.branch_name(), cx))
                     .children(self.render_checkout_notes(ix, &worktree.path, cx))
                     .children(self.render_listening_ports(ix, &worktree.path, cx))
                     .children(self.render_agents(ix, agents, expanded, toggle_key, cx))
@@ -275,7 +277,7 @@ impl BranchPanel {
                                     .color(Color::Muted),
                             )
                             .child(
-                                Label::new("Outside any branch or worktree")
+                                Label::new(t("Outside any branch or worktree"))
                                     .truncate()
                                     .weight(gpui::FontWeight::MEDIUM)
                                     .color(Color::Custom(ui::brand_text_secondary(cx))),

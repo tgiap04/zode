@@ -2,6 +2,8 @@ pub mod client;
 pub mod listener;
 pub mod oauth;
 pub mod protocol;
+pub mod remote_server;
+pub mod shared_sign_in;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 pub mod transport;

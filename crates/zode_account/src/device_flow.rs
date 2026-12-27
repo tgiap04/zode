@@ -1,3 +1,4 @@
+use i18n::{Message, mark, tr_message};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,21 +58,29 @@ pub enum DeviceFlowError {
     /// Nobody approved it in time.
     Expired,
     /// The endpoint could not be reached, or answered something unusable.
-    Unreachable(String),
+    Unreachable(Message),
     /// The server rejected the request in a way that retrying cannot fix.
-    Rejected(String),
+    Rejected(Message),
+}
+
+impl DeviceFlowError {
+    pub fn message(&self) -> Message {
+        match self {
+            Self::AccessDenied => mark("the sign-in request was denied").into(),
+            Self::Expired => mark("the sign-in request expired").into(),
+            Self::Unreachable(detail) => {
+                tr_message!("the account service is unreachable: {detail}", detail)
+            }
+            Self::Rejected(detail) => {
+                tr_message!("the account service rejected the request: {detail}", detail)
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for DeviceFlowError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AccessDenied => write!(f, "the sign-in request was denied"),
-            Self::Expired => write!(f, "the sign-in request expired"),
-            Self::Unreachable(detail) => write!(f, "the account service is unreachable: {detail}"),
-            Self::Rejected(detail) => {
-                write!(f, "the account service rejected the request: {detail}")
-            }
-        }
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 
@@ -118,7 +127,7 @@ pub async fn request_authorization(
     let body = post_json(http_client, &format!("{api_url}/auth/device/code"), "{}").await?;
 
     let parsed: DeviceCodeResponse = serde_json::from_str(&body).map_err(|_| {
-        DeviceFlowError::Unreachable("the device code response could not be read".into())
+        DeviceFlowError::Unreachable(mark("the device code response could not be read").into())
     })?;
 
     Ok(PendingAuthorization {
@@ -184,16 +193,16 @@ pub async fn refresh(
 
     if !answer.status.is_success() {
         let Some(slug) = refusal_of_refresh_token(answer.status, &answer.body) else {
-            return Err(DeviceFlowError::Unreachable(format!(
-                "the server answered {} to the refresh",
-                answer.status.as_u16()
+            return Err(DeviceFlowError::Unreachable(tr_message!(
+                "the server answered {status} to the refresh",
+                status = answer.status.as_u16()
             )));
         };
-        return Err(DeviceFlowError::Rejected(slug));
+        return Err(DeviceFlowError::Rejected(slug.into()));
     }
 
     let parsed: TokenResponse = serde_json::from_str(&answer.body).map_err(|_| {
-        DeviceFlowError::Unreachable("the refresh response could not be read".into())
+        DeviceFlowError::Unreachable(mark("the refresh response could not be read").into())
     })?;
 
     Ok(StoredTokens::new(
@@ -304,15 +313,15 @@ async fn poll_once(
                 Duration::from_secs(parsed.expires_in),
             ))),
             Err(_) => PollOutcome::Failed(DeviceFlowError::Unreachable(
-                "the token response could not be read".into(),
+                mark("the token response could not be read").into(),
             )),
         },
-        Err(DeviceFlowError::Rejected(code)) => match code.as_str() {
+        Err(DeviceFlowError::Rejected(code)) => match &*code {
             "authorization_pending" => PollOutcome::KeepWaiting,
             "slow_down" => PollOutcome::SlowDown,
             "access_denied" => PollOutcome::Failed(DeviceFlowError::AccessDenied),
             "expired_token" => PollOutcome::Failed(DeviceFlowError::Expired),
-            other => PollOutcome::Failed(DeviceFlowError::Rejected(other.to_string())),
+            other => PollOutcome::Failed(DeviceFlowError::Rejected(other.into())),
         },
         // A transport hiccup mid-poll is not a reason to abandon a sign-in the
         // user may already have approved; the deadline still bounds the loop.
@@ -341,12 +350,11 @@ async fn exchange(
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .body(AsyncBody::from(body.to_string()))
-        .map_err(|_| DeviceFlowError::Unreachable("the request could not be built".into()))?;
+        .map_err(|_| DeviceFlowError::Unreachable(mark("the request could not be built").into()))?;
 
-    let mut response = http_client
-        .send(request)
-        .await
-        .map_err(|_| DeviceFlowError::Unreachable("the endpoint could not be reached".into()))?;
+    let mut response = http_client.send(request).await.map_err(|_| {
+        DeviceFlowError::Unreachable(mark("the endpoint could not be reached").into())
+    })?;
 
     let status = response.status();
     let mut response_body = String::new();
@@ -357,7 +365,7 @@ async fn exchange(
         .is_err()
     {
         return Err(DeviceFlowError::Unreachable(
-            "the response could not be read".into(),
+            mark("the response could not be read").into(),
         ));
     }
 
@@ -385,9 +393,9 @@ async fn post_json(
     }
 
     if status.is_server_error() {
-        return Err(DeviceFlowError::Unreachable(format!(
-            "the server answered {}",
-            status.as_u16()
+        return Err(DeviceFlowError::Unreachable(tr_message!(
+            "the server answered {status}",
+            status = status.as_u16()
         )));
     }
 
@@ -402,11 +410,12 @@ async fn post_json(
     // debugging into the request code, when the fault is that nothing is
     // routing `/api` to the backend. So it says which URL, and what to check.
     match serde_json::from_str::<ErrorResponse>(&response_body) {
-        Ok(parsed) => Err(DeviceFlowError::Rejected(parsed.error)),
-        Err(_) => Err(DeviceFlowError::Rejected(format!(
-            "{url} answered {} without a JSON error, so it is not the account \
+        Ok(parsed) => Err(DeviceFlowError::Rejected(parsed.error.into())),
+        Err(_) => Err(DeviceFlowError::Rejected(tr_message!(
+            "{url} answered {status} without a JSON error, so it is not the account \
              service — check that /api is routed to the backend",
-            status.as_u16()
+            url,
+            status = status.as_u16()
         ))),
     }
 }

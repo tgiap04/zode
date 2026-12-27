@@ -10,10 +10,11 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
+use i18n::{mark, tr_message, tr_plural};
 use rusqlite::{Connection, OpenFlags};
 use tempfile::TempDir;
 
-const UNREADABLE_FILE: &str = "Could not read that cookie file.";
+const UNREADABLE_FILE: &str = mark("Could not read that cookie file.");
 const MAX_FILE_LENGTH: u64 = 64 * 1024 * 1024;
 const MAX_COOKIE_LENGTH: usize = 4096;
 /// Google ties these to the device that received them; copied elsewhere they
@@ -130,53 +131,71 @@ pub struct Skipped {
 
 impl Skipped {
     pub fn total(&self) -> usize {
-        self.reasons().iter().map(|(count, _, _)| count).sum()
+        [
+            self.expired,
+            self.app_bound,
+            self.undecryptable,
+            self.device_bound,
+            self.partitioned,
+            self.isolated,
+            self.unreadable,
+        ]
+        .iter()
+        .sum()
     }
 
     pub fn sentences(&self) -> Vec<String> {
-        self.reasons()
-            .into_iter()
-            .filter(|(count, _, _)| *count > 0)
-            .map(|(count, one, many)| {
-                if count == 1 {
-                    format!("1 cookie {one}.")
-                } else {
-                    format!("{count} cookies {many}.")
-                }
-            })
-            .collect()
-    }
-
-    fn reasons(&self) -> [(usize, &'static str, &'static str); 7] {
-        [
-            (self.expired, "had already expired", "had already expired"),
-            (
+        let mut sentences = Vec::new();
+        if self.expired > 0 {
+            sentences.push(tr_plural!(
+                self.expired,
+                "1 cookie had already expired.",
+                "{count} cookies had already expired."
+            ));
+        }
+        if self.app_bound > 0 {
+            sentences.push(tr_plural!(
                 self.app_bound,
-                "is locked to the browser that saved it (app-bound encryption)",
-                "are locked to the browser that saved them (app-bound encryption)",
-            ),
-            (
+                "1 cookie is locked to the browser that saved it (app-bound encryption).",
+                "{count} cookies are locked to the browser that saved them (app-bound encryption)."
+            ));
+        }
+        if self.undecryptable > 0 {
+            sentences.push(tr_plural!(
                 self.undecryptable,
-                "could not be decrypted",
-                "could not be decrypted",
-            ),
-            (
+                "1 cookie could not be decrypted.",
+                "{count} cookies could not be decrypted."
+            ));
+        }
+        if self.device_bound > 0 {
+            sentences.push(tr_plural!(
                 self.device_bound,
-                "is tied to the device it was issued to",
-                "are tied to the device they were issued to",
-            ),
-            (
+                "1 cookie is tied to the device it was issued to.",
+                "{count} cookies are tied to the device they were issued to."
+            ));
+        }
+        if self.partitioned > 0 {
+            sentences.push(tr_plural!(
                 self.partitioned,
-                "is partitioned by site and cannot be copied",
-                "are partitioned by site and cannot be copied",
-            ),
-            (
+                "1 cookie is partitioned by site and cannot be copied.",
+                "{count} cookies are partitioned by site and cannot be copied."
+            ));
+        }
+        if self.isolated > 0 {
+            sentences.push(tr_plural!(
                 self.isolated,
-                "belongs to a container or private window",
-                "belong to containers or private windows",
-            ),
-            (self.unreadable, "could not be read", "could not be read"),
-        ]
+                "1 cookie belongs to a container or private window.",
+                "{count} cookies belong to containers or private windows."
+            ));
+        }
+        if self.unreadable > 0 {
+            sentences.push(tr_plural!(
+                self.unreadable,
+                "1 cookie could not be read.",
+                "{count} cookies could not be read."
+            ));
+        }
+        sentences
     }
 }
 
@@ -309,9 +328,10 @@ fn delete_copy(directory: TempDir, browser: &str, delete: Delete) -> Result<()> 
     // Left to be dropped, a folder that stays would go unsaid.
     let folder = directory.keep();
     crate::retry_while_busy(|| delete(&folder)).with_context(|| {
-        format!(
-            "A copy of {browser}'s cookies could not be deleted. Delete the folder {} yourself.",
-            folder.display()
+        tr_message!(
+            "A copy of {browser}'s cookies could not be deleted. Delete the folder {folder} yourself.",
+            browser,
+            folder = folder.display()
         )
     })
 }
@@ -333,9 +353,9 @@ fn copy_into(
         use std::os::unix::fs::PermissionsExt as _;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let directory = builder
-        .tempdir_in(parent)
-        .context("Could not create a temporary folder for the cookie database.")?;
+    let directory = builder.tempdir_in(parent).context(mark(
+        "Could not create a temporary folder for the cookie database.",
+    ))?;
     match open_copy(database, browser, directory.path()) {
         Ok(connection) => Ok((connection, directory)),
         Err(error) => match delete_copy(directory, browser, delete) {
@@ -354,13 +374,14 @@ fn open_copy(database: &Path, browser: &str, folder: &Path) -> Result<Connection
         let locked = error.kind() == std::io::ErrorKind::PermissionDenied
             || (cfg!(target_os = "windows") && matches!(error.raw_os_error(), Some(32 | 33)));
         let message = if error.kind() == std::io::ErrorKind::NotFound {
-            format!("{browser} has no cookies for this profile.")
+            tr_message!("{browser} has no cookies for this profile.", browser)
         } else if locked {
-            format!(
-                "{browser} is keeping its cookie database locked. Close {browser} and try again."
+            tr_message!(
+                "{browser} is keeping its cookie database locked. Close {browser} and try again.",
+                browser
             )
         } else {
-            format!("Could not copy {browser}'s cookie database.")
+            tr_message!("Could not copy {browser}'s cookie database.", browser)
         };
         anyhow::Error::new(error).context(message)
     };
@@ -380,8 +401,11 @@ fn open_copy(database: &Path, browser: &str, folder: &Path) -> Result<Connection
     .with_context(|| unreadable_database(browser))
 }
 
-fn unreadable_database(browser: &str) -> String {
-    format!("Could not read {browser}'s cookie database. Close {browser} and try again.")
+fn unreadable_database(browser: &str) -> i18n::Message {
+    tr_message!(
+        "Could not read {browser}'s cookie database. Close {browser} and try again.",
+        browser
+    )
 }
 
 /// The folders browsers keep their profiles under.
@@ -428,7 +452,7 @@ pub fn read_browser(
     let chosen = browser
         .profiles
         .get(profile)
-        .context("That browser profile is no longer there.")?;
+        .context(mark("That browser profile is no longer there."))?;
     let mut collector = Collector::new(sites, crate::unix_now());
     match browser.kind {
         Kind::Firefox => {
@@ -462,7 +486,7 @@ fn read_text(reader: impl Read, limit: u64) -> Result<String> {
         .read_to_end(&mut contents)
         .context(UNREADABLE_FILE)?;
     if contents.len() as u64 > limit {
-        bail!("That file is too large to be a cookie file.");
+        bail!(mark("That file is too large to be a cookie file."));
     }
     String::from_utf8(contents).context(UNREADABLE_FILE)
 }

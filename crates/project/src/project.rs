@@ -40,6 +40,7 @@ pub mod search_history;
 pub mod yarn;
 
 use dap::inline_value::{InlineValueLocation, VariableLookupKind, VariableScope};
+use i18n::{Message, mark, tr_message};
 use itertools::{Either, Itertools};
 
 use crate::{
@@ -2541,9 +2542,9 @@ impl Project {
     ) -> Task<Result<()>> {
         // Collab hosts do not forward this request, so a guest would wait for nothing.
         if self.is_via_collab() {
-            return Task::ready(Err(anyhow!(
+            return Task::ready(Err(anyhow!(mark(
                 "Reload is not available to guests of a shared project"
-            )));
+            ))));
         }
         let rescan = match self.worktree_rescans.get(&worktree_id) {
             Some(rescan) => rescan.clone(),
@@ -3133,7 +3134,7 @@ impl Project {
                     .await
             })
         } else {
-            Task::ready(Err(anyhow!("cannot open buffer while disconnected")))
+            Task::ready(Err(anyhow!(mark("cannot open buffer while disconnected"))))
         }
     }
 
@@ -3960,7 +3961,9 @@ impl Project {
                     .await
             })
         } else {
-            Task::ready(Err(anyhow!("This project does not support toolchains")))
+            Task::ready(Err(anyhow!(mark(
+                "This project does not support toolchains"
+            ))))
         }
     }
 
@@ -6412,9 +6415,9 @@ impl Project {
             .clone()
             .filter(|_| self.is_via_remote_server())
         else {
-            return Task::ready(Err(anyhow!(
+            return Task::ready(Err(anyhow!(mark(
                 "this project is shared from another machine, and its tools run there"
-            )));
+            ))));
         };
         if let Some(host) = &self.remote_command_host {
             return Task::ready(Ok(host.clone() as Arc<dyn util::command::CommandHost>));
@@ -6427,7 +6430,10 @@ impl Project {
             )
         };
         let Some(connection) = connection else {
-            return Task::ready(Err(anyhow!("{host_name} is not connected")));
+            return Task::ready(Err(anyhow!(tr_message!(
+                "{host_name} is not connected",
+                host_name
+            ))));
         };
         let root = Self::default_visible_worktree_paths(&self.worktree_store.read(cx), cx)
             .into_iter()
@@ -6704,16 +6710,21 @@ impl ProjectGroupKey {
 
 /// Turns a failed worktree rescan into text a user can act on.
 pub fn rescan_error_message(error: &anyhow::Error) -> String {
-    remote_request_error_message(error, "Reconnect to update it, then reload again.")
+    remote_request_error_message(error, mark("Reconnect to update it, then reload again."))
+        .shown()
+        .to_string()
 }
 
 /// Turns a failed request to a remote server into text a user can act on. A server that predates
 /// the request answers it as an unknown message, which means nothing to the user, so that case
 /// says the server is outdated followed by `remedy`.
-pub(crate) fn remote_request_error_message(error: &anyhow::Error, remedy: &str) -> String {
-    let message = format!("{error:#}");
+pub(crate) fn remote_request_error_message(error: &anyhow::Error, remedy: &str) -> Message {
+    let message = Message::of(error);
     if message.contains("no handler registered") {
-        format!("The remote server is older than this version of Zode. {remedy}")
+        tr_message!(
+            "The remote server is older than this version of Zode. {remedy}",
+            remedy = Message::from(remedy)
+        )
     } else {
         message
     }

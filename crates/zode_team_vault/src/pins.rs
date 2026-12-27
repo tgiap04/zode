@@ -20,6 +20,7 @@
 //! key-value record per account. A record that cannot be read is an error,
 //! never an empty record — an empty record would trust the next key it sees.
 
+use i18n::tr_message;
 use std::collections::BTreeMap;
 
 use db::kvp::KeyValueStore;
@@ -212,7 +213,8 @@ impl TeamTrust {
                 })
                 .collect(),
         };
-        serde_json::to_string(&record).map_err(|error| TeamVaultError::Storage(error.to_string()))
+        serde_json::to_string(&record)
+            .map_err(|error| TeamVaultError::Storage(error.to_string().into()))
     }
 
     /// Strict: a record with one unreadable pin is unreadable. Dropping that
@@ -220,11 +222,11 @@ impl TeamTrust {
     /// substitution needs.
     pub fn from_json(raw: &str) -> Result<Self, TeamVaultError> {
         let record: StoredRecord = serde_json::from_str(raw)
-            .map_err(|error| TeamVaultError::Storage(format!("unreadable: {error}")))?;
+            .map_err(|error| TeamVaultError::Storage(tr_message!("unreadable: {error}", error)))?;
         if record.v != RECORD_VERSION {
-            return Err(TeamVaultError::Storage(format!(
-                "record version {} is not supported",
-                record.v
+            return Err(TeamVaultError::Storage(tr_message!(
+                "record version {version} is not supported",
+                version = record.v
             )));
         }
         let mut trust = Self {
@@ -233,7 +235,10 @@ impl TeamTrust {
         };
         for pin in record.pins {
             let fingerprint = Fingerprint::from_hex(&pin.fingerprint).ok_or_else(|| {
-                TeamVaultError::Storage(format!("an unreadable pin for {}", pin.user_id))
+                TeamVaultError::Storage(tr_message!(
+                    "an unreadable pin for {user_id}",
+                    user_id = pin.user_id
+                ))
             })?;
             trust.insert_pin(
                 &pin.team_id,
@@ -295,7 +300,7 @@ pub fn load(user_id: &str, cx: &App) -> Task<Result<TeamTrust, TeamVaultError>> 
         match kvp.read_kvp(&key) {
             Ok(None) => Ok(TeamTrust::default()),
             Ok(Some(raw)) => TeamTrust::from_json(&raw),
-            Err(error) => Err(TeamVaultError::Storage(format!("{error:#}"))),
+            Err(error) => Err(TeamVaultError::Storage(error.to_string().into())),
         }
     })
 }
@@ -326,7 +331,7 @@ pub fn save(
         }
         kvp.write_kvp(key, value?)
             .await
-            .map_err(|error| TeamVaultError::Storage(format!("{error:#}")))
+            .map_err(|error| TeamVaultError::Storage(error.to_string().into()))
     })
     .shared()
 }

@@ -8,6 +8,7 @@ use gpui::{
     AbsoluteLength, App, Asset, Element, Entity, MouseButton, ParentElement, Render, ScrollHandle,
     StatefulInteractiveElement, WeakEntity, prelude::*,
 };
+use i18n::t;
 use markdown::{Markdown, MarkdownElement};
 use project::git_store::Repository;
 use settings::Settings;
@@ -179,7 +180,7 @@ impl CommitTooltip {
                 author_name: blame
                     .author
                     .clone()
-                    .unwrap_or("<no name>".to_string())
+                    .unwrap_or(t("<no name>").to_string())
                     .into(),
                 author_email: blame.author_mail.clone().unwrap_or("".to_string()).into(),
                 message: details,
@@ -250,7 +251,7 @@ impl Render for CommitTooltip {
             .message
             .as_ref()
             .map(|_| MarkdownElement::new(self.markdown.clone(), markdown_style).into_any())
-            .unwrap_or("<no commit message>".into_any());
+            .unwrap_or(t("<no commit message>").into_any());
 
         let pull_request = self
             .commit
@@ -376,7 +377,7 @@ impl Render for CommitTooltip {
                                         .child(Divider::vertical())
                                         .child(
                                             CopyButton::new("copy-commit-sha", full_sha)
-                                                .tooltip_label("Copy SHA"),
+                                                .tooltip_label(t("Copy SHA")),
                                         ),
                                 ),
                         ),
@@ -396,7 +397,7 @@ fn blame_entry_timestamp(blame_entry: &BlameEntry, format: time_format::Timestam
                 format,
             )
         }
-        Err(_) => "Error parsing date".to_string(),
+        Err(_) => t("Error parsing date").to_string(),
     }
 }
 

@@ -27,11 +27,14 @@ use futures::{
     channel::oneshot,
     future::{Either, select},
 };
-use git::bounded_diff::{BoundedDiff, PathFilter, ScopedDiff};
+use git::{
+    bounded_diff::{BoundedDiff, PathFilter, ScopedDiff},
+    repository::RepoPath,
+};
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Task, WeakEntity};
 use project::{
     Project,
-    git_store::{LocalRepositoryState, RepositoryState},
+    git_store::{LocalRepositoryState, Repository, RepositoryState},
 };
 use remote_relay_protocol::{Control, FileEntry, FileKind, MAX_INNER_PAYLOAD_LEN, error_code};
 use settings::WorktreeId;
@@ -72,7 +75,7 @@ impl BrowseError {
         }
     }
 
-    fn not_found() -> Self {
+    pub(crate) fn not_found() -> Self {
         Self::new(error_code::NOT_FOUND, "there is no such file or folder")
     }
 
@@ -163,7 +166,7 @@ impl FileBrowser {
         found
     }
 
-    fn worktree(
+    pub(crate) fn worktree(
         &self,
         worktree_id: &str,
         cx: &App,
@@ -254,7 +257,7 @@ impl FileBrowser {
         }
     }
 
-    fn read(
+    pub(crate) fn read(
         &self,
         worktree_id: &str,
         path: String,
@@ -274,16 +277,44 @@ impl FileBrowser {
     }
 
     fn diff(&self, worktree_id: &str, cx: &mut App) -> Task<Result<(Vec<u8>, bool), BrowseError>> {
-        let (project, worktree) = match self.worktree(worktree_id, cx) {
-            Ok(found) => found,
-            Err(error) => return Task::ready(Err(error)),
+        let shown = self
+            .worktree(worktree_id, cx)
+            .and_then(|(project, worktree)| ShownRepository::of(&project, &worktree, cx));
+        match shown {
+            Ok(shown) => {
+                let scope = shown.scope.clone();
+                shown.diff(scope, MAX_DIFF_BYTES, cx)
+            }
+            Err(error) => Task::ready(Err(error)),
+        }
+    }
+}
+
+/// The repository an open folder is in, and what of it the folder shows.
+#[derive(Clone)]
+pub(crate) struct ShownRepository {
+    pub(crate) repository: Entity<Repository>,
+    /// The folder's own place in the repository.
+    pub(crate) scope: RepoPath,
+    /// Whether a device may be told of a path: whatever the folder does not
+    /// show -- private files, and what the scan exclusions hide -- its changes
+    /// do not show either.
+    pub(crate) shows: PathFilter,
+}
+
+impl ShownRepository {
+    pub(crate) fn of(
+        project: &Entity<Project>,
+        worktree: &Entity<Worktree>,
+        cx: &App,
+    ) -> Result<Self, BrowseError> {
+        let worktree = worktree.read(cx);
+        let worktree_path = worktree.abs_path();
+        let is_single_file = worktree.is_single_file();
+        let Some(settings) = worktree.as_local().map(|local| local.settings()) else {
+            return Err(BrowseError::not_found());
         };
-        let worktree_path = worktree.read(cx).abs_path();
-        let is_single_file = worktree.read(cx).is_single_file();
-        let Some(settings) = worktree.read(cx).as_local().map(|local| local.settings()) else {
-            return Task::ready(Err(BrowseError::not_found()));
-        };
-        let repository = project
+        let found = project
             .read(cx)
             .git_store()
             .read(cx)
@@ -299,22 +330,17 @@ impl FileBrowser {
                     .as_os_str()
                     .len()
             })
-            .cloned();
-        let not_in_a_repository = || {
-            BrowseError::new(
+            .and_then(|repository| {
+                let scope = repository.read(cx).abs_path_to_repo_path(&worktree_path)?;
+                Some((repository.clone(), scope))
+            });
+        let Some((repository, scope)) = found else {
+            return Err(BrowseError::new(
                 error_code::NOT_FOUND,
                 "this folder is not in a git repository",
-            )
+            ));
         };
-        let Some(repository) = repository else {
-            return Task::ready(Err(not_in_a_repository()));
-        };
-        let Some(scope) = repository.read(cx).abs_path_to_repo_path(&worktree_path) else {
-            return Task::ready(Err(not_in_a_repository()));
-        };
-        // Whatever the folder does not show -- private files, and what the scan
-        // exclusions hide -- the diff does not show either.
-        let keep: PathFilter = Arc::new({
+        let shows: PathFilter = Arc::new({
             let scope = scope.clone();
             move |path| {
                 path.strip_prefix(&scope).is_ok_and(|inside| {
@@ -326,10 +352,25 @@ impl FileBrowser {
                 })
             }
         });
+        Ok(Self {
+            repository,
+            scope,
+            shows,
+        })
+    }
+
+    /// At most `max_bytes` of the uncommitted changes at or below `scope`, and
+    /// whether there were more.
+    pub(crate) fn diff(
+        &self,
+        scope: RepoPath,
+        max_bytes: usize,
+        cx: &mut App,
+    ) -> Task<Result<(Vec<u8>, bool), BrowseError>> {
         let request = ScopedDiff {
             scope,
-            keep,
-            max_bytes: MAX_DIFF_BYTES,
+            keep: self.shows.clone(),
+            max_bytes,
             deadline: DIFF_DEADLINE,
             executor: cx.background_executor().clone(),
         };
@@ -337,7 +378,7 @@ impl FileBrowser {
         // `HEAD` as the base makes this the working tree against the last
         // commit, staged and unstaged changes together; the plain worktree
         // diff would leave out whatever is already staged.
-        let diff = repository.update(cx, |repository, _| {
+        let diff = self.repository.update(cx, |repository, _| {
             repository.send_job(None, move |state, _| {
                 diff_while_wanted(state, request, still_wanted)
             })
@@ -390,7 +431,7 @@ async fn diff_while_wanted(
 /// `..`, a `.` or an empty component anywhere but the very start or end. A
 /// leading `./` and a trailing `/` are dropped, which changes nothing about
 /// which entry is meant.
-fn snapshot_path(path: &str) -> Option<&RelPath> {
+pub(crate) fn snapshot_path(path: &str) -> Option<&RelPath> {
     RelPath::unix(path).ok()
 }
 

@@ -1,5 +1,6 @@
 //! What the slash menu offers, and which part of the typed text asks for it.
 
+use i18n::{mark, translate};
 use markdown::parser::PARSE_OPTIONS;
 use pulldown_cmark::{Event, Parser, Tag};
 
@@ -38,96 +39,106 @@ const fn template(template: BlockTemplate) -> ToolbarCommand {
 pub(crate) const SLASH_COMMANDS: [SlashCommand; 20] = [
     command(
         "body",
-        "Paragraph",
+        mark("Paragraph"),
         &["plain", "body text"],
         prefix(LinePrefix::Body),
     ),
     command(
         "heading-1",
-        "Heading 1",
+        mark("Heading 1"),
         &["h1", "title"],
         prefix(LinePrefix::Heading(1)),
     ),
     command(
         "heading-2",
-        "Heading 2",
+        mark("Heading 2"),
         &["h2"],
         prefix(LinePrefix::Heading(2)),
     ),
     command(
         "heading-3",
-        "Heading 3",
+        mark("Heading 3"),
         &["h3"],
         prefix(LinePrefix::Heading(3)),
     ),
     command(
         "heading-4",
-        "Heading 4",
+        mark("Heading 4"),
         &["h4"],
         prefix(LinePrefix::Heading(4)),
     ),
     command(
         "heading-5",
-        "Heading 5",
+        mark("Heading 5"),
         &["h5"],
         prefix(LinePrefix::Heading(5)),
     ),
     command(
         "bullet-list",
-        "Bullet List",
+        mark("Bullet List"),
         &["ul", "bulleted"],
         prefix(LinePrefix::Bullet),
     ),
     command(
         "numbered-list",
-        "Numbered List",
+        mark("Numbered List"),
         &["ol", "ordered"],
         prefix(LinePrefix::Numbered),
     ),
     command(
         "task-list",
-        "Task List",
+        mark("Task List"),
         &["todo", "check list", "checkbox"],
         prefix(LinePrefix::Task),
     ),
-    command("quote", "Quote", &["blockquote"], prefix(LinePrefix::Quote)),
-    command("bold", "Bold", &["strong"], ToolbarCommand::Bold),
-    command("italic", "Italic", &["emphasis"], ToolbarCommand::Italic),
+    command(
+        "quote",
+        mark("Quote"),
+        &["blockquote"],
+        prefix(LinePrefix::Quote),
+    ),
+    command("bold", mark("Bold"), &["strong"], ToolbarCommand::Bold),
+    command(
+        "italic",
+        mark("Italic"),
+        &["emphasis"],
+        ToolbarCommand::Italic,
+    ),
     command(
         "strikethrough",
-        "Strikethrough",
+        mark("Strikethrough"),
         &[],
         ToolbarCommand::Strikethrough,
     ),
-    command("code", "Inline Code", &[], ToolbarCommand::InlineCode),
-    command("link", "Link", &["url"], ToolbarCommand::Link),
+    command("code", mark("Inline Code"), &[], ToolbarCommand::InlineCode),
+    command("link", mark("Link"), &["url"], ToolbarCommand::Link),
     command(
         "code-block",
-        "Code Block",
+        mark("Code Block"),
         &["snippet", "fence"],
         template(BlockTemplate::Code),
     ),
     command(
         "table",
-        "Table",
+        mark("Table"),
         &["grid", "columns", "rows"],
         template(BlockTemplate::Table),
     ),
     command(
         "divider",
-        "Divider",
+        mark("Divider"),
         &["rule", "hr"],
         template(BlockTemplate::Divider),
     ),
     command(
         "mermaid",
-        "Mermaid Diagram",
+        mark("Mermaid Diagram"),
         &["diagram", "flowchart", "chart", "graph"],
         template(BlockTemplate::Mermaid),
     ),
     command(
         "image",
-        "Image",
+        mark("Image"),
         &["picture", "photo"],
         ToolbarCommand::Image,
     ),
@@ -140,6 +151,7 @@ pub(crate) fn matching_commands(query: &str) -> Vec<&'static SlashCommand> {
         .iter()
         .filter(|command| {
             command.label.to_lowercase().contains(&query)
+                || translate(command.label).to_lowercase().contains(&query)
                 || command.aliases.iter().any(|alias| alias.contains(&query))
         })
         .collect()

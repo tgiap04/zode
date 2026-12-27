@@ -4,6 +4,7 @@ pub(crate) use output_document::{OutputTone, output_header, output_highlights};
 
 use git::repository::{Remote, RemoteCommandOutput};
 use gpui::{Context, Entity};
+use i18n::{t, tr, tr_plural};
 use linkify::{LinkFinder, LinkKind};
 use notifications::status_toast::StatusToast;
 use ui::{Color, Icon, IconName, IconSize, SharedString};
@@ -42,13 +43,13 @@ pub fn format_output(action: &RemoteAction, output: RemoteCommandOutput) -> Succ
         RemoteAction::Fetch(remote) => {
             if output.stderr.is_empty() {
                 SuccessMessage {
-                    message: "Fetch: Already up to date".into(),
+                    message: t("Fetch: Already up to date").into(),
                     style: SuccessStyle::Toast,
                 }
             } else {
                 let message = match remote {
-                    Some(remote) => format!("Synchronized with {}", remote.name),
-                    None => "Synchronized with remotes".into(),
+                    Some(remote) => tr!("Synchronized with {remote}", remote = remote.name),
+                    None => t("Synchronized with remotes").into(),
                 };
                 SuccessMessage {
                     message,
@@ -59,20 +60,20 @@ pub fn format_output(action: &RemoteAction, output: RemoteCommandOutput) -> Succ
         RemoteAction::Pull(remote_ref) => {
             if output.stdout.ends_with("Already up to date.\n") {
                 SuccessMessage {
-                    message: "Pull: Already up to date".into(),
+                    message: t("Pull: Already up to date").into(),
                     style: SuccessStyle::Toast,
                 }
             } else if output.stdout.starts_with("Updating") {
                 let files_changed = files_changed_in_pull(&output.stdout);
                 let message = if let Some(files_changed) = files_changed {
-                    format!(
-                        "Received {} file change{} from {}",
+                    tr_plural!(
                         files_changed,
-                        if files_changed == 1 { "" } else { "s" },
-                        remote_ref.name
+                        "Received {count} file change from {remote}",
+                        "Received {count} file changes from {remote}",
+                        remote = remote_ref.name
                     )
                 } else {
-                    format!("Fast forwarded from {}", remote_ref.name)
+                    tr!("Fast forwarded from {remote}", remote = remote_ref.name)
                 };
                 SuccessMessage {
                     message,
@@ -81,14 +82,14 @@ pub fn format_output(action: &RemoteAction, output: RemoteCommandOutput) -> Succ
             } else if output.stdout.starts_with("Merge") {
                 let files_changed = files_changed_in_pull(&output.stdout);
                 let message = if let Some(files_changed) = files_changed {
-                    format!(
-                        "Merged {} file change{} from {}",
+                    tr_plural!(
                         files_changed,
-                        if files_changed == 1 { "" } else { "s" },
-                        remote_ref.name
+                        "Merged {count} file change from {remote}",
+                        "Merged {count} file changes from {remote}",
+                        remote = remote_ref.name
                     )
                 } else {
-                    format!("Merged from {}", remote_ref.name)
+                    tr!("Merged from {remote}", remote = remote_ref.name)
                 };
                 SuccessMessage {
                     message,
@@ -96,31 +97,41 @@ pub fn format_output(action: &RemoteAction, output: RemoteCommandOutput) -> Succ
                 }
             } else if output.stdout.contains("Successfully rebased") {
                 SuccessMessage {
-                    message: format!("Successfully rebased from {}", remote_ref.name),
+                    message: tr!(
+                        "Successfully rebased from {remote}",
+                        remote = remote_ref.name
+                    ),
                     style: SuccessStyle::ToastWithLog { output },
                 }
             } else {
                 SuccessMessage {
-                    message: format!("Successfully pulled from {}", remote_ref.name),
+                    message: tr!(
+                        "Successfully pulled from {remote}",
+                        remote = remote_ref.name
+                    ),
                     style: SuccessStyle::ToastWithLog { output },
                 }
             }
         }
         RemoteAction::Push(branch_name, remote_ref) => {
             let message = if output.stderr.ends_with("Everything up-to-date\n") {
-                "Push: Everything is up-to-date".to_string()
+                t("Push: Everything is up-to-date").to_string()
             } else {
-                format!("Pushed {} to {}", branch_name, remote_ref.name)
+                tr!(
+                    "Pushed {branch} to {remote}",
+                    branch = branch_name,
+                    remote = remote_ref.name
+                )
             };
 
             let style = if output.stderr.ends_with("Everything up-to-date\n") {
                 Some(SuccessStyle::Toast)
             } else if output.stderr.contains("\nremote: ") {
                 let pr_hints = [
-                    ("Create a pull request", "Create Pull Request"), // GitHub
-                    ("Create pull request", "Create Pull Request"),   // Bitbucket
-                    ("create a merge request", "Create Merge Request"), // GitLab
-                    ("View merge request", "View Merge Request"),     // GitLab
+                    ("Create a pull request", t("Create Pull Request")), // GitHub
+                    ("Create pull request", t("Create Pull Request")),   // Bitbucket
+                    ("create a merge request", t("Create Merge Request")), // GitLab
+                    ("View merge request", t("View Merge Request")),     // GitLab
                 ];
                 pr_hints
                     .iter()
@@ -195,17 +206,17 @@ pub fn sync_detail(stderr: &str) -> Option<String> {
     match updated.len() {
         0 => {}
         1 => parts.push(updated.remove(0)),
-        count => parts.push(format!("{count} refs updated")),
+        count => parts.push(tr!("{count} refs updated", count)),
     }
-    let plural = |count: usize, singular: &str, plural: &str| match count {
-        1 => format!("1 new {singular}"),
-        count => format!("{count} new {plural}"),
-    };
     if new_branches > 0 {
-        parts.push(plural(new_branches, "branch", "branches"));
+        parts.push(tr_plural!(
+            new_branches,
+            "{count} new branch",
+            "{count} new branches"
+        ));
     }
     if new_tags > 0 {
-        parts.push(plural(new_tags, "tag", "tags"));
+        parts.push(tr_plural!(new_tags, "{count} new tag", "{count} new tags"));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
@@ -531,7 +542,7 @@ pub(crate) fn show_remote_output<T: 'static>(
                 };
                 match style {
                     Toast => this,
-                    ToastWithLog { output } => this.action("View Log", move |window, cx| {
+                    ToastWithLog { output } => this.action(t("View Log"), move |window, cx| {
                         let header = output_header(
                             operation,
                             repository_name.as_ref().map(SharedString::as_str),

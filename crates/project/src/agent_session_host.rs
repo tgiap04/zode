@@ -29,6 +29,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use fs::Fs;
 use futures::{FutureExt as _, select_biased};
 use gpui::{App, AppContext as _, AsyncApp, Entity, Task};
+use i18n::{mark, tr_message};
 use rpc::{AnyProtoClient, TypedEnvelope, proto};
 use std::{
     future::Future,
@@ -41,12 +42,13 @@ use util::paths::PathStyle;
 /// What the history shows when the remote server cannot answer these
 /// requests at all. A reconnect fetches the server matching this app.
 pub const REMOTE_SESSIONS_OUT_OF_DATE: &str =
-    "Remote server is out of date — reconnect, then refresh";
+    mark("Remote server is out of date — reconnect, then refresh");
 
 /// What a session request that timed out adds to "did not answer". Hedged: a
 /// server too old to know the request drops it silently, but so, for as long
 /// as it takes, does a current one that is slow.
-const REMOTE_SESSIONS_UNANSWERED: &str = "if it is older than this app, reconnect, then refresh";
+const REMOTE_SESSIONS_UNANSWERED: &str =
+    mark("if it is older than this app, reconnect, then refresh");
 
 /// What a delete that timed out adds instead. The server bounds its own delete
 /// below this client's deadline, so a timeout here most likely means the link
@@ -86,17 +88,11 @@ fn timeout_for(op: &SessionOp) -> Duration {
 }
 
 /// The agents a listing on this machine reads: every store there is.
-const LOCAL_AGENTS: [AgentKind; 5] = [
-    AgentKind::Claude,
-    AgentKind::Codex,
-    AgentKind::Copilot,
-    AgentKind::OpenCode,
-    AgentKind::Antigravity,
-];
+const LOCAL_AGENTS: [AgentKind; AgentKind::ALL.len()] = AgentKind::ALL;
 
-/// The agents a listing asks a remote host for. Antigravity is left out: a
-/// host built before it was known cannot read the request that names it, and
-/// would answer the whole listing with an error.
+/// The agents a listing asks a remote host for. Antigravity and every agent
+/// after it are left out: a host built before they were known cannot read the
+/// request that names them, and would answer the whole listing with an error.
 const REMOTE_AGENTS: [AgentKind; 4] = [
     AgentKind::Claude,
     AgentKind::Codex,
@@ -639,6 +635,8 @@ fn list_here(providers: &[Arc<dyn SessionProvider>], agents: &[AgentKind]) -> Se
         .filter(|provider| agents.contains(&provider.agent()))
         .cloned()
         .collect();
+    // First: a provider knows only then whether its store could be read.
+    let sessions = agent_sessions::list_all(&providers);
     let unavailable = providers
         .iter()
         .filter_map(|provider| match provider.availability() {
@@ -647,7 +645,7 @@ fn list_here(providers: &[Arc<dyn SessionProvider>], agents: &[AgentKind]) -> Se
         })
         .collect();
     SessionListing {
-        sessions: agent_sessions::list_all(&providers),
+        sessions,
         unavailable,
     }
 }
@@ -841,14 +839,22 @@ async fn held_session(
 ) -> Result<SessionSummary> {
     let id = session.id;
     if !agent_sessions::is_safe_component(&id) {
-        bail!("refusing a session whose id is not a single path component: {id:?}");
+        bail!(tr_message!(
+            "refusing a session whose id is not a single path component: {id}",
+            id = format_args!("{:?}", id)
+        ));
     }
     let provider = provider.clone();
     let lookup_id = id.clone();
     background
         .spawn(async move { provider.find(&lookup_id) })
         .await?
-        .with_context(|| format!("this host holds no session {id:?}"))
+        .with_context(|| {
+            tr_message!(
+                "this host holds no session {id}",
+                id = format_args!("{:?}", id)
+            )
+        })
 }
 
 /// Deletes the session `(agent, id)` from the stores on this machine.
@@ -866,7 +872,10 @@ async fn delete_here(
     cx: &mut AsyncApp,
 ) -> Result<WireDeleteOutcome> {
     if !agent_sessions::is_safe_component(&id) {
-        bail!("refusing to delete a session whose id is not a single path component: {id:?}");
+        bail!(tr_message!(
+            "refusing to delete a session whose id is not a single path component: {id}",
+            id = format_args!("{:?}", id)
+        ));
     }
     let background = cx.background_executor().clone();
     let lookup = {
@@ -922,10 +931,10 @@ async fn delete_here(
             let resolved = select_biased! {
                 resolved = resolve.fuse() => binary_for_delete(resolved),
                 _ = background.timer(DELETE_LOCATE_DEADLINE).fuse() => {
-                    Err(CommandDeleteOutcome::Failed(format!(
-                        "finding the {} CLI on the remote host took longer than {}s",
-                        agent.label(),
-                        DELETE_LOCATE_DEADLINE.as_secs()
+                    Err(CommandDeleteOutcome::Failed(tr_message!(
+                        "finding the {agent} CLI on the remote host took longer than {seconds}s",
+                        agent = agent.label(),
+                        seconds = DELETE_LOCATE_DEADLINE.as_secs()
                     )))
                 }
             };
@@ -941,7 +950,9 @@ async fn delete_here(
                 CommandDeleteOutcome::BinaryMissing(missing) => WireDeleteOutcome::BinaryMissing {
                     binary: missing.binary.to_string(),
                 },
-                CommandDeleteOutcome::Failed(message) => WireDeleteOutcome::Failed { message },
+                CommandDeleteOutcome::Failed(message) => WireDeleteOutcome::Failed {
+                    message: message.to_string(),
+                },
             })
         }
         Deletion::Store => {
@@ -1039,7 +1050,7 @@ pub enum CommandDeleteOutcome {
     /// The command ran, or tried to, and failed, and the store still holds
     /// the session. Carries text already stripped of control characters, fit
     /// to put in a toast.
-    Failed(String),
+    Failed(i18n::Message),
 }
 
 /// Runs one `Deletion::Command`, resolving the binary through
@@ -1086,7 +1097,7 @@ fn binary_for_delete(resolved: Result<AgentBinary>) -> Result<PathBuf, CommandDe
     match resolved {
         Ok(AgentBinary::Found(path)) => Ok(path),
         Ok(AgentBinary::Missing(missing)) => Err(CommandDeleteOutcome::BinaryMissing(missing)),
-        Err(error) => Err(CommandDeleteOutcome::Failed(error.to_string())),
+        Err(error) => Err(CommandDeleteOutcome::Failed(i18n::Message::top_of(&error))),
     }
 }
 
@@ -1171,13 +1182,16 @@ pub async fn race_command_delete<C: gpui::AppContext>(
                 Some(Ok(output)) => {
                     let stderr = strip_ansi_first_line(&output.stderr);
                     if stderr.is_empty() {
-                        format!("exited with {}", output.status)
+                        tr_message!("exited with {status}", status = output.status)
                     } else {
-                        stderr
+                        i18n::Message::as_is(&stderr)
                     }
                 }
-                Some(Err(error)) => error.to_string(),
-                None => format!("timed out after {}s", COMMAND_DELETE_TIMEOUT.as_secs()),
+                Some(Err(error)) => i18n::Message::as_is(&error.to_string()),
+                None => tr_message!(
+                    "timed out after {seconds}s",
+                    seconds = COMMAND_DELETE_TIMEOUT.as_secs()
+                ),
             };
             CommandDeleteOutcome::Failed(message)
         }

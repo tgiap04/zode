@@ -4,6 +4,7 @@ use base64::{
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
 use gpui::{App, ClipboardItem, Entity, Image, ImageFormat, Pixels, RenderImage, Window, img};
+use i18n::tr_message;
 use settings::Settings as _;
 use std::sync::Arc;
 use ui::{IntoElement, Styled, prelude::*};
@@ -57,7 +58,10 @@ impl ImageView {
             image::ImageFormat::Bmp => ImageFormat::Bmp,
             image::ImageFormat::Ico => ImageFormat::Ico,
             format => {
-                anyhow::bail!("unsupported image format {format:?}");
+                anyhow::bail!(tr_message!(
+                    "unsupported image format {format}",
+                    format = format_args!("{:?}", format)
+                ));
             }
         };
         let dimensions = image_dimensions(&bytes, encoded_format)?;

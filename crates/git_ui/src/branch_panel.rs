@@ -14,6 +14,7 @@
 //! branch list, worktrees and stashes, and the git store announces every change
 //! to them -- so this is a pure reader, and a closed panel costs nothing.
 
+mod base_field;
 mod branch_menu;
 mod branch_remote;
 mod branch_switch;
@@ -26,9 +27,11 @@ mod create_remote_repo;
 mod create_repo_modal;
 mod create_worktree_modal;
 mod data;
+mod folder_choice;
 mod lifecycle;
 mod listening_ports;
 mod panel;
+pub(crate) mod pull_requests;
 mod remote;
 mod render;
 mod render_tree;

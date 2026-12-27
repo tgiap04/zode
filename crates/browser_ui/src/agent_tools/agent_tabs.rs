@@ -3,6 +3,7 @@
 use crate::{
     BrowserView, browser_profiles,
     browser_url::{is_page_url, resolve_address_input},
+    browser_viewport::ViewportPreset,
 };
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Entity, WeakEntity};
@@ -24,8 +25,23 @@ pub(crate) struct AgentTabs(Rc<RefCell<Inner>>);
 struct Inner {
     window: AnyWindowHandle,
     workspace: WeakEntity<Workspace>,
-    /// Oldest first; the last live one is the one tools act on.
-    tabs: Vec<WeakEntity<BrowserView>>,
+    /// Least recently used first; the last live one is the one tools act on.
+    tabs: Vec<AgentTab>,
+    opened: usize,
+}
+
+struct AgentTab {
+    /// What the agent calls the tab: counted up as tabs are opened, and never
+    /// given to another.
+    number: usize,
+    view: WeakEntity<BrowserView>,
+}
+
+/// One of the agent's open tabs, as `browser_tabs` lists it.
+pub(crate) struct ListedTab {
+    pub(crate) number: usize,
+    pub(crate) view: Entity<BrowserView>,
+    pub(crate) current: bool,
 }
 
 /// Where a page stands once a tool is done with it.
@@ -55,18 +71,55 @@ impl AgentTabs {
             window,
             workspace,
             tabs: Vec::new(),
+            opened: 0,
         })))
     }
 
-    /// The tab tools act on: the newest of this agent's tabs still open.
+    /// The tab tools act on: the one this agent used last of those still open.
     pub(crate) fn current(&self) -> Result<Entity<BrowserView>> {
         let mut inner = self.0.borrow_mut();
-        inner.tabs.retain(|tab| tab.upgrade().is_some());
+        inner.tabs.retain(|tab| tab.view.upgrade().is_some());
         inner
             .tabs
             .last()
-            .and_then(WeakEntity::upgrade)
+            .and_then(|tab| tab.view.upgrade())
             .ok_or_else(|| anyhow!("No browser tab of yours is open. Open one with browser_open."))
+    }
+
+    /// This agent's open tabs, in the order it opened them.
+    pub(crate) fn list(&self) -> Vec<ListedTab> {
+        let current = self.current().ok().map(|view| view.entity_id());
+        let mut tabs = self
+            .0
+            .borrow()
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let view = tab.view.upgrade()?;
+                Some(ListedTab {
+                    number: tab.number,
+                    current: Some(view.entity_id()) == current,
+                    view,
+                })
+            })
+            .collect::<Vec<_>>();
+        tabs.sort_by_key(|tab| tab.number);
+        tabs
+    }
+
+    /// Makes the tab with `number` the one tools act on.
+    pub(crate) fn switch_to(&self, number: usize) -> Result<Entity<BrowserView>> {
+        let mut inner = self.0.borrow_mut();
+        let found = inner.tabs.iter().enumerate().find_map(|(index, tab)| {
+            let view = tab.view.upgrade().filter(|_| tab.number == number)?;
+            Some((index, view))
+        });
+        let (index, view) = found.ok_or_else(|| {
+            anyhow!("No tab of yours has number {number}. browser_tabs lists them.")
+        })?;
+        let tab = inner.tabs.remove(index);
+        inner.tabs.push(tab);
+        Ok(view)
     }
 
     /// The current tab with its page open. A tab the user moved away from
@@ -121,6 +174,21 @@ impl AgentTabs {
         Ok(tab)
     }
 
+    /// Gives the current tab's page the screen size of `preset`, and waits
+    /// for the page when that loads it again.
+    pub(crate) async fn resize(
+        &self,
+        preset: ViewportPreset,
+        cx: &mut AsyncApp,
+    ) -> Result<PageState> {
+        let tab = self.on_screen(cx).await?;
+        let window = self.0.borrow().window;
+        window.update(cx, |_, window, cx| {
+            tab.update(cx, |tab, cx| tab.set_viewport(preset, window, cx))
+        })?;
+        settle(&tab, cx).await
+    }
+
     /// Loads `address` in this agent's current tab, or in a new one when it
     /// has none or asks for one, and waits for the page.
     pub(crate) async fn open(
@@ -147,14 +215,24 @@ impl AgentTabs {
                 let tab = window.update(cx, |_, window, cx| -> Result<_> {
                     let workspace = workspace.upgrade().context("The window was closed")?;
                     let profile = browser_profiles::for_new_tab(workspace.read(cx), cx);
-                    let tab =
-                        cx.new(|cx| BrowserView::new(url, 1.0, window, cx).in_profile(profile));
+                    let tab = cx.new(|cx| {
+                        let mut tab = BrowserView::new(url, 1.0, window, cx).in_profile(profile);
+                        tab.opened_by_agent = true;
+                        tab
+                    });
                     workspace.update(cx, |workspace, cx| {
                         place_tab(workspace, &tab, beside.as_ref(), window, cx)
                     });
                     Ok(tab)
                 })??;
-                self.0.borrow_mut().tabs.push(tab.downgrade());
+                let mut inner = self.0.borrow_mut();
+                inner.opened += 1;
+                let number = inner.opened;
+                inner.tabs.push(AgentTab {
+                    number,
+                    view: tab.downgrade(),
+                });
+                drop(inner);
                 tab
             }
         };

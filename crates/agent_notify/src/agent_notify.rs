@@ -1,5 +1,6 @@
-//! Posts an OS notification when an agent finishes answering, or when its
-//! CLI exits.
+//! Posts an OS notification when an agent finishes answering, waits for the
+//! user, or its CLI exits, each with a switch of its own, and keeps the Dock
+//! badge at the number of agent tabs waiting.
 //!
 //! Two triggers, and each answers a different question. "Finished answering"
 //! has two sources. For a tracked Claude tab (`AgentView::reports_turns`) it is
@@ -51,6 +52,7 @@ use gpui::{App, AppContext as _, Entity, EntityId, Global, SharedString};
 
 mod agent_notify_settings;
 mod agent_notify_signals;
+mod agent_notify_sound;
 mod agent_notify_watch;
 
 pub use agent_notify_watch::AgentNotifier;
@@ -162,5 +164,7 @@ mod agent_notify_tests;
 mod agent_notify_tests_attention;
 #[cfg(test)]
 mod agent_notify_tests_more;
+#[cfg(test)]
+mod agent_notify_tests_sound_and_badge;
 #[cfg(test)]
 mod agent_notify_tests_turns;

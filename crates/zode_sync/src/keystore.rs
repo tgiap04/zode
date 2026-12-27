@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use credentials_provider::CredentialsProvider;
 use gpui::AsyncApp;
+use i18n::mark;
 use zeroize::Zeroizing;
 
 use crate::dek::{DEK_LEN, Dek};
@@ -34,7 +35,7 @@ const ROTATION_KEYCHAIN_URL: &str = "zode://sync-key-rotation";
 pub fn account_entry_url(base: &str, user_id: &str) -> anyhow::Result<String> {
     anyhow::ensure!(
         !user_id.is_empty(),
-        "the account has no id to file a key under"
+        mark("the account has no id to file a key under")
     );
     let mut url = String::with_capacity(base.len() + 1 + user_id.len() * 3);
     url.push_str(base);

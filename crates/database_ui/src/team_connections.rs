@@ -12,6 +12,7 @@ use gpui::{
     App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription,
     Window,
 };
+use i18n::{error_text, mark, t, tr};
 use ui::{Checkbox, Modal, ModalFooter, ModalHeader, Section, ToggleState, prelude::*};
 use workspace::ModalView;
 use zeroize::Zeroizing;
@@ -102,16 +103,16 @@ pub(crate) fn group_note(
     connections: usize,
 ) -> Option<SharedString> {
     match status {
-        TeamVaultStatus::Working => Some("Loading…".into()),
+        TeamVaultStatus::Working => Some(t("Loading…").into()),
         TeamVaultStatus::KeyPending => {
-            Some("Waiting for an admin to grant you the team key".into())
+            Some(t("Waiting for an admin to grant you the team key").into())
         }
         TeamVaultStatus::Ready | TeamVaultStatus::ReadOnly if connections == 0 => {
-            Some("No shared connections".into())
+            Some(t("No shared connections").into())
         }
         TeamVaultStatus::Ready | TeamVaultStatus::ReadOnly => None,
         TeamVaultStatus::NoTeam if !loaded => {
-            Some("Press reload to load shared connections".into())
+            Some(t("Press reload to load shared connections").into())
         }
         other => Some(other.sentence()),
     }
@@ -242,9 +243,10 @@ impl DatabasePanel {
         self.keep_task(cx.spawn_in(window, async move |this, cx| {
             let shared = pulled
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| format!("{error:#}"))
                 .and_then(|pulled| {
-                    ConnectionEntry::from_json(&pulled.payload).map_err(|error| error.to_string())
+                    ConnectionEntry::from_json(&pulled.payload)
+                        .map_err(|error| format!("{error:#}"))
                 });
             this.update_in(cx, |this, window, cx| {
                 // Found again by identity: the list may have been rebuilt while
@@ -420,7 +422,7 @@ impl ShareConnectionModal {
         self.team
             .read(cx)
             .team_name()
-            .unwrap_or_else(|| "your team".into())
+            .unwrap_or_else(|| t("your team").into())
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -444,8 +446,7 @@ impl ShareConnectionModal {
                 let password = match password {
                     Some(read) => Some(read.await?.ok_or_else(|| {
                         anyhow::anyhow!(
-                            "no password is stored for this connection; share it without one, or set one first"
-                        )
+                            mark("no password is stored for this connection; share it without one, or set one first"))
                     })?),
                     None => None,
                 };
@@ -496,7 +497,7 @@ impl ShareConnectionModal {
                 match outcome {
                     Ok(()) => cx.emit(DismissEvent),
                     Err(error) => {
-                        this.error = Some(format!("{error:#}").into());
+                        this.error = Some(error_text(&error).into());
                         cx.notify();
                     }
                 }
@@ -511,12 +512,14 @@ impl Render for ShareConnectionModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let team_name = self.team_name(cx);
         let who = if self.include_password {
-            format!(
-                "Everyone in {team_name} who holds the team key gets the driver, the URL and the password."
+            tr!(
+                "Everyone in {team_name} who holds the team key gets the driver, the URL and the password.",
+                team_name
             )
         } else {
-            format!(
-                "Everyone in {team_name} who holds the team key gets the driver and the URL; each person types their own password."
+            tr!(
+                "Everyone in {team_name} who holds the team key gets the driver and the URL; each person types their own password.",
+                team_name
             )
         };
         div()
@@ -532,14 +535,11 @@ impl Render for ShareConnectionModal {
                     .header(
                         ModalHeader::new()
                             .child(
-                                Headline::new(format!(
-                                    "Share {} with {team_name}",
-                                    self.config.name
-                                ))
+                                Headline::new(tr!("Share {name} with {team_name}", name = self.config.name, team_name))
                                 .size(HeadlineSize::Small),
                             )
                             .description(
-                                "Sealed on this machine under the team key. The server sees an opaque id.",
+                                t("Sealed on this machine under the team key. The server sees an opaque id."),
                             ),
                     )
                     .section(
@@ -549,7 +549,7 @@ impl Render for ShareConnectionModal {
                                     "database-share-include-password",
                                     ToggleState::from(self.include_password),
                                 )
-                                .label("Include password")
+                                .label(t("Include password"))
                                 .label_size(LabelSize::Small)
                                 .on_click(cx.listener(|this, state: &ToggleState, _window, cx| {
                                     this.include_password = *state == ToggleState::Selected;
@@ -559,7 +559,7 @@ impl Render for ShareConnectionModal {
                             .child(Label::new(who).size(LabelSize::XSmall).color(Color::Muted))
                             .child(
                                 Label::new(
-                                    "A URL can carry credentials of its own. Check this one does not before sharing it.",
+                                    t("A URL can carry credentials of its own. Check this one does not before sharing it."),
                                 )
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
@@ -574,11 +574,11 @@ impl Render for ShareConnectionModal {
                         ModalFooter::new().end_slot(
                             h_flex()
                                 .gap_1()
-                                .child(Button::new("database-share-cancel", "Cancel").on_click(
+                                .child(Button::new("database-share-cancel", t("Cancel")).on_click(
                                     cx.listener(|_this, _, _window, cx| cx.emit(DismissEvent)),
                                 ))
                                 .child(
-                                    Button::new("database-share-confirm", "Share")
+                                    Button::new("database-share-confirm", t("Share"))
                                         .style(ButtonStyle::Filled)
                                         .disabled(self.sending)
                                         .on_click(

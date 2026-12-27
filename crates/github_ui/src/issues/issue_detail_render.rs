@@ -1,5 +1,6 @@
 use github::{Comment, GithubError, Issue, IssueState, StateReason};
 use gpui::{Context, IntoElement, Render, Window, px};
+use i18n::{t, tr, tr_plural};
 use time::OffsetDateTime;
 use ui::{Callout, Tooltip, design_metrics::github as metrics, prelude::*};
 
@@ -21,12 +22,12 @@ use crate::untrusted_text::reveal_hidden_characters;
 fn error_callout(error: &GithubError) -> AnyElement {
     Callout::new()
         .severity(Severity::Warning)
-        .description(error.to_string())
+        .description(format!("{error:#}"))
         .into_any_element()
 }
 
 fn login(login: Option<&str>) -> String {
-    login.map_or("a deleted account".to_string(), |login| {
+    login.map_or(t("a deleted account").to_string(), |login| {
         format!("@{}", reveal_hidden_characters(login))
     })
 }
@@ -45,7 +46,7 @@ pub(crate) fn issue_tone(issue: &Issue) -> Tone {
 pub(crate) fn comment_badges(issue: &Issue, comment: &Comment) -> Vec<&'static str> {
     let mut badges = Vec::new();
     if comment.author.is_some() && comment.author == issue.author {
-        badges.push("Author");
+        badges.push(t("Author"));
     }
     if comment.author_is_bot {
         badges.push("bot");
@@ -56,12 +57,12 @@ pub(crate) fn comment_badges(issue: &Issue, comment: &Comment) -> Vec<&'static s
 /// The words after the author's login in an issue header: `opened 2 days ago
 /// · 1 comment`.
 pub(crate) fn opened_summary(created_at: &str, comment_count: u64, now: OffsetDateTime) -> String {
-    let comments = if comment_count == 1 {
-        "1 comment".to_string()
-    } else {
-        format!("{comment_count} comments")
-    };
-    format!("opened {} · {comments}", updated_label(created_at, now))
+    tr_plural!(
+        comment_count,
+        "opened {time} · {count} comment",
+        "opened {time} · {count} comments",
+        time = updated_label(created_at, now)
+    )
 }
 
 impl IssueDetailView {
@@ -74,11 +75,11 @@ impl IssueDetailView {
             .gap_1()
             .when(is_open, |row| {
                 row.child(
-                    Button::new("github-issue-worktree", "New worktree")
+                    Button::new("github-issue-worktree", t("New worktree"))
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::GitWorktree).size(IconSize::Small))
                         .tooltip(Tooltip::text(
-                            "Work on this issue in a worktree of its own, with an agent if you like",
+                            t("Work on this issue in a worktree of its own, with an agent if you like"),
                         ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(issue) = &this.issue {
@@ -88,13 +89,13 @@ impl IssueDetailView {
                 )
             })
             .child(
-                Button::new("github-issue-copy-link", "Copy link")
+                Button::new("github-issue-copy-link", t("Copy link"))
                     .label_size(LabelSize::Small)
                     .on_click(cx.listener(|this, _, _window, cx| this.copy_link(cx))),
             )
             .child(
                 IconButton::new("github-issue-reload", IconName::RotateCw)
-                    .tooltip(Tooltip::text("Reload"))
+                    .tooltip(Tooltip::text(t("Reload")))
                     .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
             )
     }
@@ -165,9 +166,9 @@ impl IssueDetailView {
             )
             .when_some(issue.milestone.as_ref(), |column, milestone| {
                 column.child(
-                    Label::new(format!(
-                        "Milestone: {}",
-                        reveal_hidden_characters(&milestone.title)
+                    Label::new(tr!(
+                        "Milestone: {title}",
+                        title = reveal_hidden_characters(&milestone.title)
                     ))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
@@ -217,7 +218,7 @@ impl IssueDetailView {
             .child(render_target(self.target_line(), error))
             .when(failed, |row| {
                 row.child(
-                    Button::new("github-issue-retry-visibility", "Retry")
+                    Button::new("github-issue-retry-visibility", t("Retry"))
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(|this, _, _window, cx| this.retry_visibility(cx))),
                 )
@@ -230,7 +231,7 @@ impl IssueDetailView {
             .child(callout(Severity::Warning, session_ended_message("issue")))
             .child(
                 h_flex().child(
-                    Button::new("github-issue-reopen-tab", "Reopen")
+                    Button::new("github-issue-reopen-tab", t("Reopen"))
                         .style(ButtonStyle::Filled)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.reopen_in_current_session(window, cx)
@@ -306,7 +307,7 @@ impl Render for IssueDetailView {
                 Some(_) if editing => column,
                 Some(issue) => column.child(self.render_summary(issue, now, cx)),
                 None if self.issue_error.is_none() => {
-                    column.child(Label::new("Loading the issue…").color(Color::Muted))
+                    column.child(Label::new(t("Loading the issue…")).color(Color::Muted))
                 }
                 None => column,
             })
@@ -327,9 +328,9 @@ impl Render for IssueDetailView {
                     Button::new(
                         "github-issue-more-comments",
                         if self.loading_comments {
-                            "Loading…"
+                            t("Loading…")
                         } else {
-                            "Load more comments"
+                            t("Load more comments")
                         },
                     )
                     .disabled(self.loading_comments)

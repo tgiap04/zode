@@ -3,14 +3,15 @@
 //! wrong figure shown to someone about their own money.
 
 use gpui::SharedString;
+use i18n::mark;
 use serde_json::Value;
 
 use crate::Credits;
 
 /// What is said of a prepaid account that lists nothing.
-pub(crate) const NO_BALANCE: &str = "No balance reported";
+pub(crate) const NO_BALANCE: &str = mark("No balance reported");
 /// And of one that can no longer pay for calls.
-pub(crate) const INSUFFICIENT_BALANCE: &str = "Insufficient balance for API calls";
+pub(crate) const INSUFFICIENT_BALANCE: &str = mark("Insufficient balance for API calls");
 
 /// The finest minor unit a provider is believed about: millionths.
 pub(crate) const MAX_EXPONENT: u8 = 6;

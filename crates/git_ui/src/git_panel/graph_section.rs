@@ -1,6 +1,7 @@
 use super::*;
 use git_graph_core::{GraphData, LaneMetrics, LanePaint, panel_palette};
 use gpui::{Bounds, Hsla};
+use i18n::{t, tr};
 
 /// The narrowest a subject is squeezed to beside its lanes before the rows grow wider than the
 /// panel and the list scrolls sideways instead.
@@ -51,10 +52,10 @@ enum GraphStatus {
 impl GraphStatus {
     fn message(&self) -> SharedString {
         match self {
-            Self::Failed(error) => format!("Could not load the graph: {error}").into(),
-            Self::Empty => "No commits".into(),
-            Self::Loading => "Loading graph…".into(),
-            Self::NoBranch => "No branch checked out".into(),
+            Self::Failed(error) => tr!("Could not load the graph: {error}", error).into(),
+            Self::Empty => t("No commits").into(),
+            Self::Loading => t("Loading graph…").into(),
+            Self::NoBranch => t("No branch checked out").into(),
         }
     }
 }
@@ -200,7 +201,7 @@ impl GitPanel {
     ) -> AnyElement {
         let expanded = self.section_expanded(PanelSectionKind::Graph);
 
-        PanelSection::new("git-panel-graph-section", "Graph", expanded)
+        PanelSection::new("git-panel-graph-section", t("Graph"), expanded)
             .on_toggle(cx.listener(|this, _, _, cx| {
                 this.toggle_section(PanelSectionKind::Graph, cx);
             }))
@@ -220,20 +221,23 @@ impl GitPanel {
         let is_auto = self.graph_log_source_is_auto();
 
         vec![
-            Button::new("graph-log-source", if is_auto { "Auto" } else { "All" })
-                .label_size(LabelSize::XSmall)
-                .size(ButtonSize::Compact)
-                .tooltip(Tooltip::text(if is_auto {
-                    "Following the current branch — switch to all refs"
-                } else {
-                    "Showing all refs — switch to the current branch"
-                }))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_graph_log_source(cx)))
-                .into_any_element(),
+            Button::new(
+                "graph-log-source",
+                if is_auto { t("Auto") } else { t("All") },
+            )
+            .label_size(LabelSize::XSmall)
+            .size(ButtonSize::Compact)
+            .tooltip(Tooltip::text(if is_auto {
+                t("Following the current branch — switch to all refs")
+            } else {
+                t("Showing all refs — switch to the current branch")
+            }))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_graph_log_source(cx)))
+            .into_any_element(),
             IconButton::new("graph-scroll-to-head", IconName::ArrowCircle)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
-                .tooltip(Tooltip::text("Scroll to HEAD"))
+                .tooltip(Tooltip::text(t("Scroll to HEAD")))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(state) = this.graph_section.as_ref() {
                         state
@@ -247,14 +251,14 @@ impl GitPanel {
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
                 .loading(self.graph_is_loading(cx))
-                .tooltip(Tooltip::text("Reload the graph"))
+                .tooltip(Tooltip::text(t("Reload the graph")))
                 .on_click(cx.listener(|this, _, _, cx| this.reload_graph(cx)))
                 .into_any_element(),
             // Took `Open Git Graph` over from the Changes overflow menu, where phase 02 parked it.
             IconButton::new("graph-open-tab", IconName::Maximize)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
-                .tooltip(Tooltip::for_action_title("Open Git Graph", &Open))
+                .tooltip(Tooltip::for_action_title(t("Open Git Graph"), &Open))
                 .on_click(|_, window, cx| window.dispatch_action(Open.boxed_clone(), cx))
                 .into_any_element(),
         ]
@@ -565,7 +569,7 @@ impl GitPanel {
                 Color::Custom(ui::brand_text_secondary(cx)),
             ),
             project::git_store::CommitDataState::Failed(_) => {
-                (SharedString::from("Unavailable"), Color::Muted)
+                (SharedString::from(t("Unavailable")), Color::Muted)
             }
         };
         let sha = SharedString::from(sha.to_string());

@@ -7,7 +7,38 @@ use crate::model::{
     Comment, Issue, IssueState, Label, Milestone, RepositoryId, RepositoryPermission,
     RepositoryVisibility, StateReason, SubIssuesSummary,
 };
-use crate::pull_requests::PullRequestLink;
+use crate::pull_requests::{FileChange, PullRequestFile, PullRequestLink};
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PullRequestFilePayload {
+    filename: String,
+    #[serde(default)]
+    previous_filename: Option<String>,
+    status: String,
+    #[serde(default)]
+    changes: u64,
+    #[serde(default)]
+    patch: Option<String>,
+}
+
+impl From<PullRequestFilePayload> for PullRequestFile {
+    fn from(payload: PullRequestFilePayload) -> Self {
+        Self {
+            change: match payload.status.as_str() {
+                "added" => FileChange::Added,
+                "removed" => FileChange::Deleted,
+                "modified" => FileChange::Modified,
+                "renamed" => FileChange::Renamed,
+                "copied" => FileChange::Copied,
+                _ => FileChange::Changed,
+            },
+            path: payload.filename,
+            previous_path: payload.previous_filename,
+            changes: payload.changes,
+            patch: payload.patch,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub(crate) struct UserPayload {

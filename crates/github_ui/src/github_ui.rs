@@ -22,6 +22,7 @@ mod measured_width;
 mod projects;
 mod pull_requests;
 mod repo_picker;
+mod rows_in_view;
 mod sign_in;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
@@ -56,12 +57,13 @@ pub use projects::{
 };
 pub use pull_requests::{
     BranchNameError, CheckoutBlocker, CheckoutGit, CheckoutOutcome, CheckoutRequest, CheckoutState,
-    MergeAvailability, MergeDialog, MergeOptions, MergePhase, PullRequestDetailView,
+    MergeAvailability, MergeDialog, MergeMode, MergeOptions, MergePhase, PullRequestDetailView,
     PullRequestList, PullRequestListEvent, PullRequestMine, checkout_blocker, checks_label,
     default_branch_name, matching_remote, merge_availability, open_pull_request_detail,
     run_checkout, validate_branch_name,
 };
 pub use repo_picker::NO_REPOSITORY_EXPLANATION;
+pub use rows_in_view::rows_in_view;
 pub use sign_in::{BackendFactory, GithubEnvironment, TokenStorage, session_token};
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{FakeGhHost, MemoryKeychain, ScriptedHttp, use_test_environment};

@@ -13,7 +13,7 @@ use settings::AgentUsagePercent;
 use crate::{
     Balance, SourceState, UsageWindow, WindowKind,
     usage_countdown::{countdown, window_length_label, window_minutes},
-    usage_formats::format_balance,
+    usage_formats::{credit_count, format_balance},
     usage_order::{headline, is_scoped},
 };
 
@@ -57,7 +57,11 @@ fn has_money(balance: &Balance) -> bool {
         Balance::Spend { balance, .. } => balance.as_ref().is_some_and(|money| money.minor > 0),
         Balance::Credits(credits) => {
             credits.unlimited
-                || format_balance(balance).is_some_and(|written| written != "0 credits")
+                || credits
+                    .balance
+                    .as_deref()
+                    .and_then(|balance| credit_count(balance))
+                    .is_some_and(|count| count != "0")
         }
         Balance::Unlimited | Balance::Unread(_) => false,
         Balance::Prepaid(prepaid) => {

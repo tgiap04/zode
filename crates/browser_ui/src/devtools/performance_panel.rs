@@ -1,4 +1,5 @@
 use gpui::{ClipboardItem, Context, Entity, Render, Subscription, WeakEntity, Window};
+use i18n::t;
 use ui::{ContextMenu, ContextMenuEntry, Tooltip, prelude::*, right_click_menu};
 
 use crate::devtools::devtools_ui::section_title;
@@ -113,19 +114,19 @@ impl PerformancePanel {
         };
         ContextMenu::build(window, cx, move |menu, _, _| {
             menu.entry(
-                "Reveal in Network Panel",
+                t("Reveal in Network Panel"),
                 None,
                 act(|this, id, window, cx| this.reveal_in_network(id, window, cx)),
             )
             .item(
-                ContextMenuEntry::new("Open in New Tab")
+                ContextMenuEntry::new(t("Open in New Tab"))
                     .disabled(!opens)
                     .handler(act(|this, id, window, cx| {
                         this.open_in_new_tab(id, window, cx)
                     })),
             )
             .entry(
-                "Copy URL",
+                t("Copy URL"),
                 None,
                 act(|this, id, _, cx| this.copy_url(id, cx)),
             )
@@ -157,7 +158,7 @@ impl Render for PerformancePanel {
         let vital = |name: VitalName, label: &'static str| {
             let value = vitals.values.get(&name).copied();
             let text = match (name, value) {
-                (_, None) => "Not measured yet".to_string(),
+                (_, None) => t("Not measured yet").to_string(),
                 (VitalName::Cls, Some(value)) => format!("{value:.3}"),
                 (_, Some(value)) => format_duration(Some(value)),
             };
@@ -172,15 +173,15 @@ impl Render for PerformancePanel {
             .py_2()
             .gap_4()
             .child(
-                section(IconName::Sparkle, "Vitals")
+                section(IconName::Sparkle, t("Vitals"))
                     .child(vital(VitalName::Lcp, "Largest contentful paint"))
                     .child(vital(VitalName::Cls, "Cumulative layout shift"))
-                    .child(vital(VitalName::Inp, "Slowest interaction")),
+                    .child(vital(VitalName::Inp, t("Slowest interaction"))),
             )
             .child(match vitals.navigation {
-                Some(navigation) => section(IconName::FileDoc, "Page load")
+                Some(navigation) => section(IconName::FileDoc, t("Page load"))
                     .child(metric(
-                        "First byte",
+                        t("First byte"),
                         format_duration(Some(navigation.ttfb)),
                         Color::Default,
                     ))
@@ -190,7 +191,7 @@ impl Render for PerformancePanel {
                         Color::Default,
                     ))
                     .child(metric(
-                        "Load",
+                        t("Load"),
                         format_duration(Some(navigation.load)),
                         Color::Default,
                     ))
@@ -200,20 +201,20 @@ impl Render for PerformancePanel {
                         Color::Muted,
                     ))
                     .child(metric(
-                        "Connect",
+                        t("Connect"),
                         format_duration(Some(navigation.connect)),
                         Color::Muted,
                     )),
-                None => section(IconName::FileDoc, "Page load").child(
-                    Label::new("Shown once the page has loaded")
+                None => section(IconName::FileDoc, t("Page load")).child(
+                    Label::new(t("Shown once the page has loaded"))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 ),
             })
             .child(
-                section(IconName::Clock, "Main thread")
+                section(IconName::Clock, t("Main thread"))
                     .child(metric(
-                        "Long tasks",
+                        t("Long tasks"),
                         vitals.long_tasks.to_string(),
                         Color::Default,
                     ))
@@ -228,10 +229,10 @@ impl Render for PerformancePanel {
                     )),
             )
             .child(
-                section(IconName::ArrowRightLeft, "Slowest requests")
+                section(IconName::ArrowRightLeft, t("Slowest requests"))
                     .when(slow.is_empty(), |this| {
                         this.child(
-                            Label::new("No finished requests")
+                            Label::new(t("No finished requests"))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
@@ -245,7 +246,7 @@ impl Render for PerformancePanel {
                             .gap_2()
                             .cursor_pointer()
                             .hover(|style| style.bg(cx.theme().colors().element_hover))
-                            .tooltip(Tooltip::text("Show in the Network panel"))
+                            .tooltip(Tooltip::text(t("Show in the Network panel")))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.reveal_in_network(id, window, cx)
                             }))
@@ -305,6 +306,7 @@ mod tests {
             request_headers: Vec::new(),
             response_headers: Vec::new(),
             status: None,
+            status_assumed: false,
             status_text: "".into(),
             error: None,
             size: None,

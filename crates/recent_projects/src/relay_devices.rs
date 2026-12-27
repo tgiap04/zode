@@ -8,6 +8,7 @@ use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global, SharedString,
     Subscription, Task, WeakEntity, Window,
 };
+use i18n::{error_text, t, tr};
 use remote::RelayConnectionOptions;
 use remote_relay_client::{
     ConnectError, PairingAttempt, RelayHost, RelayInitiator, RelayInitiatorEvent, RelaySession,
@@ -126,7 +127,7 @@ impl RelayDevices {
                 this.initiator = Some(initiator);
                 this.reload_hosts(cx);
             }
-            Err(error) => this.state = State::Problem(format!("{error:#}").into()),
+            Err(error) => this.state = State::Problem(error_text(&error).into()),
         }
         this
     }
@@ -139,7 +140,7 @@ impl RelayDevices {
         self.working = Some(cx.spawn(async move |this, cx| {
             let state = match hosts.await {
                 Ok(hosts) => State::Hosts(hosts),
-                Err(error) => State::Problem(format!("{error:#}").into()),
+                Err(error) => State::Problem(error_text(&error).into()),
             };
             this.update(cx, |this, cx| {
                 // A listing that arrives after the person moved on must not
@@ -193,8 +194,8 @@ impl RelayDevices {
                             this.show_session(session, cx);
                         }
                         Err(ConnectError::NotPaired) => this.state = State::Problem(
-                            "That Zode does not trust this one yet, or has forgotten it. Go back \
-                             and pair them again."
+                            t("That Zode does not trust this one yet, or has forgotten it. Go back \
+                             and pair them again.")
                                 .into(),
                         ),
                         Err(error) => this.state = State::Problem(error.to_string().into()),
@@ -209,7 +210,11 @@ impl RelayDevices {
         let watch = cx.subscribe(&session, |this, _, event: &RelaySessionEvent, cx| {
             if let RelaySessionEvent::Closed(reason) = event {
                 this.state = State::Problem(
-                    format!("The connection ended: {}", display_text(reason)).into(),
+                    tr!(
+                        "The connection ended: {reason}",
+                        reason = display_text(reason)
+                    )
+                    .into(),
                 );
             }
             cx.notify();
@@ -231,8 +236,14 @@ impl RelayDevices {
             initiator.try_forget_host(&host.device_id, cx)
         });
         if let Err(error) = forgotten {
-            self.state =
-                State::Problem(format!("{} could not be paired again: {error}", host.name).into());
+            self.state = State::Problem(
+                tr!(
+                    "{name} could not be paired again: {error}",
+                    name = host.name,
+                    error
+                )
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -243,11 +254,8 @@ impl RelayDevices {
                 Ok(()) => this.pair(host, cx),
                 Err(error) => {
                     this.state = State::Problem(
-                        format!(
-                            "{} was forgotten, but that could not be saved, so it comes back at \
-                             the next start: {error}",
-                            host.name
-                        )
+                        tr!("{name} was forgotten, but that could not be saved, so it comes back at \
+                             the next start: {error}", name = host.name, error)
                         .into(),
                     );
                     cx.notify();
@@ -284,7 +292,7 @@ impl RelayDevices {
         match open_mirror_tab(&session, &terminal, &workspace, window, cx) {
             Ok(()) => cx.emit(DismissEvent),
             Err(error) => {
-                self.state = State::Problem(format!("{error:#}").into());
+                self.state = State::Problem(error_text(&error).into());
                 cx.notify();
             }
         }

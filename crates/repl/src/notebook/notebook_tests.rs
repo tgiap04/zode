@@ -820,7 +820,7 @@ async fn test_failed_kernel_launch_ends_the_waiting_runs(cx: &mut TestAppContext
     notebook.dispatch(RunAll);
 
     notebook.editor.update(notebook.cx, |editor, cx| {
-        editor.kernel_errored("no ipykernel".to_string(), cx);
+        editor.kernel_errored("no ipykernel".to_string().into(), cx);
     });
 
     notebook.editor.read_with(notebook.cx, |editor, cx| {
@@ -1624,7 +1624,7 @@ async fn test_a_failed_kernel_is_explained(cx: &mut TestAppContext) {
     let notebook = open_notebook(&three_cells(), cx).await;
 
     notebook.editor.update(notebook.cx, |editor, cx| {
-        editor.kernel_errored("no module named ipykernel".to_string(), cx);
+        editor.kernel_errored("no module named ipykernel".to_string().into(), cx);
     });
     notebook.cx.run_until_parked();
 
@@ -1744,14 +1744,14 @@ async fn test_a_replaced_kernel_is_not_heard(cx: &mut TestAppContext) {
     let _requests = start_fake_kernel(&mut notebook);
 
     old.update(notebook.cx, |relay, cx| {
-        relay.kernel_errored("the old one died".to_string(), cx);
+        relay.kernel_errored("the old one died".to_string().into(), cx);
     });
     notebook.editor.read_with(notebook.cx, |editor, _| {
         assert!(matches!(editor.kernel, Kernel::RunningKernel(_)));
     });
 
     new.update(notebook.cx, |relay, cx| {
-        relay.kernel_errored("this one died".to_string(), cx);
+        relay.kernel_errored("this one died".to_string().into(), cx);
     });
     notebook.editor.read_with(notebook.cx, |editor, _| {
         assert!(matches!(editor.kernel, Kernel::ErroredLaunch(_)));
@@ -1771,7 +1771,7 @@ async fn test_the_first_error_of_a_kernel_is_the_one_shown(cx: &mut TestAppConte
         "handling failed for routing task: Broken pipe",
     ] {
         relay.update(notebook.cx, |relay, cx| {
-            relay.kernel_errored(error.to_string(), cx);
+            relay.kernel_errored(error.to_string().into(), cx);
         });
     }
 
@@ -1788,7 +1788,7 @@ async fn test_a_kernel_that_dies_before_it_is_taken_over_is_not_used(cx: &mut Te
         .editor
         .update(notebook.cx, |editor, cx| editor.new_kernel_relay(cx));
     relay.update(notebook.cx, |relay, cx| {
-        relay.kernel_errored("kernel process exited".to_string(), cx);
+        relay.kernel_errored("kernel process exited".to_string().into(), cx);
     });
 
     let (request_tx, _request_rx) = mpsc::channel(16);
@@ -2375,7 +2375,7 @@ async fn test_updating_a_display_from_another_cell(cx: &mut TestAppContext) {
 
     // A new kernel may use the same id for something else.
     notebook.editor.update(notebook.cx, |editor, cx| {
-        editor.kernel_errored("it died".to_string(), cx);
+        editor.kernel_errored("it died".to_string().into(), cx);
     });
     let mut requests = start_fake_kernel(&mut notebook);
     let third = notebook.run(2, &mut requests);

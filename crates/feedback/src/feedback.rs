@@ -1,5 +1,6 @@
 use extension_host::ExtensionStore;
 use gpui::{App, ClipboardItem, PromptLevel, actions};
+use i18n::t;
 use system_specs::{CopySystemSpecsIntoClipboard, SystemSpecs};
 use util::ResultExt;
 use workspace::Workspace;
@@ -48,9 +49,9 @@ pub fn init(cx: &mut App) {
 
                     cx.prompt(
                         PromptLevel::Info,
-                        "Copied into clipboard",
+                        t("Copied into clipboard"),
                         Some(&specs),
-                        &["OK"],
+                        &[gpui::PromptButton::ok(t("OK"))],
                     )
                     .await
                 })
@@ -61,9 +62,9 @@ pub fn init(cx: &mut App) {
                 cx.write_to_clipboard(ClipboardItem::new_string(clipboard_text.clone()));
                 drop(window.prompt(
                     PromptLevel::Info,
-                    "Copied into clipboard",
+                    t("Copied into clipboard"),
                     Some(&clipboard_text),
-                    &["OK"],
+                    &[gpui::PromptButton::ok(t("OK"))],
                     cx,
                 ));
             })

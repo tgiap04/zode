@@ -1,3 +1,4 @@
+use i18n::{Message, mark, tr_message};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -16,16 +17,22 @@ use crate::{seal, secret_file};
 pub enum EnvSyncError {
     Client(ClientError),
     Crypto(EnvCryptoError),
-    Io(String),
+    Io(Message),
+}
+
+impl EnvSyncError {
+    pub fn message(&self) -> Message {
+        match self {
+            Self::Client(error) => error.message(),
+            Self::Crypto(error) => error.message(),
+            Self::Io(detail) => detail.clone(),
+        }
+    }
 }
 
 impl std::fmt::Display for EnvSyncError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Client(error) => write!(f, "{error}"),
-            Self::Crypto(error) => write!(f, "{error}"),
-            Self::Io(detail) => write!(f, "{detail}"),
-        }
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 
@@ -211,7 +218,7 @@ pub async fn pull_file(
     };
 
     let remote = String::from_utf8(opened.payload)
-        .map_err(|_| EnvCryptoError::Malformed("the stored file is not text".into()))?;
+        .map_err(|_| EnvCryptoError::Malformed(mark("the stored file is not text").into()))?;
 
     let existed = local.is_some();
     let local_text = local.unwrap_or_default();
@@ -355,7 +362,7 @@ fn ensure_unchanged(
         return Ok(());
     }
     Err(EnvSyncError::Io(
-        "the file changed since you looked; fetch it again to see the difference".into(),
+        mark("the file changed since you looked; fetch it again to see the difference").into(),
     ))
 }
 
@@ -365,8 +372,9 @@ fn back_up_current(
     current: &[u8],
 ) -> Result<(), EnvSyncError> {
     secret_file::back_up_secret(backups_root, entry, current).map_err(|error| {
-        EnvSyncError::Io(format!(
-            "could not back up the current file, so it was not replaced: {error}"
+        EnvSyncError::Io(tr_message!(
+            "could not back up the current file, so it was not replaced: {error}",
+            error
         ))
     })?;
     Ok(())
@@ -540,8 +548,9 @@ pub async fn send_prepared(
                 None,
                 &envelope,
             )?;
-            let remote = String::from_utf8(opened.payload)
-                .map_err(|_| EnvCryptoError::Malformed("the stored file is not text".into()))?;
+            let remote = String::from_utf8(opened.payload).map_err(|_| {
+                EnvCryptoError::Malformed(mark("the stored file is not text").into())
+            })?;
             Ok(PushOutcome::Conflict(Divergence {
                 diff: diff::between(&prepared.local, &remote),
                 remote,
@@ -612,9 +621,9 @@ pub async fn push_file(
 /// Reads a file as the text a `.env` is.
 async fn read_text(file: &dyn EnvFile) -> Result<Option<String>, EnvSyncError> {
     match file.read().await? {
-        Some(bytes) => String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| EnvSyncError::Io("could not read the file: it is not UTF-8 text".into())),
+        Some(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
+            EnvSyncError::Io(mark("could not read the file: it is not UTF-8 text").into())
+        }),
         None => Ok(None),
     }
 }
@@ -623,22 +632,26 @@ fn read_local(path: &Path) -> Result<Option<String>, EnvSyncError> {
     match std::fs::read_to_string(path) {
         Ok(content) => Ok(Some(content)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(EnvSyncError::Io(format!(
-            "could not read {}: {error}",
-            path.display()
+        Err(error) => Err(EnvSyncError::Io(tr_message!(
+            "could not read {path}: {error}",
+            path = path.display(),
+            error
         ))),
     }
 }
 
 fn write_local(path: &Path, contents: &[u8]) -> Result<(), EnvSyncError> {
     secret_file::write_secret_atomic(path, contents)
-        .map_err(|error| EnvSyncError::Io(format!("could not write the file: {error}")))
+        .map_err(|error| EnvSyncError::Io(tr_message!("could not write the file: {error}", error)))
 }
 
 fn save(state: &EnvState, path: &Path) -> Result<(), EnvSyncError> {
-    state
-        .save(path)
-        .map_err(|error| EnvSyncError::Io(format!("could not record the sync state: {error}")))
+    state.save(path).map_err(|error| {
+        EnvSyncError::Io(tr_message!(
+            "could not record the sync state: {error}",
+            error
+        ))
+    })
 }
 
 #[cfg(test)]

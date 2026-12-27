@@ -15,6 +15,7 @@ use futures::future::Either;
 use futures::{FutureExt as _, StreamExt as _, future::join_all};
 use gpui::{App, AsyncApp, Context, Entity, EventEmitter, Subscription, Task, WeakEntity, actions};
 use http_client::HttpClient;
+use i18n::mark;
 use itertools::Itertools;
 use rand::Rng as _;
 use registry::ContextServerDescriptorRegistry;
@@ -1067,19 +1068,19 @@ impl ContextServerStore {
         // process.
         let (redirect_uri, callback_rx) = oauth::start_callback_server()
             .await
-            .context("Failed to start OAuth callback server")?;
+            .context(mark("Failed to start OAuth callback server"))?;
 
         let http_client = cx.update(|cx| cx.http_client());
         let credentials_provider = cx.update(|cx| zode_credentials_provider::global(cx));
         let server_url = match configuration.as_ref() {
             ContextServerConfiguration::Http { url, .. } => url.clone(),
-            _ => anyhow::bail!("OAuth authentication only supported for HTTP servers"),
+            _ => anyhow::bail!(mark("OAuth authentication only supported for HTTP servers")),
         };
 
         let client_registration =
             oauth::resolve_client_registration(&http_client, &discovery, &redirect_uri)
                 .await
-                .context("Failed to resolve OAuth client registration")?;
+                .context(mark("Failed to resolve OAuth client registration"))?;
 
         let auth_url = oauth::build_authorization_url(
             &discovery.auth_server_metadata,
@@ -1096,12 +1097,14 @@ impl ContextServerStore {
         let callback = callback_rx
             .await
             .map_err(|_| {
-                anyhow::anyhow!("OAuth callback server was shut down before receiving a response")
+                anyhow::anyhow!(mark(
+                    "OAuth callback server was shut down before receiving a response"
+                ))
             })?
             .context("OAuth callback server received an invalid request")?;
 
         if callback.state != state_param {
-            anyhow::bail!("OAuth state parameter mismatch (possible CSRF)");
+            anyhow::bail!(mark("OAuth state parameter mismatch (possible CSRF)"));
         }
 
         let tokens = oauth::exchange_code(
@@ -1114,7 +1117,7 @@ impl ContextServerStore {
             &resource,
         )
         .await
-        .context("Failed to exchange authorization code for tokens")?;
+        .context(mark("Failed to exchange authorization code for tokens"))?;
 
         let session = OAuthSession {
             token_endpoint: discovery.auth_server_metadata.token_endpoint.clone(),
@@ -1125,7 +1128,7 @@ impl ContextServerStore {
 
         Self::store_session(&credentials_provider, &server_url, &session, cx)
             .await
-            .context("Failed to persist OAuth session in keychain")?;
+            .context(mark("Failed to persist OAuth session in keychain"))?;
 
         let token_provider = Self::create_oauth_token_provider(
             &id,
@@ -1161,7 +1164,7 @@ impl ContextServerStore {
                         )),
                     )))
                 }
-                _ => anyhow::bail!("OAuth authentication only supported for HTTP servers"),
+                _ => anyhow::bail!(mark("OAuth authentication only supported for HTTP servers")),
             }
         })??;
 
@@ -1226,7 +1229,7 @@ impl ContextServerStore {
 
         let server_url = match configuration.as_ref() {
             ContextServerConfiguration::Http { url, .. } => url.clone(),
-            _ => anyhow::bail!("logout only applies to HTTP servers with OAuth"),
+            _ => anyhow::bail!(mark("logout only applies to HTTP servers with OAuth")),
         };
 
         let id = id.clone();

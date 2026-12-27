@@ -10,6 +10,7 @@ use gpui::{
     Focusable, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task,
     WeakEntity, Window, actions, rems,
 };
+use i18n::{mark, t, tr};
 use picker::{Picker, PickerDelegate, PickerEditorPosition};
 use project::Project;
 use project::git_store::{Repository, RepositoryEvent};
@@ -347,9 +348,9 @@ impl WorktreePickerDelegate {
     fn creation_blocked_reason(&self, cx: &App) -> Option<SharedString> {
         let project = self.project.read(cx);
         if project.is_via_collab() {
-            Some("Worktree creation is not supported in collaborative projects".into())
+            Some(t("Worktree creation is not supported in collaborative projects").into())
         } else if project.repositories(cx).is_empty() {
-            Some("Requires a Git repository in the project".into())
+            Some(t("Requires a Git repository in the project").into())
         } else {
             None
         }
@@ -413,13 +414,14 @@ impl WorktreePickerDelegate {
         );
 
         let branch = worktree.branch_name().map(str::to_string);
+        let worktrees = self.all_worktrees.to_vec();
         let detail = checkout_deletion::confirm_detail(&label, &path, branch.as_deref(), &plan);
         let choices = checkout_deletion::confirm_choices(&plan, branch.is_some());
-        let buttons: Vec<&str> = choices.iter().map(|(label, _)| *label).collect();
+        let buttons = checkout_deletion::prompt_buttons(&choices);
 
         let prompt = window.prompt(
             gpui::PromptLevel::Warning,
-            "Delete this worktree?",
+            t("Delete this worktree?"),
             Some(&detail),
             &buttons,
             cx,
@@ -436,9 +438,16 @@ impl WorktreePickerDelegate {
                 return Ok(());
             };
 
-            let result = repo
-                .update(cx, |repo, _| repo.remove_worktree(path.clone(), false))
-                .await?;
+            let may_go =
+                crate::delete_hook::before_removal(&workspace, &repo, &path, &worktrees, cx).await;
+            let result = match may_go {
+                Ok(None) => return Ok(()),
+                Ok(Some(_removal)) => {
+                    repo.update(cx, |repo, _| repo.remove_worktree(path.clone(), false))
+                        .await?
+                }
+                Err(refusal) => Err(refusal),
+            };
 
             if let Err(error) = result {
                 log::error!("Failed to remove worktree: {}", error);
@@ -466,7 +475,7 @@ impl WorktreePickerDelegate {
                 let deleted = repo
                     .update(cx, |repo, _| repo.delete_branch(false, branch.clone()))
                     .await
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("the repository went away")));
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!(mark("the repository went away"))));
                 if let Err(error) = deleted
                     && let Some(workspace) = workspace.upgrade()
                 {
@@ -570,7 +579,7 @@ impl PickerDelegate for WorktreePickerDelegate {
     type ListItem = AnyElement;
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Select a worktree…".into()
+        t("Select a worktree…").into()
     }
 
     fn editor_position(&self) -> PickerEditorPosition {
@@ -620,9 +629,9 @@ impl PickerDelegate for WorktreePickerDelegate {
             worktree.directory_name(main_worktree_path.as_deref()) == normalized_query
         });
         let create_named_disabled_reason: Option<String> = if self.has_multiple_repositories {
-            Some("Cannot create a named worktree in a project with multiple repositories".into())
+            Some(t("Cannot create a named worktree in a project with multiple repositories").into())
         } else if has_named_worktree {
-            Some("A worktree with this name already exists".into())
+            Some(t("A worktree with this name already exists").into())
         } else {
             None
         };
@@ -901,14 +910,17 @@ impl PickerDelegate for WorktreePickerDelegate {
             ),
             WorktreeEntry::CreateFromCurrentBranch => {
                 let branch_label = if self.has_multiple_repositories {
-                    "current branches".to_string()
+                    t("current branches").to_string()
                 } else {
                     self.current_branch_name
                         .clone()
                         .unwrap_or_else(|| "HEAD".to_string())
                 };
 
-                let label = format!("Create new worktree based on {branch_label}");
+                let label = tr!(
+                    "Create new worktree based on {branch}",
+                    branch = branch_label
+                );
 
                 let item = create_new_list_item(
                     "create-from-current".to_string().into(),
@@ -922,7 +934,10 @@ impl PickerDelegate for WorktreePickerDelegate {
             WorktreeEntry::CreateFromDefaultBranch {
                 default_branch_name,
             } => {
-                let label = format!("Create new worktree based on {default_branch_name}");
+                let label = tr!(
+                    "Create new worktree based on {branch}",
+                    branch = default_branch_name
+                );
 
                 let item = create_new_list_item(
                     "create-from-main".to_string().into(),
@@ -1035,7 +1050,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                             let open_in_new_window_button =
                                 IconButton::new(("open-new-window", ix), IconName::ArrowUpRight)
                                     .icon_size(IconSize::Small)
-                                    .tooltip(Tooltip::text("Open in New Window"))
+                                    .tooltip(Tooltip::text(t("Open in New Window")))
                                     .on_click(cx.listener(move |picker, _, window, cx| {
                                         let Some(entry) = picker.delegate.matches.get(ix) else {
                                             return;
@@ -1057,7 +1072,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                                     .icon_size(IconSize::Small)
                                     .tooltip(move |_, cx| {
                                         Tooltip::for_action_in(
-                                            "Delete Worktree",
+                                            t("Delete Worktree"),
                                             &DeleteWorktree,
                                             &focus_handle_delete,
                                             cx,
@@ -1086,7 +1101,11 @@ impl PickerDelegate for WorktreePickerDelegate {
                 let branch_label = from_branch
                     .as_deref()
                     .unwrap_or(self.current_branch_name.as_deref().unwrap_or("HEAD"));
-                let label = format!("Create \"{name}\" based on {branch_label}");
+                let label = tr!(
+                    "Create \"{name}\" based on {branch}",
+                    name,
+                    branch = branch_label
+                );
                 let element_id = match from_branch {
                     Some(branch) => format!("create-named-from-{branch}"),
                     None => "create-named-from-current".to_string(),
@@ -1137,7 +1156,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Muted)
                             .loading(self.reloading)
-                            .tooltip(Tooltip::text("Reload the worktree list"))
+                            .tooltip(Tooltip::text(t("Reload the worktree list")))
                             .on_click(cx.listener(|picker, _, window, cx| {
                                 WorktreePickerDelegate::reload_worktrees(picker, window, cx);
                             })),
@@ -1188,7 +1207,7 @@ impl PickerDelegate for WorktreePickerDelegate {
             Some(
                 footer
                     .child(
-                        Button::new("create-worktree", "Create")
+                        Button::new("create-worktree", t("Create"))
                             .key_binding(
                                 KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
                                     .map(|kb| kb.size(rems_from_px(12.))),
@@ -1205,7 +1224,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                     .when(can_delete, |this| {
                         let focus_handle = focus_handle.clone();
                         this.child(
-                            Button::new("delete-worktree", "Delete")
+                            Button::new("delete-worktree", t("Delete"))
                                 .key_binding(
                                     KeyBinding::for_action_in(&DeleteWorktree, &focus_handle, cx)
                                         .map(|kb| kb.size(rems_from_px(12.))),
@@ -1218,7 +1237,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                     .when(!is_current, |this| {
                         let focus_handle = focus_handle.clone();
                         this.child(
-                            Button::new("open-in-new-window", "Open in New Window")
+                            Button::new("open-in-new-window", t("Open in New Window"))
                                 .key_binding(
                                     KeyBinding::for_action_in(
                                         &menu::SecondaryConfirm,
@@ -1233,7 +1252,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                         )
                     })
                     .child(
-                        Button::new("open-worktree", "Open")
+                        Button::new("open-worktree", t("Open"))
                             .key_binding(
                                 KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
                                     .map(|kb| kb.size(rems_from_px(12.))),
@@ -1316,7 +1335,7 @@ pub async fn open_remote_worktree(
             window,
             cx,
         )
-        .prompt_err("Failed to connect", window, cx, |_, _, _| None)
+        .prompt_err(t("Failed to connect"), window, cx, |_, _, _| None)
     })?;
 
     let session = connect_task.await;
@@ -2009,6 +2028,48 @@ mod tests {
             );
         }
         branches(&fs)
+    }
+
+    #[gpui::test]
+    async fn a_failed_delete_task_keeps_the_picked_worktree(cx: &mut TestAppContext) {
+        use crate::delete_hook::fake_tasks::{Run, TASKS_JSON, Tasks};
+
+        let (fs, _project, worktree_picker, mut cx) = init_picker_test(cx).await;
+        let cx = &mut cx;
+        add_worktree_on_its_own_branch(&fs).await;
+        fs.insert_tree(path!("/dir/.zode"), json!({ "tasks.json": TASKS_JSON }))
+            .await;
+        worktree_picker.update_in(cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                WorktreePickerDelegate::reload_worktrees(picker, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let tasks = Tasks::new(Run::Ends(1));
+        let provider = tasks.clone();
+        worktree_picker.update(cx, |worktree_picker, cx| {
+            let workspace = worktree_picker.picker.read(cx).delegate.workspace.clone();
+            workspace
+                .update(cx, |workspace, _| workspace.set_terminal_provider(provider))
+                .expect("the workspace is there");
+        });
+
+        let path = added_worktree_path("wt-a");
+        let ix = worktree_match_index(&worktree_picker, &path, cx);
+        worktree_picker.update_in(cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.delegate.delete_worktree(ix, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Delete Worktree and Branch");
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+
+        assert!(fs::Fs::is_dir(fs.as_ref(), &path).await, "it stays");
+        assert_eq!(branches(&fs), ["main", "wt-a"]);
+        assert_eq!(tasks.spawned.borrow().len(), 1);
     }
 
     /// The branch goes only once its worktree has: a removal that fails

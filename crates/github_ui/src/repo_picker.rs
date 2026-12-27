@@ -3,13 +3,16 @@ use github::{
     detect_repositories,
 };
 use gpui::{App, Context};
+use i18n::{mark, t, translate};
 use project::Project;
 use project::git_store::{GitStoreEvent, RepositoryEvent};
 use ui::{Chip, prelude::*};
 
 use crate::github_view::GithubView;
 
-pub const NO_REPOSITORY_EXPLANATION: &str = "None of this project's git remotes (origin or upstream) points at a repository on github.com. Remotes through an SSH host alias such as `git@github.com-work:` are not recognised; use `git@github.com:` or an https URL.";
+pub const NO_REPOSITORY_EXPLANATION: &str = mark(
+    "None of this project's git remotes (origin or upstream) points at a repository on github.com. Remotes through an SSH host alias such as `git@github.com-work:` are not recognised; use `git@github.com:` or an https URL.",
+);
 
 /// The github.com repositories behind the project's git repositories, in a
 /// stable order: by working directory, origin before upstream.
@@ -73,9 +76,9 @@ pub fn choose_active(
 
 pub fn visibility_label(visibility: RepositoryVisibility) -> &'static str {
     match visibility {
-        RepositoryVisibility::Public => "Public",
-        RepositoryVisibility::Private => "Private",
-        RepositoryVisibility::Internal => "Internal",
+        RepositoryVisibility::Public => t("Public"),
+        RepositoryVisibility::Private => t("Private"),
+        RepositoryVisibility::Internal => t("Internal"),
     }
 }
 
@@ -89,7 +92,7 @@ fn remote_label(remote: RemoteName) -> &'static str {
 impl GithubView {
     pub(crate) fn render_repository_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.repositories.is_empty() {
-            return Label::new(NO_REPOSITORY_EXPLANATION)
+            return Label::new(translate(NO_REPOSITORY_EXPLANATION))
                 .size(LabelSize::Small)
                 .color(Color::Muted)
                 .into_any_element();

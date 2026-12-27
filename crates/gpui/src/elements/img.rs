@@ -4,12 +4,12 @@ use crate::{
     Interactivity, IntoElement, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource,
     SharedString, SharedUri, StyleRefinement, Styled, Task, Window, px,
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use futures::Future;
 use gpui_util::ResultExt;
 use image::{
-    AnimationDecoder, DynamicImage, Frame, ImageError, ImageFormat, Rgba,
+    DynamicImage, Frame, ImageError, ImageFormat, Rgba,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
 };
 use scheduler::Instant;
@@ -26,6 +26,7 @@ use std::{
 use thiserror::Error;
 
 use super::{Stateful, StatefulInteractiveElement};
+use crate::platform::{MAX_ANIMATION_BYTES, animation_frames};
 
 /// The delay before showing the loading state.
 pub const LOADING_DELAY: Duration = Duration::from_millis(200);
@@ -613,7 +614,6 @@ impl Asset for ImageAssetLoader {
             let bytes = match source.clone() {
                 Resource::Path(uri) => fs::read(uri.as_ref())?,
                 Resource::Uri(uri) => {
-                    use anyhow::Context as _;
                     use futures::AsyncReadExt as _;
 
                     let mut response = client
@@ -650,64 +650,16 @@ impl Asset for ImageAssetLoader {
                 let data = match format {
                     ImageFormat::Gif => {
                         let decoder = GifDecoder::new(Cursor::new(&bytes))?;
-                        let mut frames = SmallVec::new();
-
-                        for frame in decoder.into_frames() {
-                            match frame {
-                                Ok(mut frame) => {
-                                    // Convert from RGBA to BGRA.
-                                    for pixel in frame.buffer_mut().chunks_exact_mut(4) {
-                                        pixel.swap(0, 2);
-                                    }
-                                    frames.push(frame);
-                                }
-                                Err(err) => {
-                                    log::debug!(
-                                        "Skipping GIF frame in {source:?} due to decode error: {err}"
-                                    );
-                                }
-                            }
-                        }
-
-                        if frames.is_empty() {
-                            return Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
-                                "GIF could not be decoded: all frames failed ({source:?})"
-                            ))));
-                        }
-
-                        frames
+                        animation_frames(decoder, "GIF", MAX_ANIMATION_BYTES)
+                            .with_context(|| format!("loading {source:?}"))?
                     }
                     ImageFormat::WebP => {
                         let mut decoder = WebPDecoder::new(Cursor::new(&bytes))?;
 
                         if decoder.has_animation() {
                             let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
-                            let mut frames = SmallVec::new();
-
-                            for frame in decoder.into_frames() {
-                                match frame {
-                                    Ok(mut frame) => {
-                                        // Convert from RGBA to BGRA.
-                                        for pixel in frame.buffer_mut().chunks_exact_mut(4) {
-                                            pixel.swap(0, 2);
-                                        }
-                                        frames.push(frame);
-                                    }
-                                    Err(err) => {
-                                        log::debug!(
-                                            "Skipping WebP frame in {source:?} due to decode error: {err}"
-                                        );
-                                    }
-                                }
-                            }
-
-                            if frames.is_empty() {
-                                return Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
-                                    "WebP could not be decoded: all frames failed ({source:?})"
-                                ))));
-                            }
-
-                            frames
+                            animation_frames(decoder, "WebP", MAX_ANIMATION_BYTES)
+                                .with_context(|| format!("loading {source:?}"))?
                         } else {
                             let mut data = DynamicImage::from_decoder(decoder)?.into_rgba8();
 
@@ -799,7 +751,41 @@ impl From<image::ImageError> for ImageCacheError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::image_tests::{gif, webp};
     use crate::{TestAppContext, point, px, size};
+    use futures::FutureExt as _;
+
+    #[gpui::test]
+    async fn an_animation_larger_than_its_memory_is_not_loaded(cx: &mut TestAppContext) {
+        let mut large_gif = gif(1);
+        for length in [6..8, 8..10] {
+            large_gif[length].copy_from_slice(&12_000_u16.to_le_bytes());
+        }
+        for (bytes, frames) in [
+            (gif(3), Some(3)),
+            (webp(3, 10, 10), Some(3)),
+            (large_gif, None),
+            (webp(1, 12_000, 12_000), None),
+        ] {
+            cx.update(|cx| {
+                cx.set_http_client(http_client::FakeHttpClient::create(move |_| {
+                    let bytes = bytes.clone();
+                    async move { Ok(http_client::Response::new(bytes.into())) }
+                }))
+            });
+            let uri = Resource::Uri("http://test.example/picture".into());
+            let loaded = cx
+                .update(|cx| ImageAssetLoader::load(uri, cx).boxed())
+                .await;
+            match frames {
+                Some(frames) => assert_eq!(loaded.unwrap().frame_count(), frames),
+                None => {
+                    let error = format!("{:?}", loaded.err().expect("it is refused"));
+                    assert!(error.contains("too large to decode"), "{error}");
+                }
+            }
+        }
+    }
 
     #[gpui::test]
     fn zero_frame_image_does_not_panic_on_paint(cx: &mut TestAppContext) {

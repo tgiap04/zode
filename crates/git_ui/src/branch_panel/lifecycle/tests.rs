@@ -1938,6 +1938,89 @@ mod confirm_delete_checkout {
         assert!(branches, "its branch stays");
     }
 
+    /// What changed while the question was open counts: a worktree somebody
+    /// went back to is kept, and said to be.
+    #[gpui::test]
+    async fn cleaning_up_keeps_a_worktree_used_since_the_question(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let workspace = panel
+            .read_with(cx, |panel, _| panel.workspace.upgrade())
+            .expect("the window is open");
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        // Somebody commits there: Git rewrites the worktree's own index.
+        fs.set_next_mtime(std::time::SystemTime::now());
+        let git_dir = fs::Fs::load(fs.as_ref(), &std::path::Path::new(TARGET).join(".git"))
+            .await
+            .expect("a linked worktree has a .git file");
+        let git_dir = git_dir.trim().trim_start_matches("gitdir:").trim();
+        fs.insert_file(std::path::Path::new(git_dir).join("index"), vec![1])
+            .await;
+        cx.simulate_prompt_answer("Remove 1 Worktree");
+        cx.run_until_parked();
+
+        assert!(
+            fs::Fs::is_dir(fs.as_ref(), std::path::Path::new(TARGET)).await,
+            "it stays"
+        );
+        let told = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+        assert_eq!(told, 1, "and the user is told");
+    }
+
+    /// Sizes are counted only when asked for, and the question comes back
+    /// with them.
+    #[gpui::test]
+    async fn the_clean_up_counts_sizes_when_asked(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        fs.insert_file(std::path::Path::new(TARGET).join("big.bin"), vec![0; 2048])
+            .await;
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        let (_, detail) = cx.pending_prompt().expect("the clean-up must ask first");
+        assert!(
+            !detail.contains("KiB"),
+            "nothing is counted unasked: {detail}"
+        );
+        cx.simulate_prompt_answer("Show Sizes");
+        cx.run_until_parked();
+
+        let (_, detail) = cx.pending_prompt().expect("it asks again");
+        assert!(detail.contains("2.0KiB"), "{detail}");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert!(fs::Fs::is_file(fs.as_ref(), &std::path::Path::new(TARGET).join("big.bin")).await);
+    }
+
+    #[gpui::test]
+    async fn the_size_of_a_worktree_is_shown_when_asked(cx: &mut TestAppContext) {
+        let (panel, _id, _fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let workspace = panel
+            .read_with(cx, |panel, _| panel.workspace.upgrade())
+            .expect("the window is open");
+        let before = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.show_checkout_size(TARGET.into(), "wt-a".to_string(), window, cx);
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(
+                workspace.notification_ids().len(),
+                before + 1,
+                "the size is told, and the notice of measuring is gone"
+            );
+        });
+    }
+
     /// A worktree made today from a branch whose last commit is decades old
     /// is new work: the clean-up must not offer it.
     #[gpui::test]
@@ -1954,6 +2037,73 @@ mod confirm_delete_checkout {
             "nothing is offered for removal: {:?}",
             cx.pending_prompt()
         );
+    }
+
+    /// A worktree whose delete task fails is removed only when the user says
+    /// so, from the row's menu and from the clean-up alike.
+    #[gpui::test]
+    async fn a_failed_delete_task_keeps_the_worktree_unless_told(cx: &mut TestAppContext) {
+        use crate::delete_hook::fake_tasks::{Run, TASKS_JSON, Tasks};
+
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        fs.insert_tree(
+            "/repos/zode/.zode",
+            serde_json::json!({ "tasks.json": TASKS_JSON }),
+        )
+        .await;
+        cx.run_until_parked();
+        let tasks = Tasks::new(Run::Ends(1));
+        let provider = tasks.clone();
+        panel.update(cx, |panel, cx| {
+            panel
+                .workspace
+                .update(cx, |workspace, _| workspace.set_terminal_provider(provider))
+                .expect("the workspace is there");
+        });
+        let is_there = |cx: &mut VisualTestContext| {
+            panel.update(cx, |panel, cx| {
+                panel.stale = true;
+                panel.refresh_if_stale(cx);
+            });
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| {
+                panel.repos[0]
+                    .worktrees
+                    .iter()
+                    .any(|worktree| worktree.path.as_path() == std::path::Path::new(TARGET))
+            })
+        };
+        let answer_to = |question: &str, button: &str, cx: &mut VisualTestContext| {
+            let (title, _) = cx.pending_prompt().expect("the user is asked");
+            assert_eq!(title, question);
+            cx.simulate_prompt_answer(button);
+            cx.run_until_parked();
+        };
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_delete_checkout(id, PathBuf::from(TARGET), "wt-a".into(), window, cx);
+        });
+        cx.run_until_parked();
+        answer_to("Delete this worktree?", "Delete Worktree and Branch", cx);
+        answer_to("Remove the worktree anyway?", "Cancel", cx);
+        assert!(is_there(cx), "the row's delete was called off");
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        answer_to("Clean up worktrees?", "Remove 1 Worktree", cx);
+        answer_to("Remove the worktree anyway?", "Cancel", cx);
+        assert!(is_there(cx), "the clean-up left it");
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        answer_to("Clean up worktrees?", "Remove 1 Worktree", cx);
+        answer_to("Remove the worktree anyway?", "Remove Anyway", cx);
+        assert!(!is_there(cx));
+        assert_eq!(tasks.spawned.borrow().len(), 3);
     }
 
     #[gpui::test]
@@ -4516,6 +4666,43 @@ mod branch_switching {
             panel.run_branch_op(id, "feature".into(), op, window, cx);
         });
         cx.run_until_parked();
+    }
+
+    /// Made from `origin/main` and tracking it, the branch must not end up
+    /// there on a click.
+    #[gpui::test]
+    async fn pushing_a_branch_that_tracks_another_name_asks_first(cx: &mut TestAppContext) {
+        let (panel, _view, fs, cx) = panel_on_main(cx).await;
+        track_origin(&panel, &fs, 1, 0, cx);
+        fs.with_git_state(Path::new(DOT_GIT), true, |state| {
+            if let Some((name, _)) = state.upstreams.get_mut("feature") {
+                *name = "refs/remotes/origin/main".into();
+            }
+        })
+        .expect("the repository exists");
+        panel.update_in(cx, |panel, _, cx| {
+            panel.mark_stale(cx);
+            panel.refresh_if_stale(cx);
+        });
+        cx.run_until_parked();
+        let pushed = || {
+            fs.with_git_state(Path::new(DOT_GIT), false, |state| {
+                state.remote_refs.get("origin").cloned().unwrap_or_default()
+            })
+            .expect("the repository exists")
+        };
+
+        run_on_feature(&panel, crate::branch_panel::remote::RemoteOp::Push, cx);
+        let (question, _) = cx.pending_prompt().expect("it asks first");
+        assert_eq!(question, "Push feature to origin/main?");
+        assert!(pushed().is_empty());
+        cx.simulate_prompt_answer("Push to origin/feature");
+        cx.run_until_parked();
+        assert_eq!(
+            pushed().keys().collect::<Vec<_>>(),
+            ["refs/heads/feature"],
+            "main is left alone"
+        );
     }
 
     /// Pull on a branch no checkout has out moves it up to its upstream,

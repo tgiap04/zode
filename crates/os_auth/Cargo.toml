@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 futures.workspace = true
+i18n.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

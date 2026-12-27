@@ -12,6 +12,7 @@ use anyhow::Context as _;
 use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use i18n::t;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
@@ -40,20 +41,19 @@ impl WorkStatus {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Todo => "To do",
-            Self::InProgress => "In progress",
-            Self::InReview => "In review",
-            Self::Done => "Done",
+            Self::Todo => t("To do"),
+            Self::InProgress => t("In progress"),
+            Self::InReview => t("In review"),
+            Self::Done => t("Done"),
         }
     }
 }
 
-/// A GitHub issue, without its text: that is read again when it is needed.
+/// An issue, without its text: that is read again when it is needed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkedIssue {
-    /// `owner/name`.
-    pub repository: String,
-    pub number: u64,
+    #[serde(flatten)]
+    pub reference: zode_actions::IssueReference,
     pub title: String,
     pub url: String,
 }
@@ -323,6 +323,29 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
 
+    #[test]
+    fn an_issue_noted_before_other_trackers_were_known_is_read_back() {
+        let saved = r#"{"local": {
+            "/a": {"anchor": "/r", "issue": {"repository": "o/r", "number": 7, "title": "T", "url": "u"}},
+            "/b": {"anchor": "/r", "issue": {"tracker": "Jira", "key": "ABC-7", "title": "T", "url": "u"}}
+        }}"#;
+        let hosts = parse(saved);
+        let reference = |path: &str| {
+            let issue = hosts["local"][path].issue.clone().expect("it is noted");
+            let written = serde_json::to_value(&issue).expect("it can be written");
+            assert_eq!(
+                serde_json::from_value::<LinkedIssue>(written).ok(),
+                Some(issue.clone())
+            );
+            (
+                issue.reference.place().to_string(),
+                issue.reference.to_string(),
+            )
+        };
+        assert_eq!(reference("/a"), ("o/r".to_string(), "#7".to_string()));
+        assert_eq!(reference("/b"), ("Jira".to_string(), "ABC-7".to_string()));
+    }
+
     fn store(cx: &mut TestAppContext) -> Entity<CheckoutNotesStore> {
         cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
         cx.new(|_| CheckoutNotesStore::new())
@@ -371,8 +394,10 @@ mod tests {
                     notes.status = Some(WorkStatus::InReview);
                     notes.set_note("waits for the\nserver team");
                     notes.issue = Some(LinkedIssue {
-                        repository: "o/r".to_string(),
-                        number: 7,
+                        reference: zode_actions::IssueReference::GitHub {
+                            repository: "o/r".to_string(),
+                            number: 7,
+                        },
                         title: "Login fails".to_string(),
                         url: "https://github.com/o/r/issues/7".to_string(),
                     });

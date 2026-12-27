@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use collections::HashSet;
 use fs::Fs;
 use futures::StreamExt as _;
+use i18n::{Message, tr_message};
 use settings::{MergeFromTrait as _, TerminalColorScheme};
 use terminal::{
     GhosttyConfig, GhosttyTheme, ImportedScheme, parse_ghostty, parse_warp, scheme_name,
@@ -200,7 +201,7 @@ pub(crate) struct ImportEntry {
 pub(crate) struct Discovery {
     pub entries: Vec<ImportEntry>,
     /// What is there but had to be left out of the list.
-    pub problems: Vec<String>,
+    pub problems: Vec<Message>,
 }
 
 pub(crate) async fn discover(fs: &dyn Fs, locations: &SchemeLocations) -> Discovery {
@@ -228,7 +229,7 @@ async fn add_current_config(fs: &dyn Fs, locations: &SchemeLocations, discovery:
                 config.colors.merge_from(&read.colors);
                 config.theme = read.theme.or(config.theme);
             }
-            Err(error) => discovery.problems.push(format!("{error:#}")),
+            Err(error) => discovery.problems.push(Message::of(&error)),
         }
     }
 
@@ -297,7 +298,7 @@ async fn add_kitty_config(fs: &dyn Fs, locations: &SchemeLocations, discovery: &
                 });
             }
         }
-        Err(error) => discovery.problems.push(format!("{error:#}")),
+        Err(error) => discovery.problems.push(Message::of(&error)),
     }
 }
 
@@ -313,9 +314,10 @@ async fn add_ghostty_themes(fs: &dyn Fs, locations: &SchemeLocations, discovery:
                 continue;
             }
             if themes.len() == MAX_GHOSTTY_THEMES {
-                discovery.problems.push(format!(
-                    "{}: only the first {MAX_GHOSTTY_THEMES} Ghostty themes are listed",
-                    folder.display()
+                discovery.problems.push(tr_message!(
+                    "{folder}: only the first {limit} Ghostty themes are listed",
+                    folder = folder.display(),
+                    limit = MAX_GHOSTTY_THEMES
                 ));
                 break 'folders;
             }
@@ -342,9 +344,10 @@ async fn add_warp_themes(fs: &dyn Fs, locations: &SchemeLocations, discovery: &m
             let unvisited = MAX_WARP_ENTRIES - visited;
             for path in folder_children(fs, &folder, unvisited + 1).await {
                 if visited == MAX_WARP_ENTRIES {
-                    discovery.problems.push(format!(
-                        "{}: only the first {MAX_WARP_ENTRIES} files and folders were looked at",
-                        root.display()
+                    discovery.problems.push(tr_message!(
+                        "{root}: only the first {limit} files and folders were looked at",
+                        root = root.display(),
+                        limit = MAX_WARP_ENTRIES
                     ));
                     break 'folders;
                 }
@@ -367,17 +370,19 @@ async fn add_warp_themes(fs: &dyn Fs, locations: &SchemeLocations, discovery: &m
             }
         }
         if links_out > 0 {
-            discovery.problems.push(format!(
-                "{}: links out of this folder are not followed ({links_out} found)",
-                root.display()
+            discovery.problems.push(tr_message!(
+                "{root}: links out of this folder are not followed ({links_out} found)",
+                root = root.display(),
+                links_out
             ));
         }
         themes.sort();
         if themes.len() > MAX_WARP_THEMES {
             themes.truncate(MAX_WARP_THEMES);
-            discovery.problems.push(format!(
-                "{}: only the first {MAX_WARP_THEMES} Warp themes are listed",
-                root.display()
+            discovery.problems.push(tr_message!(
+                "{root}: only the first {limit} Warp themes are listed",
+                root = root.display(),
+                limit = MAX_WARP_THEMES
             ));
         }
         discovery.entries.extend(themes.into_iter().map(|path| {
@@ -473,7 +478,7 @@ pub(crate) async fn load_scheme(
     locations: &SchemeLocations,
     source: SchemeSource,
     light: bool,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Message>,
 ) -> Result<ImportedScheme> {
     let (name, origin, colors) = match source {
         SchemeSource::WarpFile(path) => {

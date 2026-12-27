@@ -5,6 +5,7 @@
 //! the pin — not whatever the relay says the device's key is — is what the
 //! encrypted channel is built from.
 
+use i18n::{Message, mark, tr_message};
 use std::{future::Future, sync::Arc};
 
 use db::kvp::KeyValueStore;
@@ -37,21 +38,39 @@ struct StoredPin {
     paired_at: u64,
 }
 
-#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustError {
-    #[error("too many devices are already trusted")]
     TooMany,
     /// The saved pins could not be read at all, so writing now would erase
     /// them, and forgetting one now would leave it trusted after a restart.
-    #[error(
-        "the saved trusted devices could not be read, so nothing can be changed until they can"
-    )]
     Unreadable,
     /// The change holds in memory but did not reach the database, so after a
     /// restart the saved pins are the ones from before it.
-    #[error("the trusted devices could not be saved: {0}")]
     NotSaved(String),
 }
+
+impl TrustError {
+    pub fn message(&self) -> Message {
+        match self {
+            Self::TooMany => mark("too many devices are already trusted").into(),
+            Self::Unreadable => mark(
+                "the saved trusted devices could not be read, so nothing can be changed until they can",
+            )
+            .into(),
+            Self::NotSaved(error) => {
+                tr_message!("the trusted devices could not be saved: {error}", error)
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for TrustError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
+    }
+}
+
+impl std::error::Error for TrustError {}
 
 /// Which way a pin points. The two lists are stored apart and never consulted
 /// for each other's purpose: a device this Zode has pinned as a host it may

@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result, anyhow};
 use browser_data::{Login, ProfileId, Vault, Zeroizing, origin_of};
 use futures::{FutureExt as _, future::Shared, lock::Mutex};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, SharedString, Task};
+use i18n::{Message, error_text, mark, t, tr};
 use serde::Deserialize;
 use settings::Settings as _;
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
@@ -33,13 +34,15 @@ const MAX_FILL_ANSWER_BYTES: usize = 1024;
 const FOLDER: &str = "browser-passwords";
 /// What the vaults' key is kept under in the system's keychain.
 const KEY_NAME: &str = "zode://browser-passwords";
-const NO_KEY: &str = "The system's keychain did not give Zode the key to your saved passwords. \
+const NO_KEY: &str = mark(
+    "The system's keychain did not give Zode the key to your saved passwords. \
     Allow it to, then try again. Only if the key is gone for good: delete the folder \
-    browser-passwords in Zode's data folder to start over without them.";
+    browser-passwords in Zode's data folder to start over without them.",
+);
 /// Tells that a key was made. A keychain that is refused answers like one that
 /// has none, and making another key then would lock out who uses the first.
 const KEY_MADE: &str = "key.made";
-const REMOVED: &str = "The browser profile was removed before this could be saved in it.";
+const REMOVED: &str = mark("The browser profile was removed before this could be saved in it.");
 
 /// A name and password a page just signed in with.
 #[derive(Clone, PartialEq)]
@@ -193,7 +196,7 @@ async fn vault_key(folder: PathBuf, cx: &mut AsyncApp) -> Result<[u8; 32]> {
         };
         <[u8; 32]>::try_from(key)
             .map(Some)
-            .map_err(|_| anyhow!("The key to your saved passwords is damaged."))
+            .map_err(|_| anyhow!(mark("The key to your saved passwords is damaged.")))
     };
     let was_made = cx
         .background_spawn({
@@ -230,7 +233,7 @@ async fn vault_key(folder: PathBuf, cx: &mut AsyncApp) -> Result<[u8; 32]> {
     cx.update(|cx| zode_credentials_provider::global(cx))
         .write_credentials(KEY_NAME, "zode", &key, cx)
         .await
-        .context("The key could not be put in the system's keychain.")?;
+        .context(mark("The key could not be put in the system's keychain."))?;
     cx.background_spawn(async move { note_key(&folder) })
         .await?;
     drop(turn);
@@ -309,11 +312,11 @@ impl Passwords {
         let opening = cx
             .spawn(async move |this, cx| {
                 let opened: Result<Vault> = async {
-                    let folder = folder.context("Passwords are not kept here.")?;
+                    let folder = folder.context(mark("Passwords are not kept here."))?;
                     let key = cx
                         .update(|cx| shared_key(folder.join(FOLDER), cx))
                         .await
-                        .map_err(|error| anyhow!("{error:#}"))?;
+                        .map_err(|error| anyhow!(Message::of(&error)))?;
                     cx.background_spawn(async move {
                         let vault = Vault::open(vault_file(&folder, &profile), key)?;
                         // Another window, or another Zode, may remove it.
@@ -331,10 +334,7 @@ impl Passwords {
                         this.logins = vault.logins().to_vec();
                         this.vault = Some(Arc::new(Mutex::new(vault)));
                     });
-                    this.problem = opened
-                        .as_ref()
-                        .err()
-                        .map(|error| format!("{error:#}").into());
+                    this.problem = opened.as_ref().err().map(|error| error_text(error).into());
                     if this.problem.is_some() {
                         this.opening = None;
                     }
@@ -355,10 +355,12 @@ impl Passwords {
     ) -> Task<Result<R>> {
         let opening = self.open(cx);
         cx.spawn(async move |this, cx| {
-            opening.await.map_err(|error| anyhow!("{error:#}"))?;
+            opening
+                .await
+                .map_err(|error| anyhow!(Message::of(&error)))?;
             let vault = this
                 .read_with(cx, |this, _| this.vault.clone())?
-                .context("The saved passwords are not open.")?;
+                .context(mark("The saved passwords are not open."))?;
             // Held until its outcome is on show, so that an earlier one cannot
             // take its place.
             let mut vault = vault.lock_owned().await;
@@ -459,7 +461,7 @@ impl BrowserView {
                     Ok(()) => this.save_offer = None,
                     Err(error) => {
                         log::warn!("saving a password: {error:#}");
-                        offer.problem = Some(format!("{error:#}").into());
+                        offer.problem = Some(error_text(&error).into());
                     }
                 }
                 cx.notify();
@@ -479,8 +481,11 @@ impl BrowserView {
             let answer = filled.await;
             let problem = match answer {
                 Ok(Some(answer)) if answer == "filled" => return,
-                Ok(_) => "This page has no sign-in form to fill in.".to_string(),
-                Err(error) => format!("Could not fill in the form: {error:#}"),
+                Ok(_) => t("This page has no sign-in form to fill in.").to_string(),
+                Err(error) => tr!(
+                    "Could not fill in the form: {error}",
+                    error = error_text(&error)
+                ),
             };
             this.update(cx, |this, cx| {
                 this.notice = Some(problem.into());
@@ -496,10 +501,10 @@ impl BrowserView {
         let site = site_name(&offer.sign_in.origin);
         let name = &offer.sign_in.username;
         let question = match (offer.replaces, name.is_empty()) {
-            (true, true) => format!("Update the password for {site}?"),
-            (true, false) => format!("Update the password of {name} for {site}?"),
-            (false, true) => format!("Save the password for {site}?"),
-            (false, false) => format!("Save the password of {name} for {site}?"),
+            (true, true) => tr!("Update the password for {site}?", site),
+            (true, false) => tr!("Update the password of {name} for {site}?", name, site),
+            (false, true) => tr!("Save the password for {site}?", site),
+            (false, false) => tr!("Save the password of {name} for {site}?", name, site),
         };
         Some(
             crate::browser_view_render::page_bar(cx)
@@ -514,13 +519,13 @@ impl BrowserView {
                 })
                 .child(div().flex_1())
                 .child(
-                    Button::new("browser-save-password-yes", "Save")
+                    Button::new("browser-save-password-yes", t("Save"))
                         .style(ButtonStyle::Filled)
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(|this, _, _, cx| this.save_offered(cx))),
                 )
                 .child(
-                    Button::new("browser-save-password-no", "Not Now")
+                    Button::new("browser-save-password-no", t("Not Now"))
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.save_offer = None;
@@ -545,7 +550,7 @@ impl BrowserView {
                     IconButton::new("browser-passwords", IconName::LockOutlined)
                         .shape(ui::IconButtonShape::Square)
                         .icon_size(IconSize::Small),
-                    Tooltip::text("Passwords for This Site"),
+                    Tooltip::text(t("Passwords for This Site")),
                 )
                 .anchor(gpui::Anchor::TopRight)
                 .menu(move |window, cx| {
@@ -560,21 +565,21 @@ impl BrowserView {
                     Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                         let logins = match listed {
                             Listed::Logins(logins) if logins.is_empty() => {
-                                menu = menu.label("No passwords saved for this site");
+                                menu = menu.label(t("No passwords saved for this site"));
                                 logins
                             }
                             Listed::Logins(logins) => logins,
                             Listed::Opening => {
-                                menu = menu.label("Opening your saved passwords…");
+                                menu = menu.label(t("Opening your saved passwords…"));
                                 Vec::new()
                             }
                             Listed::Failed(why) => {
                                 // The whole of it is on the page that manages them.
                                 let briefly = why.split_inclusive(". ").next().unwrap_or(&why);
                                 menu = menu
-                                    .label("Your saved passwords could not be opened")
+                                    .label(t("Your saved passwords could not be opened"))
                                     .label(briefly.trim().to_string())
-                                    .entry("Try Again", None, move |_, cx| {
+                                    .entry(t("Try Again"), None, move |_, cx| {
                                         passwords
                                             .update(cx, |passwords, cx| drop(passwords.open(cx)));
                                     });
@@ -584,7 +589,7 @@ impl BrowserView {
                         for login in logins {
                             let tab = tab.clone();
                             let name = if login.username.is_empty() {
-                                "Password without a name".to_string()
+                                t("Password without a name").to_string()
                             } else {
                                 login.username.clone()
                             };
@@ -594,7 +599,7 @@ impl BrowserView {
                         }
                         menu.when(has_workspace, |menu| {
                             menu.separator()
-                                .entry("Manage Passwords…", None, |window, cx| {
+                                .entry(t("Manage Passwords…"), None, |window, cx| {
                                     browser_manager::open_page(
                                         browser_manager::Page::Passwords,
                                         window,

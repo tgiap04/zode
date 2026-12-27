@@ -4,6 +4,7 @@ use editor::Editor;
 use gpui::{
     ClipboardItem, Context, Entity, Render, Subscription, WeakEntity, Window, uniform_list,
 };
+use i18n::{mark, t, tr, translate};
 use ui::{ContextMenu, ContextMenuEntry, Tooltip, prelude::*, right_click_menu};
 
 use crate::devtools::devtools_ui::{ROW_HEIGHT, empty_state, search_box, toolbar, toolbar_divider};
@@ -23,11 +24,11 @@ const MAX_HISTORY: usize = 50;
 const FILTER_LIKE_CHARS: usize = 80;
 
 const LEVELS: [(ConsoleLevel, &str); 5] = [
-    (ConsoleLevel::Error, "Errors"),
-    (ConsoleLevel::Warn, "Warnings"),
-    (ConsoleLevel::Info, "Info"),
-    (ConsoleLevel::Log, "Logs"),
-    (ConsoleLevel::Debug, "Debug"),
+    (ConsoleLevel::Error, mark("Errors")),
+    (ConsoleLevel::Warn, mark("Warnings")),
+    (ConsoleLevel::Info, mark("Info")),
+    (ConsoleLevel::Log, mark("Logs")),
+    (ConsoleLevel::Debug, mark("Debug")),
 ];
 
 pub(crate) struct ConsolePanel {
@@ -58,12 +59,12 @@ impl ConsolePanel {
     ) -> Self {
         let filter = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Filter", window, cx);
+            editor.set_translated_placeholder_text(mark("Filter"), window, cx);
             editor
         });
         let prompt = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Evaluate in the page", window, cx);
+            editor.set_translated_placeholder_text(mark("Evaluate in the page"), window, cx);
             editor
         });
         let subscriptions = vec![
@@ -303,54 +304,58 @@ impl ConsolePanel {
         };
         ContextMenu::build(window, cx, move |menu, _, _| {
             menu.entry(
-                "Copy Message",
+                t("Copy Message"),
                 None,
                 act(|this, position, _, cx| this.copy_message(position, cx)),
             )
             .item(
-                ContextMenuEntry::new("Copy Stack Trace")
+                ContextMenuEntry::new(t("Copy Stack Trace"))
                     .disabled(!has_stack)
                     .handler(act(|this, position, _, cx| this.copy_stack(position, cx))),
             )
             .when_some(source.clone(), |menu, source| {
-                menu.entry("Copy Source URL", None, move |_, cx| {
+                menu.entry(t("Copy Source URL"), None, move |_, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(source.clone()))
                 })
             })
             .when(source_opens, |menu| {
                 menu.entry(
-                    "Open Source in New Tab",
+                    t("Open Source in New Tab"),
                     None,
                     act(|this, position, window, cx| this.open_source(position, window, cx)),
                 )
             })
             .separator()
             .entry(
-                "Filter Messages Like This",
+                t("Filter Messages Like This"),
                 None,
                 act(|this, position, window, cx| this.filter_like(position, window, cx)),
             )
             .when(source.is_some(), |menu| {
                 menu.entry(
-                    "Hide Messages from This Source",
+                    t("Hide Messages from This Source"),
                     None,
                     act(|this, position, _, cx| this.hide_source(position, cx)),
                 )
             })
             .separator()
             .entry(
-                "Copy All Shown Messages",
+                t("Copy All Shown Messages"),
                 None,
                 act(|this, _, _, cx| this.copy_shown(cx)),
             )
             .toggleable_entry(
-                "Preserve Log",
+                t("Preserve Log"),
                 preserve,
                 IconPosition::Start,
                 None,
                 act(|this, _, _, cx| this.toggle_preserve_log(cx)),
             )
-            .entry("Clear Console", None, act(|this, _, _, cx| this.clear(cx)))
+            .entry(
+                t("Clear Console"),
+                None,
+                act(|this, _, _, cx| this.clear(cx)),
+            )
         })
     }
 
@@ -377,7 +382,7 @@ impl ConsolePanel {
                 let level = *level;
                 Button::new(
                     ("console-level", level as usize),
-                    format!("{label} {count}"),
+                    format!("{} {count}", translate(label)),
                 )
                 .label_size(LabelSize::XSmall)
                 .toggle_state(!self.hidden_levels.contains(&level))
@@ -387,10 +392,10 @@ impl ConsolePanel {
             .when(!self.hidden_sources.is_empty(), |this| {
                 let count = self.hidden_sources.len();
                 this.child(
-                    Button::new("console-show-sources", format!("{count} hidden sources"))
+                    Button::new("console-show-sources", tr!("{count} hidden sources", count))
                         .label_size(LabelSize::XSmall)
                         .color(Color::Warning)
-                        .tooltip(Tooltip::text("Show messages from every source"))
+                        .tooltip(Tooltip::text(t("Show messages from every source")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.hidden_sources.clear();
                             cx.notify();
@@ -399,22 +404,22 @@ impl ConsolePanel {
             })
             .when(dropped > 0, |this| {
                 this.child(
-                    Label::new(format!("{dropped} dropped"))
+                    Label::new(tr!("{dropped} dropped", dropped))
                         .size(LabelSize::XSmall)
                         .color(Color::Warning),
                 )
             })
             .child(
-                Button::new("console-preserve", "Preserve log")
+                Button::new("console-preserve", t("Preserve log"))
                     .label_size(LabelSize::XSmall)
                     .toggle_state(preserve)
-                    .tooltip(Tooltip::text("Keep the log when the page navigates"))
+                    .tooltip(Tooltip::text(t("Keep the log when the page navigates")))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_preserve_log(cx))),
             )
             .child(
                 IconButton::new("console-clear", IconName::Trash)
                     .icon_size(IconSize::XSmall)
-                    .tooltip(Tooltip::text("Clear"))
+                    .tooltip(Tooltip::text(t("Clear")))
                     .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
             )
     }
@@ -555,7 +560,7 @@ fn render_row(
                     .max_w(px(200.))
                     .when(source_opens, |this| {
                         this.cursor_pointer()
-                            .tooltip(Tooltip::text("Open in a new tab"))
+                            .tooltip(Tooltip::text(t("Open in a new tab")))
                             .on_click(cx.listener(
                                 move |this, event: &gpui::ClickEvent, window, cx| {
                                     cx.stop_propagation();
@@ -602,8 +607,8 @@ impl Render for ConsolePanel {
                     .min_h_0()
                     .child(empty_state(
                         IconName::Terminal,
-                        "No messages",
-                        Some("What the page logs shows up here"),
+                        t("No messages"),
+                        Some(t("What the page logs shows up here")),
                     ))
                     .into_any_element()
             } else {

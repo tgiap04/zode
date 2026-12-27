@@ -17,6 +17,7 @@ use futures::future::Either;
 use gpui::BackgroundExecutor;
 
 use crate::device_operations::{DeviceError, OperationOutcome, OperationPlan, Settled};
+use i18n::{error_text, mark, t, tr, translate};
 
 /// How often the one device being followed is looked at. Nothing else in the
 /// panel runs on a timer.
@@ -72,14 +73,14 @@ async fn run(
                 settled: Settled::Done(None),
                 error: None,
             },
-            Err(error) => OperationOutcome::failed(DeviceError::new(format!("{error:#}")), None),
+            Err(error) => OperationOutcome::failed(DeviceError::new(error_text(&error)), None),
         };
         return (outcome, None);
     }
     let started = match start(context, plan).await {
         Ok(started) => started,
         Err(error) => {
-            let outcome = OperationOutcome::failed(DeviceError::new(format!("{error:#}")), None);
+            let outcome = OperationOutcome::failed(DeviceError::new(error_text(&error)), None);
             return (outcome, None);
         }
     };
@@ -95,8 +96,9 @@ async fn start(context: &OperationContext, plan: OperationPlan) -> anyhow::Resul
                 .await
                 .err()
                 .map(|error| {
-                    DeviceError::new(format!(
-                        "Booted, but the Simulator window did not open: {error:#}"
+                    DeviceError::new(tr!(
+                        "Booted, but the Simulator window did not open: {error}",
+                        error = error_text(&error)
                     ))
                 });
             Ok(Started {
@@ -121,8 +123,8 @@ async fn start(context: &OperationContext, plan: OperationPlan) -> anyhow::Resul
             avd_name,
             serials_before,
         } => {
-            let sdk =
-                locate_android_sdk(&*context.host).context("The Android SDK was not found")?;
+            let sdk = locate_android_sdk(&*context.host)
+                .context(mark("The Android SDK was not found"))?;
             let started = start_emulator(
                 &*context.host,
                 runner,
@@ -143,8 +145,8 @@ async fn start(context: &OperationContext, plan: OperationPlan) -> anyhow::Resul
             })
         }
         OperationPlan::StopEmulator { avd_name, serial } => {
-            let sdk =
-                locate_android_sdk(&*context.host).context("The Android SDK was not found")?;
+            let sdk = locate_android_sdk(&*context.host)
+                .context(mark("The Android SDK was not found"))?;
             stop_emulator(runner, &sdk, &serial).await?;
             Ok(Started {
                 target: TrackTarget::EmulatorStop { avd_name, serial },
@@ -154,7 +156,7 @@ async fn start(context: &OperationContext, plan: OperationPlan) -> anyhow::Resul
                 error: None,
             })
         }
-        OperationPlan::ShowSimulatorWindow { .. } => Err(anyhow!("not a followed operation")),
+        OperationPlan::ShowSimulatorWindow { .. } => Err(anyhow!(mark("not a followed operation"))),
     }
 }
 
@@ -217,9 +219,10 @@ async fn follow(
                     }
                     _ => None,
                 };
-                let mut message = explained(context, reason, log_file.as_deref());
+                let mut message = explained(context, reason.shown(), log_file.as_deref());
                 if stray.is_some() {
-                    message.push_str(STILL_RUNNING_NOTE);
+                    message.push(' ');
+                    message.push_str(translate(STILL_RUNNING_NOTE));
                 }
                 let outcome = OperationOutcome::failed(
                     DeviceError {
@@ -235,7 +238,7 @@ async fn follow(
 }
 
 pub(crate) const STILL_RUNNING_NOTE: &str =
-    " It may still be starting in the background; stop it to start this one again.";
+    mark("It may still be starting in the background; stop it to start this one again.");
 
 /// The emulator process ended before the device came up: nothing will come
 /// up, and its log already says why.
@@ -247,14 +250,20 @@ fn exited_early(
 ) -> OperationOutcome {
     let name = match target {
         TrackTarget::EmulatorStart { avd_name, .. } => avd_name.as_str(),
-        _ => "the device",
+        _ => t("the device"),
     };
-    let how = match exit_code {
-        Some(code) => format!("with code {code}"),
-        None => "on a signal".to_string(),
+    let reason = match exit_code {
+        Some(code) => tr!(
+            "The emulator {name} quit with code {code} before it finished booting.",
+            name,
+            code
+        ),
+        None => tr!(
+            "The emulator {name} quit on a signal before it finished booting.",
+            name
+        ),
     };
-    let reason = format!("The emulator {name} quit {how} before it finished booting.");
-    let message = explained(context, reason, log_file.as_deref());
+    let message = explained(context, &reason, log_file.as_deref());
     OperationOutcome::failed(
         DeviceError {
             message: message.into(),
@@ -264,12 +273,12 @@ fn exited_early(
     )
 }
 
-fn explained(context: &OperationContext, reason: String, log_file: Option<&Path>) -> String {
+fn explained(context: &OperationContext, reason: &str, log_file: Option<&Path>) -> String {
     let explanation = log_file
         .and_then(|file| read_emulator_log_tail(&*context.host, file))
         .and_then(|tail| explain_emulator_failure(&tail));
     match explanation {
-        Some(explanation) => format!("{reason} {explanation}"),
-        None => reason,
+        Some(explanation) => format!("{reason} {}", explanation.shown()),
+        None => reason.to_string(),
     }
 }

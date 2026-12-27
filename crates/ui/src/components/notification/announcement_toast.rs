@@ -1,6 +1,7 @@
 use crate::{ListBulletItem, prelude::*};
 use component::{Component, ComponentScope, example_group, single_example};
 use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString};
+use i18n::t;
 use smallvec::SmallVec;
 
 #[derive(IntoElement, RegisterComponent)]
@@ -172,16 +173,18 @@ impl Component for AnnouncementToast {
                 .child(
                     AnnouncementToast::new()
                         .heading("Introducing Parallel Agents")
-                        .description("Run multiple agent threads simultaneously across projects.")
-                        .bullet_item(ListBulletItem::new(
+                        .description(t(
+                            "Run multiple agent threads simultaneously across projects.",
+                        ))
+                        .bullet_item(ListBulletItem::new(t(
                             "Mix and match Zode's agent with any ACP-compatible agent",
-                        ))
-                        .bullet_item(ListBulletItem::new(
+                        )))
+                        .bullet_item(ListBulletItem::new(t(
                             "Optional worktree isolation keeps agents from conflicting",
-                        ))
-                        .bullet_item(ListBulletItem::new(
+                        )))
+                        .bullet_item(ListBulletItem::new(t(
                             "Updated workspace layout designed for agentic workflows",
-                        ))
+                        )))
                         .primary_action_label("Try Now")
                         .secondary_action_label("Learn More"),
                 )

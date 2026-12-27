@@ -11,6 +11,7 @@ use futures::{
     channel::mpsc::{Sender, UnboundedReceiver, UnboundedSender},
 };
 use gpui::{AppContext as _, AsyncApp, Task};
+use i18n::{mark, t, tr, tr_message};
 use rpc::proto::Envelope;
 use util::command::Child;
 
@@ -28,15 +29,19 @@ fn parse_platform(output: &str) -> Result<RemotePlatform> {
     let output = output.trim();
     let uname = output.rsplit_once('\n').map_or(output, |(_, last)| last);
     let Some((os, arch)) = uname.split_once(" ") else {
-        anyhow::bail!("unknown uname: {uname:?}")
+        anyhow::bail!(tr_message!(
+            "unknown uname: {uname}",
+            uname = format_args!("{:?}", uname)
+        ))
     };
 
     let os = match os {
         "Darwin" => RemoteOs::MacOs,
         "Linux" => RemoteOs::Linux,
-        _ => anyhow::bail!(
-            "Prebuilt remote servers are not yet available for {os:?}. See https://zodekit.com/docs/remote-development"
-        ),
+        _ => anyhow::bail!(tr_message!(
+            "Prebuilt remote servers are not yet available for {os}. See https://zodekit.com/docs/remote-development",
+            os = format_args!("{:?}", os)
+        )),
     };
 
     // exclude armv5,6,7 as they are 32-bit.
@@ -49,9 +54,10 @@ fn parse_platform(output: &str) -> Result<RemotePlatform> {
     } else if arch.starts_with("x86") {
         RemoteArch::X86_64
     } else {
-        anyhow::bail!(
-            "Prebuilt remote servers are not yet available for {arch:?}. See https://zodekit.com/docs/remote-development"
-        )
+        anyhow::bail!(tr_message!(
+            "Prebuilt remote servers are not yet available for {arch}. See https://zodekit.com/docs/remote-development",
+            arch = format_args!("{:?}", arch)
+        ))
     };
 
     Ok(RemotePlatform { os, arch })
@@ -230,8 +236,11 @@ async fn build_remote_server_from_source(
             .await?;
         anyhow::ensure!(
             output.status.success(),
-            "Failed to run command: {command:?}: output: {}",
-            String::from_utf8_lossy(&output.stderr)
+            tr_message!(
+                "Failed to run command: {command}: output: {stderr}",
+                command = format_args!("{:?}", command),
+                stderr = String::from_utf8_lossy(&output.stderr)
+            )
         );
         Ok(())
     }
@@ -270,7 +279,7 @@ async fn build_remote_server_from_source(
     if platform.arch.as_str() == std::env::consts::ARCH
         && platform.os.as_str() == std::env::consts::OS
     {
-        delegate.set_status(Some("Building remote server binary from source"), cx);
+        delegate.set_status(Some(t("Building remote server binary from source")), cx);
         log::info!("building remote server binary from source");
         run_cmd(
             new_command("cargo")
@@ -298,22 +307,26 @@ async fn build_remote_server_from_source(
             });
         }
 
-        let rustup = which("rustup", cx)
-            .await?
-            .context("rustup not found on $PATH, install rustup (see https://rustup.rs/)")?;
-        delegate.set_status(Some("Adding rustup target for cross-compilation"), cx);
+        let rustup = which("rustup", cx).await?.context(mark(
+            "rustup not found on $PATH, install rustup (see https://rustup.rs/)",
+        ))?;
+        delegate.set_status(Some(t("Adding rustup target for cross-compilation")), cx);
         log::info!("adding rustup target");
         run_cmd(new_command(rustup).args(["target", "add"]).arg(&triple)).await?;
 
         if which("cargo-zigbuild", cx).await?.is_none() {
-            delegate.set_status(Some("Installing cargo-zigbuild for cross-compilation"), cx);
+            delegate.set_status(
+                Some(t("Installing cargo-zigbuild for cross-compilation")),
+                cx,
+            );
             log::info!("installing cargo-zigbuild");
             run_cmd(new_command("cargo").args(["install", "--locked", "cargo-zigbuild"])).await?;
         }
 
         delegate.set_status(
-            Some(&format!(
-                "Building remote binary from source for {triple} with Zig"
+            Some(&tr!(
+                "Building remote binary from source for {triple} with Zig",
+                triple
             )),
             cx,
         );
@@ -345,7 +358,7 @@ async fn build_remote_server_from_source(
         .with_extension(if platform.os.is_windows() { "exe" } else { "" });
 
     let path = if !build_remote_server.contains("nocompress") {
-        delegate.set_status(Some("Compressing binary"), cx);
+        delegate.set_status(Some(t("Compressing binary")), cx);
 
         #[cfg(not(target_os = "windows"))]
         let archive_path = {
@@ -394,9 +407,11 @@ async fn which(
     match res {
         Ok(path) => Ok(Some(path)),
         Err(which::Error::CannotFindBinaryPath) => Ok(None),
-        Err(err) => Err(anyhow::anyhow!(
-            "Failed to run 'which' to find the binary '{binary_name}': {err}"
-        )),
+        Err(err) => Err(anyhow::anyhow!(tr_message!(
+            "Failed to run 'which' to find the binary '{binary_name}': {err}",
+            binary_name,
+            err
+        ))),
     }
 }
 

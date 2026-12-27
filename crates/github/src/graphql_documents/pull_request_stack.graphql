@@ -1,0 +1,39 @@
+query PullRequestStack($owner: String!, $name: String!, $head: String!, $base: String!) {
+  repository(owner: $owner, name: $name) {
+    below: pullRequests(
+      first: 10
+      headRefName: $base
+      states: [OPEN]
+      orderBy: { field: CREATED_AT, direction: DESC }
+    ) {
+      nodes {
+        ...StackedPullRequest
+      }
+      pageInfo {
+        hasNextPage
+      }
+    }
+    above: pullRequests(
+      first: 20
+      baseRefName: $head
+      states: [OPEN]
+      orderBy: { field: CREATED_AT, direction: DESC }
+    ) {
+      nodes {
+        ...StackedPullRequest
+      }
+      pageInfo {
+        hasNextPage
+      }
+    }
+  }
+}
+
+fragment StackedPullRequest on PullRequest {
+  number
+  title
+  isDraft
+  headRefName
+  baseRefName
+  isCrossRepository
+}

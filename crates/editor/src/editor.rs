@@ -130,6 +130,7 @@ use gpui::{
 };
 use hover_links::{HoverLink, HoveredLinkState, find_file};
 use hover_popover::{HoverState, hide_hover};
+use i18n::mark;
 use indent_guides::ActiveIndentGuidesState;
 use inlays::{InlaySplice, inlay_hints::InlayHintRefreshReason};
 use itertools::{Either, Itertools};
@@ -227,6 +228,7 @@ use workspace::{
     item::{ItemBufferKind, ItemHandle, PreviewTabsSettings, SaveOptions},
     notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
     searchable::SearchEvent,
+    ui_language::ActiveUiLanguage,
 };
 pub use zode_actions::editor::RevealInFileManager;
 use zode_actions::editor::{MoveDown, MoveUp};
@@ -1162,6 +1164,7 @@ pub struct Editor {
     /// Handles soft wraps, folds, fake inlay text insertions, etc.
     pub display_map: Entity<DisplayMap>,
     placeholder_display_map: Option<Entity<DisplayMap>>,
+    placeholder_language: Option<Subscription>,
     pub selections: SelectionsCollection,
     pub scroll_manager: ScrollManager,
     /// When inline assist editors are linked, they all render cursors because
@@ -2431,6 +2434,7 @@ impl Editor {
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),
             placeholder_display_map: None,
+            placeholder_language: None,
             selections,
             scroll_manager: ScrollManager::new(cx),
             columnar_selection_state: None,
@@ -3508,6 +3512,23 @@ impl Editor {
             )
         }));
         cx.notify();
+    }
+
+    /// Sets a placeholder that is looked up again when the language of the interface
+    /// changes, for an editor that stays: `text` is the English original.
+    pub fn set_translated_placeholder_text(
+        &mut self,
+        text: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_placeholder_text(i18n::translate(text), window, cx);
+        self.placeholder_language = Some(cx.observe_global_in::<ActiveUiLanguage>(
+            window,
+            move |editor, window, cx| {
+                editor.set_placeholder_text(i18n::translate(text), window, cx);
+            },
+        ));
     }
 
     pub fn set_cursor_shape(&mut self, cursor_shape: CursorShape, cx: &mut Context<Self>) {
@@ -7701,6 +7722,14 @@ impl Editor {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mouse_context_menu_labels(&self, cx: &App) -> Vec<SharedString> {
+        self.mouse_context_menu
+            .as_ref()
+            .map(|menu| menu.context_menu.read(cx).entry_labels())
+            .unwrap_or_default()
+    }
+
     pub fn has_mouse_context_menu(&self) -> bool {
         self.mouse_context_menu.is_some()
     }
@@ -8670,7 +8699,7 @@ impl Editor {
             let Some(path) =
                 path.and_then(|path| workspace.project().read(cx).find_project_path(path, cx))
             else {
-                return Task::ready(Err(anyhow::anyhow!("Project path not found")));
+                return Task::ready(Err(anyhow::anyhow!(mark("Project path not found"))));
             };
             let target = text::ToPoint::to_point(&target, snapshot);
             let item = workspace.open_path(path, None, true, window, cx);
@@ -16505,20 +16534,22 @@ impl Editor {
             if action.language.is_none() && action.name.is_none() {
                 Snippet::parse(snippet_body)?
             } else {
-                bail!("`snippet` is mutually exclusive with `language` and `name`")
+                bail!(mark(
+                    "`snippet` is mutually exclusive with `language` and `name`"
+                ))
             }
         } else if let Some(name) = &action.name {
-            let project = self.project().context("no project")?;
+            let project = self.project().context(mark("no project"))?;
             let snippet_store = project.read(cx).snippets().read(cx);
             let snippet = snippet_store
                 .snippets_for(action.language.clone(), cx)
                 .into_iter()
                 .find(|snippet| snippet.name == *name)
-                .context("snippet not found")?;
+                .context(mark("snippet not found"))?;
             Snippet::parse(&snippet.body)?
         } else {
             // todo(andrew): open modal to select snippet
-            bail!("`name` or `snippet` is required")
+            bail!(mark("`name` or `snippet` is required"))
         };
 
         self.insert_snippet(&insertion_ranges, snippet, window, cx)

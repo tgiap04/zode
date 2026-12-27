@@ -1,4 +1,5 @@
 use crate::dek::{DEK_LEN, Dek};
+use i18n::{Message, mark, tr_message};
 
 /// Crockford base32: no `I`, `L`, `O`, or `U`.
 ///
@@ -27,20 +28,26 @@ pub enum RecoveryKeyError {
     NonCanonical,
 }
 
-impl std::fmt::Display for RecoveryKeyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl RecoveryKeyError {
+    pub fn message(&self) -> Message {
         match self {
             Self::WrongLength { found } => {
-                write!(
-                    f,
-                    "a recovery key has {} characters, this one has {found}",
-                    DATA_CHARS + 1
+                tr_message!(
+                    "a recovery key has {expected} characters, this one has {found}",
+                    expected = DATA_CHARS + 1,
+                    found
                 )
             }
-            Self::BadCharacter(c) => write!(f, "'{c}' is not part of a recovery key"),
-            Self::ChecksumMismatch => write!(f, "that recovery key has a typo in it"),
-            Self::NonCanonical => write!(f, "that is not a well-formed recovery key"),
+            Self::BadCharacter(c) => tr_message!("'{c}' is not part of a recovery key", c),
+            Self::ChecksumMismatch => mark("that recovery key has a typo in it").into(),
+            Self::NonCanonical => mark("that is not a well-formed recovery key").into(),
         }
+    }
+}
+
+impl std::fmt::Display for RecoveryKeyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 

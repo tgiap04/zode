@@ -22,6 +22,7 @@ mod sixel;
 mod webp_bounds;
 mod webp_lossless;
 
+use crate::keyboard_protocol::KeyboardPushGuard;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
@@ -984,6 +985,9 @@ fn highest_image_line(line: i32, scroll_region: &Range<i32>, top: i32, bottom: i
 /// its grid. Feed it every chunk of output through [`Self::filter`], hand the
 /// parser what comes out, then call [`Self::parsed`].
 pub struct ImageOutputFilter {
+    /// Here because all of a program's output comes through this filter,
+    /// whether or not pictures are shown.
+    keyboard: KeyboardPushGuard,
     sequences: SequenceFilter,
     placer: ImagePlacer,
 }
@@ -992,6 +996,7 @@ impl ImageOutputFilter {
     /// `reply` sends an answer to the program whose output this is.
     pub fn new(images: Arc<TerminalImages>, reply: impl Fn(Vec<u8>) + Send + 'static) -> Self {
         Self {
+            keyboard: KeyboardPushGuard::default(),
             sequences: SequenceFilter::default(),
             placer: ImagePlacer {
                 images,
@@ -1016,6 +1021,8 @@ impl ImageOutputFilter {
     /// the terminal locked. They are dropped once decoding has taken its share
     /// of this thread's time, until it may have more.
     pub fn filter(&mut self, bytes: &[u8], output: &mut Vec<u8>) {
+        let bytes = self.keyboard.feed(bytes);
+        let bytes = bytes.as_ref();
         let placer = &mut self.placer;
         placer.output_start = output.len();
         placer.output_counted = output.len();

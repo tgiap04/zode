@@ -3,6 +3,7 @@ mod color_scheme_discovery;
 mod color_scheme_picker;
 #[cfg(test)]
 mod color_scheme_tests;
+pub mod kept_terminals;
 mod kitty_config;
 mod persistence;
 mod quick_commands;
@@ -11,6 +12,8 @@ pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
 
+pub use quick_commands::SendQuickPromptToAgent;
+
 use agent_sessions::ClaudeProvider;
 use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
@@ -18,10 +21,12 @@ use editor::{
 };
 use gpui::{
     Action, AnyElement, App, ClipboardEntry, DismissEvent, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
-    Pixels, Point, Render, ScrollWheelEvent, Styled, Subscription, Task, WeakEntity, actions,
-    anchored, deferred, div,
+    FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, ScrollWheelEvent, Styled, Subscription, Task,
+    WeakEntity, actions, anchored, deferred, div,
 };
+use i18n::{t, tr};
+use kept_terminals::Restored;
 use menu;
 use persistence::TerminalDb;
 use project::{Project, ProjectEntryId, search::SearchQuery};
@@ -30,6 +35,7 @@ use serde::Deserialize;
 use settings::{Settings, SettingsStore, TerminalBlink, WorkingDirectory};
 use std::{
     any::Any,
+    cell::Cell,
     cmp,
     ops::{Range, RangeInclusive},
     path::{Path, PathBuf},
@@ -39,13 +45,14 @@ use std::{
 };
 use task::TaskId;
 use terminal::{
-    Clear, Copy, Event, HoveredWord, MaybeNavigationTarget, Paste, ScrollLineDown, ScrollLineUp,
-    ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, ShowCharacterPalette, TaskState,
-    TaskStatus, Terminal, TerminalBounds, ToggleViMode,
+    Clear, Copy, Event, HoveredWord, MaybeNavigationTarget, Paste, ResetTerminal, ScrollLineDown,
+    ScrollLineUp, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, ShowCharacterPalette,
+    TaskState, TaskStatus, Terminal, TerminalBounds, ToggleViMode,
     alacritty_terminal::{
         index::Point as AlacPoint,
         term::{TermMode, point_to_viewport, search::RegexSearch},
     },
+    mappings::kitty_keys,
     terminal_settings::{CursorShape, TerminalSettings},
     terminal_theme,
 };
@@ -207,6 +214,7 @@ pub struct TerminalView {
     needs_serialize: bool,
     custom_title: Option<String>,
     agent_session: agent_resume::AgentSessionWatch,
+    closed_by_user: Cell<bool>,
     hover: Option<HoverTarget>,
     hover_tooltip_update: Task<()>,
     workspace_id: Option<WorkspaceId>,
@@ -296,7 +304,7 @@ impl TerminalView {
             if local {
                 project.create_local_terminal(cx)
             } else {
-                project.create_terminal_shell(working_directory, cx)
+                project.create_tab_terminal(working_directory, cx)
             }
         })
         .detach_and_log_err(cx);
@@ -342,6 +350,12 @@ impl TerminalView {
             )
         });
 
+        terminal.update(cx, |terminal, _| terminal.has_tab());
+        let is_kept = terminal.read(cx).kept_id().is_some();
+        if is_kept {
+            kept_terminals::end_when_closed(cx);
+        }
+
         let subscriptions = vec![
             focus_in,
             focus_out,
@@ -370,9 +384,11 @@ impl TerminalView {
             agent_line_height: false,
             scroll_top: Pixels::ZERO,
             scroll_handle,
-            needs_serialize: false,
+            // Were its id not stored, no tab would find it again.
+            needs_serialize: is_kept,
             custom_title: None,
             agent_session: Default::default(),
+            closed_by_user: Default::default(),
             ime_state: None,
             self_handle: cx.entity().downgrade(),
             rename_editor: None,
@@ -613,30 +629,41 @@ impl TerminalView {
             .upgrade()
             .and_then(|workspace| workspace.read(cx).panel::<TerminalPanel>(cx))
             .is_some_and(|terminal_panel| terminal_panel.read(cx).assistant_enabled());
+        let send_to_agent = window.is_action_available_in(
+            &zode_actions::agent::SendSelectionToAgent,
+            &self.focus_handle,
+        );
         let focus_handle = self.focus_handle.clone();
         let context_menu =
             terminal_panel::menu_with_paired_hosts(window, cx, move |menu, hosts| {
                 let menu = menu
                     .context(focus_handle.clone())
                     .when_some(link.as_deref(), workspace::link_menu_entries)
-                    .action("New Terminal", Box::new(NewTerminal::default()))
+                    .action(t("New Terminal"), Box::new(NewTerminal::default()))
                     .action(
-                        "New Center Terminal",
+                        t("New Center Terminal"),
                         Box::new(NewCenterTerminal::default()),
                     );
                 terminal_panel::host_terminal_entries(menu, hosts)
                     .separator()
-                    .action("Copy", Box::new(Copy))
-                    .action("Paste", Box::new(Paste))
-                    .action("Select All", Box::new(SelectAll))
-                    .action("Clear", Box::new(Clear))
+                    .action(t("Copy"), Box::new(Copy))
+                    .action(t("Paste"), Box::new(Paste))
+                    .action(t("Select All"), Box::new(SelectAll))
+                    .action(t("Clear"), Box::new(Clear))
+                    .action(t("Reset Terminal"), Box::new(ResetTerminal))
+                    .when(send_to_agent, |menu| {
+                        menu.separator().action(
+                            t("Send Selection to Agent"),
+                            Box::new(zode_actions::agent::SendSelectionToAgent),
+                        )
+                    })
                     .when(assistant_enabled, |menu| {
                         menu.separator()
-                            .action("Inline Assist", Box::new(InlineAssist::default()))
+                            .action(t("Inline Assist"), Box::new(InlineAssist::default()))
                     })
                     .separator()
                     .action(
-                        "Close Terminal Tab",
+                        t("Close Terminal Tab"),
                         Box::new(CloseActiveItem {
                             save_intent: None,
                             close_pinned: true,
@@ -738,6 +765,11 @@ impl TerminalView {
     fn clear(&mut self, _: &Clear, _: &mut Window, cx: &mut Context<Self>) {
         self.scroll_top = px(0.);
         self.terminal.update(cx, |term, _| term.clear());
+        cx.notify();
+    }
+
+    fn reset_terminal(&mut self, _: &ResetTerminal, _: &mut Window, cx: &mut Context<Self>) {
+        self.terminal.update(cx, |term, cx| term.reset_modes(cx));
         cx.notify();
     }
 
@@ -998,7 +1030,7 @@ impl TerminalView {
         if let Some(keystroke) = Keystroke::parse(&text.0).log_err() {
             self.clear_bell(cx);
             self.blink_manager.update(cx, BlinkManager::pause_blinking);
-            self.process_keystroke(&keystroke, cx);
+            self.process_keystroke(&keystroke, false, cx);
         }
     }
 
@@ -1121,7 +1153,7 @@ impl TerminalView {
                     .shape(ui::IconButtonShape::Square)
                     .tooltip(move |_window, cx| {
                         Tooltip::for_action_in(
-                            "Scroll to Bottom",
+                            t("Scroll to Bottom"),
                             &ScrollToBottom,
                             &focus_handle,
                             cx,
@@ -1146,7 +1178,7 @@ impl TerminalView {
                 .size(ButtonSize::Compact)
                 .icon_color(Color::Default)
                 .shape(ui::IconButtonShape::Square)
-                .tooltip(move |_window, cx| Tooltip::for_action("Rerun task", &RerunTask, cx))
+                .tooltip(move |_window, cx| Tooltip::for_action(t("Rerun task"), &RerunTask, cx))
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(terminal_rerun_override(&task_id)), cx);
                 }),
@@ -1354,10 +1386,19 @@ impl TerminalView {
     /// In vi mode, explicitly triggers a re-render because vi navigation (like j/k)
     /// updates the cursor locally without sending data to the shell, so there's no
     /// shell output to automatically trigger a re-render.
-    fn process_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+    fn process_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        repeated: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let (handled, redraw) = self.terminal.update(cx, |term, cx| {
             (
-                term.try_keystroke(keystroke, TerminalSettings::get_global(cx).option_as_meta),
+                term.try_key_press(
+                    keystroke,
+                    repeated,
+                    TerminalSettings::get_global(cx).option_as_meta,
+                ),
                 // A guess of what was typed is drawn now, not when output
                 // next arrives.
                 term.vi_mode_enabled() || term.predicts_typing(),
@@ -1375,9 +1416,28 @@ impl TerminalView {
         self.clear_bell(cx);
         self.pause_cursor_blinking(window, cx);
 
-        if self.process_keystroke(&event.keystroke, cx) {
+        // Only a program that asked for another encoding of keys would be told
+        // of one an input method, the keyboard layout or another field of this
+        // view is making text of.
+        let encoded = kitty_keys::is_requested(&self.terminal.read(cx).last_content.mode);
+        if encoded
+            && (event.prefer_character_input
+                || self.ime_state.is_some()
+                || !self.focus_handle.is_focused(window))
+        {
+            return;
+        }
+
+        if self.process_keystroke(&event.keystroke, event.is_held, cx) {
             cx.stop_propagation();
         }
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let option_as_meta = TerminalSettings::get_global(cx).option_as_meta;
+        self.terminal.update(cx, |terminal, _| {
+            terminal.release_key(&event.keystroke, option_as_meta)
+        });
     }
 
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1448,6 +1508,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(TerminalView::copy))
             .on_action(cx.listener(TerminalView::paste))
             .on_action(cx.listener(TerminalView::clear))
+            .on_action(cx.listener(TerminalView::reset_terminal))
             .on_action(cx.listener(TerminalView::scroll_line_up))
             .on_action(cx.listener(TerminalView::scroll_line_down))
             .on_action(cx.listener(TerminalView::scroll_page_up))
@@ -1460,6 +1521,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(TerminalView::rerun_task))
             .on_action(cx.listener(TerminalView::rename_terminal))
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1563,7 +1625,7 @@ impl Item for TerminalView {
                     .child(Label::new(title.clone()))
                     .child(h_flex().flex_grow().child(Divider::horizontal()))
                     .child(
-                        Label::new(format!("Process ID (PID): {}", pid))
+                        Label::new(tr!("Process ID (PID): {pid}", pid))
                             .color(Color::Muted)
                             .size(LabelSize::Small),
                     )
@@ -1838,7 +1900,7 @@ impl Item for TerminalView {
     ) -> Vec<(SharedString, Box<dyn gpui::Action>)> {
         let terminal = self.terminal.read(cx);
         if terminal.task().is_none() {
-            vec![("Rename".into(), Box::new(RenameTerminal))]
+            vec![(t("Rename").into(), Box::new(RenameTerminal))]
         } else {
             Vec::new()
         }
@@ -1925,12 +1987,17 @@ impl Item for TerminalView {
         ))
     }
 
+    fn on_removed(&self, _: &mut Context<Self>) {
+        self.closed_by_user.set(true);
+    }
+
     fn added_to_workspace(
         &mut self,
         workspace: &mut Workspace,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.closed_by_user.set(false);
         if self.terminal().read(cx).task().is_none() {
             if let Some((new_id, old_id)) = workspace.database_id().zip(self.workspace_id) {
                 log::debug!(
@@ -1971,7 +2038,7 @@ impl SerializableItem for TerminalView {
         &mut self,
         _workspace: &mut Workspace,
         item_id: workspace::ItemId,
-        _closing: bool,
+        closing: bool,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Task<anyhow::Result<()>>> {
@@ -1980,7 +2047,10 @@ impl SerializableItem for TerminalView {
             return None;
         }
 
-        if !self.needs_serialize {
+        let kept_terminal = terminal.kept_id().map(str::to_string);
+        // One that goes on is nothing to be asked about when Zode is quit, and
+        // storing it is what says so.
+        if !self.needs_serialize && !(closing && kept_terminal.is_some()) {
             return None;
         }
 
@@ -2000,6 +2070,8 @@ impl SerializableItem for TerminalView {
                 .await?;
             db.save_agent_session(item_id, workspace_id, agent_session)
                 .await?;
+            db.save_kept_terminal(item_id, workspace_id, kept_terminal)
+                .await?;
             Ok(())
         }))
     }
@@ -2017,7 +2089,7 @@ impl SerializableItem for TerminalView {
         cx: &mut App,
     ) -> Task<anyhow::Result<Entity<Self>>> {
         window.spawn(cx, async move |cx| {
-            let (cwd, custom_title, agent_session) = cx
+            let (cwd, custom_title, mut agent_session, kept_terminal) = cx
                 .update(|_window, cx| {
                     let db = TerminalDb::global(cx);
                     let from_db = db
@@ -2047,12 +2119,46 @@ impl SerializableItem for TerminalView {
                         .then(|| db.get_agent_session(item_id, workspace_id).log_err())
                         .flatten()
                         .flatten();
-                    (cwd, custom_title, agent_session)
+                    let kept_terminal = db
+                        .get_kept_terminal(item_id, workspace_id)
+                        .log_err()
+                        .flatten();
+                    (cwd, custom_title, agent_session, kept_terminal)
                 })
                 .ok()
-                .unwrap_or((None, None, None));
+                .unwrap_or_default();
 
             let had_session = agent_session.is_some();
+            let mut line = None;
+            if let Some(id) = kept_terminal {
+                match kept_terminals::restore(id, &project, cx).await {
+                    Restored::Running(terminal) => {
+                        return cx.update(|window, cx| {
+                            cx.new(|cx| {
+                                let mut view = TerminalView::new(
+                                    terminal,
+                                    workspace,
+                                    Some(workspace_id),
+                                    project.downgrade(),
+                                    window,
+                                    cx,
+                                );
+                                view.custom_title = custom_title;
+                                view.agent_session.found_running(agent_session);
+                                view
+                            })
+                        });
+                    }
+                    Restored::Ended(said) => line = Some(said.to_string()),
+                    Restored::Elsewhere(said) => {
+                        line = Some(said.to_string());
+                        // Its agent may be running there, and two of them would
+                        // write one session.
+                        agent_session = None;
+                    }
+                }
+            }
+
             let resume = match agent_session {
                 Some(session) => {
                     cx.background_spawn(async move {
@@ -2072,7 +2178,9 @@ impl SerializableItem for TerminalView {
                 .or(cwd);
 
             let terminal = project
-                .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
+                .update(cx, |project, cx| {
+                    project.create_tab_terminal_saying(cwd, line, cx)
+                })
                 .await?;
             if let Some(resume) = &resume {
                 // Typed into the shell rather than run in its place, so leaving
@@ -2595,6 +2703,91 @@ mod tests {
             labels.iter().any(|label| label == "New Terminal on studio"),
             "the paired Zode is offered in {labels:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn keys_held_and_let_go_reach_a_program_that_asked_to_hear_of_them(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace) = init_test(cx).await;
+        let (commands, mut sent) = futures::channel::mpsc::unbounded();
+        let (terminal_view, cx) = cx.add_window_view(|window, cx| {
+            let terminal = cx.new(|cx| {
+                terminal::TerminalBuilder::new_remote_backed(
+                    commands,
+                    Default::default(),
+                    CursorShape::default(),
+                    terminal::terminal_settings::AlternateScroll::On,
+                    None,
+                    0,
+                    cx.background_executor(),
+                    PathStyle::local(),
+                )
+                .unwrap()
+                .subscribe(cx)
+            });
+            TerminalView::new(
+                terminal,
+                workspace.downgrade(),
+                None,
+                project.downgrade(),
+                window,
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            let focus_handle = terminal_view.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+        });
+        let terminal = terminal_view.read_with(cx, |view, _| view.terminal().clone());
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed_remote_output(b"\x1b[>3u", cx)
+        });
+        cx.run_until_parked();
+
+        let mut received = move || {
+            std::iter::from_fn(|| sent.try_recv().ok())
+                .filter_map(|command| match command {
+                    terminal::RemoteTerminalCommand::Input(bytes) => {
+                        Some(String::from_utf8_lossy(&bytes).into_owned())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        received();
+        let down = |keys: &str, is_held: bool, prefer_character_input: bool| KeyDownEvent {
+            keystroke: Keystroke::parse(keys).unwrap(),
+            is_held,
+            prefer_character_input,
+        };
+        cx.simulate_event(down("ctrl-c", false, false));
+        cx.simulate_event(down("ctrl-c", true, false));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("ctrl-c").unwrap(),
+        });
+        assert_eq!(received(), ["\x1b[99;5u", "\x1b[99;5:2u", "\x1b[99;5:3u"]);
+
+        // AltGr, and the like: the layout makes a character of it.
+        cx.simulate_event(down("ctrl-alt-q", false, true));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("ctrl-alt-q").unwrap(),
+        });
+        assert_eq!(received(), Vec::<String>::new());
+
+        cx.dispatch_action(terminal::ResetTerminal);
+        cx.run_until_parked();
+        cx.simulate_event(down("ctrl-c", false, false));
+        assert_eq!(received(), ["\x03"], "reset took the request back");
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed_remote_output(b"\x1b[>3u", cx)
+        });
+        cx.run_until_parked();
+
+        // While an input method composes, its keys are its own.
+        terminal_view.update(cx, |view, cx| view.set_marked_text("に".to_string(), cx));
+        cx.simulate_event(down("escape", false, false));
+        assert_eq!(received(), Vec::<String>::new());
     }
 
     pub async fn init_test(cx: &mut TestAppContext) -> (Entity<Project>, Entity<Workspace>) {
@@ -3194,7 +3387,7 @@ mod tests {
         let type_both_ways = |cx: &mut TestAppContext| {
             let before = redraws.load(Ordering::Relaxed);
             terminal_view.update(cx, |view, cx| {
-                assert!(view.process_keystroke(&backspace, cx));
+                assert!(view.process_keystroke(&backspace, false, cx));
             });
             cx.run_until_parked();
             let after_a_key = redraws.load(Ordering::Relaxed) - before;

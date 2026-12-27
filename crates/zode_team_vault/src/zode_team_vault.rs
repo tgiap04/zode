@@ -50,6 +50,7 @@ pub use team_key::{
     EnvelopeIds, TEAM_KEY_LEN, TeamKey, TeamKeyring, WRAPPED_KEY_LEN, unwrap, wrap,
 };
 
+use i18n::{Message, mark, tr_message};
 use zode_sync::client::ClientError;
 
 /// What can go wrong between a key, an envelope and a vault entry.
@@ -80,44 +81,32 @@ pub enum TeamCryptoError {
     /// another.
     KeyVersionMismatch { listed: u32, sealed: u32 },
     /// Structurally wrong: a bad id, a truncated envelope, unusable JSON.
-    Malformed(String),
+    Malformed(Message),
     /// The payload is larger than the format carries.
     TooLarge { bytes: usize, limit: usize },
 }
 
-impl std::fmt::Display for TeamCryptoError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl TeamCryptoError {
+    pub fn message(&self) -> Message {
         match self {
-            Self::WrongKey => write!(
-                f,
-                "this team data does not open with the keys on this machine"
-            ),
-            Self::KeyRotated => write!(
-                f,
-                "this entry was sealed under a different team key — the team key was probably rotated"
-            ),
-            Self::WrapperMismatch { expected, found } => write!(
-                f,
-                "the team key was sealed by a key ({found}) that is not the one pinned for that member ({expected}), so it was not used"
-            ),
-            Self::LowOrderKey => write!(f, "a public key that offers no secrecy was refused"),
-            Self::Rollback { seen, got } => write!(
-                f,
-                "the server offered version {got} of this entry, but this machine has already seen version {seen}"
-            ),
-            Self::KeyVersionRollback { seen, got } => write!(
-                f,
-                "the server named team key version {got}, but this machine has already seen version {seen}"
-            ),
-            Self::KeyVersionMismatch { listed, sealed } => write!(
-                f,
-                "this entry is listed under team key version {listed} but was sealed under {sealed}"
-            ),
-            Self::Malformed(reason) => write!(f, "this is not Zode team data: {reason}"),
+            Self::WrongKey => mark("this team data does not open with the keys on this machine").into(),
+            Self::KeyRotated => mark("this entry was sealed under a different team key — the team key was probably rotated").into(),
+            Self::WrapperMismatch { expected, found } => tr_message!("the team key was sealed by a key ({found}) that is not the one pinned for that member ({expected}), so it was not used", found, expected),
+            Self::LowOrderKey => mark("a public key that offers no secrecy was refused").into(),
+            Self::Rollback { seen, got } => tr_message!("the server offered version {got} of this entry, but this machine has already seen version {seen}", got, seen),
+            Self::KeyVersionRollback { seen, got } => tr_message!("the server named team key version {got}, but this machine has already seen version {seen}", got, seen),
+            Self::KeyVersionMismatch { listed, sealed } => tr_message!("this entry is listed under team key version {listed} but was sealed under {sealed}", listed, sealed),
+            Self::Malformed(reason) => tr_message!("this is not Zode team data: {reason}", reason),
             Self::TooLarge { bytes, limit } => {
-                write!(f, "this entry is {bytes} bytes; the limit is {limit}")
+                tr_message!("this entry is {bytes} bytes; the limit is {limit}", bytes, limit)
             }
         }
+    }
+}
+
+impl std::fmt::Display for TeamCryptoError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 
@@ -129,9 +118,10 @@ impl From<zode_sync::SyncCryptoError> for TeamCryptoError {
         match error {
             S::WrongKey => Self::WrongKey,
             S::KeyRotated { .. } => Self::KeyRotated,
-            S::UnsupportedVersion(version) => {
-                Self::Malformed(format!("envelope format {version} is not supported"))
-            }
+            S::UnsupportedVersion(version) => Self::Malformed(tr_message!(
+                "envelope format {version} is not supported",
+                version
+            )),
             S::Malformed(reason) => Self::Malformed(reason),
         }
     }
@@ -145,7 +135,7 @@ impl From<zode_env_sync::EnvCryptoError> for TeamCryptoError {
             E::KeyRotated { .. } => Self::KeyRotated,
             E::Rollback { seen, got } => Self::Rollback { seen, got },
             E::UnsupportedVersion(version) => {
-                Self::Malformed(format!("format {version} is not supported"))
+                Self::Malformed(tr_message!("format {version} is not supported", version))
             }
             E::Malformed(reason) => Self::Malformed(reason),
             E::TooLarge { bytes, limit } => Self::TooLarge { bytes, limit },
@@ -186,45 +176,33 @@ pub enum TeamVaultError {
     /// Someone else wrote first; the current document travels with it.
     Conflict,
     /// The local trust record could not be read or saved.
-    Storage(String),
+    Storage(Message),
+}
+
+impl TeamVaultError {
+    pub fn message(&self) -> Message {
+        match self {
+            Self::Crypto(error) => error.message(),
+            Self::Client(ClientError::Rejected(slug)) if slug == "billing_disabled" => mark("team sharing is not available on Zode's service right now").into(),
+            Self::Client(ClientError::Rejected(slug)) if slug == "admin_required" => {
+                mark("only a team owner or admin can do this").into()
+            }
+            Self::Client(error) => error.message(),
+            Self::KeyChanged { user_id } => tr_message!("the sharing key of member {user_id} changed since it was first seen; check it with them before granting", user_id),
+            Self::NotPinned { user_id } => tr_message!("the sharing key of member {user_id} is not verified on this machine; compare its fingerprint with them, then trust it in the members window", user_id),
+            Self::NoSharingKey { user_id } => tr_message!("member {user_id} has not opened team sharing in Zode yet", user_id),
+            Self::NoTeamKey => mark("this machine does not hold the team key yet").into(),
+            Self::SharingKeyUnreadable => mark("your sharing key was sealed under a different recovery key than the one on this machine").into(),
+            Self::KeyVersionStale => mark("the team key was rotated since this list was loaded; refresh and try again").into(),
+            Self::Conflict => mark("someone else changed this entry first").into(),
+            Self::Storage(detail) => tr_message!("the local team trust record: {detail}", detail),
+        }
+    }
 }
 
 impl std::fmt::Display for TeamVaultError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Crypto(error) => write!(f, "{error}"),
-            Self::Client(ClientError::Rejected(slug)) if slug == "billing_disabled" => write!(
-                f,
-                "team sharing is not available on Zode's service right now"
-            ),
-            Self::Client(ClientError::Rejected(slug)) if slug == "admin_required" => {
-                write!(f, "only a team owner or admin can do this")
-            }
-            Self::Client(error) => write!(f, "{error}"),
-            Self::KeyChanged { user_id } => write!(
-                f,
-                "the sharing key of member {user_id} changed since it was first seen; check it with them before granting"
-            ),
-            Self::NotPinned { user_id } => write!(
-                f,
-                "the sharing key of member {user_id} is not verified on this machine; compare its fingerprint with them, then trust it in the members window"
-            ),
-            Self::NoSharingKey { user_id } => write!(
-                f,
-                "member {user_id} has not opened team sharing in Zode yet"
-            ),
-            Self::NoTeamKey => write!(f, "this machine does not hold the team key yet"),
-            Self::SharingKeyUnreadable => write!(
-                f,
-                "your sharing key was sealed under a different recovery key than the one on this machine"
-            ),
-            Self::KeyVersionStale => write!(
-                f,
-                "the team key was rotated since this list was loaded; refresh and try again"
-            ),
-            Self::Conflict => write!(f, "someone else changed this entry first"),
-            Self::Storage(detail) => write!(f, "the local team trust record: {detail}"),
-        }
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 

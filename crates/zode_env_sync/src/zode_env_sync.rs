@@ -34,6 +34,8 @@
 //! `script/check-account-no-telemetry` asserts both against the dependency
 //! graph.
 
+use i18n::{Message, mark, tr_message};
+
 pub mod bindings;
 pub mod env_dek;
 pub mod env_state;
@@ -89,32 +91,29 @@ pub enum EnvCryptoError {
     /// A format version this build does not understand.
     UnsupportedVersion(u32),
     /// Structurally wrong: a bad id, a truncated block, unusable JSON.
-    Malformed(String),
+    Malformed(Message),
     /// The payload is larger than the format carries.
     TooLarge { bytes: usize, limit: usize },
 }
 
-impl std::fmt::Display for EnvCryptoError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl EnvCryptoError {
+    pub fn message(&self) -> Message {
         match self {
-            Self::WrongKey => write!(f, "that key does not open this environment file"),
-            Self::KeyRotated { .. } => write!(
-                f,
-                "this environment file was encrypted with a different key — it was probably rotated on another machine",
-            ),
-            Self::Rollback { seen, got } => write!(
-                f,
-                "the server offered version {got} of this file, but this machine has already seen version {seen} — it was not written"
-            ),
-            Self::UnsupportedVersion(v) => write!(
-                f,
-                "this environment file uses format {v}, which this version of Zode cannot read"
-            ),
-            Self::Malformed(reason) => write!(f, "this is not a Zode environment blob: {reason}"),
+            Self::WrongKey => mark("that key does not open this environment file").into(),
+            Self::KeyRotated { .. } => mark("this environment file was encrypted with a different key — it was probably rotated on another machine").into(),
+            Self::Rollback { seen, got } => tr_message!("the server offered version {got} of this file, but this machine has already seen version {seen} — it was not written", got, seen),
+            Self::UnsupportedVersion(v) => tr_message!("this environment file uses format {v}, which this version of Zode cannot read", v),
+            Self::Malformed(reason) => tr_message!("this is not a Zode environment blob: {reason}", reason),
             Self::TooLarge { bytes, limit } => {
-                write!(f, "this file is {bytes} bytes; the limit is {limit}")
+                tr_message!("this file is {bytes} bytes; the limit is {limit}", bytes, limit)
             }
         }
+    }
+}
+
+impl std::fmt::Display for EnvCryptoError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 

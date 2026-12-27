@@ -98,6 +98,19 @@ fn general_page(cx: &App) -> SettingsPage {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
             SettingsPageItem::SettingItem(SettingItem {
+                title: "Interface Language",
+                description: "The language of menus, buttons and messages. What has no translation shows in English.",
+                field: Box::new(SettingField {
+                    json_path: Some("ui_language"),
+                    pick: |settings_content| settings_content.workspace.ui_language.as_ref(),
+                    write: |settings_content, value| {
+                        settings_content.workspace.ui_language = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
                 title: "When Closing With No Tabs",
                 description: "What to do when using the 'close active item' action with no tabs.",
                 field: Box::new(SettingField {
@@ -212,7 +225,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
         ]
     }
-    fn security_section() -> [SettingsPageItem; 2] {
+    fn security_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Security"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -231,6 +244,24 @@ fn general_page(cx: &App) -> SettingsPage {
                             .session
                             .get_or_insert_default()
                             .trust_all_worktrees = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Allow Control From the Command Line",
+                description: "Let `zode worktree`, `zode terminal`, `zode agent` and `zode automation` act on this Zode. A program that can run them, an agent in a tab included, can then type into other tabs.",
+                field: Box::new(SettingField {
+                    json_path: Some("cli.allow_control"),
+                    pick: |settings_content| {
+                        settings_content
+                            .cli
+                            .as_ref()
+                            .and_then(|cli| cli.allow_control.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content.cli.get_or_insert_default().allow_control = value;
                     },
                 }),
                 metadata: None,
@@ -696,6 +727,136 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
+    fn dictation_section() -> [SettingsPageItem; 7] {
+        [
+            SettingsPageItem::SectionHeader("Dictation"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Engine",
+                description: "What turns speech into text. Automatic uses the speech recognition of macOS, and the transcription service elsewhere.",
+                field: Box::new(SettingField {
+                    json_path: Some("dictation.engine"),
+                    pick: |settings_content| {
+                        settings_content.dictation.as_ref()?.engine.as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content.dictation.get_or_insert_default().engine = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Language",
+                description: "The language you speak, such as vi-VN. Empty uses the system's.",
+                field: Box::new(SettingField {
+                    json_path: Some("dictation.language"),
+                    pick: |settings_content| {
+                        settings_content
+                            .dictation
+                            .as_ref()?
+                            .language
+                            .as_ref()
+                            .or(DEFAULT_EMPTY_STRING)
+                    },
+                    write: |settings_content, value| {
+                        settings_content.dictation.get_or_insert_default().language = value;
+                    },
+                }),
+                metadata: Some(Box::new(SettingsFieldMetadata {
+                    placeholder: Some("vi-VN"),
+                    ..Default::default()
+                })),
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Microphone",
+                description: "The microphone's name, as the system shows it. Empty uses the audio input setting, or the system's default.",
+                field: Box::new(SettingField {
+                    json_path: Some("dictation.microphone"),
+                    pick: |settings_content| {
+                        settings_content
+                            .dictation
+                            .as_ref()?
+                            .microphone
+                            .as_ref()
+                            .or(DEFAULT_EMPTY_STRING)
+                    },
+                    write: |settings_content, value| {
+                        settings_content.dictation.get_or_insert_default().microphone = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Service Address",
+                description: "The address of an OpenAI-compatible transcription service, up to the version. Plain http is only accepted for this machine. Nothing is sent until it is set.",
+                field: Box::new(SettingField {
+                    json_path: Some("dictation.service_address"),
+                    pick: |settings_content| {
+                        settings_content
+                            .dictation
+                            .as_ref()?
+                            .service_address
+                            .as_ref()
+                            .or(DEFAULT_EMPTY_STRING)
+                    },
+                    write: |settings_content, value| {
+                        settings_content.dictation.get_or_insert_default().service_address = value;
+                    },
+                }),
+                metadata: Some(Box::new(SettingsFieldMetadata {
+                    placeholder: Some("https://api.openai.com/v1"),
+                    ..Default::default()
+                })),
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Service Model",
+                description: "The model the service transcribes with.",
+                field: Box::new(SettingField {
+                    json_path: Some("dictation.service_model"),
+                    pick: |settings_content| {
+                        settings_content
+                            .dictation
+                            .as_ref()?
+                            .service_model
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content.dictation.get_or_insert_default().service_model = value;
+                    },
+                }),
+                metadata: Some(Box::new(SettingsFieldMetadata {
+                    placeholder: Some("whisper-1"),
+                    ..Default::default()
+                })),
+                files: USER,
+            }),
+            SettingsPageItem::ActionLink(ActionLink {
+                title: "API Key".into(),
+                description: Some(
+                    "For the transcription service. Saved in the system keychain for the address above, never in settings.json."
+                        .into(),
+                ),
+                json_path: Some("dictation.api_key"),
+                status: None,
+                button_text: "Set API Key…".into(),
+                on_click: Arc::new(|settings_window, _window, cx| {
+                    // By name, so this page needs nothing of the dictation
+                    // crate and the audio libraries behind it.
+                    match cx.build_action("dictation::SetApiKey", None) {
+                        Ok(action) => {
+                            open_in_workspace_window(settings_window, action.as_ref(), cx)
+                        }
+                        Err(error) => log::error!("{error}"),
+                    }
+                }),
+                files: USER,
+            }),
+        ]
+    }
+
     fn workspace_restoration_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Workspace Restoration"),
@@ -823,6 +984,7 @@ fn general_page(cx: &App) -> SettingsPage {
             security_section(),
             remote_control_section(),
             reminders_section(),
+            dictation_section(),
             workspace_restoration_section(),
             scoped_settings_section(),
             privacy_section(),
@@ -3766,7 +3928,9 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .change_first_usage_button(|status_bar| status_bar.claude_usage_button = value);
+                            .change_first_usage_button(|status_bar| {
+                                status_bar.claude_usage_button = value
+                            });
                     },
                 }),
                 metadata: None,
@@ -3810,7 +3974,9 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .change_first_usage_button(|status_bar| status_bar.codex_usage_button = value);
+                            .change_first_usage_button(|status_bar| {
+                                status_bar.codex_usage_button = value
+                            });
                     },
                 }),
                 metadata: None,
@@ -3832,7 +3998,9 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .change_first_usage_button(|status_bar| status_bar.copilot_usage_button = value);
+                            .change_first_usage_button(|status_bar| {
+                                status_bar.copilot_usage_button = value
+                            });
                     },
                 }),
                 metadata: None,
@@ -3854,7 +4022,9 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .change_first_usage_button(|status_bar| status_bar.antigravity_usage_button = value);
+                            .change_first_usage_button(|status_bar| {
+                                status_bar.antigravity_usage_button = value
+                            });
                     },
                 }),
                 metadata: None,
@@ -3876,7 +4046,9 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .change_first_usage_button(|status_bar| status_bar.opencode_go_usage_button = value);
+                            .change_first_usage_button(|status_bar| {
+                                status_bar.opencode_go_usage_button = value
+                            });
                     },
                 }),
                 metadata: None,
@@ -3898,7 +4070,9 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .change_first_usage_button(|status_bar| status_bar.gemini_usage_button = value);
+                            .change_first_usage_button(|status_bar| {
+                                status_bar.gemini_usage_button = value
+                            });
                     },
                 }),
                 metadata: None,
@@ -3920,7 +4094,9 @@ fn window_and_layout_page() -> SettingsPage {
                         settings_content
                             .status_bar
                             .get_or_insert_default()
-                            .change_first_usage_button(|status_bar| status_bar.cursor_usage_button = value);
+                            .change_first_usage_button(|status_bar| {
+                                status_bar.cursor_usage_button = value
+                            });
                     },
                 }),
                 metadata: None,
@@ -6380,7 +6556,7 @@ fn panels_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn devices_panel_section() -> [SettingsPageItem; 5] {
+    fn devices_panel_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("Devices Panel"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -6467,6 +6643,21 @@ fn panels_page(cx: &App) -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Device Tools For Agents",
+                description: "Give an agent tab tools over MCP to see and use iOS simulators and Android emulators. You are asked before it uses a device this project did not boot. Never physical phones. Local projects; applies to agents started afterwards.",
+                field: Box::new(SettingField {
+                    json_path: Some("devices.agent_tools"),
+                    pick: |settings_content| {
+                        settings_content.devices.as_ref()?.agent_tools.as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content.devices.get_or_insert_default().agent_tools = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
         ]
     }
 
@@ -6541,7 +6732,7 @@ fn panels_page(cx: &App) -> SettingsPage {
 }
 
 fn agents_page() -> SettingsPage {
-    fn background_section() -> [SettingsPageItem; 7] {
+    fn background_section() -> [SettingsPageItem; 11] {
         [
             SettingsPageItem::SectionHeader("Running Agents"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -6557,6 +6748,24 @@ fn agents_page() -> SettingsPage {
                     },
                     write: |settings_content, value| {
                         settings_content.agents.get_or_insert_default().keep_running = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Keep Terminals Running",
+                description: "Experimental. Keep ordinary terminals running after Zode is quit, and show them again as they were when it is next opened. Closing a terminal's tab still ends it. Local projects; terminals of remote projects end as before. Applies to terminals opened afterwards.",
+                field: Box::new(SettingField {
+                    json_path: Some("terminal.keep_running"),
+                    pick: |settings_content| {
+                        settings_content.terminal.as_ref()?.keep_running.as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .terminal
+                            .get_or_insert_default()
+                            .keep_running = value;
                     },
                 }),
                 metadata: None,
@@ -6599,6 +6808,48 @@ fn agents_page() -> SettingsPage {
                             .agents
                             .get_or_insert_default()
                             .hibernate_idle = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Put Idle Codex To Sleep (Experimental)",
+                description: "The same for Codex tabs opened on an existing session, once a turn of theirs is over and nothing they started is still running.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents.hibernate_idle_codex"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agents
+                            .as_ref()
+                            .and_then(|agents| agents.hibernate_idle_codex.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agents
+                            .get_or_insert_default()
+                            .hibernate_idle_codex = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Put Idle OpenCode To Sleep (Experimental)",
+                description: "The same for OpenCode tabs opened on an existing session, once a turn of theirs is over and nothing they started is still running.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents.hibernate_idle_opencode"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agents
+                            .as_ref()
+                            .and_then(|agents| agents.hibernate_idle_opencode.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agents
+                            .get_or_insert_default()
+                            .hibernate_idle_opencode = value;
                     },
                 }),
                 metadata: None,
@@ -6664,6 +6915,175 @@ fn agents_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Keep Computer Awake While Agents Work",
+                description: "Stop the computer sleeping while an agent is producing output, and let the display turn off. No effect while the display is being kept awake, and not on battery. macOS and Windows.",
+                field: Box::new(SettingField {
+                    json_path: Some("keep_system_awake"),
+                    pick: |settings_content| settings_content.keep_system_awake.as_ref(),
+                    write: |settings_content, value| {
+                        settings_content.keep_system_awake = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    fn notification_section() -> [SettingsPageItem; 8] {
+        [
+            SettingsPageItem::SectionHeader("Notifications"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Agent Notifications",
+                description: "Post a notification about your agents. Off turns off every notification below and the Dock badge.",
+                field: Box::new(SettingField {
+                    json_path: Some("agent_finished_notification.enabled"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent_finished_notification
+                            .as_ref()
+                            .and_then(|notification| notification.enabled.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agent_finished_notification
+                            .get_or_insert_default()
+                            .enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "When An Agent Finishes",
+                description: "Notify when an agent finishes answering.",
+                field: Box::new(SettingField {
+                    json_path: Some("agent_finished_notification.finished"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent_finished_notification
+                            .as_ref()
+                            .and_then(|notification| notification.finished.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agent_finished_notification
+                            .get_or_insert_default()
+                            .finished = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "When An Agent Needs You",
+                description: "Notify when an agent is waiting for your answer. Claude Code and agents whose hooks report it.",
+                field: Box::new(SettingField {
+                    json_path: Some("agent_finished_notification.needs_you"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent_finished_notification
+                            .as_ref()
+                            .and_then(|notification| notification.needs_you.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agent_finished_notification
+                            .get_or_insert_default()
+                            .needs_you = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "When An Agent Exits",
+                description: "Notify when an agent's CLI ends.",
+                field: Box::new(SettingField {
+                    json_path: Some("agent_finished_notification.cli_ended"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent_finished_notification
+                            .as_ref()
+                            .and_then(|notification| notification.cli_ended.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agent_finished_notification
+                            .get_or_insert_default()
+                            .cli_ended = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Notification Sound",
+                description: "\"default\" leaves the sound to the system, \"none\" is silent, or the path of a WAV, AIFF, MP3, FLAC or Ogg file.",
+                field: Box::new(SettingField {
+                    json_path: Some("agent_finished_notification.sound"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent_finished_notification
+                            .as_ref()
+                            .and_then(|notification| notification.sound.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agent_finished_notification
+                            .get_or_insert_default()
+                            .sound = value;
+                    },
+                }),
+                metadata: Some(Box::new(SettingsFieldMetadata {
+                    placeholder: Some("default"),
+                    ..Default::default()
+                })),
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Sound File Volume",
+                description: "How loud a sound file is played, from 0.0 to 1.0.",
+                field: Box::new(SettingField {
+                    json_path: Some("agent_finished_notification.volume"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent_finished_notification
+                            .as_ref()
+                            .and_then(|notification| notification.volume.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agent_finished_notification
+                            .get_or_insert_default()
+                            .volume = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Dock Badge",
+                description: "Show on the macOS Dock icon how many agent tabs are waiting for you.",
+                field: Box::new(SettingField {
+                    json_path: Some("agent_finished_notification.dock_badge"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent_finished_notification
+                            .as_ref()
+                            .and_then(|notification| notification.dock_badge.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .agent_finished_notification
+                            .get_or_insert_default()
+                            .dock_badge = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
         ]
     }
 
@@ -6695,6 +7115,7 @@ fn agents_page() -> SettingsPage {
         items: concat_sections![
             rail_agents_section(),
             background_section(),
+            notification_section(),
             manage_section(),
         ],
     }
@@ -8495,8 +8916,9 @@ fn translate_page() -> SettingsPage {
     }
 }
 
-/// The translate dialogs are workspace modals, so they open over the window
-/// the settings were opened from, or any workspace window when there is none.
+/// The dialogs a page links to are workspace modals, so they open over the
+/// window the settings were opened from, or any workspace window when there is
+/// none.
 /// The settings window stays open to come back to.
 fn open_in_workspace_window(
     settings_window: &crate::SettingsWindow,
@@ -9676,7 +10098,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 10] {
+    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 11] {
         [
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Open Links In",
@@ -9754,6 +10176,19 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                             .browser
                             .get_or_insert_default()
                             .forward_remote_localhost = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Offer Port Forwarding",
+                description: "Offer to forward a port that a program starts listening on on an SSH or container host. Nothing is forwarded without being asked for.",
+                field: Box::new(SettingField {
+                    json_path: Some("offer_port_forwarding"),
+                    pick: |settings_content| settings_content.remote.offer_port_forwarding.as_ref(),
+                    write: |settings_content, value| {
+                        settings_content.remote.offer_port_forwarding = value;
                     },
                 }),
                 metadata: None,
@@ -10346,11 +10781,22 @@ mod tests {
         for path in [
             "rail_agents.default_agent",
             "agents.keep_running",
+            "terminal.keep_running",
             "agents.hibernate_idle",
+            "agents.hibernate_idle_codex",
+            "agents.hibernate_idle_opencode",
             "agents.hibernate_after_minutes",
             "agents.orchestration",
             "agents.own_worktree",
             "agents.continue_after_limit",
+            "keep_system_awake",
+            "agent_finished_notification.enabled",
+            "agent_finished_notification.finished",
+            "agent_finished_notification.needs_you",
+            "agent_finished_notification.cli_ended",
+            "agent_finished_notification.sound",
+            "agent_finished_notification.volume",
+            "agent_finished_notification.dock_badge",
         ] {
             let row = page.items.iter().any(|item| {
                 matches!(item, SettingsPageItem::SettingItem(row) if row.field.json_path() == Some(path))
@@ -10440,7 +10886,9 @@ mod tests {
             // Each first row is also reset, which leaves it at its default, on.
             let changes = rows.iter().map(|row| (row, Some(true))).chain(
                 rows.iter()
-                    .filter(|row| hidden.contains(row.json_path.unwrap().split('.').next_back().unwrap()))
+                    .filter(|row| {
+                        hidden.contains(row.json_path.unwrap().split('.').next_back().unwrap())
+                    })
                     .map(|row| (row, None)),
             );
             for (row, value) in changes {

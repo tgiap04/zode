@@ -35,6 +35,7 @@ git.workspace = true
 git_graph_core.workspace = true
 github.workspace = true
 gpui.workspace = true
+i18n.workspace = true
 itertools.workspace = true
 language.workspace = true
 linkify.workspace = true
@@ -58,7 +59,9 @@ settings.workspace = true
 smallvec.workspace = true
 smol.workspace = true
 strum.workspace = true
+task.workspace = true
 telemetry.workspace = true
+terminal.workspace = true
 terminal_view.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
@@ -82,6 +85,7 @@ agent_ui = { workspace = true, features = ["test-support"] }
 ctor.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+i18n = { workspace = true, features = ["test-support"] }
 indoc.workspace = true
 paths.workspace = true
 pretty_assertions.workspace = true

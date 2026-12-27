@@ -2,8 +2,10 @@ pub use crate::claude_log::ReplyError;
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
     SessionSummary, SubagentSummary, TranscriptHit, TranscriptProgress, TranscriptSearch,
+    Utterance,
     claude_log::{self, HeadFacts, TailFacts},
     provider::{Untitled, is_safe_component},
+    transcript_excerpt::{Limits, read_tail},
 };
 use anyhow::{Context as _, Result};
 use std::{
@@ -323,6 +325,31 @@ impl SessionProvider for ClaudeProvider {
         search: &TranscriptSearch,
     ) -> Result<Option<TranscriptHit>> {
         search.search_file(session.log_path.as_deref(), claude_log::spoken_texts)
+    }
+
+    fn recent(&self, session: &SessionSummary) -> Result<Vec<Utterance>> {
+        let Some(path) = session.log_path.as_deref() else {
+            return Ok(Vec::new());
+        };
+        read_tail(path, Limits::PREVIEW, |line, excerpt| {
+            claude_log::excerpt_line(line, false, excerpt)
+        })
+    }
+
+    fn subagent_transcript(
+        &self,
+        session: &SessionSummary,
+        subagent: &str,
+    ) -> Result<Option<Vec<Utterance>>> {
+        anyhow::ensure!(is_safe_component(subagent), "not a subagent id");
+        let Some(sidecar) = Self::sidecar_dir(session) else {
+            return Ok(Some(Vec::new()));
+        };
+        let path = sidecar.join("subagents").join(format!("{subagent}.jsonl"));
+        read_tail(&path, Limits::SUBAGENT, |line, excerpt| {
+            claude_log::excerpt_line(line, true, excerpt)
+        })
+        .map(Some)
     }
 
     fn subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {

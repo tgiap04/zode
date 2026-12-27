@@ -13,6 +13,8 @@
 //! makes the product's security claims false in a way that is easy to
 //! demonstrate.
 
+use i18n::translate;
+
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -34,8 +36,8 @@ impl Support {
     /// platform's.
     pub fn describe(self) -> &'static str {
         match self {
-            Self::Available { method } => method,
-            Self::Unsupported { reason } => reason,
+            Self::Available { method } => translate(method),
+            Self::Unsupported { reason } => translate(reason),
         }
     }
 }
@@ -68,7 +70,7 @@ pub fn support() -> Support {
         // not wired up yet. Reported honestly rather than defaulted to
         // "available" — see the module comment.
         Support::Unsupported {
-            reason: "Zode cannot yet verify it is you on Windows",
+            reason: i18n::mark("Zode cannot yet verify it is you on Windows"),
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -77,7 +79,7 @@ pub fn support() -> Support {
         // present on every desktop, so a check here would succeed on some
         // machines and silently do nothing on others.
         Support::Unsupported {
-            reason: "this system offers no way for Zode to verify it is you",
+            reason: i18n::mark("this system offers no way for Zode to verify it is you"),
         }
     }
 }

@@ -1,5 +1,6 @@
 use crate::{IconDecoration, IconDecorationKind, Tooltip, prelude::*};
 use gpui::{Animation, AnimationExt, SharedString, pulsating_between};
+use i18n::{t, tr};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -16,12 +17,12 @@ pub enum AiSettingItemStatus {
 impl AiSettingItemStatus {
     fn tooltip_text(&self) -> &'static str {
         match self {
-            Self::Stopped => "Server is stopped.",
-            Self::Starting => "Server is starting.",
-            Self::Running => "Server is active.",
-            Self::Error => "Server has an error.",
-            Self::AuthRequired => "Authentication required.",
-            Self::Authenticating => "Waiting for authorization…",
+            Self::Stopped => t("Server is stopped."),
+            Self::Starting => t("Server is starting."),
+            Self::Running => t("Server is active."),
+            Self::Error => t("Server has an error."),
+            Self::AuthRequired => t("Authentication required."),
+            Self::Authenticating => t("Waiting for authorization…"),
         }
     }
 
@@ -58,9 +59,9 @@ impl AiSettingItemSource {
 
     fn tooltip_text(&self, label: &str) -> String {
         match self {
-            Self::Extension => format!("{label} was installed from an extension."),
-            Self::Registry => format!("{label} was installed from the ACP registry."),
-            Self::Custom => format!("{label} was configured manually."),
+            Self::Extension => tr!("{label} was installed from an extension.", label),
+            Self::Registry => tr!("{label} was installed from the ACP registry.", label),
+            Self::Custom => tr!("{label} was configured manually.", label),
         }
     }
 }

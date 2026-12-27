@@ -34,6 +34,7 @@ use gpui::{
     Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, image_cache, img,
     point, px, retain_all,
 };
+use i18n::{t, tr};
 use language::Capability;
 use language_onboarding::BasedPyrightBanner;
 use language_tools::lsp_log_view::LspLogToolbarItemView;
@@ -501,6 +502,12 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         }
 
         status_bar_items::register(workspace, &workspace_handle, window, cx);
+        // Not one of the items a setting can hide: it shows only while the
+        // microphone is in use.
+        let dictation_indicator = cx.new(dictation::DictationIndicator::new);
+        workspace.status_bar().update(cx, |status_bar, cx| {
+            status_bar.add_left_item(dictation_indicator, window, cx);
+        });
 
         let panels_task = initialize_panels(window, cx);
         workspace.set_panels_task(panels_task);
@@ -517,19 +524,15 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
 #[allow(unused)]
 fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
     if let Err(e) = fs::fs_watcher::global(|_| {}) {
-        let message = format!(
-            db::indoc! {r#"
-            inotify_init returned {}
-
-            This may be due to system-wide limits on inotify instances. For troubleshooting see: https://zodekit.com/docs/linux
-            "#},
-            e
+        let message = i18n::tr!(
+            "inotify_init returned {error}\n\nThis may be due to system-wide limits on inotify instances. For troubleshooting see: https://zodekit.com/docs/linux\n",
+            error = e
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
-            "Could not start inotify",
+            i18n::t("Could not start inotify"),
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &[gpui::PromptButton::new(i18n::t("Troubleshoot and Quit"))],
             cx,
         );
         cx.spawn(async move |_, cx| {
@@ -548,19 +551,15 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
 #[allow(unused)]
 fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
     if let Err(e) = fs::fs_watcher::global(|_| {}) {
-        let message = format!(
-            db::indoc! {r#"
-            ReadDirectoryChangesW initialization failed: {}
-
-            This may occur on network filesystems and WSL paths. For troubleshooting see: https://zodekit.com/docs/windows
-            "#},
-            e
+        let message = i18n::tr!(
+            "ReadDirectoryChangesW initialization failed: {error}\n\nThis may occur on network filesystems and WSL paths. For troubleshooting see: https://zodekit.com/docs/windows\n",
+            error = e
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
-            "Could not start ReadDirectoryChangesW",
+            i18n::t("Could not start ReadDirectoryChangesW"),
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &[gpui::PromptButton::new(i18n::t("Troubleshoot and Quit"))],
             cx,
         );
         cx.spawn(async move |_, cx| {
@@ -594,23 +593,20 @@ fn show_software_emulation_warning_if_needed(
                 "https://zodekit.com/docs/linux#zode-fails-to-open-windows",
             )
         };
-        let message = format!(
-            db::indoc! {r#"
-            Zed uses {} for rendering and requires a compatible GPU.
-
-            Currently you are using a software emulated GPU ({}) which
-            will result in awful performance.
-
-            For troubleshooting see: {}
-            Set ZODE_ALLOW_EMULATED_GPU=1 env var to permanently override.
-            "#},
-            graphics_api, specs.device_name, docs_url
+        let message = i18n::tr!(
+            "Zode uses {graphics_api} for rendering and requires a compatible GPU.\n\nCurrently you are using a software emulated GPU ({device_name}) which\nwill result in awful performance.\n\nFor troubleshooting see: {docs_url}\nSet ZODE_ALLOW_EMULATED_GPU=1 env var to permanently override.\n",
+            graphics_api,
+            device_name = specs.device_name,
+            docs_url
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
-            "Unsupported GPU",
+            i18n::t("Unsupported GPU"),
             Some(&message),
-            &["Skip", "Troubleshoot and Quit"],
+            &[
+                gpui::PromptButton::new(i18n::t("Skip")),
+                gpui::PromptButton::new(i18n::t("Troubleshoot and Quit")),
+            ],
             cx,
         );
         cx.spawn(async move |_, cx| {
@@ -721,10 +717,11 @@ fn register_actions(
                 }
                 Err(e) => {
                     workspace.show_error(
-                        &anyhow::anyhow!(
-                            "Opening this URL in a browser failed because the URL is invalid: {}\n\nError was: {e}",
-                            action.url
-                        ),
+                        &anyhow::anyhow!(i18n::tr_message!(
+                            "Opening this URL in a browser failed because the URL is invalid: {url}\n\nError was: {error}",
+                            url = action.url,
+                            error = e
+                        )),
                         cx,
                     );
                 }
@@ -914,10 +911,7 @@ fn register_actions(
                     workspace.show_toast(
                         Toast::new(
                             NotificationId::unique::<RegisterZodeScheme>(),
-                            format!(
-                                "zode:// links will now open in {}.",
-                                ReleaseChannel::global(cx).display_name()
-                            ),
+                            tr!("zode:// links will now open in {display_name}.", display_name = ReleaseChannel::global(cx).display_name()),
                         ),
                         cx,
                     )
@@ -925,7 +919,7 @@ fn register_actions(
                 Ok(())
             })
             .detach_and_prompt_err(
-                "Error registering zode:// scheme",
+                t("Error registering zode:// scheme"),
                 window,
                 cx,
                 |_, _, _| None,
@@ -1312,7 +1306,7 @@ fn open_about_window(cx: &mut App) {
                             .when_some(self.commit.clone(), |this, commit| {
                                 this.child(
                                     div().mt_2().child(
-                                        Label::new("Commit")
+                                        Label::new(t("Commit"))
                                             .color(Color::Muted)
                                             .size(LabelSize::XSmall),
                                     ),
@@ -1321,7 +1315,7 @@ fn open_about_window(cx: &mut App) {
                             })
                             .child(
                                 div().mt_2().child(
-                                    Label::new("Version")
+                                    Label::new(t("Version"))
                                         .color(Color::Muted)
                                         .size(LabelSize::XSmall),
                                 ),
@@ -1340,7 +1334,7 @@ fn open_about_window(cx: &mut App) {
                                         window.remove_window();
                                     }))
                                     .child(
-                                        Button::new("ok", "Ok")
+                                        Button::new("ok", t("Ok"))
                                             .full_width()
                                             .size(ButtonSize::Large)
                                             .style(ButtonStyle::Outlined)
@@ -1360,7 +1354,7 @@ fn open_about_window(cx: &mut App) {
                                         },
                                     ))
                                     .child(
-                                        Button::new("copy", "Copy")
+                                        Button::new("copy", t("Copy"))
                                             .full_width()
                                             .size(ButtonSize::Large)
                                             .style(ButtonStyle::Brand)
@@ -1419,7 +1413,7 @@ fn open_about_window(cx: &mut App) {
     cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("About Zode".into()),
+                title: Some(t("About Zode").into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(12.))),
             }),
@@ -1477,9 +1471,12 @@ fn quit(_: &Quit, cx: &mut App) {
                 .update(cx, |_, window, cx| {
                     window.prompt(
                         PromptLevel::Info,
-                        "Are you sure you want to quit?",
+                        t("Are you sure you want to quit?"),
                         None,
-                        &["Quit", "Cancel"],
+                        &[
+                            gpui::PromptButton::new(t("Quit")),
+                            gpui::PromptButton::cancel(t("Cancel")),
+                        ],
                         cx,
                     )
                 })
@@ -1599,10 +1596,11 @@ fn open_log_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
                             |cx| {
                                 cx.new(|cx| {
                                     MessageNotification::new(
-                                        format!(
+                                        tr!(
                                             "Unable to access/open log file at path \
-                                                    {}: {e:#}",
-                                            paths::log_file().display()
+                                                    {log_file}: {e}",
+                                            log_file = paths::log_file().display(),
+                                            e = format!("{:#}", e)
                                         ),
                                         cx,
                                     )
@@ -1629,16 +1627,17 @@ fn open_log_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
                 buffer.set_text(log, cx);
             });
 
-            let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx).with_title("Log".into()));
+            let buffer =
+                cx.new(|cx| MultiBuffer::singleton(buffer, cx).with_title(t("Log").into()));
 
             let editor = cx
                 .new_window_entity(|window, cx| {
                     let mut editor = Editor::for_multibuffer(buffer, Some(project), window, cx);
                     editor.set_read_only(true);
-                    editor.set_breadcrumb_header(format!(
-                        "Last {} lines in {}",
-                        MAX_LINES,
-                        paths::log_file().display()
+                    editor.set_breadcrumb_header(tr!(
+                        "Last {max_lines} lines in {log_file}",
+                        max_lines = MAX_LINES,
+                        log_file = paths::log_file().display()
                     ));
                     let last_multi_buffer_offset = editor.buffer().read(cx).len(cx);
                     editor.change_selections(Default::default(), window, cx, |s| {
@@ -1682,16 +1681,17 @@ fn notify_settings_errors(result: settings::SettingsParseResult, is_user: bool, 
             } else {
                 show_app_notification(id, cx, move |cx| {
                     cx.new(|cx| {
-                        MessageNotification::new(format!("Invalid user settings file\n{error}"), cx)
-                            .primary_message("Open Settings File")
-                            .primary_icon(IconName::Settings)
-                            .primary_on_click(|window, cx| {
-                                window.dispatch_action(
-                                    zode_actions::OpenSettingsFile.boxed_clone(),
-                                    cx,
-                                );
-                                cx.emit(DismissEvent);
-                            })
+                        MessageNotification::new(
+                            tr!("Invalid user settings file\n{error}", error),
+                            cx,
+                        )
+                        .primary_message(t("Open Settings File"))
+                        .primary_icon(IconName::Settings)
+                        .primary_on_click(|window, cx| {
+                            window
+                                .dispatch_action(zode_actions::OpenSettingsFile.boxed_clone(), cx);
+                            cx.emit(DismissEvent);
+                        })
                     })
                 });
                 true
@@ -1713,13 +1713,14 @@ fn notify_settings_errors(result: settings::SettingsParseResult, is_user: bool, 
                 show_app_notification(id, cx, move |cx| {
                     cx.new(|cx| {
                         MessageNotification::new(
-                            format!(
+                            tr!(
                                 "Failed to migrate settings\n\
-                                {err}"
+                                {err}",
+                                err
                             ),
                             cx,
                         )
-                        .primary_message("Open Settings File")
+                        .primary_message(t("Open Settings File"))
                         .primary_icon(IconName::Settings)
                         .primary_on_click(|window, cx| {
                             window
@@ -1873,12 +1874,15 @@ fn show_keymap_file_json_error(
     error: &anyhow::Error,
     cx: &mut App,
 ) {
-    let message: SharedString =
-        format!("JSON parse error in keymap file. Bindings not reloaded.\n\n{error}").into();
+    let message: SharedString = tr!(
+        "JSON parse error in keymap file. Bindings not reloaded.\n\n{error}",
+        error
+    )
+    .into();
     show_app_notification(notification_id, cx, move |cx| {
         cx.new(|cx| {
             MessageNotification::new(message.clone(), cx)
-                .primary_message("Open Keymap File")
+                .primary_message(t("Open Keymap File"))
                 .primary_icon(IconName::Settings)
                 .primary_on_click(|window, cx| {
                     window.dispatch_action(zode_actions::OpenKeymapFile.boxed_clone(), cx);
@@ -1896,7 +1900,7 @@ fn show_keymap_file_load_error(
     show_markdown_app_notification(
         notification_id,
         error_message,
-        "Open Keymap File".into(),
+        t("Open Keymap File").into(),
         |window, cx| {
             window.dispatch_action(zode_actions::OpenKeymapFile.boxed_clone(), cx);
             cx.emit(DismissEvent);
@@ -1947,16 +1951,21 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     }
     cx.bind_keys(user_key_bindings);
 
+    set_app_menus(cx);
+    // todo: nicer api here?
+    keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
+}
+
+/// Sets the menus of the app and of its icon, in the language of the interface.
+pub fn set_app_menus(cx: &mut App) {
     let menus = app_menus(cx);
     cx.set_menus(menus);
     // On Windows, this is set in the `update_jump_list` method of the `HistoryManager`.
     #[cfg(not(target_os = "windows"))]
     cx.set_dock_menu(vec![gpui::MenuItem::action(
-        "New Window",
+        t("New Window"),
         workspace::NewWindow,
     )]);
-    // todo: nicer api here?
-    keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
 }
 
 pub fn load_default_keymap(cx: &mut App) {
@@ -2134,7 +2143,7 @@ fn open_local_file(
         struct NoOpenFolders;
 
         workspace.show_notification(NotificationId::unique::<NoOpenFolders>(), cx, |cx| {
-            cx.new(|cx| MessageNotification::new("This project has no folders open.", cx))
+            cx.new(|cx| MessageNotification::new(t("This project has no folders open."), cx))
         })
     }
 }
@@ -2257,7 +2266,7 @@ fn open_settings_file(
 mod tests {
     use super::*;
     use assets::Assets;
-    use collections::HashSet;
+    use collections::{BTreeSet, HashSet};
     use editor::{
         DisplayPoint, Editor, MultiBufferOffset, SelectionEffects, display_map::DisplayRow,
     };
@@ -5144,6 +5153,98 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn test_menus_follow_the_language(cx: &mut TestAppContext) {
+        fn actions(menus: &[gpui::Menu]) -> Vec<String> {
+            menus
+                .iter()
+                .flat_map(|menu| &menu.items)
+                .flat_map(|item| match item {
+                    gpui::MenuItem::Action { action, .. } => vec![action.name().to_string()],
+                    gpui::MenuItem::Submenu(menu) => actions(std::slice::from_ref(menu)),
+                    _ => Vec::new(),
+                })
+                .collect()
+        }
+        fn names(menus: &[gpui::Menu]) -> Vec<&str> {
+            menus.iter().map(|menu| menu.name.as_ref()).collect()
+        }
+        fn window_menu(menus: &[gpui::Menu]) -> Vec<&str> {
+            menus
+                .iter()
+                .filter(|menu| menu.is_window_menu)
+                .map(|menu| menu.name.as_ref())
+                .collect()
+        }
+
+        init_keymap_test(cx);
+        cx.update(|cx| {
+            let english = app_menus(cx);
+            let _language = i18n::set_language_for_test("vi");
+            let vietnamese = app_menus(cx);
+
+            assert_eq!(window_menu(&english), ["Window"]);
+            assert_eq!(window_menu(&vietnamese), ["Cửa sổ"]);
+            assert!(names(&english).contains(&"Edit"));
+            assert!(names(&vietnamese).contains(&"Sửa"));
+            assert_eq!(actions(&vietnamese), actions(&english));
+        });
+    }
+
+    // Which actions exist depends on the platform, so one platform keeps the list.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn test_command_names_are_translated(cx: &mut TestAppContext) {
+        // For people who work on Zode.
+        const IN_ENGLISH: &[&str] = &[
+            "dev",
+            "highlights tree view",
+            "remote debug",
+            "syntax tree view",
+            "test only",
+        ];
+        // The commands that only a build for Windows has.
+        const ON_WINDOWS: &[&str] = &[
+            "projects: open folder in wsl",
+            "projects: open wsl",
+            "zode: cancel etw trace",
+            "zode: record etw trace",
+            "zode: record etw trace with heap tracing",
+            "zode: save etw trace",
+        ];
+
+        init_keymap_test(cx);
+        let commands = cx.update(|cx| {
+            cx.all_action_names()
+                .iter()
+                .filter(|name| {
+                    !cx.deprecated_actions_to_preferred_actions()
+                        .contains_key(*name)
+                        && cx.build_action(name, None).is_ok()
+                })
+                .map(|name| command_palette::humanize_action_name(name))
+                .filter(|name| {
+                    name.split_once(": ")
+                        .is_none_or(|(namespace, _)| !IN_ENGLISH.contains(&namespace))
+                })
+                .chain(ON_WINDOWS.iter().map(|name| name.to_string()))
+                .collect::<BTreeSet<_>>()
+        });
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../../../assets/languages/vi.json")).unwrap();
+        let translated = file["commands"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+
+        let missing = commands.difference(&translated).collect::<Vec<_>>();
+        assert!(missing.is_empty(), "not translated: {missing:#?}");
+        let unused = translated.difference(&commands).collect::<Vec<_>>();
+        assert!(unused.is_empty(), "no such command: {unused:#?}");
+    }
+
     /// Checks that action namespaces are the expected set. The purpose of this is to prevent typos
     /// and let you know when introducing a new namespace.
     #[gpui::test]
@@ -5221,6 +5322,7 @@ mod tests {
                 "browser",
                 "buffer_search",
                 "cli",
+                "code_hosts",
                 "collab",
                 "command_palette",
                 "console",
@@ -5233,6 +5335,7 @@ mod tests {
                 "dev",
                 "devices_panel",
                 "diagnostics",
+                "dictation",
                 "editor",
                 "encoding_selector",
                 "env_sync",
@@ -5249,7 +5352,9 @@ mod tests {
                 "go_to_line",
                 "highlights_tree_view",
                 "image_viewer",
+                "issue_trackers",
                 "journal",
+                "jump_palette",
                 "keep_awake",
                 "keymap_editor",
                 "keystroke_input",
@@ -5489,6 +5594,8 @@ mod tests {
             container_ui::init(cx);
             devices_ui::init(cx);
             github_ui::init(cx);
+            issue_trackers_ui::init(cx);
+            code_hosts_ui::init(cx);
             floating_pane::init(cx);
 
             repl::init(app_state.fs.clone(), cx);

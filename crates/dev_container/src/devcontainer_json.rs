@@ -1,6 +1,7 @@
 use std::{collections::HashMap, fmt::Display, path::Path, sync::Arc};
 
 use crate::{command_json::CommandRunner, devcontainer_api::DevContainerError};
+use i18n::mark;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json_lenient::Value;
 use util::command::Command;
@@ -286,8 +287,8 @@ impl DevContainer {
                     || (self.workspace_folder.is_none() && self.workspace_mount.is_some())
                 {
                     return Err(DevContainerError::DevContainerValidationFailed(
-                        "workspaceMount and workspaceFolder must both be defined, or neither defined"
-                            .to_string(),
+                        mark("workspaceMount and workspaceFolder must both be defined, or neither defined")
+                            .into(),
                     ));
                 }
                 Ok(())
@@ -295,7 +296,7 @@ impl DevContainer {
             DevContainerBuildType::DockerCompose => {
                 if self.service.is_none() {
                     return Err(DevContainerError::DevContainerValidationFailed(
-                        "must specify a connecting service for docker-compose".to_string(),
+                        mark("must specify a connecting service for docker-compose").into(),
                     ));
                 }
                 Ok(())
@@ -1609,7 +1610,7 @@ mod test {
             devcontainer.validate_devcontainer_contents(),
             Err(DevContainerError::DevContainerValidationFailed(
                 "workspaceMount and workspaceFolder must both be defined, or neither defined"
-                    .to_string()
+                    .into()
             ))
         );
     }
@@ -1647,7 +1648,7 @@ mod test {
             devcontainer.validate_devcontainer_contents(),
             Err(DevContainerError::DevContainerValidationFailed(
                 "workspaceMount and workspaceFolder must both be defined, or neither defined"
-                    .to_string()
+                    .into()
             ))
         );
     }

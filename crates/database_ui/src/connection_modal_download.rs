@@ -16,6 +16,7 @@ use crate::driver_registry::{self, CatalogueEntry, DriverHost, RemoteDrivers};
 use database::install::{DriverInstaller, InstallProgress};
 use futures::{StreamExt as _, select_biased};
 use gpui::{Context, Window};
+use i18n::{error_text, t, tr};
 use std::sync::Arc;
 use ui::prelude::*;
 
@@ -118,7 +119,7 @@ impl ConnectionModal {
                 Err(error) => {
                     this.step = Step::Unreachable {
                         engine,
-                        message: format!("{error:#}").into(),
+                        message: error_text(&error).into(),
                     };
                     cx.notify();
                 }
@@ -162,7 +163,7 @@ impl ConnectionModal {
                 Err(error) => {
                     this.step = Step::Unreachable {
                         engine,
-                        message: format!("{error:#}").into(),
+                        message: error_text(&error).into(),
                     };
                     cx.notify();
                 }
@@ -229,31 +230,37 @@ impl ConnectionModal {
         let (question, detail) = if engine.hand_placed {
             let directory = driver_registry::store_root(cx).join(driver.as_str());
             (
-                format!(
-                    "Remove the {driver_name} driver from {}?",
-                    directory.display()
+                tr!(
+                    "Remove the {driver_name} driver from {directory}?",
+                    driver_name,
+                    directory = directory.display()
                 ),
-                format!(
-                    "Everything in {} is deleted. Zode cannot tell whether it downloaded this \
+                tr!(
+                    "Everything in {directory} is deleted. Zode cannot tell whether it downloaded this \
                      driver or you put it there yourself; if you did, it cannot be downloaded \
                      again. Every engine that connects through it will need a driver again. \
                      Connections already open keep working until they are closed.",
-                    directory.display()
+                    directory = directory.display()
                 ),
             )
         } else {
             (
-                format!("Remove the downloaded {driver_name} driver?"),
-                "Every engine that connects through it will need it downloaded again. \
-                 Connections already open keep working until they are closed."
-                    .to_string(),
+                tr!("Remove the downloaded {driver_name} driver?", driver_name),
+                t(
+                    "Every engine that connects through it will need it downloaded again. \
+                 Connections already open keep working until they are closed.",
+                )
+                .to_string(),
             )
         };
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &question,
             Some(&detail),
-            &["Remove", "Cancel"],
+            &[
+                gpui::PromptButton::new(t("Remove")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -270,7 +277,12 @@ impl ConnectionModal {
                     Ok(()) => this.error = None,
                     Err(error) => {
                         this.error = Some(
-                            format!("Could not remove the {driver_name} driver: {error:#}").into(),
+                            tr!(
+                                "Could not remove the {driver_name} driver: {error}",
+                                driver_name,
+                                error = error_text(&error)
+                            )
+                            .into(),
                         )
                     }
                 }
@@ -287,25 +299,25 @@ impl ConnectionModal {
     /// position is worse than one that admits it has none.
     pub(crate) fn download_status(progress: &InstallProgress) -> (SharedString, Option<f32>) {
         match progress {
-            InstallProgress::FetchingManifest => ("Looking up the driver…".into(), None),
+            InstallProgress::FetchingManifest => (t("Looking up the driver…").into(), None),
             InstallProgress::Downloading {
                 received,
                 total: Some(total),
             } if *total > 0 => (
-                format!(
-                    "Downloading… {} of {}",
-                    megabytes(*received),
-                    megabytes(*total)
+                tr!(
+                    "Downloading… {received} of {total}",
+                    received = megabytes(*received),
+                    total = megabytes(*total)
                 )
                 .into(),
                 Some((*received as f32 / *total as f32).clamp(0., 1.)),
             ),
             InstallProgress::Downloading { received, .. } => (
-                format!("Downloading… {}", megabytes(*received)).into(),
+                tr!("Downloading… {received}", received = megabytes(*received)).into(),
                 None,
             ),
-            InstallProgress::Verifying => ("Checking what arrived…".into(), Some(1.)),
-            InstallProgress::Unpacking => ("Unpacking…".into(), Some(1.)),
+            InstallProgress::Verifying => (t("Checking what arrived…").into(), Some(1.)),
+            InstallProgress::Unpacking => (t("Unpacking…").into(), Some(1.)),
         }
     }
 }

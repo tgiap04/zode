@@ -52,20 +52,8 @@ pub struct ProcessDetails {
 /// as long as `lsof` runs, and fails once it has run for `LSOF_DEADLINE`.
 #[cfg(unix)]
 pub fn listening_ports() -> anyhow::Result<Vec<ListeningPort>> {
-    let user = unsafe { libc_getuid() };
-    // Blocking by design: callers run this on a background thread. An async
-    // child would be driven by smol's reactor thread, outside the executor
-    // the caller (and GPUI's test scheduler) runs on.
-    #[allow(clippy::disallowed_methods)]
-    let mut command = std::process::Command::new("lsof");
-    // `-a` because lsof ORs its selections otherwise: every file of the
-    // user's, plus every listening socket of anyone's.
-    command
-        .args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-F", "pcn", "-u"])
-        .arg(user.to_string());
-    match output_within(command, LSOF_DEADLINE) {
-        // lsof exits 1 when nothing matched, with the same empty listing.
-        Ok(stdout) => Ok(parse_lsof(&String::from_utf8_lossy(&stdout))),
+    match lsof("lsof") {
+        Ok(ports) => Ok(ports),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             log::debug!("listing ports: lsof is not installed");
             Ok(Vec::new())
@@ -182,6 +170,195 @@ pub fn parse_lsof(output: &str) -> Vec<ListeningPort> {
     }
     ports.sort_by_key(|port| (port.port, port.pid));
     ports
+}
+
+/// A listening socket as `/proc/net/tcp` describes it: the process that holds
+/// it is found by its inode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListeningSocket {
+    pub port: u16,
+    pub user: u32,
+    pub inode: u64,
+}
+
+const MAX_SOCKETS: usize = 4096;
+
+pub fn parse_proc_net_tcp(contents: &str) -> Vec<ListeningSocket> {
+    contents
+        .lines()
+        .filter_map(parse_socket_line)
+        .take(MAX_SOCKETS)
+        .collect()
+}
+
+/// A line of the table is `slot local remote state queues timer retransmits
+/// user timeout inode ...`, addresses as `hex:PORT`. State `0A` is listening.
+fn parse_socket_line(line: &str) -> Option<ListeningSocket> {
+    let mut fields = line.split_ascii_whitespace();
+    let local = fields.nth(1)?;
+    if fields.nth(1)? != "0A" {
+        return None;
+    }
+    let user = fields.nth(3)?.parse().ok()?;
+    let inode = fields.nth(1)?.parse().ok()?;
+    let port = u16::from_str_radix(local.rsplit_once(':')?.1, 16).ok()?;
+    (port != 0).then_some(ListeningSocket { port, user, inode })
+}
+
+/// The listening TCP ports of `user`'s processes, as `proc_root` (`/proc`)
+/// describes them. A port whose holder cannot be read has pid 0 and no name.
+/// Blocking; fails once the walk of the processes has taken `deadline`.
+#[cfg(unix)]
+pub fn proc_listening_ports(
+    proc_root: &std::path::Path,
+    user: u32,
+    deadline: Duration,
+) -> anyhow::Result<Vec<ListeningPort>> {
+    use std::io::Read as _;
+
+    const MAX_TABLE_BYTES: u64 = 8 * 1024 * 1024;
+    let read_table = |name: &str| -> std::io::Result<String> {
+        let mut contents = String::new();
+        std::fs::File::open(proc_root.join("net").join(name))?
+            .take(MAX_TABLE_BYTES)
+            .read_to_string(&mut contents)?;
+        Ok(contents)
+    };
+    let mut sockets = parse_proc_net_tcp(
+        &read_table("tcp").map_err(|error| anyhow::anyhow!("reading net/tcp: {error}"))?,
+    );
+    // A kernel without IPv6 has no `tcp6`.
+    match read_table("tcp6") {
+        Ok(contents) => sockets.extend(parse_proc_net_tcp(&contents)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => anyhow::bail!("reading net/tcp6: {error}"),
+    }
+    sockets.retain(|socket| socket.user == user);
+
+    let mut unheld: HashMap<u64, u16> = sockets
+        .iter()
+        .map(|socket| (socket.inode, socket.port))
+        .collect();
+    let mut ports = Vec::new();
+    let mut held = HashSet::new();
+    let started = std::time::Instant::now();
+    for entry in std::fs::read_dir(proc_root)? {
+        if unheld.is_empty() {
+            break;
+        }
+        anyhow::ensure!(
+            started.elapsed() < deadline,
+            "reading the processes took more than {} s",
+            deadline.as_secs_f32()
+        );
+        let Ok(entry) = entry else { continue };
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<Pid>().ok())
+        else {
+            continue;
+        };
+        // Another user's, or gone since it was listed: neither can be read.
+        let Ok(descriptors) = std::fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        let mut name = None;
+        for descriptor in descriptors.flatten() {
+            let Some(port) = std::fs::read_link(descriptor.path())
+                .ok()
+                .and_then(|target| socket_inode(&target))
+                .and_then(|inode| unheld.remove(&inode))
+            else {
+                continue;
+            };
+            let name = name.get_or_insert_with(|| {
+                std::fs::read_to_string(entry.path().join("comm"))
+                    .map(|name| name.trim_end().to_string())
+                    .unwrap_or_default()
+            });
+            if held.insert((port, pid)) {
+                ports.push(ListeningPort {
+                    port,
+                    pid,
+                    process_name: name.clone(),
+                    identity: None,
+                });
+            }
+        }
+    }
+    let held_ports: HashSet<u16> = ports.iter().map(|port| port.port).collect();
+    let mut unnamed: Vec<u16> = unheld
+        .into_values()
+        .filter(|port| !held_ports.contains(port))
+        .collect();
+    unnamed.sort_unstable();
+    unnamed.dedup();
+    ports.extend(unnamed.into_iter().map(|port| ListeningPort {
+        port,
+        pid: 0,
+        process_name: String::new(),
+        identity: None,
+    }));
+    ports.sort_by_key(|port| (port.port, port.pid));
+    Ok(ports)
+}
+
+/// The inode in the `socket:[inode]` a socket's descriptor links to.
+#[cfg(unix)]
+fn socket_inode(target: &std::path::Path) -> Option<u64> {
+    target
+        .to_str()?
+        .strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+/// The listening ports of the user this process runs as, for another machine
+/// to be told of: from `/proc` on Linux and `lsof` on macOS. Unlike
+/// `listening_ports`, a machine where neither works is an error that says so.
+/// Blocking.
+#[cfg(target_os = "linux")]
+pub fn own_listening_ports() -> anyhow::Result<Vec<ListeningPort>> {
+    let user = unsafe { libc_getuid() };
+    proc_listening_ports(std::path::Path::new("/proc"), user, LSOF_DEADLINE)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn own_listening_ports() -> anyhow::Result<Vec<ListeningPort>> {
+    // A server started over SSH often has no `/usr/sbin` on its `PATH`.
+    for program in ["lsof", "/usr/sbin/lsof"] {
+        match lsof(program) {
+            Ok(ports) => return Ok(ports),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => anyhow::bail!("lsof failed: {error}"),
+        }
+    }
+    anyhow::bail!("lsof is not installed")
+}
+
+#[cfg(not(unix))]
+pub fn own_listening_ports() -> anyhow::Result<Vec<ListeningPort>> {
+    anyhow::bail!("listing ports is not supported on a Windows machine")
+}
+
+#[cfg(unix)]
+fn lsof(program: &str) -> std::io::Result<Vec<ListeningPort>> {
+    let user = unsafe { libc_getuid() };
+    // Blocking by design: callers run this on a background thread. An async
+    // child would be driven by smol's reactor thread, outside the executor
+    // the caller (and GPUI's test scheduler) runs on.
+    #[allow(clippy::disallowed_methods)]
+    let mut command = std::process::Command::new(program);
+    // `-a` because lsof ORs its selections otherwise: every file of the
+    // user's, plus every listening socket of anyone's.
+    command
+        .args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-F", "pcn", "-u"])
+        .arg(user.to_string());
+    // lsof exits 1 when nothing matched, with the same empty listing.
+    let stdout = output_within(command, LSOF_DEADLINE)?;
+    Ok(parse_lsof(&String::from_utf8_lossy(&stdout)))
 }
 
 /// The working directory and identity of each process in `pids` that is
@@ -751,5 +928,115 @@ n*:3000
         let output = read_within(std::io::Cursor::new(b"p1\ncnode\n".to_vec()), LSOF_DEADLINE)
             .expect("the output ends");
         assert_eq!(output, b"p1\ncnode\n");
+    }
+
+    const PROC_TCP: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000   501        0 111 1 0000000000000000 100 0 0 10 0
+   1: 00000000:1435 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 222 1 0000000000000000 100 0 0 10 0
+   2: 0100007F:1F90 0100007F:D431 01 00000000:00000000 00:00000000 00000000   501        0 333 1 0000000000000000 100 0 0 10 0
+";
+    const PROC_TCP6: &str = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000001000000:14EB 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000   501        0 444 1 0000000000000000 100 0 0 10 0
+   1: 00000000000000000000000000000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000   501        0 555 1 0000000000000000 100 0 0 10 0
+";
+
+    #[test]
+    fn only_listening_sockets_are_read_from_the_proc_table() {
+        let sockets = parse_proc_net_tcp(PROC_TCP);
+        assert_eq!(
+            sockets,
+            [
+                ListeningSocket {
+                    port: 3000,
+                    user: 501,
+                    inode: 111
+                },
+                ListeningSocket {
+                    port: 5173,
+                    user: 0,
+                    inode: 222
+                },
+            ]
+        );
+        let ports: Vec<u16> = parse_proc_net_tcp(PROC_TCP6)
+            .iter()
+            .map(|socket| socket.port)
+            .collect();
+        assert_eq!(
+            ports,
+            [5355, 3000],
+            "IPv6 addresses are longer, not different"
+        );
+    }
+
+    #[test]
+    fn a_damaged_or_empty_proc_table_reads_what_it_can() {
+        assert!(parse_proc_net_tcp("").is_empty());
+        let damaged = "header
+   0: nonsense
+   1: 0100007F:ZZZZ 00000000:0000 0A 0:0 0:0 0 501 0 1
+   2: 0100007F:0000 00000000:0000 0A 0:0 0:0 0 501 0 2
+   3: 0100007F:1FFFF 00000000:0000 0A 0:0 0:0 0 501 0 3
+   4: 0100007F:0050 00000000:0000 0A 0:0 0:0 0 nobody 0 4
+\u{0}\u{1}
+   5: 0100007F:0050 00000000:0000 0A 0:0 0:0 0 501 0 5";
+        assert_eq!(
+            parse_proc_net_tcp(damaged),
+            [ListeningSocket {
+                port: 80,
+                user: 501,
+                inode: 5
+            }]
+        );
+    }
+
+    #[test]
+    fn a_huge_proc_table_is_cut_off() {
+        let line = "   0: 0100007F:0050 00000000:0000 0A 0:0 0:0 0 501 0 5\n";
+        let table = format!("header\n{}", line.repeat(20_000));
+        assert_eq!(parse_proc_net_tcp(&table).len(), MAX_SOCKETS);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_goes_to_the_process_that_holds_it() {
+        let root = tempfile::tempdir().unwrap();
+        let proc_root = root.path();
+        std::fs::create_dir(proc_root.join("net")).unwrap();
+        std::fs::write(proc_root.join("net/tcp"), PROC_TCP).unwrap();
+        std::fs::write(proc_root.join("net/tcp6"), PROC_TCP6).unwrap();
+        std::fs::create_dir_all(proc_root.join("501/fd")).unwrap();
+        std::fs::write(proc_root.join("501/comm"), "node\n").unwrap();
+        std::os::unix::fs::symlink("socket:[111]", proc_root.join("501/fd/3")).unwrap();
+        std::os::unix::fs::symlink("socket:[555]", proc_root.join("501/fd/4")).unwrap();
+        std::os::unix::fs::symlink("/dev/null", proc_root.join("501/fd/0")).unwrap();
+        std::fs::create_dir_all(proc_root.join("self/fd")).unwrap();
+
+        let ports = proc_listening_ports(proc_root, 501, Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            ports,
+            [
+                ListeningPort {
+                    port: 3000,
+                    pid: 501,
+                    process_name: "node".into(),
+                    identity: None,
+                },
+                ListeningPort {
+                    port: 5355,
+                    pid: 0,
+                    process_name: String::new(),
+                    identity: None,
+                },
+            ],
+            "another user's port is left out, one whose holder cannot be read is still listed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_without_the_proc_table_says_so() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(proc_listening_ports(root.path(), 501, Duration::from_secs(10)).is_err());
     }
 }

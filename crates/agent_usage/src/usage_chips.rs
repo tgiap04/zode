@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use gpui::SharedString;
+use i18n::{t, tr};
 use project::AgentId;
 use settings::{AgentUsageDisplay, AgentUsagePercent};
 use workspace::StatusBarSettings;
@@ -17,6 +18,7 @@ use crate::{
         ValueGroup, WARNING_PERCENT, detailed_values, extra_usage_label, headline_name,
         headline_values, shown_percent,
     },
+    usage_detail::percent_with_side,
     usage_format_template::{render_template, template_resets, template_values},
     usage_formats::{format_api_spend, format_balance, format_token_count},
     usage_is_shown,
@@ -131,7 +133,7 @@ fn not_set_up(agent: &str, failure: &Failure) -> bool {
 /// `Claude: Network issue`, for a chip that shows no words.
 fn description(agent: &str, failure: &Failure) -> String {
     let message = match failure.kind {
-        FailureKind::MissingCredentials => SharedString::from("not signed in"),
+        FailureKind::MissingCredentials => SharedString::from(t("not signed in")),
         _ => status_copy(agent, failure).label,
     };
     format!("{}: {message}", provider_name(agent))
@@ -150,35 +152,36 @@ fn spend_chip(agent: &AgentId, spend: &ApiSpend, narrow: bool, now: DateTime<Utc
         |local| local.row().short_name,
     );
     let written = format_api_spend(spend);
-    let tokens = format!("{} tokens", format_token_count(spend.tokens));
-    let mut lines = vec![format!("{provider} · API key")];
+    let tokens = tr!("{tokens} tokens", tokens = format_token_count(spend.tokens));
+    let mut lines = vec![tr!("{provider} · API key", provider)];
     if written.idle {
-        lines.push("Today: no usage yet".to_string());
+        lines.push(t("Today: no usage yet").to_string());
     } else if written.tokens {
-        lines.push(format!("Today on this machine: {tokens}"));
+        lines.push(tr!("Today on this machine: {tokens}", tokens));
         lines.push(if spend.prices_known {
-            "Cost unknown: no list price for this model".to_string()
+            t("Cost unknown: no list price for this model").to_string()
         } else {
-            format!("Cost unknown: {provider} logs have no prices")
+            tr!("Cost unknown: {provider} logs have no prices", provider)
         });
     } else {
-        lines.push(format!(
-            "Today on this machine: {} · {tokens}",
-            written.amount
+        lines.push(tr!(
+            "Today on this machine: {amount} · {tokens}",
+            amount = written.amount,
+            tokens
         ));
         lines.push(
             if spend.partly_unpriced {
-                "Estimated at API list prices. Some models have no price, so the real cost is higher."
+                t("Estimated at API list prices. Some models have no price, so the real cost is higher.")
             } else {
-                "Estimated at API list prices"
+                t("Estimated at API list prices")
             }
             .to_string(),
         );
     }
     let unit = match (written.tokens, narrow) {
-        (true, false) => "tok today",
-        (true, true) => "tok",
-        (false, false) => "today",
+        (true, false) => t("tok today"),
+        (true, true) => t("tok"),
+        (false, false) => t("today"),
         (false, true) => "",
     };
     Chip {
@@ -250,13 +253,9 @@ fn title(source: &SourceState, percent: AgentUsagePercent) -> Option<String> {
         Some(name) => format!("{provider} {name}"),
         None => provider.to_string(),
     };
-    let side = match percent {
-        AgentUsagePercent::Used => "used",
-        AgentUsagePercent::Remaining => "left",
-    };
     Some(format!(
-        "{subject} {}% {side}",
-        shown_percent(window.percent, percent)
+        "{subject} {}",
+        percent_with_side(shown_percent(window.percent, percent), percent)
     ))
 }
 

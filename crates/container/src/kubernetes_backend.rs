@@ -16,6 +16,7 @@
 
 use async_trait::async_trait;
 use futures::stream::{BoxStream, StreamExt as _};
+use i18n::{mark, tr_message};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use util::command::{Command, CommandHost};
@@ -226,12 +227,12 @@ fn classify(program: &str, stderr: &str) -> ContainerError {
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("forbidden") || lower.contains("cannot list resource") {
         return ContainerError::NotAuthorized {
-            detail: stderr.trim().to_string(),
+            detail: stderr.trim().into(),
         };
     }
     if lower.contains("not found") && lower.contains("context") {
         return ContainerError::NotConfigured {
-            detail: stderr.trim().to_string(),
+            detail: stderr.trim().into(),
         };
     }
     if lower.contains("connection refused")
@@ -245,7 +246,7 @@ fn classify(program: &str, stderr: &str) -> ContainerError {
     }
     ContainerError::CommandFailed {
         program: program.to_string(),
-        stderr: stderr.trim().to_string(),
+        stderr: stderr.trim().into(),
     }
 }
 
@@ -330,14 +331,14 @@ impl ContainerBackend for KubernetesBackend {
             let config = self.kubeconfig().await?;
             if config.is_empty() {
                 return Err(ContainerError::NotConfigured {
-                    detail: "no kubeconfig context to look at".into(),
+                    detail: mark("no kubeconfig context to look at").into(),
                 });
             }
             if config.effective().is_none() {
                 return Err(ContainerError::NotConfigured {
-                    detail: format!(
-                        "{} contexts and none current; choose one",
-                        config.contexts.len()
+                    detail: tr_message!(
+                        "{count} contexts and none current; choose one",
+                        count = config.contexts.len()
                     ),
                 });
             }
@@ -348,7 +349,7 @@ impl ContainerBackend for KubernetesBackend {
             .await?;
         let list: PodList =
             serde_json::from_str(&stdout).map_err(|error| ContainerError::Parse {
-                detail: format!("could not read `kubectl get pods` output: {error}"),
+                detail: tr_message!("could not read `kubectl get pods` output: {error}", error),
             })?;
         Ok(list
             .items
@@ -400,7 +401,7 @@ impl ContainerBackend for KubernetesBackend {
                 });
             }
             crate::Intent::ComposeDown { .. } => {
-                return Err(crate::backend::not_offered("compose down"));
+                return Err(crate::backend::not_offered(mark("compose down")));
             }
         };
         if kind != ResourceKind::Pod {
@@ -412,7 +413,7 @@ impl ContainerBackend for KubernetesBackend {
         // `kubectl delete --force` skips the grace period and can leave the
         // process running on the node; nothing here asks for it.
         if plan.is_forced() {
-            return Err(crate::backend::not_offered("a forced pod deletion"));
+            return Err(crate::backend::not_offered(mark("a forced pod deletion")));
         }
         for target in plan.targets() {
             let (namespace, name) = split_id(&target.id);

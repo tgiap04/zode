@@ -3,6 +3,7 @@
 
 use crate::connection_modal::{ConnectionModal, Step};
 use gpui::{AnyElement, Context, Window};
+use i18n::{t, tr};
 use ui::{Tooltip, prelude::*};
 
 impl ConnectionModal {
@@ -39,14 +40,14 @@ impl ConnectionModal {
         }
 
         let mut note = if filled.is_empty() {
-            "The URL held nothing this form asks for.".to_string()
+            t("The URL held nothing this form asks for.").to_string()
         } else {
-            format!("Filled {}.", filled.join(", "))
+            tr!("Filled {fields}.", fields = filled.join(", "))
         };
         if !imported.left_out.is_empty() {
-            note.push_str(&format!(
-                " Left out, as the form has no field for it: {}.",
-                imported.left_out.join(", ")
+            note.push_str(&tr!(
+                " Left out, as the form has no field for it: {fields}.",
+                fields = imported.left_out.join(", ")
             ));
         }
         self.error = None;
@@ -71,16 +72,16 @@ impl ConnectionModal {
                 .id("database-url-import")
                 .debug_selector(|| "database-url-import".into())
                 .gap_1p5()
-                .child(Label::new("Import from URL").size(LabelSize::Small))
+                .child(Label::new(t("Import from URL")).size(LabelSize::Small))
                 .child(
                     h_flex()
                         .gap_1()
                         .child(div().flex_1().min_w_0().child(self.url_import.clone()))
                         .child(
-                            Button::new("database-url-import-fill", "Fill")
+                            Button::new("database-url-import-fill", t("Fill"))
                                 .start_icon(Icon::new(IconName::Link).size(IconSize::Small))
                                 .tooltip(|_window, cx| {
-                                    Tooltip::simple("Fill the fields below from this URL", cx)
+                                    Tooltip::simple(t("Fill the fields below from this URL"), cx)
                                 })
                                 .on_click(cx.listener(|this, _event, window, cx| {
                                     this.fill_from_url(window, cx);

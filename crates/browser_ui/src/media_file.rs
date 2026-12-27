@@ -9,6 +9,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity,
     http_client::Url,
 };
+use i18n::{Message, mark, t, tr_message};
 use project::{Project, ProjectEntryId, ProjectPath};
 use settings::Settings as _;
 use std::{
@@ -75,8 +76,12 @@ pub(crate) fn is_audio_or_video(url: &str) -> bool {
 }
 
 pub(crate) fn file_url(path: &Path) -> Result<String> {
-    let url = Url::from_file_path(path)
-        .map_err(|()| anyhow!("{path:?} cannot be written as a file address"))?;
+    let url = Url::from_file_path(path).map_err(|()| {
+        anyhow!(tr_message!(
+            "{path} cannot be written as a file address",
+            path = format_args!("{:?}", path)
+        ))
+    })?;
     // The URL standard lets these stand in a path and Apple's addresses do not,
     // which would encode them and report another address than was given.
     Ok(String::from(url)
@@ -89,7 +94,11 @@ pub(crate) fn file_url(path: &Path) -> Result<String> {
 pub(crate) fn check_remote_size(file_name: &str, size: u64) -> Result<()> {
     anyhow::ensure!(
         size <= MAX_REMOTE_FILE_BYTES,
-        "{file_name} is {size} bytes; a remote file over 100 MiB is not copied here to be shown"
+        tr_message!(
+            "{file_name} is {size} bytes; a remote file over 100 MiB is not copied here to be shown",
+            file_name,
+            size
+        )
     );
     Ok(())
 }
@@ -192,7 +201,8 @@ pub(crate) fn delete_old_copies_in(folder: &Path, kept_for: Duration) -> std::io
 }
 
 /// What a tab says when its web view cannot show its file.
-pub(crate) const CANNOT_SHOW_FILE: &str = "This system's browser cannot show this kind of file.";
+pub(crate) const CANNOT_SHOW_FILE: &str =
+    mark("This system's browser cannot show this kind of file.");
 
 /// The file a page was `asked` to load, while it has not `shown` it.
 fn file_to_show<'a>(asked: Option<&'a Path>, shown: Option<&Path>) -> Option<&'a Path> {
@@ -277,7 +287,7 @@ impl PageFiles {
                 .ok()
                 .and_then(|url| url.to_file_path().ok())
                 .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
-                .unwrap_or_else(|| "The other file".to_string());
+                .unwrap_or_else(|| t("The other file").to_string());
             self.events.send(PageEvent::FileNotOpened(name));
         }
         allowed
@@ -497,19 +507,14 @@ fn open_local(
             let metadata = fs.metadata(&opened.source_path).await?;
             anyhow::ensure!(
                 metadata.is_some_and(|metadata| !metadata.is_dir && !metadata.is_fifo),
-                "there is no file at {}",
-                opened.source_path.display()
-            );
+                tr_message!("there is no file at {source_path}", source_path = opened.source_path.display()));
         }
         // A web view downloads a link to a file rather than show it, and goes
         // by the name of the file it reaches to tell what it can show.
         let target = fs.canonicalize(&opened.source_path).await?;
         anyhow::ensure!(
             media_kind(&target).is_some(),
-            "{} is a link to {}, which is not named as a PDF, audio or video file",
-            opened.source_path.display(),
-            target.display()
-        );
+            tr_message!("{source_path} is a link to {target}, which is not named as a PDF, audio or video file", source_path = opened.source_path.display(), target = target.display()));
         let url = file_url(&target)?;
         Ok(cx.new(|cx| MediaFile::new(opened, url, None, cx)))
     })
@@ -549,22 +554,22 @@ pub(crate) fn open_remote(
         .upgrade()
         .is_some_and(|project| project.read(cx).is_disconnected(cx));
     if is_disconnected {
-        return Task::ready(Err(anyhow!(
-            "the connection to the remote computer is lost, so {} cannot be copied here \
+        return Task::ready(Err(anyhow!(tr_message!(
+            "the connection to the remote computer is lost, so {file_name} cannot be copied here \
              to be shown",
-            opened.file_name
-        )));
+            file_name = opened.file_name
+        ))));
     }
     if let Some(RemoteCopy::Arriving(arriving)) = cx.default_global::<RemoteCopies>().0.get(&key) {
         return wait_for(arriving.clone(), cx);
     }
     let Some(size) = size else {
-        return Task::ready(Err(anyhow!(
-            "the size of {} is not known, so it cannot be copied here to be shown. Expand its \
+        return Task::ready(Err(anyhow!(tr_message!(
+            "the size of {file_name} is not known, so it cannot be copied here to be shown. Expand its \
              folder in the project panel and open it again; a file not listed there, as one \
              the file_scan_exclusions setting leaves out, cannot be shown from a remote project",
-            opened.file_name
-        )));
+            file_name = opened.file_name
+        ))));
     };
     if let Err(error) = check_remote_size(&opened.file_name, size) {
         return Task::ready(Err(error));
@@ -577,11 +582,12 @@ pub(crate) fn open_remote(
         .filter(|((project, _), copy)| *project == key.0 && matches!(copy, RemoteCopy::Arriving(_)))
         .count();
     if under_way >= MAX_COPIES_UNDER_WAY {
-        return Task::ready(Err(anyhow!(
-            "{} is not copied yet: {under_way} files are still being copied from the remote \
+        return Task::ready(Err(anyhow!(tr_message!(
+            "{file_name} is not copied yet: {under_way} files are still being copied from the remote \
              computer; open it again when one of them has arrived",
-            opened.file_name
-        )));
+            file_name = opened.file_name,
+            under_way
+        ))));
     }
     let arriving = copy_remote_file(opened, size, key.clone(), cx).shared();
     cx.default_global::<RemoteCopies>()
@@ -591,7 +597,7 @@ pub(crate) fn open_remote(
 }
 
 fn wait_for(arriving: Arriving, cx: &App) -> Task<Result<Entity<MediaFile>>> {
-    cx.spawn(async move |_| arriving.await.map_err(|error| anyhow!("{error:#}")))
+    cx.spawn(async move |_| arriving.await.map_err(|error| anyhow!(Message::of(&error))))
 }
 
 fn copy_remote_file(
@@ -630,8 +636,10 @@ async fn copy_from_project(
     // A project closed since has nothing to copy from, and needs no folder.
     anyhow::ensure!(
         opened.project.upgrade().is_some(),
-        "the project of {} was closed",
-        opened.file_name
+        tr_message!(
+            "the project of {file_name} was closed",
+            file_name = opened.file_name
+        )
     );
     let ProjectPath { worktree_id, path } = opened.project_path.clone();
     let (folder, file) = copy_to_temporary_folder(
@@ -675,12 +683,18 @@ async fn copy_cut_off(
         match project.read_with(&cx, |project, cx| project.is_disconnected(cx)) {
             Ok(false) => {}
             Ok(true) => {
-                return anyhow!(
+                return anyhow!(tr_message!(
                     "the connection to the remote computer was lost while {file_name} \
-                     was being copied"
-                );
+                     was being copied",
+                    file_name
+                ));
             }
-            Err(_) => return anyhow!("the project of {file_name} was closed"),
+            Err(_) => {
+                return anyhow!(tr_message!(
+                    "the project of {file_name} was closed",
+                    file_name
+                ));
+            }
         }
     }
 }
@@ -709,7 +723,7 @@ pub(crate) async fn copy_to_temporary_folder(
             builder.tempdir_in(parent)
         })
         .await
-        .context("making a folder for the copy of a remote file")?;
+        .context(mark("making a folder for the copy of a remote file"))?;
     // Quitting drops nothing, so it deletes a copy that is still on its way.
     let _deleted_on_quit = cx.update(|cx| {
         let unfinished = folder.path().to_path_buf();
@@ -717,7 +731,9 @@ pub(crate) async fn copy_to_temporary_folder(
             let unfinished = unfinished.clone();
             cx.background_spawn(async move {
                 std::fs::remove_dir_all(&unfinished)
-                    .with_context(|| format!("deleting {}", unfinished.display()))
+                    .with_context(|| {
+                        tr_message!("deleting {unfinished}", unfinished = unfinished.display())
+                    })
                     .log_err();
             })
         })
@@ -750,7 +766,7 @@ async fn wait_for_copy(
 ) -> Result<()> {
     download(destination.to_path_buf(), cx)
         .await
-        .with_context(|| format!("copying {file_name} from the remote computer"))?;
+        .with_context(|| tr_message!("copying {file_name} from the remote computer", file_name))?;
     // The request is answered once the file has been sent, which is before it
     // has been written.
     for _ in 0..ARRIVAL_CHECKS {
@@ -764,8 +780,9 @@ async fn wait_for_copy(
         cx.background_executor().timer(ARRIVAL_CHECK_INTERVAL).await;
     }
     // A failed write is only logged, by the project.
-    anyhow::bail!(
+    anyhow::bail!(tr_message!(
         "the copy of {file_name} did not arrive whole: it could not be written on this computer \
-         (the log says why), or the file is still changing"
-    )
+         (the log says why), or the file is still changing",
+        file_name
+    ))
 }

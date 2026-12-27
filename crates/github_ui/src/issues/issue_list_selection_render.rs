@@ -1,4 +1,5 @@
 use gpui::{AnyElement, Window, px};
+use i18n::{t, tr};
 use ui::{Checkbox, ContextMenu, DropdownMenu, ToggleState, prelude::*};
 
 use crate::issues::issue_actions::{BulkIssueAction, CLOSE_REASONS, close_reason_label};
@@ -9,9 +10,13 @@ use crate::untrusted_text::reveal_hidden_characters;
 /// `3 selected`, and how many of them the filter keeps out of view.
 fn selection_text(selected: usize, hidden: usize) -> String {
     if hidden == 0 {
-        format!("{selected} selected")
+        tr!("{selected} selected", selected)
     } else {
-        format!("{selected} selected ({hidden} hidden by filter)")
+        tr!(
+            "{selected} selected ({hidden} hidden by filter)",
+            selected,
+            hidden
+        )
     }
 }
 
@@ -33,7 +38,7 @@ impl IssueList {
     }
 
     pub(crate) fn render_new_issue_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        Button::new("github-issues-new", "New issue")
+        Button::new("github-issues-new", t("New issue"))
             .label_size(LabelSize::Small)
             .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall))
             .style(ButtonStyle::Filled)
@@ -103,21 +108,21 @@ impl IssueList {
                 .when(offers, |row| {
                     row.child(DropdownMenu::new(
                         "github-issues-bulk-close",
-                        "Close…",
+                        t("Close…"),
                         close_menu,
                     ))
                     .child(DropdownMenu::new(
                         "github-issues-bulk-label",
-                        "Add label…",
+                        t("Add label…"),
                         label_menu,
                     ))
                 })
                 .when(!offers, |row| {
                     row.child(
                         div().min_w_0().child(
-                            Label::new(format!(
-                                "@{} may not triage issues here",
-                                reveal_hidden_characters(&self.context.login)
+                            Label::new(tr!(
+                                "@{login} may not triage issues here",
+                                login = reveal_hidden_characters(&self.context.login)
                             ))
                             .size(LabelSize::Small)
                             .color(Color::Muted)
@@ -130,7 +135,7 @@ impl IssueList {
                     div()
                         .debug_selector(|| "github-issues-clear-selection-button".into())
                         .child(
-                            Button::new("github-issues-clear-selection", "Clear")
+                            Button::new("github-issues-clear-selection", t("Clear"))
                                 .label_size(LabelSize::Small)
                                 .on_click(
                                     cx.listener(|this, _, _window, cx| this.clear_selection(cx)),

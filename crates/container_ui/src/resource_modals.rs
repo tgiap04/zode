@@ -11,6 +11,7 @@ use gpui::{
     App, ClickEvent, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Task, WeakEntity,
     Window,
 };
+use i18n::{Message, t, t_context, tr, tr_message};
 use std::sync::Arc;
 use ui::{KeyBinding, Modal, ModalFooter, ModalHeader, Section, prelude::*};
 
@@ -135,7 +136,7 @@ impl FormModal {
                 this.pending = None;
                 match &outcome {
                     Ok(()) => cx.emit(DismissEvent),
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(error.shown()),
                 }
                 cx.notify();
             });
@@ -238,7 +239,7 @@ impl Render for FormModal {
                         ModalFooter::new().end_slot(
                             h_flex()
                                 .gap_1()
-                                .child(Button::new((id, 0usize), "Cancel").on_click(
+                                .child(Button::new((id, 0usize), t("Cancel")).on_click(
                                     cx.listener(|this, _: &ClickEvent, _window, cx| {
                                         this.cancel(cx)
                                     }),
@@ -314,9 +315,9 @@ impl ContainerPanel {
     /// behind it.
     pub(crate) fn creation(&self) -> Option<(Op, &'static str)> {
         let (op, label) = match self.active_kind {
-            ResourceKind::Image => (Op::ImagePull, "Pull Image\u{2026}"),
-            ResourceKind::Volume => (Op::VolumeCreate, "Create Volume\u{2026}"),
-            ResourceKind::Network => (Op::NetworkCreate, "Create Network\u{2026}"),
+            ResourceKind::Image => (Op::ImagePull, t("Pull Image\u{2026}")),
+            ResourceKind::Volume => (Op::VolumeCreate, t("Create Volume\u{2026}")),
+            ResourceKind::Network => (Op::NetworkCreate, t("Create Network\u{2026}")),
             _ => return None,
         };
         self.offers(op).then_some((op, label))
@@ -339,7 +340,7 @@ impl ContainerPanel {
         };
         self.open_form(window, cx, move |panel, window, cx| {
             let fields = vec![Field::new(
-                "Image",
+                t_context("container", "Image"),
                 "nginx:latest",
                 "",
                 Rule::required(check_reference),
@@ -349,8 +350,8 @@ impl ContainerPanel {
             let submit_panel = panel.clone();
             FormModal::new(
                 "container-pull",
-                "Pull Image",
-                "Pull",
+                t("Pull Image"),
+                t("Pull"),
                 panel,
                 fields,
                 Box::new(move |values, window, cx| {
@@ -364,7 +365,9 @@ impl ContainerPanel {
                 }),
                 cx,
             )
-            .noting("The pull runs in a terminal, so its progress is on screen.")
+            .noting(t(
+                "The pull runs in a terminal, so its progress is on screen.",
+            ))
             .without_reload()
         });
     }
@@ -380,7 +383,7 @@ impl ContainerPanel {
         };
         self.open_form(window, cx, move |panel, window, cx| {
             let fields = vec![Field::new(
-                "New reference",
+                t("New reference"),
                 "myrepo/app:1.0",
                 "",
                 Rule::required(check_reference),
@@ -390,8 +393,8 @@ impl ContainerPanel {
             let source = image.id.clone();
             FormModal::new(
                 "container-tag",
-                format!("Tag {}", image.name),
-                "Tag",
+                tr!("Tag {name}", name = image.name),
+                t("Tag"),
                 panel,
                 fields,
                 Box::new(move |values, _window, cx| {
@@ -411,9 +414,16 @@ impl ContainerPanel {
         };
         self.open_form(window, cx, move |panel, window, cx| {
             let fields = vec![
-                Field::new("Name", "pgdata", "", Rule::required(check_name), window, cx),
                 Field::new(
-                    "Driver (optional)",
+                    t("Name"),
+                    "pgdata",
+                    "",
+                    Rule::required(check_name),
+                    window,
+                    cx,
+                ),
+                Field::new(
+                    t("Driver (optional)"),
                     "local",
                     "",
                     Rule::optional(check_name),
@@ -423,8 +433,8 @@ impl ContainerPanel {
             ];
             FormModal::new(
                 "container-volume",
-                "Create Volume",
-                "Create",
+                t("Create Volume"),
+                t("Create"),
                 panel,
                 fields,
                 Box::new(move |values, _window, cx| {
@@ -447,7 +457,7 @@ impl ContainerPanel {
         self.open_form(window, cx, move |panel, window, cx| {
             let fields = vec![
                 Field::new(
-                    "Name",
+                    t("Name"),
                     "backend",
                     "",
                     Rule::required(check_name),
@@ -455,7 +465,7 @@ impl ContainerPanel {
                     cx,
                 ),
                 Field::new(
-                    "Driver (optional)",
+                    t("Driver (optional)"),
                     "bridge",
                     "",
                     Rule::optional(check_name),
@@ -463,7 +473,7 @@ impl ContainerPanel {
                     cx,
                 ),
                 Field::new(
-                    "Subnet (optional)",
+                    t("Subnet (optional)"),
                     "10.5.0.0/16",
                     "",
                     Rule::optional(check_subnet),
@@ -473,8 +483,8 @@ impl ContainerPanel {
             ];
             FormModal::new(
                 "container-network",
-                "Create Network",
-                "Create",
+                t("Create Network"),
+                t("Create"),
                 panel,
                 fields,
                 Box::new(move |values, _window, cx| {
@@ -506,8 +516,9 @@ fn pull_in_terminal(
     let reference = values.first().cloned().unwrap_or_default();
     let Some((program, args)) = backend.pull_command(&reference) else {
         return Err(ContainerError::Invalid {
-            detail: format!(
-                "the engine will not pull {reference:?}: it was refused, or pulling is not offered"
+            detail: tr_message!(
+                "the engine will not pull {reference}: it was refused, or pulling is not offered",
+                reference = format_args!("{:?}", reference)
             ),
         });
     };
@@ -524,6 +535,6 @@ fn pull_in_terminal(
             )
         })
         .map_err(|error| ContainerError::Invalid {
-            detail: error.to_string(),
+            detail: Message::of(&error),
         })
 }

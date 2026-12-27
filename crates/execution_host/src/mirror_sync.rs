@@ -10,6 +10,7 @@
 //! gone from it. A file another program creates is tracked once the file
 //! watcher has reported it.
 
+use i18n::{Message, error_text, mark, tr_message, translate};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -44,7 +45,7 @@ const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
 pub enum SyncStatus {
     Idle,
     Syncing { sent: usize, to_send: usize },
-    Failed(String),
+    Failed(Message),
 }
 
 /// A file the last sync could not put in the copy, and why. The rest of the
@@ -112,7 +113,7 @@ struct Loaded {
 #[derive(Default)]
 struct Refusals {
     total: usize,
-    named: Vec<String>,
+    named: Vec<Message>,
 }
 
 impl Refusals {
@@ -124,7 +125,10 @@ impl Refusals {
         }
         self.total += 1;
         if self.named.len() < MAX_NAMED_REFUSALS {
-            self.named.push(format!("{what}: {error:#}"));
+            self.named.push(Message::new(
+                format!("{what}: {error:#}"),
+                format!("{}: {}", translate(what), error_text(&error)),
+            ));
         }
         Ok(())
     }
@@ -133,18 +137,16 @@ impl Refusals {
         if self.total == 0 {
             return Ok(());
         }
-        let mut message = format!(
-            "the other machine refused {} of the requests that keep its copy up to date:",
-            self.total
-        );
-        for line in &self.named {
-            message.push_str("\n  ");
-            message.push_str(line);
+        let mut lines = vec![tr_message!(
+            "the other machine refused {count} of the requests that keep its copy up to date:",
+            count = self.total
+        )];
+        let unnamed = self.total - self.named.len();
+        lines.extend(self.named);
+        if unnamed > 0 {
+            lines.push(tr_message!("and {count} more", count = unnamed));
         }
-        if self.total > self.named.len() {
-            message.push_str(&format!("\n  and {} more", self.total - self.named.len()));
-        }
-        Err(anyhow::anyhow!(message))
+        Err(anyhow::anyhow!(Message::separated(lines, "\n  ")))
     }
 }
 
@@ -221,7 +223,7 @@ impl MirrorSync {
             this.update(cx, |this, cx| {
                 this.status = match &result {
                     Ok(()) => SyncStatus::Idle,
-                    Err(error) => SyncStatus::Failed(format!("{error:#}")),
+                    Err(error) => SyncStatus::Failed(Message::of(&error)),
                 };
                 cx.notify();
             })
@@ -301,7 +303,7 @@ async fn sync(this: WeakEntity<MirrorSync>, cx: &mut AsyncApp) -> Result<()> {
                 mirror_id: mirror_id.clone(),
             })
             .await
-            .context("reading what the copy holds")?;
+            .context(mark("reading what the copy holds"))?;
         let known = manifest
             .entries
             .into_iter()
@@ -674,7 +676,7 @@ async fn copy_files(
         let written = match response {
             Ok(_) => written,
             Err(error) => {
-                refusals.take("writing files into the copy", error)?;
+                refusals.take(mark("writing files into the copy"), error)?;
                 Vec::new()
             }
         };
@@ -726,7 +728,7 @@ async fn delete_files(
         // Which of a refused request's files did go is not known: they all
         // stay on the list, and the other side skips what it no longer holds.
         if let Err(error) = response {
-            refusals.take("removing deleted files from the copy", error)?;
+            refusals.take(mark("removing deleted files from the copy"), error)?;
             continue;
         }
         this.update(cx, |this, _| {

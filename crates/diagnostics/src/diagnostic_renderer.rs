@@ -6,6 +6,7 @@ use editor::{
     hover_popover::diagnostics_markdown_style,
 };
 use gpui::{AppContext, Entity, Focusable, WeakEntity};
+use i18n::t;
 use language::{BufferId, Diagnostic, DiagnosticEntryRef, LanguageRegistry};
 use lsp::DiagnosticSeverity;
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement};
@@ -258,7 +259,7 @@ impl DiagnosticBlock {
                 // taller than that line grows every diagnostic by a row.
                 CopyButton::new(copy_button_id, self.copy_message.clone())
                     .size(ButtonSize::Compact)
-                    .tooltip_label("Copy Diagnostic"),
+                    .tooltip_label(t("Copy Diagnostic")),
             )
             .into_any_element()
     }

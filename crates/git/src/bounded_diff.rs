@@ -25,6 +25,7 @@ use gpui::BackgroundExecutor;
 
 use self::{patch::retain_allowed_files, process::run};
 use crate::repository::{GitBinary, RepoPath};
+use i18n::{mark, tr_message};
 
 /// The most bytes of changed-path names read before the repository is judged
 /// too busy to list.
@@ -175,7 +176,10 @@ pub(crate) async fn diff_head_to_worktree(
     // Dropping the read is what stops the git it is waiting for.
     match select(pin!(read_diff(git, request)), pin!(timer)).await {
         Either::Left((outcome, _)) => outcome,
-        Either::Right(((), _)) => bail!("git took longer than {deadline:?}"),
+        Either::Right(((), _)) => bail!(tr_message!(
+            "git took longer than {deadline}",
+            deadline = format_args!("{:?}", deadline)
+        )),
     }
 }
 
@@ -212,7 +216,7 @@ async fn read_diff(git: &GitBinary, request: ScopedDiff) -> Result<Option<Bounde
     .await?
     .ensure_succeeded("diff --name-only", &[])?;
     if names.overflowed {
-        bail!("too many files have changed to list");
+        bail!(mark("too many files have changed to list"));
     }
     let kept: Vec<String> = parse_changed_paths(&names.stdout)
         .into_iter()

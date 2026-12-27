@@ -2,6 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use fs::Fs;
 use gpui::{AppContext, Entity, Global, MenuItem};
+use i18n::t;
 use smallvec::SmallVec;
 use ui::{App, Context};
 use util::{ResultExt, paths::PathExt};
@@ -12,7 +13,11 @@ use crate::{
 };
 
 pub fn init(fs: Arc<dyn Fs>, cx: &mut App) {
-    let manager = cx.new(|_| HistoryManager::new());
+    let manager = cx.new(|cx| {
+        cx.observe_global::<crate::ui_language::ActiveUiLanguage>(HistoryManager::update_jump_list)
+            .detach();
+        HistoryManager::new()
+    });
     HistoryManager::set_global(manager.clone(), cx);
     HistoryManager::init(manager, fs, cx);
 }
@@ -96,7 +101,7 @@ impl HistoryManager {
     }
 
     fn update_jump_list(&mut self, cx: &mut Context<'_, HistoryManager>) {
-        let menus = vec![MenuItem::action("New Window", NewWindow)];
+        let menus = vec![MenuItem::action(t("New Window"), NewWindow)];
         let entries = self
             .history
             .iter()

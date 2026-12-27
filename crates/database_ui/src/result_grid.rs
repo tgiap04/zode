@@ -4,6 +4,7 @@ use crate::grid_editing::CellAddress;
 use crate::query::{QueryState, TableBrowse, WRITE_PAGE_NOTE, cell_text};
 use database::protocol::Cell;
 use gpui::{ClickEvent, Context, MouseButton, Stateful, WeakEntity, Window};
+use i18n::{t, translate};
 use std::rc::Rc;
 use ui::design_metrics::database as metrics;
 use ui::{ColumnWidthConfig, Table, Tooltip, prelude::*};
@@ -44,15 +45,15 @@ impl DatabasePanel {
                 .gap_1()
                 .child(
                     Label::new(if *cancelling {
-                        "Cancelling…"
+                        t("Cancelling…")
                     } else {
-                        "Running…"
+                        t("Running…")
                     })
                     .color(Color::Muted),
                 )
                 .when(!*cancelling, |element| {
                     element.child(div().pt_1().child(
-                        Button::new("database-cancel", "Cancel").on_click(cx.listener(
+                        Button::new("database-cancel", t("Cancel")).on_click(cx.listener(
                             |this, _event, _window, cx| {
                                 this.cancel_query(cx);
                             },
@@ -73,9 +74,9 @@ impl DatabasePanel {
                         .gap_1()
                         .child(
                             Label::new(if error.read_only {
-                                "This connection is read-only"
+                                t("This connection is read-only")
                             } else {
-                                "Query failed"
+                                t("Query failed")
                             })
                             .color(Color::Error),
                         )
@@ -83,7 +84,7 @@ impl DatabasePanel {
                             div().debug_selector(|| "database-copy-error".into()).child(
                                 IconButton::new("database-copy-error", IconName::Copy)
                                     .icon_size(IconSize::Small)
-                                    .tooltip(Tooltip::text("Copy Error Message"))
+                                    .tooltip(Tooltip::text(t("Copy Error Message")))
                                     .on_click(cx.listener(|this, _event, _window, cx| {
                                         this.copy_query_error(cx);
                                     })),
@@ -108,7 +109,7 @@ impl DatabasePanel {
                 )
                 .into_any_element(),
             QueryState::Done(page) if page.result.rows.is_empty() => {
-                note("No rows", Color::Muted, cx)
+                note(t("No rows"), Color::Muted, cx)
             }
             QueryState::Done(page) => {
                 let result = Rc::new(page.result.clone());
@@ -290,7 +291,7 @@ impl DatabasePanel {
     /// to reach that layout: a tab and a floating window get there by being wide.
     fn render_nothing_chosen(&self, cx: &mut Context<Self>) -> AnyElement {
         if !self.side_by_side() {
-            return note("Run a statement to see results here", Color::Muted, cx);
+            return note(t("Run a statement to see results here"), Color::Muted, cx);
         }
 
         v_flex()
@@ -305,9 +306,9 @@ impl DatabasePanel {
                     .size(IconSize::XLarge)
                     .color(Color::Muted),
             )
-            .child(Label::new("No table selected"))
+            .child(Label::new(t("No table selected")))
             .child(
-                Label::new("Pick a table on the left to read its rows, or write a statement below and run it.")
+                Label::new(t("Pick a table on the left to read its rows, or write a statement below and run it."))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -379,7 +380,7 @@ impl DatabasePanel {
                                     .toggle_state(filter_shown)
                                     .tooltip(|_window, cx| {
                                         Tooltip::for_action(
-                                            "Filter Rows",
+                                            t("Filter Rows"),
                                             &zode_actions::database::ToggleFilterBar,
                                             cx,
                                         )
@@ -391,7 +392,7 @@ impl DatabasePanel {
                         })
                         .when(exporting, |buttons| {
                             buttons.child(
-                                Button::new("database-export-cancel", "Cancel Export")
+                                Button::new("database-export-cancel", t("Cancel Export"))
                                     .label_size(LabelSize::Small)
                                     .on_click(cx.listener(|this, _event, _window, cx| {
                                         this.cancel_export(cx);
@@ -402,7 +403,7 @@ impl DatabasePanel {
                             buttons.child(
                                 IconButton::new("database-export-dismiss", IconName::Close)
                                     .icon_size(IconSize::Small)
-                                    .tooltip(Tooltip::text("Dismiss"))
+                                    .tooltip(Tooltip::text(t("Dismiss")))
                                     .on_click(cx.listener(|this, _event, _window, cx| {
                                         this.dismiss_export_status(cx);
                                     })),
@@ -412,7 +413,7 @@ impl DatabasePanel {
                             IconButton::new("database-export", IconName::Download)
                                 .icon_size(IconSize::Small)
                                 .disabled(exporting)
-                                .tooltip(Tooltip::text("Export to a File"))
+                                .tooltip(Tooltip::text(t("Export to a File")))
                                 .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                                     this.deploy_export_menu(event.position(), window, cx);
                                 })),
@@ -420,7 +421,7 @@ impl DatabasePanel {
                         .child(
                             IconButton::new("database-copy-csv", IconName::Copy)
                                 .icon_size(IconSize::Small)
-                                .tooltip(|_window, cx| Tooltip::simple("Copy Page as CSV", cx))
+                                .tooltip(|_window, cx| Tooltip::simple(t("Copy Page as CSV"), cx))
                                 .on_click(cx.listener(|this, _event, _window, cx| {
                                     this.copy_page_as_csv(cx);
                                 })),
@@ -431,12 +432,12 @@ impl DatabasePanel {
                                 .tooltip(move |_window, cx| {
                                     if turnable {
                                         Tooltip::for_action(
-                                            "Previous Page",
+                                            t("Previous Page"),
                                             &zode_actions::database::PreviousPage,
                                             cx,
                                         )
                                     } else {
-                                        Tooltip::simple(WRITE_PAGE_NOTE, cx)
+                                        Tooltip::simple(translate(WRITE_PAGE_NOTE), cx)
                                     }
                                 })
                                 .disabled(!previous)
@@ -450,12 +451,12 @@ impl DatabasePanel {
                                 .tooltip(move |_window, cx| {
                                     if turnable {
                                         Tooltip::for_action(
-                                            "Next Page",
+                                            t("Next Page"),
                                             &zode_actions::database::NextPage,
                                             cx,
                                         )
                                     } else {
-                                        Tooltip::simple(WRITE_PAGE_NOTE, cx)
+                                        Tooltip::simple(translate(WRITE_PAGE_NOTE), cx)
                                     }
                                 })
                                 .disabled(!next)

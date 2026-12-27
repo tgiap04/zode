@@ -25,7 +25,7 @@ mod pr_list_render;
 pub use branch_name::{BranchNameError, default_branch_name, validate_branch_name};
 pub(crate) use create_pull_request::{GithubPullRequests, open_form_for_checkout};
 pub use merge_modal::{
-    MergeAvailability, MergeDialog, MergeOptions, MergePhase, merge_availability,
+    MergeAvailability, MergeDialog, MergeMode, MergeOptions, MergePhase, merge_availability,
 };
 pub use pr_checkout::{
     CheckoutBlocker, CheckoutGit, CheckoutOutcome, CheckoutRequest, checkout_blocker,
@@ -84,5 +84,7 @@ impl GithubView {
 
 #[cfg(test)]
 mod fork_checkout_tests;
+#[cfg(test)]
+mod pr_lifecycle_tests;
 #[cfg(test)]
 mod pull_request_tests;

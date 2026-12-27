@@ -7,6 +7,7 @@ use std::{
 
 use futures::TryFutureExt;
 use gpui::{AsyncWindowContext, Entity};
+use i18n::{Message, mark, tr_message};
 use project::Worktree;
 use serde::Deserialize;
 use settings::{DevContainerConnection, infer_json_indent_size, replace_value_in_json_text};
@@ -75,45 +76,53 @@ pub enum DevContainerError {
     DevContainerUpFailed(String),
     DevContainerNotFound,
     DevContainerParseFailed,
-    DevContainerValidationFailed(String),
+    DevContainerValidationFailed(Message),
     FilesystemError,
     ResourceFetchFailed,
     NotInValidProject,
 }
 
-impl Display for DevContainerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}",
-            match self {
-                DevContainerError::DockerNotAvailable =>
-                    "docker CLI not found on $PATH".to_string(),
-                DevContainerError::ContainerNotValid(id) => format!(
-                    "docker image {id} did not have expected configuration for a dev container"
-                ),
-                DevContainerError::DevContainerScriptsFailed =>
-                    "lifecycle scripts could not execute for dev container".to_string(),
-                DevContainerError::DevContainerUpFailed(_) => {
-                    "DevContainer creation failed".to_string()
-                }
-                DevContainerError::DevContainerTemplateApplyFailed(_) => {
-                    "DevContainer template apply failed".to_string()
-                }
-                DevContainerError::DevContainerNotFound =>
-                    "No valid dev container definition found in project".to_string(),
-                DevContainerError::DevContainerParseFailed =>
-                    "Failed to parse file .devcontainer/devcontainer.json".to_string(),
-                DevContainerError::NotInValidProject => "Not within a valid project".to_string(),
-                DevContainerError::CommandFailed(program) =>
-                    format!("Failure running external program {program}"),
-                DevContainerError::FilesystemError =>
-                    "Error downloading resources locally".to_string(),
-                DevContainerError::ResourceFetchFailed =>
-                    "Failed to fetch resources from template or feature repository".to_string(),
-                DevContainerError::DevContainerValidationFailed(failure) => failure.to_string(),
+impl DevContainerError {
+    fn message(&self) -> Message {
+        match self {
+            DevContainerError::DockerNotAvailable => mark("docker CLI not found on $PATH").into(),
+            DevContainerError::ContainerNotValid(id) => tr_message!(
+                "docker image {id} did not have expected configuration for a dev container",
+                id
+            ),
+            DevContainerError::DevContainerScriptsFailed => {
+                mark("lifecycle scripts could not execute for dev container").into()
             }
-        )
+            DevContainerError::DevContainerUpFailed(_) => {
+                mark("DevContainer creation failed").into()
+            }
+            DevContainerError::DevContainerTemplateApplyFailed(_) => {
+                mark("DevContainer template apply failed").into()
+            }
+            DevContainerError::DevContainerNotFound => {
+                mark("No valid dev container definition found in project").into()
+            }
+            DevContainerError::DevContainerParseFailed => {
+                mark("Failed to parse file .devcontainer/devcontainer.json").into()
+            }
+            DevContainerError::NotInValidProject => mark("Not within a valid project").into(),
+            DevContainerError::CommandFailed(program) => {
+                tr_message!("Failure running external program {program}", program)
+            }
+            DevContainerError::FilesystemError => {
+                mark("Error downloading resources locally").into()
+            }
+            DevContainerError::ResourceFetchFailed => {
+                mark("Failed to fetch resources from template or feature repository").into()
+            }
+            DevContainerError::DevContainerValidationFailed(failure) => failure.clone(),
+        }
+    }
+}
+
+impl Display for DevContainerError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 

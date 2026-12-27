@@ -4,6 +4,7 @@ use gpui::{
     App, ClipboardItem, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window,
 };
+use i18n::{error_text, t, tr};
 use ui::design_metrics::dialog;
 use ui::{
     Checkbox, KeyBinding, Modal, ModalFooter, ModalHeader, Section, Severity, Tooltip, brand_tile,
@@ -200,7 +201,11 @@ impl RecoveryKeyModal {
                             }
                             Err(error) => {
                                 this.error = Some(
-                                    format!("The recovery key could not be read: {error:#}").into(),
+                                    tr!(
+                                        "The recovery key could not be read: {error}",
+                                        error = format!("{:#}", error)
+                                    )
+                                    .into(),
                                 );
                             }
                         }
@@ -214,7 +219,8 @@ impl RecoveryKeyModal {
                 cx.spawn(async move |this, cx| {
                     let result = rotating.await;
                     _ = this.update(cx, |this, cx| {
-                        let (phrase, error) = rotation_message(result);
+                        let (phrase, error) =
+                            rotation_message(result.map_err(|error| error_text(&error)));
                         this.phrase = phrase;
                         this.error = error;
                         cx.notify();
@@ -248,10 +254,10 @@ impl RecoveryKeyModal {
 
     fn placeholder(&self) -> &'static str {
         match self.mode {
-            RecoveryKeyMode::Reveal if self.loading_key => "Reading the keychain…",
-            RecoveryKeyMode::Reveal if self.error.is_some() => "No key to show",
-            RecoveryKeyMode::Reveal => "No recovery key on this machine",
-            _ => "Generating…",
+            RecoveryKeyMode::Reveal if self.loading_key => t("Reading the keychain…"),
+            RecoveryKeyMode::Reveal if self.error.is_some() => t("No key to show"),
+            RecoveryKeyMode::Reveal => t("No recovery key on this machine"),
+            _ => t("Generating…"),
         }
     }
 
@@ -266,7 +272,13 @@ impl RecoveryKeyModal {
         if let Err(error) = cx.try_write_to_clipboard(ClipboardItem::new_string(phrase.to_string()))
         {
             self.copied_reset = None;
-            self.copy_error = Some(format!("Could not copy the key: {error:#}").into());
+            self.copy_error = Some(
+                tr!(
+                    "Could not copy the key: {error}",
+                    error = format!("{:#}", error)
+                )
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -296,7 +308,7 @@ impl RecoveryKeyModal {
                     Ok(()) => _ = this.update(cx, |_, cx| cx.emit(DismissEvent)),
                     Err(error) => {
                         _ = this.update(cx, |this, cx| {
-                            this.error = Some(format!("{error}").into());
+                            this.error = Some(error_text(&error).into());
                             cx.notify();
                         })
                     }
@@ -332,10 +344,10 @@ impl RecoveryKeyModal {
 
     fn title(&self) -> &'static str {
         match self.mode {
-            RecoveryKeyMode::Create => "Save your recovery key",
-            RecoveryKeyMode::Reveal => "Your recovery key",
-            RecoveryKeyMode::Enter => "Enter your recovery key",
-            RecoveryKeyMode::Rotate => "Your new recovery key",
+            RecoveryKeyMode::Create => t("Save your recovery key"),
+            RecoveryKeyMode::Reveal => t("Your recovery key"),
+            RecoveryKeyMode::Enter => t("Enter your recovery key"),
+            RecoveryKeyMode::Rotate => t("Your new recovery key"),
         }
     }
 }
@@ -388,7 +400,7 @@ fn classify(typed: &str) -> TypedState {
     match zode_sync::recovery_key::decode(typed) {
         Ok(_) => TypedState::Valid,
         Err(zode_sync::RecoveryKeyError::WrongLength { .. }) => TypedState::Incomplete,
-        Err(error) => TypedState::Invalid(error.to_string().into()),
+        Err(error) => TypedState::Invalid(format!("{error:#}").into()),
     }
 }
 
@@ -427,11 +439,11 @@ impl Render for RecoveryKeyModal {
             })
             .child(Headline::new(self.title()).size(HeadlineSize::Small))
             .description(match self.mode {
-                RecoveryKeyMode::Enter => "Type the key from a machine that is already syncing.",
+                RecoveryKeyMode::Enter => t("Type the key from a machine that is already syncing."),
                 RecoveryKeyMode::Rotate => {
-                    "Your old key no longer opens anything. Every other machine must be given this one."
+                    t("Your old key no longer opens anything. Every other machine must be given this one.")
                 }
-                _ => "Zode cannot recover this for you. Nobody can.",
+                _ => t("Zode cannot recover this for you. Nobody can."),
             });
 
         let modal = Modal::new("account-recovery-key", None).header(header);
@@ -441,16 +453,16 @@ impl Render for RecoveryKeyModal {
                     .child(self.input.clone())
                     .child(match &self.typed_state {
                         TypedState::Empty => {
-                            Label::new("Separators and capitalisation do not matter.")
+                            Label::new(t("Separators and capitalisation do not matter."))
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted)
                         }
                         TypedState::Incomplete => {
-                            Label::new("Keep going — a recovery key is 53 characters.")
+                            Label::new(t("Keep going — a recovery key is 53 characters."))
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted)
                         }
-                        TypedState::Valid => Label::new("That looks like a valid key.")
+                        TypedState::Valid => Label::new(t("That looks like a valid key."))
                             .size(LabelSize::XSmall)
                             .color(Color::Success),
                         TypedState::Invalid(reason) => Label::new(reason.clone())
@@ -479,7 +491,7 @@ impl Render for RecoveryKeyModal {
                                 h_flex()
                                     .gap_1()
                                     .child(
-                                        Button::new("recovery-key-enter", "Enter Recovery Key")
+                                        Button::new("recovery-key-enter", t("Enter Recovery Key"))
                                             .style(ButtonStyle::Filled)
                                             .label_size(LabelSize::Small)
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -487,12 +499,17 @@ impl Render for RecoveryKeyModal {
                                             })),
                                     )
                                     .child(
-                                        Button::new("recovery-key-create", "Create Recovery Key")
-                                            .style(ButtonStyle::Filled)
-                                            .label_size(LabelSize::Small)
-                                            .on_click(cx.listener(|this, _, window, cx| {
+                                        Button::new(
+                                            "recovery-key-create",
+                                            t("Create Recovery Key"),
+                                        )
+                                        .style(ButtonStyle::Filled)
+                                        .label_size(LabelSize::Small)
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
                                                 this.switch_to(RecoveryKeyMode::Create, window, cx)
-                                            })),
+                                            }),
+                                        ),
                                     ),
                             )
                         })
@@ -500,7 +517,7 @@ impl Render for RecoveryKeyModal {
                             well.child(
                                 Button::new(
                                     "recovery-key-copy",
-                                    if copied { "Copied" } else { "Copy" },
+                                    if copied { t("Copied") } else { t("Copy") },
                                 )
                                 .style(ButtonStyle::Filled)
                                 .label_size(LabelSize::Small)
@@ -542,7 +559,7 @@ impl Render for RecoveryKeyModal {
         let acknowledgement =
             matches!(self.mode, RecoveryKeyMode::Create | RecoveryKeyMode::Rotate).then(|| {
                 Checkbox::new("recovery-key-ack", self.acknowledged.into())
-                    .label("I have saved this key somewhere safe")
+                    .label(t("I have saved this key somewhere safe"))
                     .label_size(LabelSize::Small)
                     .disabled(self.phrase.is_none())
                     .on_click(cx.listener(|this, state: &ui::ToggleState, _window, cx| {
@@ -558,7 +575,7 @@ impl Render for RecoveryKeyModal {
                     .gap_1()
                     .when(self.mode == RecoveryKeyMode::Enter, |element| {
                         element.child(
-                            Button::new("recovery-key-cancel", "Cancel")
+                            Button::new("recovery-key-cancel", t("Cancel"))
                                 .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(|_, _, _window, cx| cx.emit(DismissEvent))),
                         )
@@ -567,8 +584,8 @@ impl Render for RecoveryKeyModal {
                         Button::new(
                             "recovery-key-confirm",
                             match self.mode {
-                                RecoveryKeyMode::Enter => "Use This Key",
-                                _ => "Done",
+                                RecoveryKeyMode::Enter => t("Use This Key"),
+                                _ => t("Done"),
                             },
                         )
                         .style(ButtonStyle::Brand)
@@ -584,7 +601,7 @@ impl Render for RecoveryKeyModal {
                             ),
                             |button| {
                                 button.tooltip(Tooltip::text(
-                                    "Tick the box first — this key cannot be shown again after you lose it",
+                                    t("Tick the box first — this key cannot be shown again after you lose it"),
                                 ))
                             },
                         )
@@ -616,9 +633,7 @@ fn rotation_message(
         }) => (
             Some(phrase.into()),
             Some(
-                format!(
-                    "This is now your recovery key: write it down. The replacement is not finished ({reason}). Replace it again to finish; it continues with this same key."
-                )
+                tr!("This is now your recovery key: write it down. The replacement is not finished ({reason}). Replace it again to finish; it continues with this same key.", reason)
                 .into(),
             ),
         ),
@@ -629,9 +644,7 @@ fn rotation_message(
         }) => (
             None,
             Some(
-                format!(
-                    "Nothing was replaced yet: {reason} Your current recovery key still opens everything. Replace it again to finish."
-                )
+                tr!("Nothing was replaced yet: {reason} Your current recovery key still opens everything. Replace it again to finish.", reason)
                 .into(),
             ),
         ),

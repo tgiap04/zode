@@ -1,14 +1,15 @@
 use crate::{
     AgentCommand, AgentKind, Availability, Deletion, Fork, SessionCounts, SessionProvider,
-    SessionSummary, SubagentSummary, TranscriptHit, TranscriptSearch,
+    SessionSummary, SubagentSummary, TranscriptHit, TranscriptSearch, Utterance, Voice,
     summary::{is_missing_column, millis_to_time, subagent_active_since_millis},
+    transcript_excerpt::{Excerpt, Limits, read_tail},
 };
 use anyhow::{Context as _, Result};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::UNIX_EPOCH,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// Codex's threads live in a sqlite database whose **filename carries the schema
@@ -36,6 +37,27 @@ const SUBAGENTS_QUERY: &str = "select e.child_thread_id, t.agent_nickname, t.age
      where e.parent_thread_id = ?1 and e.status = 'open' \
      and coalesce(t.updated_at_ms, t.updated_at * 1000) >= ?2 \
      order by coalesce(t.created_at_ms, t.created_at * 1000) desc, e.child_thread_id";
+
+/// Every child of one thread, open or closed, newest first.
+const ALL_SUBAGENTS_QUERY: &str = "select e.child_thread_id, t.agent_nickname, t.agent_role, \
+     t.title, coalesce(t.created_at_ms, t.created_at * 1000) \
+     from thread_spawn_edges e left join threads t on t.id = e.child_thread_id \
+     where e.parent_thread_id = ?1 \
+     and coalesce(t.updated_at_ms, t.updated_at * 1000, 0) >= ?2 \
+     order by coalesce(t.created_at_ms, t.created_at * 1000) desc, e.child_thread_id limit 200";
+
+const THREAD_WRITTEN_QUERY: &str = "select coalesce(updated_at_ms, updated_at * 1000), \
+     rollout_path from threads where id = ?1";
+
+/// Whether any thread below one, over open spawn edges, wrote at or after a
+/// time. A child with no row of its own cannot be called done.
+const CHILD_AT_WORK_QUERY: &str = "with recursive below(id) as ( \
+     select child_thread_id from thread_spawn_edges \
+     where parent_thread_id = ?1 and status = 'open' \
+     union select e.child_thread_id from thread_spawn_edges e \
+     join below on e.parent_thread_id = below.id where e.status = 'open') \
+     select exists(select 1 from below left join threads t on t.id = below.id \
+     where coalesce(t.updated_at_ms, t.updated_at * 1000, ?2) >= ?2)";
 
 const LIST_QUERY: &str = "select id, title, preview, first_user_message, cwd, git_branch, model, \
      coalesce(recency_at_ms, updated_at_ms, updated_at * 1000) as at_ms, rollout_path \
@@ -155,6 +177,64 @@ impl CodexProvider {
             }
         }
     }
+
+    fn children_of(
+        &self,
+        session: &SessionSummary,
+        query: &str,
+        since: i64,
+    ) -> Result<Vec<SubagentSummary>> {
+        if self.database_path().is_none() {
+            return Ok(Vec::new());
+        }
+        self.with_connection(|connection| {
+            let has_edges: bool = connection.query_row(
+                "select exists(select 1 from sqlite_master \
+                 where type = 'table' and name = 'thread_spawn_edges')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_edges {
+                return Ok(Vec::new());
+            }
+            let mut statement = match connection.prepare(query) {
+                Ok(statement) => statement,
+                Err(error) if is_missing_column(&error) => return Ok(Vec::new()),
+                Err(error) => return Err(error.into()),
+            };
+            let rows =
+                statement.query_map(rusqlite::params![session.id.as_ref(), since], |row| {
+                    let id: String = row.get(0)?;
+                    let nickname: Option<String> = row.get(1)?;
+                    let role: Option<String> = row.get(2)?;
+                    let title: Option<String> = row.get(3)?;
+                    let created_at_ms: Option<i64> = row.get(4)?;
+                    Ok((id, nickname, role, title, created_at_ms))
+                })?;
+            let mut subagents = Vec::new();
+            for row in rows {
+                let (id, nickname, role, title, created_at_ms) = row?;
+                let filled = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
+                let nickname = filled(nickname);
+                let (kind, description) = match (filled(role), filled(title)) {
+                    (Some(role), Some(title)) => (role, title),
+                    (Some(role), None) => (role, nickname.unwrap_or_default()),
+                    (None, Some(title)) => (nickname.unwrap_or_else(|| "agent".into()), title),
+                    (None, None) => ("agent".into(), nickname.unwrap_or_default()),
+                };
+                let spawned_at = created_at_ms.map_or(UNIX_EPOCH, millis_to_time);
+                subagents.push(SubagentSummary {
+                    tool_use_id: Arc::from(id.as_str()),
+                    id: Arc::from(id),
+                    kind: Arc::from(kind),
+                    description: Arc::from(description),
+                    background: true,
+                    spawned_at,
+                });
+            }
+            Ok(subagents)
+        })
+    }
 }
 
 impl SessionProvider for CodexProvider {
@@ -266,11 +346,63 @@ impl SessionProvider for CodexProvider {
         search.search_file(session.log_path.as_deref(), rollout_spoken_texts)
     }
 
-    fn subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
-        if self.database_path().is_none() {
+    fn recent(&self, session: &SessionSummary) -> Result<Vec<Utterance>> {
+        let Some(path) = session.log_path.as_deref() else {
             return Ok(Vec::new());
+        };
+        read_tail(path, Limits::PREVIEW, excerpt_rollout_line)
+    }
+
+    fn subagent_transcript(
+        &self,
+        _session: &SessionSummary,
+        subagent: &str,
+    ) -> Result<Option<Vec<Utterance>>> {
+        // A child is a thread of its own, with a rollout of its own.
+        let Some(child) = self.find(subagent)? else {
+            return Ok(Some(Vec::new()));
+        };
+        // The path comes out of a database this editor does not own.
+        let Some(path) = child.log_path.filter(|path| self.contains(path)) else {
+            return Ok(Some(Vec::new()));
+        };
+        read_tail(&path, Limits::SUBAGENT, excerpt_rollout_line).map(Some)
+    }
+
+    fn subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
+        self.children_of(session, SUBAGENTS_QUERY, subagent_active_since_millis())
+    }
+
+    fn work_is_settled(
+        &self,
+        id: &str,
+        first_turn: SystemTime,
+        latest_turn: SystemTime,
+    ) -> Result<bool> {
+        if self.database_path().is_none() {
+            return Ok(false);
         }
         self.with_connection(|connection| {
+            let thread = connection
+                .query_row(THREAD_WRITTEN_QUERY, [id], |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                })
+                .optional()?;
+            let Some((updated, rollout)) = thread else {
+                return Ok(false);
+            };
+            let rollout_written = rollout.and_then(|path| {
+                std::fs::metadata(path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+            });
+            let written = updated.map(millis_to_time).max(rollout_written);
+            if written.is_none_or(|written| written < latest_turn) {
+                return Ok(false);
+            }
             let has_edges: bool = connection.query_row(
                 "select exists(select 1 from sqlite_master \
                  where type = 'table' and name = 'thread_spawn_edges')",
@@ -278,46 +410,21 @@ impl SessionProvider for CodexProvider {
                 |row| row.get(0),
             )?;
             if !has_edges {
-                return Ok(Vec::new());
+                return Ok(true);
             }
-            let mut statement = match connection.prepare(SUBAGENTS_QUERY) {
-                Ok(statement) => statement,
-                Err(error) if is_missing_column(&error) => return Ok(Vec::new()),
-                Err(error) => return Err(error.into()),
-            };
-            let since = subagent_active_since_millis();
-            let rows =
-                statement.query_map(rusqlite::params![session.id.as_ref(), since], |row| {
-                    let id: String = row.get(0)?;
-                    let nickname: Option<String> = row.get(1)?;
-                    let role: Option<String> = row.get(2)?;
-                    let title: Option<String> = row.get(3)?;
-                    let created_at_ms: Option<i64> = row.get(4)?;
-                    Ok((id, nickname, role, title, created_at_ms))
+            let since = first_turn.duration_since(UNIX_EPOCH).map_or(0, |since| {
+                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+            });
+            let child_at_work: bool =
+                connection.query_row(CHILD_AT_WORK_QUERY, rusqlite::params![id, since], |row| {
+                    row.get(0)
                 })?;
-            let mut subagents = Vec::new();
-            for row in rows {
-                let (id, nickname, role, title, created_at_ms) = row?;
-                let filled = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
-                let nickname = filled(nickname);
-                let (kind, description) = match (filled(role), filled(title)) {
-                    (Some(role), Some(title)) => (role, title),
-                    (Some(role), None) => (role, nickname.unwrap_or_default()),
-                    (None, Some(title)) => (nickname.unwrap_or_else(|| "agent".into()), title),
-                    (None, None) => ("agent".into(), nickname.unwrap_or_default()),
-                };
-                let spawned_at = created_at_ms.map_or(UNIX_EPOCH, millis_to_time);
-                subagents.push(SubagentSummary {
-                    tool_use_id: Arc::from(id.as_str()),
-                    id: Arc::from(id),
-                    kind: Arc::from(kind),
-                    description: Arc::from(description),
-                    background: true,
-                    spawned_at,
-                });
-            }
-            Ok(subagents)
+            Ok(!child_at_work)
         })
+    }
+
+    fn all_subagents(&self, session: &SessionSummary) -> Result<Vec<SubagentSummary>> {
+        self.children_of(session, ALL_SUBAGENTS_QUERY, 0)
     }
 
     fn resume_command(&self, session: &SessionSummary, fork: Fork) -> Option<AgentCommand> {
@@ -482,6 +589,45 @@ fn rollout_spoken_texts(line: &str) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect()
+}
+
+/// One rollout line into an excerpt: the messages, and the calls made between
+/// them.
+fn excerpt_rollout_line(line: &str, excerpt: &mut Excerpt) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return;
+    };
+    if value.get("type").and_then(|kind| kind.as_str()) != Some("response_item") {
+        return;
+    }
+    let Some(payload) = value.get("payload") else {
+        return;
+    };
+    let name = payload.get("name").and_then(|name| name.as_str());
+    match payload.get("type").and_then(|kind| kind.as_str()) {
+        Some("message") => {
+            let voice = match payload.get("role").and_then(|role| role.as_str()) {
+                Some("user") => Voice::User,
+                Some("assistant") => Voice::Agent,
+                _ => return,
+            };
+            for text in rollout_spoken_texts(line) {
+                excerpt.say(voice, &text);
+            }
+        }
+        Some("function_call") => {
+            if let Some(name) = name {
+                excerpt.did(name, payload.get("arguments"));
+            }
+        }
+        Some("custom_tool_call") => {
+            if let Some(name) = name {
+                excerpt.did(name, payload.get("input"));
+            }
+        }
+        Some("local_shell_call") => excerpt.did("shell", payload.get("action")),
+        _ => {}
+    }
 }
 
 fn copy_database(path: &Path, into: &Path) -> Result<PathBuf> {

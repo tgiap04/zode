@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use credentials_provider::CredentialsProvider;
 use gpui::{App, AsyncApp, Task};
+use i18n::{Message, mark, tr_message};
 
 use settings::Settings as _;
 
@@ -51,7 +52,7 @@ pub fn write_api_key(
     };
     let api_key = api_key.trim().to_string();
     if api_key.is_empty() {
-        return Task::ready(Err(anyhow!("The API key is empty.")));
+        return Task::ready(Err(anyhow!(mark("The API key is empty."))));
     }
     let username = match kind {
         ProviderKind::OpenaiCompatible => {
@@ -59,9 +60,9 @@ pub fn write_api_key(
             match key_origin(base_url) {
                 Some(origin) => origin,
                 None => {
-                    return Task::ready(Err(anyhow!(
+                    return Task::ready(Err(anyhow!(mark(
                         "Set a valid base URL for the OpenAI-compatible API before saving its key."
-                    )));
+                    ))));
                 }
             }
         }
@@ -126,7 +127,7 @@ pub(crate) async fn read_api_key_for_request_in(
         .await
         .map_err(|error| TranslateError::Keychain {
             provider,
-            message: error.to_string(),
+            message: error.to_string().into(),
         })?;
     let Some((saved_for, api_key)) = entry else {
         return Ok(None);
@@ -144,14 +145,17 @@ pub(crate) async fn read_api_key_for_request_in(
     Err(TranslateError::KeyForOtherServer {
         provider,
         saved_for: if saved_for == USERNAME {
-            "a server that was not recorded".to_string()
+            mark("a server that was not recorded").into()
         } else {
-            saved_for
+            saved_for.into()
         },
         configured,
     })
 }
 
 fn no_key_needed(kind: ProviderKind) -> anyhow::Error {
-    anyhow!("{} needs no API key.", crate::provider_display_name(kind))
+    anyhow!(tr_message!(
+        "{provider} needs no API key.",
+        provider = Message::from(provider_display_name(kind))
+    ))
 }

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use agent_sessions::SessionSummary;
 use gpui::{App, AsyncApp, ClipboardItem, Context, Entity, WeakEntity, Window};
+use i18n::t;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use util::ResultExt as _;
@@ -132,8 +133,8 @@ pub fn open_with_draft(
                 workspace.show_toast(
                     Toast::new(
                         NotificationId::unique::<HandoffFailed>(),
-                        "The new agent did not take its prompt. \
-                         It is on the clipboard to paste yourself.",
+                        t("The new agent did not take its prompt. \
+                         It is on the clipboard to paste yourself."),
                     ),
                     cx,
                 );

@@ -2,6 +2,7 @@
 //! input uses up the stack here instead of in the renderer.
 
 use anyhow::{Result, bail};
+use i18n::mark;
 
 /// How one element, by its index, leads the renderer to another.
 #[derive(Clone, Copy)]
@@ -47,7 +48,7 @@ pub(super) fn referenced_first(edges: &[Vec<Edge>]) -> Result<Vec<usize>> {
                     *state = State::Open;
                     open.push((edge.target(), 0));
                 }
-                Some(State::Open) => bail!("its references go in a circle"),
+                Some(State::Open) => bail!(mark("its references go in a circle")),
                 _ => {}
             },
             None => {

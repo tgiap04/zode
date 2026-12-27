@@ -10,8 +10,9 @@
 use agent_sessions::AgentKind;
 use agent_ui::{AgentView, SessionIntent, SessionOrigin};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Task};
-use project::trusted_worktrees::TrustedWorktrees;
+use project::{Project, trusted_worktrees::TrustedWorktrees};
 use remote_relay_protocol::{Control, error_code};
+use settings::WorktreeId;
 use task::RevealStrategy;
 use terminal_view::terminal_panel::TerminalPanel;
 use util::ResultExt as _;
@@ -21,7 +22,7 @@ use zode_actions::agent::PermissionPrompts;
 use crate::{
     agent_mirror::{AgentMirror, agent_id_without_terminal, terminal_id},
     file_browse::BrowseError,
-    open_notice::{open_toast, tell_the_screen},
+    open_notice::{Opened, open_toast, tell_the_screen},
     project_place::{project_label, root_named},
     session_history::{OpenRoot, every_open_root},
     session_router::UNSUPPORTED,
@@ -67,20 +68,24 @@ fn find_root(worktree_id: &str, cx: &mut App) -> Result<OpenRoot, BrowseError> {
     if worktree.read(cx).is_single_file() {
         return Err(not_found());
     }
-    // Without the trust store nothing is restricted, as for the rest of Zode.
-    // A folder nobody has judged yet counts as not trusted.
-    if let Some(trust) = TrustedWorktrees::try_get_global(cx) {
-        let worktree_store = project.read(cx).worktree_store();
-        let id = root.scope.worktree_id;
-        // Read only: a device asking must not judge a folder on the computer.
-        if !trust.read(cx).is_trusted(&worktree_store, id, cx) {
-            return Err(BrowseError::new(
-                UNSUPPORTED,
-                "that folder is in Restricted Mode; trust it on the computer first",
-            ));
-        }
+    if !may_be_changed(&project, root.scope.worktree_id, cx) {
+        return Err(BrowseError::new(
+            UNSUPPORTED,
+            "that folder is in Restricted Mode; trust it on the computer first",
+        ));
     }
     Ok(root)
+}
+
+/// Whether a device may do more in the folder than look at it. Without the
+/// trust store nothing is restricted, as for the rest of Zode. A folder nobody
+/// has judged yet counts as not trusted.
+pub(crate) fn may_be_changed(project: &Entity<Project>, worktree_id: WorktreeId, cx: &App) -> bool {
+    // Read only: a device asking must not judge a folder on the computer.
+    TrustedWorktrees::try_get_global(cx).is_none_or(|trust| {
+        let worktree_store = project.read(cx).worktree_store();
+        trust.read(cx).is_trusted(&worktree_store, worktree_id, cx)
+    })
 }
 
 /// Starts answering a `terminal_open` or an `agent_open`, and hands back the
@@ -146,7 +151,11 @@ async fn open_and_announce(
                 BrowseError::internal("the terminal could not be started")
             })?;
             log::info!("opened a terminal for a device");
-            tell_the_screen(&root, open_toast(&device_name, "a terminal", &project), cx);
+            tell_the_screen(
+                &root,
+                open_toast(&device_name, Opened::Terminal, &project),
+                cx,
+            );
             Ok(vec![Control::TerminalOpened {
                 request_id,
                 terminal_id: terminal_id(terminal.entity_id()),
@@ -171,7 +180,7 @@ async fn open_and_announce(
             })?;
             let view = opening.await.ok_or_else(not_found)?;
             log::info!("opened an agent for a device");
-            tell_the_screen(&root, open_toast(&device_name, "an agent", &project), cx);
+            tell_the_screen(&root, open_toast(&device_name, Opened::Agent, &project), cx);
             // Listed under this id until its CLI's terminal starts, and under
             // the terminal's from then on.
             let agent_id = cx.update(|cx| {

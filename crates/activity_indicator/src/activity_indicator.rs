@@ -6,6 +6,7 @@ use gpui::{
     App, Context, CursorStyle, Entity, EventEmitter, InteractiveElement as _, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement, Styled, Window, actions,
 };
+use i18n::{t, tr};
 use language::{
     BinaryStatus, LanguageRegistry, LanguageServerId, LanguageServerName,
     LanguageServerStatusUpdate, ServerHealth,
@@ -246,7 +247,14 @@ impl ActivityIndicator {
                     let buffer = create_buffer.await?;
                     buffer.update(cx, |buffer, cx| {
                         buffer.edit(
-                            [(0..0, format!("Language server {server_name}:\n\n{status}"))],
+                            [(
+                                0..0,
+                                tr!(
+                                    "Language server {server_name}:\n\n{status}",
+                                    server_name,
+                                    status
+                                ),
+                            )],
                             None,
                             cx,
                         );
@@ -404,7 +412,7 @@ impl ActivityIndicator {
                             session.update(cx, |session, cx| session.acknowledge(cx));
                         }
                     })),
-                    tooltip_message: dismissable.then(|| "Click to dismiss".to_string()),
+                    tooltip_message: dismissable.then(|| t("Click to dismiss").to_string()),
                 });
             }
         }
@@ -431,7 +439,7 @@ impl ActivityIndicator {
 
                 let additional_work_count = pending_work.count();
                 if additional_work_count > 0 {
-                    write!(&mut message, " + {} more", additional_work_count).unwrap();
+                    message.push_str(&tr!(" + {count} more", count = additional_work_count));
                 }
 
                 return Some(Content {
@@ -463,7 +471,7 @@ impl ActivityIndicator {
                         .with_rotate_animation(2)
                         .into_any_element(),
                 ),
-                message: format!("Debug: {}", session.read(cx).adapter()),
+                message: tr!("Debug: {adapter}", adapter = session.read(cx).adapter()),
                 tooltip_message: session.read(cx).label().map(|label| label.to_string()),
                 on_click: None,
             });
@@ -559,9 +567,9 @@ impl ActivityIndicator {
                         .size(IconSize::Small)
                         .into_any_element(),
                 ),
-                message: format!(
-                    "Downloading {}...",
-                    downloading.iter().map(|name| name.as_ref()).fold(
+                message: tr!(
+                    "Downloading {names}...",
+                    names = downloading.iter().map(|name| name.as_ref()).fold(
                         String::new(),
                         |mut acc, s| {
                             if !acc.is_empty() {
@@ -588,9 +596,9 @@ impl ActivityIndicator {
                         .size(IconSize::Small)
                         .into_any_element(),
                 ),
-                message: format!(
-                    "Checking for updates to {}...",
-                    checking_for_update.iter().map(|name| name.as_ref()).fold(
+                message: tr!(
+                    "Checking for updates to {names}...",
+                    names = checking_for_update.iter().map(|name| name.as_ref()).fold(
                         String::new(),
                         |mut acc, s| {
                             if !acc.is_empty() {
@@ -599,7 +607,7 @@ impl ActivityIndicator {
                             acc.push_str(s);
                             acc
                         }
-                    ),
+                    )
                 ),
                 on_click: Some(Arc::new(move |this, window, cx| {
                     this.statuses
@@ -617,18 +625,18 @@ impl ActivityIndicator {
                         .size(IconSize::Small)
                         .into_any_element(),
                 ),
-                message: format!(
-                    "Failed to run {}. Click to show error.",
-                    failed
-                        .iter()
-                        .map(|name| name.as_ref())
-                        .fold(String::new(), |mut acc, s| {
+                message: tr!(
+                    "Failed to run {names}. Click to show error.",
+                    names = failed.iter().map(|name| name.as_ref()).fold(
+                        String::new(),
+                        |mut acc, s| {
                             if !acc.is_empty() {
                                 acc.push_str(", ");
                             }
                             acc.push_str(s);
                             acc
-                        }),
+                        }
+                    )
                 ),
                 on_click: Some(Arc::new(|this, window, cx| {
                     this.show_error_message(&ShowErrorMessage, window, cx)
@@ -645,7 +653,7 @@ impl ActivityIndicator {
                         .size(IconSize::Small)
                         .into_any_element(),
                 ),
-                message: format!("Formatting failed: {failure}. Click to see logs."),
+                message: tr!("Formatting failed: {failure}. Click to see logs.", failure),
                 on_click: Some(Arc::new(|indicator, window, cx| {
                     indicator.project.update(cx, |project, cx| {
                         project.reset_last_formatting_failure(cx);
@@ -660,8 +668,10 @@ impl ActivityIndicator {
         if let Some((server_name, health, message)) = health_messages.pop() {
             let health_str = match health {
                 ServerHealth::Ok => format!("({server_name}) "),
-                ServerHealth::Warning => format!("({server_name}) Warning: "),
-                ServerHealth::Error => format!("({server_name}) Error: "),
+                ServerHealth::Warning => {
+                    tr!("({server_name}) Warning: ", server_name = server_name)
+                }
+                ServerHealth::Error => tr!("({server_name}) Error: ", server_name = server_name),
             };
             let single_line_message = message
                 .lines()
@@ -714,17 +724,17 @@ impl ActivityIndicator {
         {
             let (message, icon, rotate) = match operation {
                 ExtensionOperation::Install => (
-                    format!("Installing {extension_id} extension…"),
+                    tr!("Installing {extension_id} extension…", extension_id),
                     IconName::LoadCircle,
                     true,
                 ),
                 ExtensionOperation::Upgrade => (
-                    format!("Updating {extension_id} extension…"),
+                    tr!("Updating {extension_id} extension…", extension_id),
                     IconName::Download,
                     false,
                 ),
                 ExtensionOperation::Remove => (
-                    format!("Removing {extension_id} extension…"),
+                    tr!("Removing {extension_id} extension…", extension_id),
                     IconName::LoadCircle,
                     true,
                 ),
@@ -763,7 +773,7 @@ impl ActivityIndicator {
                                 .with_rotate_animation(3)
                                 .into_any_element(),
                         ),
-                        message: "Checking for updates…".to_string(),
+                        message: t("Checking for updates…").to_string(),
                         on_click: None,
                         tooltip_message: None,
                     });
@@ -775,7 +785,7 @@ impl ActivityIndicator {
                                 .size(IconSize::Small)
                                 .into_any_element(),
                         ),
-                        message: format!("Zode {} available", describe(&version)),
+                        message: tr!("Zode {version} available", version = describe(&version)),
                         on_click: Some(Arc::new(|_, _, cx| {
                             if let Some(updater) = AutoUpdater::get(cx) {
                                 updater.update(cx, |updater, cx| {
@@ -783,7 +793,7 @@ impl ActivityIndicator {
                                 });
                             }
                         })),
-                        tooltip_message: Some("Click to download and install".to_string()),
+                        tooltip_message: Some(t("Click to download and install").to_string()),
                     });
                 }
                 AutoUpdateStatus::Downloading { version } => {
@@ -793,7 +803,7 @@ impl ActivityIndicator {
                                 .size(IconSize::Small)
                                 .into_any_element(),
                         ),
-                        message: format!("Downloading Zode {}…", describe(&version)),
+                        message: tr!("Downloading Zode {version}…", version = describe(&version)),
                         on_click: None,
                         tooltip_message: None,
                     });
@@ -806,7 +816,7 @@ impl ActivityIndicator {
                                 .with_rotate_animation(3)
                                 .into_any_element(),
                         ),
-                        message: format!("Installing Zode {}…", describe(&version)),
+                        message: tr!("Installing Zode {version}…", version = describe(&version)),
                         on_click: None,
                         tooltip_message: None,
                     });
@@ -818,7 +828,10 @@ impl ActivityIndicator {
                                 .size(IconSize::Small)
                                 .into_any_element(),
                         ),
-                        message: format!("Restart to update to {}", describe(&version)),
+                        message: tr!(
+                            "Restart to update to {version}",
+                            version = describe(&version)
+                        ),
                         on_click: Some(Arc::new(|_, _, cx| cx.restart())),
                         tooltip_message: None,
                     });
@@ -830,7 +843,7 @@ impl ActivityIndicator {
                                 .size(IconSize::Small)
                                 .into_any_element(),
                         ),
-                        message: "Update failed".to_string(),
+                        message: t("Update failed").to_string(),
                         // Clearing it is the updater's own state to clear, not this
                         // indicator's: `dismiss_message` only clears LSP messages.
                         on_click: Some(Arc::new(|_, _, cx| {

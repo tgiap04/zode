@@ -3,20 +3,18 @@
 //! [`Confirmed`] made here. Copy from Orca's `CodexResetCredits.tsx` and
 //! `claude-reset-copy.ts` (MIT).
 
+use i18n::{t, tr, tr_plural};
 use std::path::PathBuf;
 
 use agent_toolkit::accounts::Provider;
 use chrono::{DateTime, Local, Utc};
 use futures::channel::oneshot;
-use gpui::{App, PromptLevel, SharedString, Window};
+use gpui::{App, PromptButton, PromptLevel, SharedString, Window};
 
 use crate::{
     claude_resets::{Kind, Offer, Standing},
     usage_sign_in::SignIn,
 };
-
-/// First, so that it is the default button and has the focus.
-const CANCEL: &str = "Cancel";
 
 /// The resets an account in use could spend now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,43 +65,84 @@ impl Confirmed {
 struct Words {
     title: &'static str,
     detail: String,
-    /// [`CANCEL`] and then each reset there is to choose.
+    /// Cancel and then each reset there is to choose. Cancel is first, so that it is
+    /// the default button and has the focus.
     answers: Vec<String>,
-}
-
-fn several(count: u32, one: &str) -> String {
-    if count == 1 {
-        one.to_string()
-    } else {
-        format!("{one}s")
-    }
 }
 
 impl Kind {
     fn title(self) -> &'static str {
         match self {
-            Self::Session => "5-hour reset",
-            Self::Weekly => "Weekly reset",
-            Self::Fable => "Fable reset",
-            Self::Full => "Full reset",
-        }
-    }
-
-    fn inline(self) -> &'static str {
-        match self {
-            Self::Session => "5-hour reset",
-            Self::Weekly => "weekly reset",
-            Self::Fable => "Fable reset",
-            Self::Full => "full reset",
+            Self::Session => t("5-hour reset"),
+            Self::Weekly => t("Weekly reset"),
+            Self::Fable => t("Fable reset"),
+            Self::Full => t("Full reset"),
         }
     }
 
     fn effect(self) -> &'static str {
         match self {
-            Self::Session => "refills its 5-hour limit now",
-            Self::Weekly => "refills its weekly limit now",
-            Self::Fable => "returns what Fable used to its weekly limit",
-            Self::Full => "refills its 5-hour and weekly limit now",
+            Self::Session => t("refills its 5-hour limit now"),
+            Self::Weekly => t("refills its weekly limit now"),
+            Self::Fable => t("returns what Fable used to its weekly limit"),
+            Self::Full => t("refills its 5-hour and weekly limit now"),
+        }
+    }
+
+    /// What the question says of using the only reset there is a choice of.
+    fn question(self, left: u32, account: &str) -> String {
+        // One that is not confirmed yet counts as none left.
+        let left = left.max(1);
+        match self {
+            Self::Session => tr_plural!(
+                left,
+                "This uses one 5-hour reset for {account} and refills its 5-hour limit now.",
+                "This uses one of {count} 5-hour resets for {account} and refills its 5-hour limit now.",
+                account
+            ),
+            Self::Weekly => tr_plural!(
+                left,
+                "This uses one weekly reset for {account} and refills its weekly limit now.",
+                "This uses one of {count} weekly resets for {account} and refills its weekly limit now.",
+                account
+            ),
+            Self::Fable => tr_plural!(
+                left,
+                "This uses one Fable reset for {account} and returns what Fable used to its weekly limit.",
+                "This uses one of {count} Fable resets for {account} and returns what Fable used to its weekly limit.",
+                account
+            ),
+            Self::Full => tr_plural!(
+                left,
+                "This uses one full reset for {account} and refills its 5-hour and weekly limit now.",
+                "This uses one of {count} full resets for {account} and refills its 5-hour and weekly limit now.",
+                account
+            ),
+        }
+    }
+
+    fn uses_one_of(self, left: u32) -> String {
+        match self {
+            Self::Session => tr_plural!(
+                left,
+                "Uses 1 of {count} 5-hour reset",
+                "Uses 1 of {count} 5-hour resets"
+            ),
+            Self::Weekly => tr_plural!(
+                left,
+                "Uses 1 of {count} weekly reset",
+                "Uses 1 of {count} weekly resets"
+            ),
+            Self::Fable => tr_plural!(
+                left,
+                "Uses 1 of {count} Fable reset",
+                "Uses 1 of {count} Fable resets"
+            ),
+            Self::Full => tr_plural!(
+                left,
+                "Uses 1 of {count} full reset",
+                "Uses 1 of {count} full resets"
+            ),
         }
     }
 }
@@ -111,81 +150,71 @@ impl Kind {
 /// `2 left · use by Dec 30`
 fn left(offer: &Offer) -> String {
     match offer.ends_at {
-        _ if offer.left == 0 => "not confirmed yet".to_string(),
-        Some(at) => format!(
-            "{} left · use by {}",
-            offer.left,
-            at.with_timezone(&Local).format("%b %-d")
+        _ if offer.left == 0 => t("not confirmed yet").to_string(),
+        Some(at) => tr!(
+            "{count} left · use by {date}",
+            count = offer.left,
+            date = at.with_timezone(&Local).format("%b %-d")
         ),
-        None => format!("{} left", offer.left),
+        None => tr!("{count} left", count = offer.left),
     }
 }
 
 /// `Uses 1 of 2 resets`, said of the button.
 pub(crate) fn uses_one_of(kinds: &Kinds) -> String {
-    let (count, name) = match kinds {
-        Kinds::Codex(count) => (*count, "reset"),
+    let count = match kinds {
+        Kinds::Codex(count) => *count,
         Kinds::Claude(offers) => match offers.as_slice() {
-            [only] => (only.left, only.kind.inline()),
-            offers => (
-                offers
-                    .iter()
-                    .fold(0, |sum: u32, offer| sum.saturating_add(offer.left)),
-                "reset",
-            ),
+            [only] => return only.kind.uses_one_of(only.left),
+            offers => offers
+                .iter()
+                .fold(0, |sum: u32, offer| sum.saturating_add(offer.left)),
         },
     };
-    format!("Uses 1 of {count} {}", several(count, name))
+    tr_plural!(count, "Uses 1 of {count} reset", "Uses 1 of {count} resets")
 }
 
 fn words(offer: &ResetOffer, account: Option<&str>) -> Words {
-    let account = account.unwrap_or("the active account");
+    let account = account.unwrap_or_else(|| t("the active account"));
     let (title, detail, choices) = match &offer.kinds {
         Kinds::Codex(_) => (
-            "Reset Codex limit?",
-            format!(
+            t("Reset Codex limit?"),
+            tr!(
                 "This uses one Codex rate-limit reset credit for {account} and resets its \
-                 current usage limit immediately."
+                 current usage limit immediately.",
+                account
             ),
-            vec!["Use reset".to_string()],
+            vec![t("Use reset").to_string()],
         ),
         Kinds::Claude(offers) => {
-            let detail =
-                match offers.as_slice() {
-                    [only] => {
-                        let kind = only.kind.inline();
-                        let which = if only.left > 1 {
-                            format!("one of {} {}", only.left, several(only.left, kind))
-                        } else {
-                            format!("one {kind}")
-                        };
-                        format!(
-                            "This uses {which} for {account} and {}.",
-                            only.kind.effect()
-                        )
-                    }
-                    offers => {
-                        let mut lines = vec![format!("Choose the reset to use for {account}.")];
-                        lines.extend(offers.iter().map(|offer| {
+            let detail = match offers.as_slice() {
+                [only] => only.kind.question(only.left, account),
+                offers => {
+                    let mut lines = vec![tr!("Choose the reset to use for {account}.", account)];
+                    lines.extend(
+                        offers.iter().map(|offer| {
                             format!("{}: {}", offer.kind.title(), offer.kind.effect())
-                        }));
-                        lines.join("\n")
-                    }
-                };
+                        }),
+                    );
+                    lines.join("\n")
+                }
+            };
             let choices = match offers.as_slice() {
-                [_] => vec!["Use reset".to_string()],
+                [_] => vec![t("Use reset").to_string()],
                 offers => offers
                     .iter()
                     .map(|offer| format!("{} · {}", offer.kind.title(), left(offer)))
                     .collect(),
             };
-            ("Reset Claude limit?", detail, choices)
+            (t("Reset Claude limit?"), detail, choices)
         }
     };
     Words {
         title,
         detail,
-        answers: std::iter::once(CANCEL.to_string()).chain(choices).collect(),
+        answers: std::iter::once(t("Cancel").to_string())
+            .chain(choices)
+            .collect(),
     }
 }
 
@@ -209,7 +238,15 @@ pub(crate) fn ask(
     cx: &mut App,
 ) -> impl Future<Output = Option<Confirmed>> + use<> {
     let words = words(&offer, account.as_ref().map(SharedString::as_str));
-    let answers: Vec<&str> = words.answers.iter().map(String::as_str).collect();
+    let answers = words
+        .answers
+        .into_iter()
+        .enumerate()
+        .map(|(index, answer)| match index {
+            0 => PromptButton::cancel(answer),
+            _ => PromptButton::new(answer),
+        })
+        .collect::<Vec<_>>();
     let answer: oneshot::Receiver<usize> = window.prompt(
         PromptLevel::Warning,
         words.title,

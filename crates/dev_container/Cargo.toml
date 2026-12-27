@@ -7,6 +7,7 @@ edition.workspace = true
 [dependencies]
 async-tar.workspace = true
 async-trait.workspace = true
+i18n.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_json_lenient.workspace = true

@@ -24,6 +24,7 @@ use headless_chromium::{
     Dialog, DialogKind, KeyInput, Modifiers, MouseButton as PageButton, MouseInput, MouseKind,
     SelectMenu, WheelInput,
 };
+use i18n::{error_text, t, tr};
 use ui::{ContextMenu, ContextMenuEntry, IconPosition, prelude::*};
 use util::ResultExt as _;
 
@@ -364,21 +365,21 @@ impl BrowserView {
     pub(crate) fn render_page_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let OpenDialog { dialog, answer } = self.painting.dialog.as_ref()?;
         let (text, yes, no) = match dialog.kind {
-            DialogKind::Alert => (dialog.message.clone(), "OK", None),
+            DialogKind::Alert => (dialog.message.clone(), t("OK"), None),
             DialogKind::Confirm | DialogKind::Prompt => {
-                (dialog.message.clone(), "OK", Some("Cancel"))
+                (dialog.message.clone(), t("OK"), Some(t("Cancel")))
             }
             DialogKind::BeforeUnload => (
-                "Leave this page? What you entered may not be saved.".to_string(),
-                "Leave",
-                Some("Stay"),
+                t("Leave this page? What you entered may not be saved.").to_string(),
+                t("Leave"),
+                Some(t("Stay")),
             ),
         };
         // The words are the page's, and must not pass for Zode's.
         let asker = Url::parse(&dialog.url)
             .ok()
             .and_then(|url| Some(url.host_str()?.to_string()))
-            .unwrap_or_else(|| "This page".to_string());
+            .unwrap_or_else(|| t("This page").to_string());
         Some(
             page_bar(cx)
                 .h_auto()
@@ -394,7 +395,7 @@ impl BrowserView {
                 }))
                 .child(Icon::new(IconName::Info).size(IconSize::Small))
                 .child(
-                    Label::new(format!("{asker} says:"))
+                    Label::new(tr!("{asker} says:", asker))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -547,7 +548,7 @@ impl BrowserView {
         let files = match answer {
             Ok(files) => files.unwrap_or_default(),
             Err(error) => {
-                self.notice = Some(format!("{error:#}").into());
+                self.notice = Some(error_text(&error).into());
                 cx.notify();
                 Vec::new()
             }
@@ -726,7 +727,7 @@ impl BrowserView {
                 Ok(None) => {}
                 Err(error) => {
                     log::error!("copying from a page: {error:#}");
-                    this.notice = Some(format!("{error:#}").into());
+                    this.notice = Some(error_text(&error).into());
                     cx.notify();
                 }
             })

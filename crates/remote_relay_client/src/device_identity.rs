@@ -6,6 +6,7 @@
 //! while leaking it lets anyone who also controls the relay impersonate every
 //! browser this device trusts.
 
+use i18n::{mark, tr_message};
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock},
@@ -99,18 +100,21 @@ async fn load_or_create_at(
     let stored = provider
         .read_credentials(url, cx)
         .await
-        .context("the keychain could not be read")?;
+        .context(mark("the keychain could not be read"))?;
 
     if let Some((_, payload)) = stored {
         // The keychain hands back a plain Vec holding the private key.
         let payload = Zeroizing::new(payload);
-        match decode_keypair(&payload).context("the stored device key could not be checked")? {
+        match decode_keypair(&payload)
+            .context(mark("the stored device key could not be checked"))?
+        {
             StoredKey::Valid(keypair) => return Ok(Arc::new(keypair)),
-            StoredKey::UnknownFormat(length) => bail!(
-                "the stored device key is {length} bytes, not {}, so it was left as it is; \
+            StoredKey::UnknownFormat(length) => bail!(tr_message!(
+                "the stored device key is {length} bytes, not {expected}, so it was left as it is; \
                  remove it from the keychain to make a new one",
-                KEY_LEN * 2
-            ),
+                length,
+                expected = KEY_LEN * 2
+            )),
             StoredKey::Mismatched => log::warn!(
                 "the stored device key does not match its own public key; making a new one, \
                  which means paired devices must pair again"
@@ -118,12 +122,14 @@ async fn load_or_create_at(
         }
     }
 
-    let keypair = DeviceKeypair::generate().context("a device key could not be generated")?;
+    let keypair = DeviceKeypair::generate().context(mark("a device key could not be generated"))?;
     let payload = Zeroizing::new(encode_keypair(&keypair));
     provider
         .write_credentials(url, user_id, &payload, cx)
         .await
-        .context("the new device key could not be saved to the keychain")?;
+        .context(mark(
+            "the new device key could not be saved to the keychain",
+        ))?;
     Ok(Arc::new(keypair))
 }
 

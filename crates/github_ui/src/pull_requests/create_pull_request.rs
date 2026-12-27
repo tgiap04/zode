@@ -2,6 +2,7 @@
 //! push it may need first, and the request itself. The form is in
 //! `create_modal`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
@@ -11,21 +12,26 @@ use git_ui::branch_panel::linked_issue;
 use git_ui::pull_request_host::{
     LinkedIssue, OpenedPullRequest, PullRequestHost, PullRequestText, push_branch, remote_head,
 };
+use github::check_log_tail::clean_text;
 use github::{
     GithubBackend, GithubError, NewPullRequest, PullRequestLink, RepositoryId, parse_github_remote,
 };
-use gpui::{App, AppContext as _, AsyncApp, Entity, SharedString, Task, Window};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, SharedString, Task, Window};
+use i18n::{mark, tr};
 use project::Project;
 use project::git_store::Repository;
 use workspace::Workspace;
+use zode_actions::IssueReference;
 
-use crate::github_view::{AuthState, GithubView};
+use crate::github_view::{AuthState, DetailKey, GithubView};
 use crate::github_view_session::{
     SessionStamp, current_session_backend, is_live_session, report_if_revoked,
     session_ended_message,
 };
 use crate::pull_requests::create_modal::CreatePullRequestDialog;
 use crate::pull_requests::pr_checkout::find_checkout_target;
+use crate::pull_requests::pr_detail_view::open_pull_request_detail;
+use crate::untrusted_text::reveal_hidden_characters;
 
 fn is_same(one: &RepositoryId, other: &RepositoryId) -> bool {
     one.full_name().eq_ignore_ascii_case(&other.full_name())
@@ -99,10 +105,11 @@ impl Route {
 
 /// Why a branch that is its repository's default one is not pushed.
 pub(crate) fn default_branch_problem(route: &Route) -> String {
-    format!(
-        "{} is the default branch of {}, and Zode does not push to it for a pull request. Make a \
+    tr!(
+        "{branch} is the default branch of {head}, and Zode does not push to it for a pull request. Make a \
          branch for the change first.",
-        route.branch, route.head
+        branch = route.branch,
+        head = route.head
     )
 }
 
@@ -113,16 +120,31 @@ const CLOSING_WORDS: [&str; 9] = [
 
 /// How a pull request in `base` names `issue`.
 pub(crate) fn issue_reference(issue: &LinkedIssue, base: &RepositoryId) -> String {
-    if issue.repository.eq_ignore_ascii_case(&base.full_name()) {
-        format!("#{}", issue.number)
-    } else {
-        format!("{}#{}", issue.repository, issue.number)
+    match &issue.reference {
+        IssueReference::GitHub { repository, number }
+            if repository.eq_ignore_ascii_case(&base.full_name()) =>
+        {
+            format!("#{number}")
+        }
+        reference => full_reference(reference),
     }
+}
+
+fn full_reference(reference: &IssueReference) -> String {
+    match reference {
+        IssueReference::GitHub { repository, number } => format!("{repository}#{number}"),
+        IssueReference::Tracker { key, .. } => clean_text(key),
+    }
+}
+
+/// Whether merging a pull request on GitHub can close `issue`.
+pub(crate) fn can_close(issue: &LinkedIssue) -> bool {
+    matches!(issue.reference, IssueReference::GitHub { .. })
 }
 
 /// Where `body`, in lowercase, names `issue`.
 fn mentions(body: &str, issue: &LinkedIssue, base: &RepositoryId) -> Vec<usize> {
-    let full = format!("{}#{}", issue.repository, issue.number);
+    let full = full_reference(&issue.reference);
     [issue_reference(issue, base), full, issue.url.clone()]
         .iter()
         .map(|name| name.to_ascii_lowercase())
@@ -170,6 +192,9 @@ fn without_comments_and_code(body: &str) -> String {
 /// Whether merging a pull request with `body` into `base` may close `issue`.
 /// Also true of a few ways to write it that GitHub might pass over.
 pub(crate) fn closes(body: &str, issue: &LinkedIssue, base: &RepositoryId) -> bool {
+    if !can_close(issue) {
+        return false;
+    }
     let body = body.to_ascii_lowercase();
     mentions(&body, issue, base).into_iter().any(|start| {
         let before = body[..start].trim_end();
@@ -182,13 +207,15 @@ pub(crate) fn closes(body: &str, issue: &LinkedIssue, base: &RepositoryId) -> bo
 }
 
 /// `body` with the line that ties the pull request to `issue`, unless what is
-/// asked for is in it already.
+/// asked for is in it already. One GitHub cannot close is only referred to, by
+/// its key: the tracker's address is not for whoever reads the repository.
 pub(crate) fn body_with_issue(
     body: &str,
     issue: &LinkedIssue,
     close: bool,
     base: &RepositoryId,
 ) -> String {
+    let close = close && can_close(issue);
     let is_there = if close {
         without_comments_and_code(body)
             .lines()
@@ -346,7 +373,7 @@ pub(crate) fn signed_in(workspace: &Entity<Workspace>, cx: &mut App) -> Task<Opt
     })
 }
 
-const NOT_SIGNED_IN: &str = "Sign in to GitHub in Zode's GitHub tab first";
+const NOT_SIGNED_IN: &str = mark("Sign in to GitHub in Zode's GitHub tab first");
 
 /// Ends the sign-in everywhere when GitHub says it is no longer good.
 fn report_failure<T>(result: &Result<T>, signed_in: &SignedIn, cx: &mut AsyncApp) {
@@ -419,6 +446,16 @@ fn open_form(
     })
 }
 
+/// The repository branches are pushed to, and the one their pull requests are
+/// opened in: the same unless there is a fork's `upstream`.
+fn head_and_base(repository: &Repository) -> Option<(RepositoryId, RepositoryId)> {
+    let parse = |url: &Option<String>| url.as_deref().and_then(parse_github_remote);
+    let origin = parse(&repository.remote_origin_url);
+    let upstream = parse(&repository.remote_upstream_url);
+    let head = origin.clone().or_else(|| upstream.clone())?;
+    Some((head, upstream.or(origin)?))
+}
+
 /// Registered with `git_ui`, whose "Create Pull Request" asks for the form.
 pub(crate) struct GithubPullRequests;
 
@@ -426,6 +463,59 @@ impl PullRequestHost for GithubPullRequests {
     fn target(&self, repository: &Repository) -> Option<SharedString> {
         let base = route(repository)?.bases.into_iter().next()?;
         Some(base.to_string().into())
+    }
+
+    fn branch_pull_requests(
+        &self,
+        workspace: &Workspace,
+        repository: &Repository,
+        branches: Vec<String>,
+        cx: &App,
+    ) -> Option<Task<Result<HashMap<String, github::BranchPullRequest>>>> {
+        let (head, base) = head_and_base(repository)?;
+        // Only a tab already signed in: nothing here signs anybody in.
+        let (backend, session) = current_session_backend(workspace, cx)?;
+        let lookup = backend.branch_pull_requests(&base, &head, branches);
+        Some(cx.spawn(async move |cx| {
+            let found = lookup.await;
+            if let Err(error) = &found {
+                cx.update(|cx| report_if_revoked(error, &session, cx));
+            }
+            Ok(found?
+                .into_iter()
+                .map(|(branch, mut pull_request)| {
+                    pull_request.title = reveal_hidden_characters(&pull_request.title).into_owned();
+                    (branch, pull_request)
+                })
+                .collect())
+        }))
+    }
+
+    fn open_pull_request(
+        &self,
+        workspace: &mut Workspace,
+        repository: Entity<Repository>,
+        number: u64,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some((_, base)) = head_and_base(repository.read(cx)) else {
+            return;
+        };
+        match current_session_backend(workspace, cx) {
+            Some((backend, session)) => {
+                let key = DetailKey {
+                    repository: base,
+                    number,
+                };
+                open_pull_request_detail(workspace, backend, session, key, window, cx);
+            }
+            // The tab was closed since the card was drawn.
+            None => cx.open_url(&format!(
+                "https://github.com/{}/pull/{number}",
+                base.full_name()
+            )),
+        }
     }
 
     fn open_form(

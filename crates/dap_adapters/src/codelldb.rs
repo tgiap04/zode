@@ -6,6 +6,7 @@ use collections::HashMap;
 use dap::adapters::{DebugTaskDefinition, latest_github_release};
 use futures::StreamExt;
 use gpui::AsyncApp;
+use i18n::{mark, t, tr, tr_message};
 use serde_json::Value;
 use task::{DebugRequest, DebugScenario, ZodeDebugConfig};
 use util::fs::remove_matching;
@@ -28,7 +29,7 @@ impl CodeLldbDebugAdapter {
     ) -> Result<dap::StartDebuggingRequestArguments> {
         let obj = configuration
             .as_object_mut()
-            .context("CodeLLDB is not a valid json object")?;
+            .context(mark("CodeLLDB is not a valid json object"))?;
 
         // CodeLLDB uses `name` for a terminal label.
         obj.entry("name")
@@ -56,7 +57,10 @@ impl CodeLldbDebugAdapter {
             "aarch64" => "arm64",
             "x86_64" => "x64",
             unsupported => {
-                anyhow::bail!("unsupported architecture {unsupported}");
+                anyhow::bail!(tr_message!(
+                    "unsupported architecture {unsupported}",
+                    unsupported
+                ));
             }
         };
         let platform = match std::env::consts::OS {
@@ -64,7 +68,10 @@ impl CodeLldbDebugAdapter {
             "linux" => "linux",
             "windows" => "win32",
             unsupported => {
-                anyhow::bail!("unsupported operating system {unsupported}");
+                anyhow::bail!(tr_message!(
+                    "unsupported operating system {unsupported}",
+                    unsupported
+                ));
             }
         };
         let asset_name = format!("codelldb-{platform}-{arch}.vsix");
@@ -338,7 +345,10 @@ impl DebugAdapter for CodeLldbDebugAdapter {
             .or(self.path_to_codelldb.get().cloned());
 
         if command.is_none() {
-            delegate.output_to_console(format!("Checking latest version of {}...", self.name()));
+            delegate.output_to_console(tr!(
+                "Checking latest version of {name}...",
+                name = self.name()
+            ));
             let adapter_path = paths::debug_adapters_dir().join(&Self::ADAPTER_NAME);
             let version_path = match self.fetch_latest_adapter_version(delegate).await {
                 Ok(version) => {
@@ -355,22 +365,22 @@ impl DebugAdapter for CodeLldbDebugAdapter {
                     version_path
                 }
                 Err(e) => {
-                    delegate.output_to_console("Unable to fetch latest version".to_string());
+                    delegate.output_to_console(t("Unable to fetch latest version").to_string());
                     log::error!("Error fetching latest version of {}: {}", self.name(), e);
-                    delegate.output_to_console(format!(
-                        "Searching for adapters in: {}",
-                        adapter_path.display()
+                    delegate.output_to_console(tr!(
+                        "Searching for adapters in: {adapter_path}",
+                        adapter_path = adapter_path.display()
                     ));
                     let mut paths = delegate
                         .fs()
                         .read_dir(&adapter_path)
                         .await
-                        .context("No cached adapter directory")?;
+                        .context(mark("No cached adapter directory"))?;
                     paths
                         .next()
                         .await
-                        .context("No cached adapter found")?
-                        .context("No cached adapter found")?
+                        .context(mark("No cached adapter found"))?
+                        .context(mark("No cached adapter found"))?
                 }
             };
             let adapter_dir = version_path.join("extension").join("adapter");

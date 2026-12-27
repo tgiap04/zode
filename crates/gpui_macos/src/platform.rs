@@ -31,7 +31,7 @@ use gpui::{
     Action, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, DisplayWakeLock,
     ForegroundExecutor, KeyContext, Keymap, Menu, MenuItem, Notification, OsMenu, OwnedMenu,
     PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper,
-    PlatformTextSystem, PlatformWindow, Result, SystemMenuType, Task, ThermalState,
+    PlatformTextSystem, PlatformWindow, Result, SystemMenuType, SystemWakeLock, Task, ThermalState,
     WindowAppearance, WindowParams,
 };
 use itertools::Itertools;
@@ -282,7 +282,7 @@ impl MacPlatform {
                 menu_item.setSubmenu_(menu);
                 application_menu.addItem_(menu_item);
 
-                if menu_config.name == "Window" {
+                if menu_config.is_window_menu {
                     let app: id = msg_send![APP_CLASS, sharedApplication];
                     app.setWindowsMenu_(menu);
                 }
@@ -440,6 +440,7 @@ impl MacPlatform {
                     name,
                     items,
                     disabled,
+                    ..
                 }) => {
                     let item = NSMenuItem::new(nil).autorelease();
                     let submenu = NSMenu::new(nil).autorelease();
@@ -979,27 +980,28 @@ impl Platform for MacPlatform {
         // by definition not an idle system -- so this one assertion covers both
         // halves of what was asked for, and there is no second assertion to
         // balance against it.
-        let assertion_type = CFString::from_static_string("PreventUserIdleDisplaySleep");
-        let name = CFString::new(reason);
-        let mut id: IOPMAssertionID = 0;
-        let result = unsafe {
-            IOPMAssertionCreateWithName(
-                assertion_type.as_concrete_TypeRef(),
-                K_IOPM_ASSERTION_LEVEL_ON,
-                name.as_concrete_TypeRef(),
-                &mut id,
-            )
-        };
-        if result != K_IO_RETURN_SUCCESS {
-            log::warn!("could not ask macOS to keep the display awake: IOReturn {result:#x}");
-            return None;
+        hold_power_assertion("PreventUserIdleDisplaySleep", reason)
+    }
+
+    fn can_keep_system_awake(&self) -> bool {
+        true
+    }
+
+    fn keep_system_awake(&self, reason: &str) -> Option<SystemWakeLock> {
+        hold_power_assertion("PreventUserIdleSystemSleep", reason)
+    }
+
+    fn set_dock_badge(&self, count: usize) {
+        unsafe {
+            let app: id = msg_send![APP_CLASS, sharedApplication];
+            let dock_tile: id = msg_send![app, dockTile];
+            let label: id = if count == 0 {
+                nil
+            } else {
+                ns_string(&count.to_string())
+            };
+            let _: () = msg_send![dock_tile, setBadgeLabel: label];
         }
-        Some(DisplayWakeLock::new(move || {
-            let result = unsafe { IOPMAssertionRelease(id) };
-            if result != K_IO_RETURN_SUCCESS {
-                log::warn!("could not release the display-awake assertion: IOReturn {result:#x}");
-            }
-        }))
     }
 
     fn system_idle_time(&self) -> Option<std::time::Duration> {
@@ -1425,6 +1427,32 @@ pub(crate) unsafe fn get_mac_platform(object: &mut Object) -> &MacPlatform {
         assert!(!platform_ptr.is_null());
         &*(platform_ptr as *const MacPlatform)
     }
+}
+
+/// Takes an IOKit power assertion of `assertion_type`, released when the
+/// returned lock is dropped. `pmset -g assertions` lists it under `reason`.
+fn hold_power_assertion(assertion_type: &'static str, reason: &str) -> Option<DisplayWakeLock> {
+    let type_name = CFString::from_static_string(assertion_type);
+    let name = CFString::new(reason);
+    let mut id: IOPMAssertionID = 0;
+    let result = unsafe {
+        IOPMAssertionCreateWithName(
+            type_name.as_concrete_TypeRef(),
+            K_IOPM_ASSERTION_LEVEL_ON,
+            name.as_concrete_TypeRef(),
+            &mut id,
+        )
+    };
+    if result != K_IO_RETURN_SUCCESS {
+        log::warn!("could not take the {assertion_type} assertion: IOReturn {result:#x}");
+        return None;
+    }
+    Some(DisplayWakeLock::new(move || {
+        let result = unsafe { IOPMAssertionRelease(id) };
+        if result != K_IO_RETURN_SUCCESS {
+            log::warn!("could not release the {assertion_type} assertion: IOReturn {result:#x}");
+        }
+    }))
 }
 
 extern "C" fn will_finish_launching(_this: &mut Object, _: Sel, _: id) {

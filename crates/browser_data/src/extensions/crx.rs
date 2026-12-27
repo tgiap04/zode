@@ -2,6 +2,7 @@
 //! signatures, then a zip archive. Follows Chromium's `crx_verifier.cc`.
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use i18n::mark;
 use ring::{digest, signature};
 
 const MAX_HEADER_LENGTH: usize = 256 * 1024;
@@ -11,7 +12,7 @@ const MAX_PROOFS: usize = 8;
 const SIGNED_DATA_PREFIX: &[u8] = b"CRX3 SignedData\x00";
 const RSA_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const ELLIPTIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
-const DAMAGED: &str = "The extension package is damaged.";
+const DAMAGED: &str = mark("The extension package is damaged.");
 
 // Field numbers from `crx3.proto`.
 const RSA_PROOF: u64 = 2;
@@ -48,10 +49,10 @@ pub(super) fn id_of(key: &[u8]) -> String {
 pub(super) fn verify<'a>(bytes: &'a [u8], id: &str) -> Result<Verified<'a>> {
     let rest = bytes
         .strip_prefix(b"Cr24")
-        .context("That file is not a Chrome extension package.")?;
+        .context(mark("That file is not a Chrome extension package."))?;
     let (version, rest) = rest.split_first_chunk::<4>().context(DAMAGED)?;
     if u32::from_le_bytes(*version) != 3 {
-        bail!("Only CRX3 extension packages can be installed.");
+        bail!(mark("Only CRX3 extension packages can be installed."));
     }
     let (length, rest) = rest.split_first_chunk::<4>().context(DAMAGED)?;
     let length = u32::from_le_bytes(*length) as usize;
@@ -71,12 +72,12 @@ pub(super) fn verify<'a>(bytes: &'a [u8], id: &str) -> Result<Verified<'a>> {
         }
     }
     if proofs.len() > MAX_PROOFS {
-        bail!("The extension package has too many signatures.");
+        bail!(mark("The extension package has too many signatures."));
     }
     let signed_header = signed_header.context(DAMAGED)?;
     let declared = field(signed_header, SIGNED_DATA_ID)?;
     if declared.len() != 16 || id_from_hash(declared) != id {
-        bail!("The package belongs to a different extension.");
+        bail!(mark("The package belongs to a different extension."));
     }
 
     let message = [
@@ -96,17 +97,19 @@ pub(super) fn verify<'a>(bytes: &'a [u8], id: &str) -> Result<Verified<'a>> {
         } else {
             &signature::ECDSA_P256_SHA256_ASN1
         };
-        let public_key =
-            subject_public_key(key, key_type).context("The package has an unreadable key.")?;
+        let public_key = subject_public_key(key, key_type)
+            .context(mark("The package has an unreadable key."))?;
         signature::UnparsedPublicKey::new(algorithm, public_key)
             .verify(&message, signed)
-            .map_err(|_| anyhow!("The package's signature does not match its contents."))?;
+            .map_err(|_| anyhow!(mark("The package's signature does not match its contents.")))?;
         if id_of(key) == id {
             own_key = Some(key);
         }
     }
     Ok(Verified {
-        public_key: own_key.context("The package is not signed by the extension's own key.")?,
+        public_key: own_key.context(mark(
+            "The package is not signed by the extension's own key.",
+        ))?,
         archive,
     })
 }

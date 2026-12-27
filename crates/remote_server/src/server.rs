@@ -2,6 +2,7 @@ mod execution_mirror;
 mod footprint_meters;
 mod headless_project;
 mod headless_terminals;
+mod host_ports;
 mod host_processes;
 mod server_log;
 

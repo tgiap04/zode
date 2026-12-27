@@ -265,7 +265,8 @@ biết nó thuộc thư mục nào.
 `capabilities` trong `hello_ack` liệt kê những gì host phục vụ: luôn có `terminal`,
 rồi `files`, `ide` và `sessions` theo thứ tự đó, mỗi cái chỉ khi nó được phục vụ,
 rồi `upload` khi nó được phục vụ, rồi `open` khi nó được phục vụ (đi cùng
-`sessions`), và cuối cùng luôn có `push`.
+`sessions`), rồi `workspace` khi nó được phục vụ (đi cùng `files`), và cuối cùng luôn
+có `push`.
 Yêu cầu mà capability của nó thiếu sẽ được trả lời bằng `error` code
 `unsupported`.
 
@@ -759,6 +760,105 @@ không kèm `worktree_id`.
 | `internal`     | Không khởi động được terminal, hoặc quá 30 giây.                                                                                                 |
 
 Thiết bị gửi `terminal_opened` hoặc `agent_opened` sẽ nhận `malformed`.
+
+### Kênh workspace
+
+```
+→ {"t":"terminal_attach","terminal_id":"zode:workspace","stream_id":9}
+← {"t":"terminal_attached","terminal_id":"zode:workspace","stream_id":9,"columns":0,"rows":0}
+```
+
+Những gì thiết bị hỏi về công việc trong một thư mục đang mở, và những thay đổi nó
+làm ở đó, không đi bằng thông điệp điều khiển: gặp thông điệp điều khiển lạ là bên
+nhận báo lỗi. Chúng đi trên một stream riêng, mở bằng cách attach vào id dành riêng
+`zode:workspace`, không terminal nào mang id này.
+
+- **Capability.** Host liệt kê `workspace` trong `capabilities` của `hello_ack` khi
+  nó liệt kê `files`. Thiết bị chỉ attach vào `zode:workspace` ở host có liệt kê
+  nó; host cũ hơn trả lời `not_found`, như với mọi terminal nó không có.
+- **Đóng khung.** Cả hai chiều, stream chở các message nối tiếp nhau: 4 byte độ dài
+  big-endian, rồi đúng ngần ấy byte JSON UTF-8, tối đa 2 MiB. Một message có thể bị
+  cắt ở bất kỳ đâu giữa các frame data. Mỗi phiên có một kênh; attach lần nữa thì
+  kênh mới thay kênh cũ. Độ dài vượt giới hạn, hoặc message không có `id`, làm kênh
+  đóng bằng `terminal_closed`, còn phiên vẫn chạy tiếp.
+- **Id.** Mỗi yêu cầu có một `id` do thiết bị chọn, và mọi trả lời lặp lại nó. Trả
+  lời cho các yêu cầu khác nhau có thể đến theo thứ tự bất kỳ.
+- **Yêu cầu lạ.** Yêu cầu, hoặc loại thay đổi, mà host không biết được trả lời bằng
+  `error` code `unsupported`, và kênh vẫn chạy tiếp. Bên đọc bỏ qua trường nó không
+  biết.
+
+| `t` của yêu cầu     | Trường                        | Trả lời bằng                        |
+| ------------------- | ----------------------------- | ----------------------------------- |
+| `changes`           | `root`                        | `changes`                           |
+| `change_diff`       | `root`, `path`                | các `part`, rồi `change_diff`       |
+| `file`              | `root`, `path`                | các `part`, rồi `file`              |
+| `pull_request`      | `root`                        | `pull_request`                      |
+| `pull_request_diff` | `root`, `number`, `path`      | các `part`, rồi `pull_request_diff` |
+| `usage`             | không có                      | `usage`                             |
+| `write`             | `operation`, `root`, `change` | `done`                              |
+| `outcome`           | `operation`                   | kết quả của lần ghi mang tên đó     |
+| `cancel`            | `operation`                   | cũng vậy, sau khi lần ghi đã dừng   |
+
+`root` là id mà `files_list` đặt cho một thư mục đang mở, `path` tính từ thư mục đó
+và dùng `/`. Yêu cầu nào cũng có thể được trả lời bằng `error`: `code` và `message`.
+
+```
+→ {"id":1,"t":"file","root":"3","path":"src/main.rs"}
+← {"id":1,"t":"part","index":0,"text":"fn main() {}\n"}
+← {"id":1,"t":"file","parts":1,"version":"9f2c…","can_change":true}
+→ {"id":2,"t":"write","operation":"5b1e…","root":"3","change":{"kind":"save_file","path":"src/main.rs","version":"9f2c…","text":"fn main() { run() }\n"}}
+← {"id":2,"t":"done","version":"c07a…"}
+```
+
+- **Từng phần.** File hay diff đến thành các `part`, mỗi phần tối đa 32 KiB văn bản,
+  `index` đếm từ 0; trả lời kết thúc cho biết có bao nhiêu phần. Bên đọc đếm ra số
+  khác thì bỏ câu trả lời đó. File trên 1 MiB là `too_large`; diff của một file dài
+  quá 512 KiB bị cắt ở ranh giới dòng, kèm `truncated`.
+- **Thay đổi.** `change.kind` là `stage` hoặc `unstage` (kèm `paths`), `discard`
+  (`files`, mỗi file gồm `path` và `version`), `commit` (`message`,
+  `staged_version`), `push` (`to`), `save_file` (`path`, `version`, `text`, tối đa
+  256 KiB), `comment` (`number`, `body`), `review` (`number`, `head`, `verdict` là
+  `approve` hoặc `request_changes`, `body`), hoặc `merge` (`number`, `head`, `method`
+  là `merge`, `squash` hoặc `rebase`). Mỗi thay đổi nêu tối đa 500 file.
+- **Đúng thứ đã đọc.** Thay đổi phải nhắc lại những gì thiết bị đã được cho xem. Với
+  `save_file`, `version` là giá trị `file` đã trả; với `discard`, là giá trị `changes`
+  trả kèm từng file. `staged_version` và `push_to` (gửi lại trong `to`) cũng lấy từ
+  `changes`, còn `head` là commit mà `pull_request` đã trả. Nếu có thứ nào nay đã khác,
+  hoặc file định bỏ đang có phần sửa chưa lưu trên host, thì trả lời là `changed` và
+  không làm gì cả.
+- **Push đi đâu.** `push_to` gồm remote và nhánh, ví dụ `origin/feature`: nhánh cùng
+  tên, trừ khi cấu hình Git quy định khác (`push.default` là `upstream`,
+  `remote.<name>.push`, `branch.<name>.pushRemote` hoặc `remote.pushDefault`). Host bỏ
+  trống trường này khi nó sẽ từ chối push; lúc đó `push` không kèm `to` sẽ được trả
+  lời bằng lý do.
+- **Chỉ một lần.** `operation` là tên cố định của một lần ghi, tối đa 64 byte. Host
+  giữ trong bộ nhớ 64 lần ghi gần nhất của mỗi thiết bị cùng kết quả, xuyên suốt các
+  phiên. `write` đến lần nữa thì được trả lời bằng kết quả đó chứ không làm lại;
+  cùng tên mà khác thay đổi là `malformed`. Lần ghi vẫn chạy tiếp khi phiên của nó
+  kết thúc. Thiết bị lỡ mất câu trả lời thì gửi `outcome`, không bao giờ gửi lại
+  `write`; khi đó `not_found` nghĩa là host không biết kết quả.
+- **Dừng.** `cancel` dừng một lần ghi còn đang chạy, cùng git và các hook nó đã khởi
+  động. Lần ghi cũng bị dừng sau 10 phút, và khi thiết bị của nó bị quên. Lần ghi đã
+  bị dừng là `unconfirmed`: có thể một phần đã xong.
+- **Quyền.** Host là bên quyết định. Trong thư mục ở Restricted Mode, hoặc chưa được
+  xét tin cậy, mọi `write` là `restricted`, còn lại vẫn được trả lời; `can_change`
+  trong trả lời chỉ để thiết bị ẩn đi những gì sẽ bị từ chối. Đường dẫn riêng tư, bị
+  loại, là symlink hoặc nằm ngoài thư mục đều là `not_found`.
+- **Giới hạn.** Mỗi thiết bị một lần ghi mỗi lúc trong một repository, tính trên mọi
+  phiên của nó; lần khác là `busy`. Số yêu cầu một phiên được để chờ tính chung với [File](#files),
+  quá mức thì trả lời là `rate_limited`.
+
+| Code             | Khi nào                                                                                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `restricted`     | Thư mục chỉ được xem.                                                                                            |
+| `changed`        | File, phần đã stage, đích push hoặc pull request không còn như lúc thiết bị đọc.                                 |
+| `needs_computer` | Git hỏi passphrase hay đăng nhập, chưa đăng nhập GitHub, hoặc phải chọn remote: những việc đó làm trên máy tính. |
+| `refused`        | Git, một hook hoặc GitHub từ chối. `message` giữ nguyên lời của nó.                                              |
+| `unconfirmed`    | Không nhận được trả lời của GitHub, hoặc lần ghi bị đứt hay bị dừng giữa chừng. Có thể nó đã xong.               |
+| `busy`           | Một lần ghi khác của thiết bị trong cùng repository chưa xong.                                                   |
+| `unsupported`    | Host không biết yêu cầu này, hoặc không làm được cho thư mục này.                                                |
+
+Các code ở [Lỗi](#errors) cũng được dùng.
 
 ### Push
 

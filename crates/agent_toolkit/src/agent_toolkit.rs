@@ -7,9 +7,12 @@
 
 pub mod accounts;
 pub mod automations;
+pub mod mcp_catalog;
+pub mod mcp_import;
 pub mod mcp_servers;
 pub mod orchestration;
 pub mod pricing;
+pub mod separate_accounts;
 pub mod skills;
 pub mod store;
 pub mod token_stats;

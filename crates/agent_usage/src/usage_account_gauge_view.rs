@@ -2,6 +2,7 @@
 //! `AccountUsageGauge.tsx` and `account-card-usage.tsx` (MIT).
 
 use gpui::{AnyElement, FontWeight};
+use i18n::t;
 use settings::Settings as _;
 use ui::{design_metrics::overlay, prelude::*};
 use workspace::StatusBarSettings;
@@ -90,9 +91,11 @@ fn stacked_row(id: &str, index: usize, row: &GaugeRow, cx: &App) -> AnyElement {
 pub(crate) fn render_gauge(id: &str, gauge: &Gauge, cx: &App) -> AnyElement {
     match gauge {
         Gauge::Nothing => div().into_any_element(),
-        Gauge::Reading => words(id, "reading", "Reading usage…", None),
-        Gauge::Unavailable(why) => words(id, "unavailable", "Usage unavailable", Some(why.clone())),
-        Gauge::NotChecked(why) => words(id, "unchecked", "No reading yet", Some(why.clone())),
+        Gauge::Reading => words(id, "reading", t("Reading usage…"), None),
+        Gauge::Unavailable(why) => {
+            words(id, "unavailable", t("Usage unavailable"), Some(why.clone()))
+        }
+        Gauge::NotChecked(why) => words(id, "unchecked", t("No reading yet"), Some(why.clone())),
         Gauge::Text(said) => words(id, "text", said, None),
         Gauge::Stacked(rows) => v_flex()
             .w_full()
@@ -135,7 +138,7 @@ fn summary_row(id: &str, row: &SummaryRow, cx: &App) -> AnyElement {
         .when(row.blocked.is_some(), |element| element.opacity(0.5))
         .child(muted(row.period.clone(), overlay::USAGE_PANEL_SMALL_SIZE));
     let element = if row.stale {
-        element.child(text("Stale", overlay::USAGE_PANEL_STATUS_SIZE).color(Color::Warning))
+        element.child(text(t("Stale"), overlay::USAGE_PANEL_STATUS_SIZE).color(Color::Warning))
     } else {
         let color = match usage_tone(row.used) {
             UsageTone::Healthy => Color::Default,
@@ -161,9 +164,9 @@ fn summary_row(id: &str, row: &SummaryRow, cx: &App) -> AnyElement {
 pub fn account_summary(id: &str, usage: &AccountUsage, cx: &App) -> AnyElement {
     let setting = StatusBarSettings::get_global(cx).agent_usage_percent;
     match summary(usage, setting, chrono::Utc::now()) {
-        Summary::Reading => words(id, "reading", "Reading usage…", None),
-        Summary::Unavailable(why) => words(id, "unavailable", "Usage unavailable", Some(why)),
-        Summary::NotChecked(why) => words(id, "unchecked", "No reading yet", Some(why)),
+        Summary::Reading => words(id, "reading", t("Reading usage…"), None),
+        Summary::Unavailable(why) => words(id, "unavailable", t("Usage unavailable"), Some(why)),
+        Summary::NotChecked(why) => words(id, "unchecked", t("No reading yet"), Some(why)),
         Summary::Text(said) => words(id, "text", &said, None),
         Summary::Rows(rows) => v_flex()
             .gap(px(2.))

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use fs::Fs;
@@ -8,7 +9,7 @@ use language::{BinaryStatus, LanguageMatcher, LanguageName, LoadedLanguage};
 use lsp::LanguageServerName;
 use parking_lot::RwLock;
 
-use crate::Extension;
+use crate::{Extension, PanelExtension};
 
 #[derive(Default)]
 struct GlobalExtensionHostProxy(Arc<ExtensionHostProxy>);
@@ -33,6 +34,7 @@ pub struct ExtensionHostProxy {
     debug_adapter_provider_proxy: RwLock<Option<Arc<dyn ExtensionDebugAdapterProviderProxy>>>,
     database_driver_proxy: RwLock<Option<Arc<dyn ExtensionDatabaseDriverProxy>>>,
     language_model_provider_proxy: RwLock<Option<Arc<dyn ExtensionLanguageModelProviderProxy>>>,
+    panel_proxy: RwLock<Option<Arc<dyn ExtensionPanelProxy>>>,
 }
 
 impl ExtensionHostProxy {
@@ -59,6 +61,7 @@ impl ExtensionHostProxy {
             debug_adapter_provider_proxy: RwLock::default(),
             database_driver_proxy: RwLock::default(),
             language_model_provider_proxy: RwLock::default(),
+            panel_proxy: RwLock::default(),
         }
     }
 
@@ -103,6 +106,10 @@ impl ExtensionHostProxy {
         self.language_model_provider_proxy
             .write()
             .replace(Arc::new(proxy));
+    }
+
+    pub fn register_panel_proxy(&self, proxy: impl ExtensionPanelProxy) {
+        self.panel_proxy.write().replace(Arc::new(proxy));
     }
 }
 
@@ -516,5 +523,42 @@ impl ExtensionLanguageModelProviderProxy for ExtensionHostProxy {
         };
 
         proxy.unregister_language_model_provider(provider_id, cx)
+    }
+}
+
+pub trait ExtensionPanelProxy: Send + Sync + 'static {
+    /// Offers every panel and file view in the manifest of `extension`.
+    fn register_panels(&self, extension: Arc<dyn PanelExtension>, cx: &mut App);
+
+    fn unregister_panels(&self, extension_id: Arc<str>, cx: &mut App);
+
+    /// Asks for a panel or file view to be drawn again, `after` from now.
+    /// Called from outside the main thread, as often as an extension likes.
+    fn request_redraw(&self, extension_id: Arc<str>, id: Arc<str>, after: Duration);
+}
+
+impl ExtensionPanelProxy for ExtensionHostProxy {
+    fn register_panels(&self, extension: Arc<dyn PanelExtension>, cx: &mut App) {
+        let Some(proxy) = self.panel_proxy.read().clone() else {
+            return;
+        };
+
+        proxy.register_panels(extension, cx)
+    }
+
+    fn unregister_panels(&self, extension_id: Arc<str>, cx: &mut App) {
+        let Some(proxy) = self.panel_proxy.read().clone() else {
+            return;
+        };
+
+        proxy.unregister_panels(extension_id, cx)
+    }
+
+    fn request_redraw(&self, extension_id: Arc<str>, id: Arc<str>, after: Duration) {
+        let Some(proxy) = self.panel_proxy.read().clone() else {
+            return;
+        };
+
+        proxy.request_redraw(extension_id, id, after)
     }
 }

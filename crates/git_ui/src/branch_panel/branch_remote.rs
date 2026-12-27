@@ -8,6 +8,7 @@
 use anyhow::{Context as _, anyhow};
 use git::repository::{Branch, FetchOptions, Remote, UpstreamTracking};
 use gpui::{Task, Window};
+use i18n::{tr, tr_message};
 use project::git_store::RepositoryId;
 use ui::prelude::*;
 
@@ -37,12 +38,15 @@ impl FastForward {
     pub(crate) fn refusal(&self, branch: &str) -> Option<String> {
         match self {
             FastForward::To(_) | FastForward::UpToDate => None,
-            FastForward::Diverged { ahead } => Some(format!(
-                "{branch} has {ahead} commit(s) its remote does not, so it cannot be fast-forwarded. Switch to it to merge."
+            FastForward::Diverged { ahead } => Some(tr!(
+                "{branch} has {ahead} commit(s) its remote does not, so it cannot be fast-forwarded. Switch to it to merge.",
+                branch,
+                ahead
             )),
-            FastForward::NoUpstream => Some(format!("{branch} has no upstream to pull from.")),
-            FastForward::UpstreamMissing => Some(format!(
-                "The branch {branch} tracks is gone from its remote."
+            FastForward::NoUpstream => Some(tr!("{branch} has no upstream to pull from.", branch)),
+            FastForward::UpstreamMissing => Some(tr!(
+                "The branch {branch} tracks is gone from its remote.",
+                branch
             )),
         }
     }
@@ -214,20 +218,17 @@ impl BranchPanel {
                         .find(|candidate| candidate.ref_name.as_ref() == local_ref)
                         .and_then(|local| local.most_recent_commit.as_ref())
                         .map(|commit| commit.sha.to_string())
-                        .with_context(|| format!("{branch} has no commit to move from"))?;
+                        .with_context(|| tr_message!("{branch} has no commit to move from", branch))?;
                     // The fetch can take long enough for the branch to get a
                     // commit, or be checked out, meanwhile.
                     if listed_tip.as_ref().is_some_and(|listed| *listed != tip) {
                         return Err(anyhow!(
-                            "{branch} moved while its remote was being fetched, so it was left where it is. Pull again to fast-forward it."
-                        ));
+                            tr_message!("{branch} moved while its remote was being fetched, so it was left where it is. Pull again to fast-forward it.", branch)));
                     }
                     let worktrees = repo.update(cx, |repo, _| repo.worktrees()).await??;
                     if let Some(checkout) = checkout_with_branch(&local_ref, &worktrees) {
                         return Err(anyhow!(
-                            "{branch} is checked out at {}, so moving it here would leave that checkout's files behind its branch. Pull there instead.",
-                            checkout.display()
-                        ));
+                            tr_message!("{branch} is checked out at {checkout}, so moving it here would leave that checkout's files behind its branch. Pull there instead.", branch, checkout = checkout.display())));
                     }
                     let update = repo.update(cx, |repo, _| {
                         if guarded_update {

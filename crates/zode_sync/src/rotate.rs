@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use i18n::mark;
 use zeroize::Zeroizing;
 
 use crate::client::{self, Precondition, WriteOutcome};
@@ -225,7 +226,7 @@ where
                 state.record(kind, revision, local_hash);
                 state
                     .save(state_path)
-                    .map_err(|error| SyncError::Io(error.to_string()))?;
+                    .map_err(|error| SyncError::Io(error.to_string().into()))?;
             }
             Resealed::Missing => {}
             // Someone else wrote in between. Stop cleanly rather than looping:
@@ -333,7 +334,7 @@ fn open_with(
 fn text_hash(plaintext: &[u8]) -> Result<String, SyncError> {
     let text = std::str::from_utf8(plaintext).map_err(|_| {
         SyncError::Crypto(SyncCryptoError::Malformed(
-            "the decrypted content is not text".into(),
+            mark("the decrypted content is not text").into(),
         ))
     })?;
     Ok(crate::artifact::hash(text))

@@ -6,6 +6,7 @@ use crate::{
     workspace_settings::{PaneSplitDirectionHorizontal, PaneSplitDirectionVertical},
 };
 use anyhow::Result;
+use i18n::{error_text, t, tr};
 
 /// The gap and outline that set the editor area apart from the rail, the docks
 /// and the status bar. Lives here rather than in a shared style helper: the
@@ -442,26 +443,26 @@ impl PaneLeaderDecorator for PaneRenderContext<'_> {
                     } => {
                         if Some(leader_project_id) == self.project.read(cx).remote_id() {
                             is_in_unshared_view.then(|| {
-                                Label::new(format!(
-                                    "{} is in an unshared pane",
-                                    leader.user.github_login
+                                Label::new(tr!(
+                                    "{name} is in an unshared pane",
+                                    name = leader.user.github_login
                                 ))
                             })
                         } else {
                             leader_join_data = Some((leader_project_id, leader.user.id));
-                            Some(Label::new(format!(
-                                "Follow {} to their active project",
-                                leader.user.github_login,
+                            Some(Label::new(tr!(
+                                "Follow {name} to their active project",
+                                name = leader.user.github_login
                             )))
                         }
                     }
-                    ParticipantLocation::UnsharedProject => Some(Label::new(format!(
-                        "{} is viewing an unshared Zode project",
-                        leader.user.github_login
+                    ParticipantLocation::UnsharedProject => Some(Label::new(tr!(
+                        "{name} is viewing an unshared Zode project",
+                        name = leader.user.github_login
                     ))),
-                    ParticipantLocation::External => Some(Label::new(format!(
-                        "{} is viewing a window outside of Zode",
-                        leader.user.github_login
+                    ParticipantLocation::External => Some(Label::new(tr!(
+                        "{name} is viewing a window outside of Zode",
+                        name = leader.user.github_login
                     ))),
                 };
                 status_box = leader_status_box.map(|status| {
@@ -487,10 +488,10 @@ impl PaneLeaderDecorator for PaneRenderContext<'_> {
                                             cx,
                                         )
                                         .detach_and_prompt_err(
-                                            "Failed to join project",
+                                            t("Failed to join project"),
                                             window,
                                             cx,
-                                            |error, _, _| Some(format!("{error:#}")),
+                                            |error, _, _| Some(error_text(error)),
                                         );
                                     },
                                 )

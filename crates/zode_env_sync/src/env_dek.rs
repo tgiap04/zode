@@ -1,3 +1,4 @@
+use i18n::{mark, tr_message};
 use ring::rand::{SecureRandom as _, SystemRandom};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroize as _;
@@ -30,7 +31,7 @@ impl EnvDek {
         let mut bytes = [0u8; DEK_LEN];
         SystemRandom::new()
             .fill(&mut bytes)
-            .map_err(|_| anyhow::anyhow!("the system random number generator refused"))?;
+            .map_err(|_| anyhow::anyhow!(mark("the system random number generator refused")))?;
         Ok(Self { bytes })
     }
 
@@ -103,9 +104,10 @@ pub fn unwrap_key(dek: &Dek, user_id: &str, envelope: &Envelope) -> Result<EnvDe
     let result = <[u8; DEK_LEN]>::try_from(bytes.as_slice())
         .map(EnvDek::from_bytes)
         .map_err(|_| {
-            EnvCryptoError::Malformed(format!(
-                "the wrapped env key is {} bytes, not {DEK_LEN}",
-                bytes.len()
+            EnvCryptoError::Malformed(tr_message!(
+                "the wrapped env key is {count} bytes, not {DEK_LEN}",
+                count = bytes.len(),
+                DEK_LEN
             ))
         });
     // The decrypted copy must not outlive this function whether it parsed or

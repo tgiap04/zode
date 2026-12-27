@@ -3,6 +3,7 @@
 
 use github::{ChecksState, PullRequestDetails, PullRequestState, ReviewDecision};
 use gpui::{FontWeight, px};
+use i18n::{mark, t, tr, tr_plural, translate};
 use ui::{design_metrics::github as metrics, prelude::*};
 
 use crate::avatar::render_avatar;
@@ -10,28 +11,33 @@ use crate::detail_ui::{
     Tone, card_background, header_button, render_branch_pill, render_login, render_soft_pill,
     render_state_pill, render_title,
 };
-use crate::pull_requests::pr_detail_view::{PullRequestDetailView, PullRequestTab};
+use crate::pull_requests::pr_detail_view::{Change, PullRequestDetailView, PullRequestTab};
 use crate::pull_requests::pr_labels::{
-    checks_progress, commits_phrase, pull_request_icon, pull_request_tone, review_decision_label,
-    state_label,
+    checks_progress, pull_request_icon, pull_request_tone, review_decision_label, state_label,
 };
 use crate::untrusted_text::reveal_hidden_characters;
 
 /// The tabs, in the order they are drawn.
 const TABS: [(PullRequestTab, &str); 4] = [
-    (PullRequestTab::Conversation, "Conversation"),
-    (PullRequestTab::Commits, "Commits"),
-    (PullRequestTab::Checks, "Checks"),
-    (PullRequestTab::Files, "Files changed"),
+    (PullRequestTab::Conversation, mark("Conversation")),
+    (PullRequestTab::Commits, mark("Commits")),
+    (PullRequestTab::Checks, mark("Checks")),
+    (PullRequestTab::Files, mark("Files changed")),
 ];
 
 /// What the pull request's author is doing, in the status row.
 fn intent_phrase(state: PullRequestState, commits: u64) -> String {
     match (state, commits) {
-        (PullRequestState::Merged, 0) => "merged this".to_string(),
-        (PullRequestState::Merged, commits) => format!("merged {}", commits_phrase(commits)),
-        (_, 0) => "opened this".to_string(),
-        (_, commits) => format!("wants to merge {}", commits_phrase(commits)),
+        (PullRequestState::Merged, 0) => t("merged this").to_string(),
+        (PullRequestState::Merged, commits) => {
+            tr_plural!(commits, "merged {count} commit", "merged {count} commits")
+        }
+        (_, 0) => t("opened this").to_string(),
+        (_, commits) => tr_plural!(
+            commits,
+            "wants to merge {count} commit",
+            "wants to merge {count} commits"
+        ),
     }
 }
 
@@ -98,7 +104,7 @@ impl PullRequestDetailView {
                         cx.notify();
                     }))
                     .child(
-                        Label::new(label)
+                        Label::new(translate(label))
                             .weight(if active {
                                 FontWeight::MEDIUM
                             } else {
@@ -193,14 +199,15 @@ impl PullRequestDetailView {
             .gap_1p5()
             .child(header_button(
                 "github-pr-open",
-                "Open on GitHub",
+                t("Open on GitHub"),
                 px(28.),
                 open,
             ))
+            .children(self.render_draft_button(cx))
             .when(self.details.is_some(), |row| match checkout_blocker {
                 None => row.child(header_button(
                     "github-pr-checkout",
-                    "Check out",
+                    t("Check out"),
                     px(28.),
                     cx.listener(|this, _, window, cx| this.start_checkout(window, cx)),
                 )),
@@ -215,10 +222,95 @@ impl PullRequestDetailView {
             .child(
                 IconButton::new("github-pr-reload", IconName::RotateCw)
                     .loading(self.is_reloading())
-                    .tooltip(ui::Tooltip::text("Reload"))
+                    .tooltip(ui::Tooltip::text(t("Reload")))
                     .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
             )
             .into_any_element()
+    }
+
+    /// Who turned auto-merge on and how it merges, with a way to turn it
+    /// off for whoever may.
+    pub(crate) fn render_auto_merge(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let details = self.details.as_ref()?;
+        if details.pull_request.state != PullRequestState::Open {
+            return None;
+        }
+        let auto_merge = details.auto_merge.as_ref()?;
+        let login = auto_merge
+            .enabled_by
+            .as_deref()
+            .map(|login| reveal_hidden_characters(login));
+        // A merge queue decides how it merges, whatever was asked for.
+        let method = auto_merge
+            .method
+            .filter(|_| !details.is_merge_queue_enabled)
+            .map(|method| method.label().to_lowercase());
+        let turned_on = match (login, method) {
+            (Some(login), Some(method)) => tr!(
+                "Auto-merge was turned on by @{login}: {method}, once requirements are met.",
+                login,
+                method
+            ),
+            (Some(login), None) => tr!(
+                "Auto-merge was turned on by @{login}, once requirements are met.",
+                login
+            ),
+            (None, Some(method)) => tr!(
+                "Auto-merge was turned on: {method}, once requirements are met.",
+                method
+            ),
+            (None, None) => t("Auto-merge was turned on, once requirements are met.").to_string(),
+        };
+        let disabled = self.is_changing() || self.session_ended(cx);
+        Some(
+            h_flex()
+                .debug_selector(|| "github-pr-auto-merge".into())
+                .w_full()
+                .flex_wrap()
+                .gap_2()
+                .child(Label::new(turned_on).size(LabelSize::Small))
+                .when(details.viewer_can_disable_auto_merge, |row| {
+                    row.child(
+                        Button::new("github-pr-auto-merge-off", t("Turn Off"))
+                            .style(ButtonStyle::Outlined)
+                            .label_size(LabelSize::Small)
+                            .disabled(disabled)
+                            .on_click(
+                                cx.listener(|this, _, _window, cx| this.turn_off_auto_merge(cx)),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn render_draft_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (id, label, change) = if self.offers(Change::Ready) {
+            ("github-pr-ready", t("Ready for Review"), Change::Ready)
+        } else if self.offers(Change::ConvertToDraft) {
+            (
+                "github-pr-draft",
+                t("Convert to Draft"),
+                Change::ConvertToDraft,
+            )
+        } else {
+            return None;
+        };
+        let button = Button::new(id, label)
+            .style(ButtonStyle::Outlined)
+            .label_size(LabelSize::Small)
+            .height(px(28.).into())
+            .disabled(self.is_changing() || self.session_ended(cx))
+            .on_click(cx.listener(move |this, _, _window, cx| match change {
+                Change::Ready => this.mark_ready_for_review(cx),
+                _ => this.convert_to_draft(cx),
+            }));
+        Some(
+            div()
+                .debug_selector(move || id.to_string())
+                .child(button)
+                .into_any_element(),
+        )
     }
 
     /// The header zone, drawn from the repository line down to the tab
@@ -290,6 +382,14 @@ mod tests {
         assert_eq!(
             intent_phrase(PullRequestState::Merged, 2),
             "merged 2 commits"
+        );
+        assert_eq!(
+            intent_phrase(PullRequestState::Merged, 1),
+            "merged 1 commit"
+        );
+        assert_eq!(
+            intent_phrase(PullRequestState::Open, 12),
+            "wants to merge 12 commits"
         );
         assert_eq!(intent_phrase(PullRequestState::Open, 0), "opened this");
         assert_eq!(intent_phrase(PullRequestState::Merged, 0), "merged this");

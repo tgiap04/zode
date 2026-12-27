@@ -1,5 +1,6 @@
 use crate::Sidebar;
 use gpui::Context;
+use i18n::t;
 use recent_projects::sidebar_recent_projects::SidebarRecentProjects;
 use ui::{PopoverMenu, Tooltip, prelude::*};
 
@@ -14,7 +15,7 @@ impl Sidebar {
                 this.child(
                     IconButton::new("clear-filter", IconName::Close)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Clear Search"))
+                        .tooltip(Tooltip::text(t("Clear Search")))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.reset_filter_editor_text(window, cx);
                         })),
@@ -38,7 +39,7 @@ impl Sidebar {
             .trigger(
                 IconButton::new("add-project", IconName::Plus)
                     .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Add Project")),
+                    .tooltip(Tooltip::text(t("Add Project"))),
             )
             .menu(move |window, cx| {
                 let workspace = workspace.clone()?;
@@ -66,7 +67,7 @@ impl Sidebar {
                     .size(IconSize::XLarge)
                     .color(Color::Muted),
             )
-            .child(Label::new("No projects open").color(Color::Muted))
+            .child(Label::new(t("No projects open")).color(Color::Muted))
     }
 
     pub(crate) fn render_no_results(&self, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -77,6 +78,6 @@ impl Sidebar {
             .justify_center()
             .p_4()
             .gap_1()
-            .child(Label::new("No matching projects").color(Color::Muted))
+            .child(Label::new(t("No matching projects")).color(Color::Muted))
     }
 }

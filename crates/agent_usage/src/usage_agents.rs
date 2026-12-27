@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use futures::{FutureExt as _, future::BoxFuture};
 use gpui::BackgroundExecutor;
+use i18n::mark;
 use ui::IconName;
 use workspace::StatusBarSettings;
 
@@ -102,7 +103,7 @@ usage_agents! {
         short_name: "Gemini",
         icon: IconName::AiGemini,
         toggle: ToggleableItem {
-            label: "Gemini Usage",
+            label: mark("Gemini Usage"),
             read: |settings| settings.gemini_usage_button,
             write: |content, on| {
  content.change_first_usage_button(|content| content.gemini_usage_button = Some(on)) },
@@ -116,7 +117,7 @@ usage_agents! {
         short_name: "Antigravity",
         icon: IconName::AiAntigravity,
         toggle: ToggleableItem {
-            label: "Antigravity Usage",
+            label: mark("Antigravity Usage"),
             read: |settings| settings.antigravity_usage_button,
             write: |content, on| {
  content.change_first_usage_button(|content| content.antigravity_usage_button = Some(on)) },
@@ -131,7 +132,7 @@ usage_agents! {
         short_name: "OpenCode",
         icon: IconName::AiOpencode,
         toggle: ToggleableItem {
-            label: "OpenCode Go Usage",
+            label: mark("OpenCode Go Usage"),
             read: |settings| settings.opencode_go_usage_button,
             write: |content, on| {
  content.change_first_usage_button(|content| content.opencode_go_usage_button = Some(on)) },
@@ -148,7 +149,7 @@ usage_agents! {
         short_name: "Kimi",
         icon: IconName::AiKimi,
         toggle: ToggleableItem {
-            label: "Kimi Usage",
+            label: mark("Kimi Usage"),
             read: |settings| settings.kimi_usage_button,
             write: |content, on| content.kimi_usage_button = Some(on),
         },
@@ -164,7 +165,7 @@ usage_agents! {
         short_name: "MiniMax",
         icon: IconName::AiMinimaxCode,
         toggle: ToggleableItem {
-            label: "MiniMax Usage",
+            label: mark("MiniMax Usage"),
             read: |settings| settings.minimax_usage_button,
             write: |content, on| content.minimax_usage_button = Some(on),
         },
@@ -180,7 +181,7 @@ usage_agents! {
         short_name: "Grok",
         icon: IconName::AiGrok,
         toggle: ToggleableItem {
-            label: "Grok Usage",
+            label: mark("Grok Usage"),
             read: |settings| settings.grok_usage_button,
             write: |content, on| content.grok_usage_button = Some(on),
         },
@@ -196,7 +197,7 @@ usage_agents! {
         short_name: "ZCode",
         icon: IconName::AiZcode,
         toggle: ToggleableItem {
-            label: "ZCode Usage",
+            label: mark("ZCode Usage"),
             read: |settings| settings.zcode_usage_button,
             write: |content, on| content.zcode_usage_button = Some(on),
         },
@@ -212,7 +213,7 @@ usage_agents! {
         short_name: "Muse",
         icon: IconName::AiMuse,
         toggle: ToggleableItem {
-            label: "Muse Usage",
+            label: mark("Muse Usage"),
             read: |settings| settings.muse_usage_button,
             write: |content, on| content.muse_usage_button = Some(on),
         },
@@ -228,7 +229,7 @@ usage_agents! {
         short_name: "Mistral Vibe",
         icon: IconName::AiMistralVibe,
         toggle: ToggleableItem {
-            label: "Mistral Vibe Usage",
+            label: mark("Mistral Vibe Usage"),
             read: |settings| settings.mistral_vibe_usage_button,
             write: |content, on| content.mistral_vibe_usage_button = Some(on),
         },
@@ -244,7 +245,7 @@ usage_agents! {
         short_name: "Cursor",
         icon: IconName::AiCursor,
         toggle: ToggleableItem {
-            label: "Cursor Usage",
+            label: mark("Cursor Usage"),
             read: |settings| settings.cursor_usage_button,
             write: |content, on| {
  content.change_first_usage_button(|content| content.cursor_usage_button = Some(on)) },
@@ -260,7 +261,7 @@ usage_agents! {
         short_name: "Copilot",
         icon: IconName::AiCopilot,
         toggle: ToggleableItem {
-            label: "Copilot Usage",
+            label: mark("Copilot Usage"),
             read: |settings| settings.copilot_usage_button,
             write: |content, on| {
  content.change_first_usage_button(|content| content.copilot_usage_button = Some(on)) },
@@ -274,7 +275,7 @@ usage_agents! {
         short_name: "DeepSeek",
         icon: IconName::AiDeepseek,
         toggle: ToggleableItem {
-            label: "DeepSeek Balance",
+            label: mark("DeepSeek Balance"),
             read: |settings| settings.deepseek_usage_button,
             write: |content, on| content.deepseek_usage_button = Some(on),
         },

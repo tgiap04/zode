@@ -1,6 +1,7 @@
 //! Asking the `grok` program: what it can do, what it says of its own usage,
 //! and a command that has it renew a lapsed sign-in.
 
+use i18n::mark;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -126,15 +127,17 @@ impl Grok<'_> {
             Some(Outcome::Keep(Failure::new(FailureKind::Unknown, message)))
         };
         let Some(capabilities) = self.capabilities().await else {
-            return failed("Grok CLI capability check failed");
+            return failed(mark("Grok CLI capability check failed"));
         };
         if !capabilities.usage {
             return None;
         }
         let ran = match self.run(&["usage", "--json"], DEADLINE).await {
             Ok(ran) => ran,
-            Err(NotRun::TimedOut) => return failed("Grok usage request timed out"),
-            Err(NotRun::Failed | NotRun::TooLarge) => return failed("Grok usage request failed"),
+            Err(NotRun::TimedOut) => return failed(mark("Grok usage request timed out")),
+            Err(NotRun::Failed | NotRun::TooLarge) => {
+                return failed(mark("Grok usage request failed"));
+            }
         };
         if ran.code != Some(0) {
             if refuses_command(&ran.stderr) {
@@ -143,11 +146,11 @@ impl Grok<'_> {
                 }
                 return None;
             }
-            return failed("Grok usage request failed");
+            return failed(mark("Grok usage request failed"));
         }
         match grok_billing::cli_reading(&ran.stdout) {
             Some(reading) => Some(Outcome::Windows(reading)),
-            None => failed("Grok usage response could not be parsed"),
+            None => failed(mark("Grok usage response could not be parsed")),
         }
     }
 

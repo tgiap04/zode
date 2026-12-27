@@ -1,4 +1,5 @@
 use crate::EnvCryptoError;
+use i18n::{mark, tr_message};
 
 /// Every sealed block is a whole number of these.
 ///
@@ -50,36 +51,38 @@ pub fn pack(seq: u64, payload: &[u8]) -> Result<Vec<u8>, EnvCryptoError> {
 /// different `.env` than the one that was sealed.
 pub fn unpack(block: &[u8]) -> Result<(u64, Vec<u8>), EnvCryptoError> {
     if block.len() < PAD_BLOCK || !block.len().is_multiple_of(PAD_BLOCK) {
-        return Err(EnvCryptoError::Malformed(format!(
-            "a sealed block is a multiple of {PAD_BLOCK} bytes, this one is {}",
-            block.len()
+        return Err(EnvCryptoError::Malformed(tr_message!(
+            "a sealed block is a multiple of {PAD_BLOCK} bytes, this one is {count}",
+            PAD_BLOCK,
+            count = block.len()
         )));
     }
 
     let seq = u64::from_le_bytes(
         block[..8]
             .try_into()
-            .map_err(|_| EnvCryptoError::Malformed("sequence number".into()))?,
+            .map_err(|_| EnvCryptoError::Malformed(mark("sequence number").into()))?,
     );
     let length = u32::from_le_bytes(
         block[8..HEADER_BYTES]
             .try_into()
-            .map_err(|_| EnvCryptoError::Malformed("payload length".into()))?,
+            .map_err(|_| EnvCryptoError::Malformed(mark("payload length").into()))?,
     ) as usize;
 
     let end = HEADER_BYTES
         .checked_add(length)
-        .ok_or_else(|| EnvCryptoError::Malformed("payload length overflows".into()))?;
+        .ok_or_else(|| EnvCryptoError::Malformed(mark("payload length overflows").into()))?;
     if end > block.len() {
-        return Err(EnvCryptoError::Malformed(format!(
-            "the payload claims {length} bytes but the block holds {}",
-            block.len() - HEADER_BYTES
+        return Err(EnvCryptoError::Malformed(tr_message!(
+            "the payload claims {length} bytes but the block holds {count}",
+            length,
+            count = block.len() - HEADER_BYTES
         )));
     }
 
     if block[end..].iter().any(|byte| *byte != 0) {
         return Err(EnvCryptoError::Malformed(
-            "the padding carries data, so this block did not come from Zode".into(),
+            mark("the padding carries data, so this block did not come from Zode").into(),
         ));
     }
 

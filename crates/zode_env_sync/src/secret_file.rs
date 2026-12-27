@@ -1,3 +1,4 @@
+use i18n::tr_message;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -81,7 +82,10 @@ pub fn resolve_within(worktree_root: &Path, relative: &str) -> io::Result<PathBu
     if !names_a_file_inside(relative) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{relative:?} does not name a file inside this project"),
+            tr_message!(
+                "{path} does not name a file inside this project",
+                path = format_args!("{relative:?}")
+            ),
         ));
     }
     Ok(worktree_root.join(Path::new(relative)))

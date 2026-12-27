@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use collections::HashMap;
 use futures::channel::mpsc::{Sender, UnboundedReceiver, UnboundedSender};
 use gpui::{App, AppContext as _, AsyncApp, Task};
+use i18n::{Message, mark, tr, tr_message};
 use release_channel::{AppVersion, ReleaseChannel};
 use rpc::proto::Envelope;
 use semver::Version;
@@ -94,16 +95,16 @@ impl WslRemoteConnection {
         // The first `wsl.exe` call is what boots a stopped distro, which can
         // take several seconds, so name that wait instead of "detecting".
         delegate.set_status(
-            Some(&format!(
-                "Starting WSL ({})",
-                this.connection_options.status_label()
+            Some(&tr!(
+                "Starting WSL ({name})",
+                name = this.connection_options.status_label()
             )),
             cx,
         );
         this.shell = this
             .detect_shell()
             .await
-            .context("failed detecting shell")?;
+            .context(mark("failed detecting shell"))?;
         log::info!("Remote shell discovered: {}", this.shell);
         this.shell_kind = ShellKind::new(&this.shell, false);
         this.has_wsl_interop = this.detect_has_wsl_interop().await.unwrap_or_default();
@@ -118,12 +119,12 @@ impl WslRemoteConnection {
         this.platform = this
             .detect_platform()
             .await
-            .context("failed detecting platform")?;
+            .context(mark("failed detecting platform"))?;
         log::info!("Remote platform discovered: {:?}", this.platform);
         this.remote_binary_path = Some(
             this.ensure_server_binary(&delegate, release_channel, version, cx)
                 .await
-                .context("failed ensuring server binary")?,
+                .context(mark("failed ensuring server binary"))?,
         );
         log::debug!("Detected WSL environment: {this:#?}");
 
@@ -205,9 +206,9 @@ impl WslRemoteConnection {
             paths::remote_server_dir_relative().join(RelPath::unix(&binary_name).unwrap());
 
         delegate.set_status(
-            Some(&format!(
-                "Checking Zode server in {}",
-                self.connection_options.status_label()
+            Some(&tr!(
+                "Checking Zode server in {name}",
+                name = self.connection_options.status_label()
             )),
             cx,
         );
@@ -217,7 +218,12 @@ impl WslRemoteConnection {
             let mkdir = self.shell_kind.prepend_command_prefix("mkdir");
             self.run_wsl_command(&mkdir, &["-p", &parent])
                 .await
-                .map_err(|e| anyhow!("Failed to create directory: {}", e))?;
+                .map_err(|e| {
+                    anyhow!(tr_message!(
+                        "Failed to create directory: {error}",
+                        error = Message::of(&e)
+                    ))
+                })?;
         }
 
         let binary_exists_on_server = self
@@ -284,9 +290,9 @@ impl WslRemoteConnection {
         cx: &mut AsyncApp,
     ) -> Result<()> {
         delegate.set_status(
-            Some(&format!(
-                "Copying Zode server into {}",
-                self.connection_options.status_label()
+            Some(&tr!(
+                "Copying Zode server into {name}",
+                name = self.connection_options.status_label()
             )),
             cx,
         );
@@ -296,7 +302,7 @@ impl WslRemoteConnection {
             let mkdir = self.shell_kind.prepend_command_prefix("mkdir");
             self.run_wsl_command(&mkdir, &["-p", &parent])
                 .await
-                .context("Failed to create directory when uploading file")?;
+                .context(mark("Failed to create directory when uploading file"))?;
         }
 
         let t0 = Instant::now();
@@ -318,13 +324,13 @@ impl WslRemoteConnection {
         )
         .await
         .map_err(|e| {
-            anyhow!(
-                "Failed to copy file {}({}) to WSL {:?}: {}",
-                src_path.display(),
+            anyhow!(tr_message!(
+                "Failed to copy file {src_path}({src_path_in_wsl}) to WSL {dst_path}: {error}",
+                src_path = src_path.display(),
                 src_path_in_wsl,
-                dst_path,
-                e
-            )
+                dst_path = format_args!("{:?}", dst_path),
+                error = Message::of(&e)
+            ))
         })?;
 
         log::info!("uploaded remote server in {:?}", t0.elapsed());
@@ -339,9 +345,9 @@ impl WslRemoteConnection {
         cx: &mut AsyncApp,
     ) -> Result<()> {
         delegate.set_status(
-            Some(&format!(
-                "Installing Zode server in {}",
-                self.connection_options.status_label()
+            Some(&tr!(
+                "Installing Zode server in {name}",
+                name = self.connection_options.status_label()
             )),
             cx,
         );
@@ -365,7 +371,12 @@ impl WslRemoteConnection {
 
         self.run_wsl_command("sh", &["-c", &script])
             .await
-            .map_err(|e| anyhow!("Failed to extract server binary: {}", e))?;
+            .map_err(|e| {
+                anyhow!(tr_message!(
+                    "Failed to extract server binary: {error}",
+                    error = Message::of(&e)
+                ))
+            })?;
         Ok(())
     }
 }
@@ -383,15 +394,15 @@ impl RemoteConnection for WslRemoteConnection {
         cx: &mut AsyncApp,
     ) -> Task<Result<i32>> {
         delegate.set_status(
-            Some(&format!(
-                "Starting Zode server in {}",
-                self.connection_options.status_label()
+            Some(&tr!(
+                "Starting Zode server in {name}",
+                name = self.connection_options.status_label()
             )),
             cx,
         );
 
         let Some(remote_binary_path) = &self.remote_binary_path else {
-            return Task::ready(Err(anyhow!("Remote binary path not set")));
+            return Task::ready(Err(anyhow!(mark("Remote binary path not set"))));
         };
 
         let mut proxy_args = vec![];
@@ -420,7 +431,10 @@ impl RemoteConnection for WslRemoteConnection {
             {
                 Ok(process) => process,
                 Err(error) => {
-                    return Task::ready(Err(anyhow!("failed to spawn remote server: {}", error)));
+                    return Task::ready(Err(anyhow!(tr_message!(
+                        "failed to spawn remote server: {error}",
+                        error
+                    ))));
                 }
             };
 
@@ -450,12 +464,12 @@ impl RemoteConnection for WslRemoteConnection {
                     true,
                 );
                 run_wsl_command_impl(command).await.map_err(|e| {
-                    anyhow!(
-                        "failed to upload directory {} -> {}: {}",
-                        src_path.display(),
+                    anyhow!(tr_message!(
+                        "failed to upload directory {src_path} -> {dest_path}: {error}",
+                        src_path = src_path.display(),
                         dest_path,
-                        e
-                    )
+                        error = Message::of(&e)
+                    ))
                 })?;
 
                 Ok(())
@@ -485,7 +499,9 @@ impl RemoteConnection for WslRemoteConnection {
         interactive: Interactive,
     ) -> Result<CommandTemplate> {
         if port_forward.is_some() {
-            bail!("WSL shares the network interface with the host system");
+            bail!(mark(
+                "WSL shares the network interface with the host system"
+            ));
         }
 
         let shell_kind = self.shell_kind;
@@ -584,7 +600,9 @@ impl RemoteConnection for WslRemoteConnection {
         &self,
         _: Vec<(u16, String, u16)>,
     ) -> anyhow::Result<CommandTemplate> {
-        Err(anyhow!("WSL shares a network interface with the host"))
+        Err(anyhow!(mark(
+            "WSL shares a network interface with the host"
+        )))
     }
 
     fn connection_options(&self) -> RemoteConnectionOptions {
@@ -685,11 +703,11 @@ fn run_wsl_command_impl(
             .with_context(|| format!("Failed to run command '{:?}'", command))?;
 
         if !output.status.success() {
-            return Err(anyhow!(
-                "Command '{:?}' failed: {}",
-                command,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
+            return Err(anyhow!(tr_message!(
+                "Command '{command}' failed: {stderr}",
+                command = format_args!("{:?}", command),
+                stderr = String::from_utf8_lossy(&output.stderr).trim()
+            )));
         }
 
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())

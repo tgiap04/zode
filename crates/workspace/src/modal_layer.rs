@@ -2,6 +2,7 @@ use gpui::{
     AnyView, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _,
     ManagedView, Subscription, WeakEntity,
 };
+use i18n::t;
 pub use ui::MODAL_CLOSE_BUTTON_GUTTER;
 use ui::prelude::*;
 
@@ -337,7 +338,7 @@ fn render_close_button(
             IconButton::new("modal-close", IconName::Close)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
-                .tooltip(|_window, cx| ui::Tooltip::for_action("Close", &menu::Cancel, cx))
+                .tooltip(|_window, cx| ui::Tooltip::for_action(t("Close"), &menu::Cancel, cx))
                 // Not a `cx.listener`: the modal's Cancel handler may reach back into
                 // the layer (dismissing through the workspace), which must not be
                 // leased while the action runs.

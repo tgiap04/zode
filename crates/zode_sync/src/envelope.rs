@@ -1,4 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use i18n::{Message, mark, t, tr_message};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom as _, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,15 @@ pub enum Kind {
 
 impl Kind {
     pub const ALL: [Kind; 3] = [Kind::Settings, Kind::Keymap, Kind::Extensions];
+
+    /// The name to show; [`Self::as_str`] is the one stored and sent.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Settings => t("settings"),
+            Kind::Keymap => t("keymap"),
+            Kind::Extensions => t("extensions"),
+        }
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -249,9 +259,9 @@ impl std::fmt::Display for Resource {
 /// handed us one is a caller with a bug worth surfacing.
 fn validated_segment(raw: &str) -> Result<String, SyncCryptoError> {
     if raw.is_empty() || raw.len() > 64 {
-        return Err(SyncCryptoError::Malformed(format!(
-            "resource segment length {}",
-            raw.len()
+        return Err(SyncCryptoError::Malformed(tr_message!(
+            "resource segment length {count}",
+            count = raw.len()
         )));
     }
     if !raw
@@ -259,7 +269,7 @@ fn validated_segment(raw: &str) -> Result<String, SyncCryptoError> {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
         return Err(SyncCryptoError::Malformed(
-            "a resource segment is lowercase letters, digits and dashes".into(),
+            mark("a resource segment is lowercase letters, digits and dashes").into(),
         ));
     }
     Ok(raw.to_string())
@@ -279,25 +289,25 @@ pub enum SyncCryptoError {
     /// A version this build does not understand.
     UnsupportedVersion(u32),
     /// Structurally not an envelope.
-    Malformed(String),
+    Malformed(Message),
+}
+
+impl SyncCryptoError {
+    pub fn message(&self) -> Message {
+        match self {
+            Self::WrongKey => mark("that recovery key does not open this data").into(),
+            Self::KeyRotated { .. } => mark("this data was encrypted with a different recovery key — it was probably rotated on another machine").into(),
+            Self::UnsupportedVersion(v) => {
+                tr_message!("this data uses envelope format {v}, which this version of Zode cannot read", v)
+            }
+            Self::Malformed(reason) => tr_message!("this data is not a Zode envelope: {reason}", reason),
+        }
+    }
 }
 
 impl std::fmt::Display for SyncCryptoError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::WrongKey => write!(f, "that recovery key does not open this data"),
-            Self::KeyRotated { .. } => write!(
-                f,
-                "this data was encrypted with a different recovery key — it was probably rotated on another machine",
-            ),
-            Self::UnsupportedVersion(v) => {
-                write!(
-                    f,
-                    "this data uses envelope format {v}, which this version of Zode cannot read"
-                )
-            }
-            Self::Malformed(reason) => write!(f, "this data is not a Zode envelope: {reason}"),
-        }
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 
@@ -345,7 +355,7 @@ fn aad(user_id: &str, resource: &Resource, version: u32, kid: &[u8; KID_LEN]) ->
 
 fn sealing_key(dek: &Dek) -> Result<LessSafeKey, SyncCryptoError> {
     let unbound = UnboundKey::new(&AES_256_GCM, dek.bytes())
-        .map_err(|_| SyncCryptoError::Malformed("key length".into()))?;
+        .map_err(|_| SyncCryptoError::Malformed(mark("key length").into()))?;
     Ok(LessSafeKey::new(unbound))
 }
 
@@ -379,7 +389,7 @@ pub fn encrypt_at(
     let mut nonce_bytes = [0u8; NONCE_LEN];
     SystemRandom::new()
         .fill(&mut nonce_bytes)
-        .map_err(|_| SyncCryptoError::Malformed("no randomness available".into()))?;
+        .map_err(|_| SyncCryptoError::Malformed(mark("no randomness available").into()))?;
 
     // Sized for the tag up front, so appending it never reallocates and
     // leaves a copy of the plaintext behind; wiped on drop either way.
@@ -391,7 +401,7 @@ pub fn encrypt_at(
             Aad::from(aad(user_id, resource, ENVELOPE_VERSION, &kid)),
             &mut *buffer,
         )
-        .map_err(|_| SyncCryptoError::Malformed("sealing failed".into()))?;
+        .map_err(|_| SyncCryptoError::Malformed(mark("sealing failed").into()))?;
 
     Ok(Envelope {
         v: ENVELOPE_VERSION,
@@ -423,9 +433,9 @@ pub fn decrypt_at(
         return Err(SyncCryptoError::UnsupportedVersion(envelope.v));
     }
     if envelope.alg != ALGORITHM {
-        return Err(SyncCryptoError::Malformed(format!(
-            "algorithm {}",
-            envelope.alg
+        return Err(SyncCryptoError::Malformed(tr_message!(
+            "algorithm {alg}",
+            alg = envelope.alg
         )));
     }
 
@@ -433,7 +443,7 @@ pub fn decrypt_at(
         .decode(&envelope.kid)
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| SyncCryptoError::Malformed("key fingerprint".into()))?;
+        .ok_or_else(|| SyncCryptoError::Malformed(mark("key fingerprint").into()))?;
 
     let ours = dek.kid();
     if theirs != ours {
@@ -446,13 +456,13 @@ pub fn decrypt_at(
         .decode(&envelope.nonce)
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| SyncCryptoError::Malformed("nonce".into()))?;
+        .ok_or_else(|| SyncCryptoError::Malformed(mark("nonce").into()))?;
 
     // Holds the plaintext once opened: wiped when it drops.
     let mut buffer = Zeroizing::new(
         BASE64
             .decode(&envelope.ct)
-            .map_err(|_| SyncCryptoError::Malformed("ciphertext".into()))?,
+            .map_err(|_| SyncCryptoError::Malformed(mark("ciphertext").into()))?,
     );
 
     let opened = sealing_key(dek)?
@@ -470,13 +480,14 @@ pub fn decrypt_at(
 /// field of the sync API carries.
 pub fn to_blob(envelope: &Envelope) -> Result<String, SyncCryptoError> {
     let json = serde_json::to_vec(envelope)
-        .map_err(|error| SyncCryptoError::Malformed(error.to_string()))?;
+        .map_err(|error| SyncCryptoError::Malformed(error.to_string().into()))?;
     Ok(BASE64.encode(json))
 }
 
 pub fn from_blob(blob: &str) -> Result<Envelope, SyncCryptoError> {
     let json = BASE64
         .decode(blob)
-        .map_err(|_| SyncCryptoError::Malformed("blob is not base64".into()))?;
-    serde_json::from_slice(&json).map_err(|error| SyncCryptoError::Malformed(error.to_string()))
+        .map_err(|_| SyncCryptoError::Malformed(mark("blob is not base64").into()))?;
+    serde_json::from_slice(&json)
+        .map_err(|error| SyncCryptoError::Malformed(error.to_string().into()))
 }

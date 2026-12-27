@@ -11,13 +11,14 @@
 //! token back would be writing the CLI's credentials. Gemini CLI refreshes it
 //! whenever it runs, so the numbers come back with the next session.
 
+use i18n::{Message, mark, tr_message};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use gpui::{BackgroundExecutor, SharedString};
+use gpui::BackgroundExecutor;
 use http_client::{AsyncBody, HttpClient, Method, Request};
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -81,8 +82,9 @@ pub fn parse_credentials(text: &str) -> Option<GeminiCredentials> {
 
 /// `None` where nobody is signed in.
 fn read_credentials(path: &Path) -> Result<Option<GeminiCredentials>, Failure> {
-    let unread =
-        |kind| Failure::new(kind, "Gemini credentials file could not be read").of_unread_sign_in();
+    let unread = |kind| {
+        Failure::new(kind, mark("Gemini credentials file could not be read")).of_unread_sign_in()
+    };
     let content = match read_capped(path, MAX_FILE_BYTES) {
         Ok(content) => content,
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -151,30 +153,30 @@ pub fn parse_quota(body: &str) -> Option<Vec<UsageWindow>> {
 /// What a quota reply means for the display. Its body is read for the numbers
 /// only and never shown: an authenticated endpoint's error can echo the token.
 pub fn outcome_for_quota(status: u16, body: &str) -> Outcome {
-    let (kind, message): (FailureKind, SharedString) = match status {
+    let (kind, message): (FailureKind, Message) = match status {
         200..=299 => match parse_quota(body) {
             Some(windows) => return Outcome::Windows(windows.into()),
             None => (
                 FailureKind::Parse,
-                "the quota reply could not be read".into(),
+                mark("the quota reply could not be read").into(),
             ),
         },
         401 => (
             FailureKind::StaleToken,
-            "sign-in refused; open Gemini CLI to sign in again".into(),
+            mark("sign-in refused; open Gemini CLI to sign in again").into(),
         ),
         403 => (
             FailureKind::NoSubscription,
-            "this account has no Gemini Code Assist quota".into(),
+            mark("this account has no Gemini Code Assist quota").into(),
         ),
-        429 => (FailureKind::RateLimited, "asked too often".into()),
+        429 => (FailureKind::RateLimited, mark("asked too often").into()),
         500..=599 => (
             FailureKind::Server,
-            format!("Quota fetch failed ({status})").into(),
+            tr_message!("Quota fetch failed ({status})", status),
         ),
         _ => (
             FailureKind::Unknown,
-            format!("Quota fetch failed ({status})").into(),
+            tr_message!("Quota fetch failed ({status})", status),
         ),
     };
     Outcome::Keep(Failure::new(kind, message))
@@ -190,7 +192,7 @@ async fn post(
     let Ok(mut authorization) = http_client::http::HeaderValue::from_str(&authorization) else {
         return Err(Outcome::Clear(Failure::new(
             FailureKind::MissingCredentials,
-            "the stored sign-in is not a valid header",
+            mark("the stored sign-in is not a valid header"),
         )));
     };
     // Keeps the token out of any header dump the HTTP layer logs.
@@ -205,13 +207,13 @@ async fn post(
         .map_err(|_| {
             Outcome::Keep(Failure::new(
                 FailureKind::Unknown,
-                "the quota request could not be built",
+                mark("the quota request could not be built"),
             ))
         })?;
     let mut response = http_client.send(request).await.map_err(|_| {
         Outcome::Keep(Failure::new(
             FailureKind::Network,
-            "the quota endpoint could not be reached",
+            mark("the quota endpoint could not be reached"),
         ))
     })?;
     let status = response.status().as_u16();
@@ -226,7 +228,7 @@ async fn post(
             };
             return Err(Outcome::Keep(Failure::new(
                 kind,
-                "the quota reply could not be read",
+                mark("the quota reply could not be read"),
             )));
         }
     };
@@ -269,7 +271,7 @@ pub async fn request_quota(
     let Some(project) = project.or(configured_project) else {
         return Outcome::Keep(Failure::new(
             FailureKind::UsageUnavailable,
-            "Gemini project ID not found",
+            mark("Gemini project ID not found"),
         ));
     };
     let request = serde_json::json!({ "project": project });
@@ -337,7 +339,7 @@ async fn ask_with(
     if is_expired(credentials, Utc::now()) {
         return Outcome::Keep(Failure::new(
             FailureKind::DelegatedRefresh,
-            "Gemini CLI's sign-in has lapsed; it renews when Gemini CLI runs",
+            mark("Gemini CLI's sign-in has lapsed; it renews when Gemini CLI runs"),
         ));
     }
     let read = request_quota(http_client, &credentials.access_token, project);
@@ -345,7 +347,7 @@ async fn ask_with(
         executor.timer(REQUEST_TIMEOUT).await;
         Outcome::Keep(Failure::new(
             FailureKind::Network,
-            "the quota endpoint did not answer in time",
+            mark("the quota endpoint did not answer in time"),
         ))
     };
     smol::future::or(read, timeout).await

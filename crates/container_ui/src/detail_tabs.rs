@@ -6,6 +6,7 @@
 
 use container::{ContainerBackend, Op, ResourceKind};
 use gpui::{AnyElement, Window};
+use i18n::t;
 use ui::design_metrics::container as metrics;
 use ui::prelude::*;
 
@@ -24,10 +25,10 @@ pub(crate) enum DetailTab {
 impl DetailTab {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            DetailTab::Logs => "Logs",
-            DetailTab::Inspect => "Inspect",
-            DetailTab::Stats => "Stats",
-            DetailTab::History => "History",
+            DetailTab::Logs => t("Logs"),
+            DetailTab::Inspect => t("Inspect"),
+            DetailTab::Stats => t("Stats"),
+            DetailTab::History => t("History"),
         }
     }
 }

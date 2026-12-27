@@ -86,6 +86,20 @@ Thay cho các dòng, mục này có thể hiện:
 
 Commit không đọc được chi tiết sẽ hiện "Unavailable". Tên nhánh bắt đầu bằng `-` bị từ chối làm nguồn log.
 
+### Thao tác trên commit
+
+Trong tab Git Graph, bấm chuột phải vào một commit, ở dòng của nó hoặc ở các đường biểu đồ bên cạnh:
+
+- **Check Out Commit** checkout commit đó ở trạng thái HEAD tách rời. Nếu thay đổi cục bộ sẽ bị ghi đè, kể cả file bị ignore, thì Git từ chối, và Zode không bao giờ ép chạy. Nếu HEAD đang tách rời sẵn và giữ những commit không nằm trên nhánh hay tag nào, Zode cho biết bạn sắp bỏ lại bao nhiêu commit và mời bạn tạo nhánh cho chúng trước.
+- **Cherry-Pick** đưa thay đổi của commit vào nhánh hiện tại thành một commit mới.
+- **Revert** thêm một commit đảo ngược thay đổi của commit đó.
+- **Copy SHA** sao chép mã hash đầy đủ của commit.
+- **Open** mở diff của commit.
+
+Không cherry-pick hay revert được merge commit ở đây, và ba mục đầu không chạy khi đang có [merge, rebase, cherry-pick hoặc revert dở dang](#thao-tác-git-đang-dở-dang). Cherry-pick hoặc revert gặp xung đột sẽ dừng lại chờ bạn hoàn tất.
+
+Các thao tác này cũng dùng được trong dự án từ xa và chạy trên máy chủ. Nếu máy chủ đang chạy Zode bản cũ, bạn sẽ được báo như vậy; hãy kết nối lại để cập nhật.
+
 ## Project Diff
 
 Bạn xem được mọi thay đổi Git ghi nhận trong Zode bằng cách mở Project Diff ({#kb git::Diff}), qua action {#action git::Diff} trong bảng lệnh hoặc từ bảng Git.
@@ -135,6 +149,20 @@ Xem [Cấu hình Zode](./configuring-zode.md) để biết thêm về Settings E
 
 Bạn có thể chuyển giữa các chế độ bất cứ lúc nào. Lựa chọn của bạn áp dụng cho [Project Diff](#project-diff), [File History](#file-history) và [Stash Diff View](#stash-diff-view). Các khung nhìn diff này hoạt động như [multibuffer](./multibuffers.md), cho phép bạn sửa nhiều đoạn cùng lúc.
 
+### So với một nhánh hoặc tag
+
+{#action git::BranchDiff} cho thấy nhánh của bạn đổi những gì so với nhánh mặc định. Nút **Base:** trên thanh đầu cho chọn nhánh hoặc tag khác. Zode nhớ lựa chọn cho từng repository đến khi đóng cửa sổ.
+
+### Ảnh
+
+Ảnh có thay đổi được liệt kê phía trên phần chữ của Project Diff. Chọn một ảnh trong bảng Git cũng mở khung xem này, còn trong một commit thì bấm **View Image** ở đầu file. Bạn thấy bản trước và bản sau, kèm kích thước theo pixel và byte:
+
+- **Side by Side**: đặt cạnh nhau.
+- **Swipe**: chồng cùng một chỗ, kéo đường phân cách để xem nhiều bản này hay bản kia.
+- **Onion Skin**: bản mới phủ lên bản cũ, kéo để chỉnh độ mờ.
+
+Ảnh mới thêm hoặc đã xoá thì chỉ có một bản. Xem được PNG, JPEG, WebP, GIF, SVG, BMP, TIFF, ICO và PNM; SVG vẫn có cả diff dạng chữ. File quá 20 MiB thì không được tải, ảnh quá 67 megapixel cũng vậy. GIF có các khung hình chiếm hơn 512 MiB bộ nhớ thì chỉ chạy những khung đầu. Bản nào repository cất trong Git LFS thì không so sánh được, Zode sẽ ghi rõ ngay tại chỗ của bản đó.
+
 ## File History
 
 File History cho thấy lịch sử commit của một file riêng lẻ. Mỗi mục hiển thị tác giả, thời điểm và thông điệp của commit. Chọn một commit sẽ mở khung nhìn diff chỉ lọc ra các thay đổi của file đó trong commit đó.
@@ -159,6 +187,8 @@ Zode tôn trọng cấu hình push của Git. Khi push, Zode kiểm tra theo th�
 3. Remote theo dõi của nhánh
 
 Điều này khớp với hành vi chuẩn của Git, nên nếu bạn đã cấu hình `pushRemote` hoặc `pushDefault` trong `.gitconfig` hoặc qua `git config`, Zode sẽ dùng các cài đặt đó.
+
+Khi một nhánh theo dõi nhánh khác tên, chẳng hạn `fix` theo dõi `origin/main`, Zode hỏi trước khi push: lên `origin/fix` rồi theo dõi nhánh đó, hay lên `origin/main`. Nếu `push.default` của Git đã chỉ rõ `git push` đi đâu thì Zode không hỏi.
 
 ## Remote
 
@@ -215,6 +245,57 @@ Tạo nhánh mới bằng {#action git::Branch} hoặc chuyển sang nhánh có 
 
 > **Lưu ý:** Bạn không thể xoá nhánh đang checkout. Hãy chuyển sang nhánh khác trước.
 
+## Worktree
+
+Tạo worktree từ bảng **Branches**: đó là bản checkout thứ hai của repository, có nhánh riêng, để agent làm việc mà không đụng tới file của bạn. Project có nhiều repository thì đánh dấu những cái cần worktree; mỗi cái được một worktree với cùng tên nhánh. Nếu bạn mở thư mục chứa các repository, chỉ cái bạn chọn được đánh dấu, và cửa sổ mới hiện các worktree mà không kèm thư mục đó. **Open in New Worktree** trong menu của một nhánh có sẵn sẽ mở chính nhánh đó trong worktree, nên commit ở đó nằm trên nhánh ấy. Git chỉ cho một nhánh checkout ở một nơi: nhánh đang mở chỗ khác thì được mở tại cùng commit nhưng không gắn với nhánh. Muốn tạo worktree cho một issue trên GitHub, dùng [**New worktree…**](./github.md#issue) trên issue.
+
+### Nhánh mới bắt đầu từ đâu
+
+Mặc định nhánh mới bắt đầu từ `HEAD`. Muốn bắt đầu từ chỗ khác, điền ô **Base** ở tab **Name** bằng một nhánh local hay remote, một tag hoặc một commit, hoặc chọn trong danh sách. Zode kiểm tra trước khi tạo bất cứ thứ gì. Khi đánh dấu nhiều repository, repository nào không có base đó sẽ được nêu tên và không worktree nào được tạo. Nhánh mới không theo dõi base ở remote, nên lần push đầu tiên sẽ lên một nhánh cùng tên với nó. Nhánh mới chỉ theo dõi nhánh remote khi bạn checkout nhánh đó và giữ nguyên tên, hoặc khi bạn checkout một pull request.
+
+### Chỉ checkout vài thư mục
+
+Bật **Only these folders** để worktree của một repository lớn được gọn: đánh dấu những thư mục cần, lấy từ các thư mục có ở base. File ở gốc repository và file cạnh các thư mục cha vẫn đi theo, giống [`git sparse-checkout`](https://git-scm.com/docs/git-sparse-checkout) ở chế độ cone. Năm bộ thư mục dùng gần nhất của mỗi repository được gợi ý lại. Tính năng này chỉ áp dụng khi tạo cho một repository, và worktree tạo dở sẽ được gỡ đi.
+
+### Đặt tên nhánh theo công việc
+
+Khi đã chọn agent mà để trống ô tên, Zode tự nghĩ ra tên nhánh. Sau khi agent nhận prompt đầu tiên, một thông báo gợi ý tên lấy từ chính các từ trong prompt. Chỉ khi bạn bấm **Rename** thì nhánh mới đổi tên; tên do bạn gõ hoặc nhánh đã có upstream thì không được gợi ý. Không gọi model nào cả.
+
+### File Git bỏ qua trong worktree mới
+
+Worktree mới chỉ có những gì đã commit, nên thiếu các file như `.env`. Có hai cách đưa chúng sang:
+
+- **Sao chép**: liệt kê file trong `.worktreeinclude` ở gốc repository, theo cú pháp của `.gitignore`. Những file mà Git bỏ qua sẽ được chép từ checkout chính. Hãy commit file này để mọi người cùng có.
+- **Liên kết**: liệt kê thư mục trong [`git_worktree_shared_directories`](./reference/all-settings.md), ví dụ `node_modules`. Các worktree dùng chung thư mục của checkout chính, không chép gì, và sửa ở một nơi thì nơi nào cũng thấy. Thư mục mà Git không bỏ qua ở repository nào thì repository đó không được liên kết. Trên Windows, thư mục từng có file trong một commit nào đó cũng bị bỏ qua và Zode sẽ báo: checkout commit ấy trong worktree sẽ sửa file của checkout chính.
+
+Nếu có thứ không đưa sang được, worktree vẫn được tạo và một thông báo cho biết còn thiếu gì. Với project remote, thông tin này chỉ có trong log của remote server. Gỡ worktree thì chỉ gỡ liên kết, còn nội dung được trỏ tới vẫn nguyên.
+
+### Ghi chú và trạng thái
+
+Thẻ của mỗi worktree có thể gắn trạng thái (**To do**, **In progress**, **In review** hoặc **Done**), một ghi chú và issue mà nó được tạo cho. Đặt chúng từ menu của thẻ. Agent có [công cụ điều phối](./managing-agents.md#agent-khởi-chạy-agent-khác) có thể tự đặt trạng thái và ghi chú cho worktree của nó. Các thông tin này chỉ nằm trên máy bạn, không thuộc repository.
+
+### Pull request trên thẻ
+
+Thẻ hiện pull request của nhánh: số, đang là nháp, đang mở hay đã merge, kết quả review và check có đạt không. Bấm vào để mở trong [tab GitHub](./github.md).
+
+Zode chưa hỏi GitHub gì cho đến khi bạn mở tab GitHub và đăng nhập ở đó. Trong lúc tab đó còn mở, Zode hỏi một lần cho mỗi repository khi bảng **Branches** hiện ra, và nhiều nhất hai phút một lần khi bảng đang hiện và cửa sổ đang được dùng. Đóng tab thì các thẻ giữ nguyên thông tin gần nhất; đăng xuất hoặc đổi tài khoản thì thông tin đó bị xoá. Để tắt:
+
+```json
+{
+  "branch_panel": {
+    "show_pull_requests": false
+  }
+}
+```
+
+### Gỡ worktree
+
+Task gắn [hook `delete_worktree`](./tasks.md#hook-của-worktree) chạy trong worktree trước khi Zode gỡ nó, dù bạn gỡ từ thẻ, từ bộ chọn worktree hay khi dọn các worktree đã xong việc. Nếu task lỗi, hoặc sau 60 giây vẫn chưa xong, Zode hiện phần cuối output và hỏi bạn có vẫn gỡ worktree không. Trước khi chạy task, Zode kiểm tra xem Git có từ chối gỡ không, vì worktree còn thay đổi chưa commit, còn file chưa được theo dõi, có submodule hoặc đang bị khoá. Nếu có, Zode hiện lý do của Git, không chạy task và không gỡ gì. Khi không kiểm tra được, chẳng hạn vì remote server là bản cũ, Zode hỏi bạn trước.
+
+Khi dọn dẹp, Zode xem lại từng worktree ngay trước lúc gỡ, và giữ lại worktree đã được dùng tiếp từ khi danh sách hiện ra.
+
+Muốn biết worktree chiếm bao nhiêu đĩa, chọn **Show Size** trong menu của thẻ, hoặc **Show Sizes** khi hộp thoại dọn dẹp hỏi. Zode không đi theo liên kết và không tính phần dữ liệu Git mà các worktree dùng chung. Project remote không có tính năng này.
+
 ## Xung đột merge
 
 Khi gặp xung đột merge sau một lần merge, rebase hoặc pull, Zode tô sáng các vùng xung đột trong file và hiển thị các nút giải quyết phía trên mỗi xung đột.
@@ -237,6 +318,16 @@ Mỗi xung đột có ba nút:
 Bấm một nút để giải quyết xung đột đó. Các dấu xung đột bị xoá và thay bằng nội dung bạn chọn. Sau khi giải quyết hết xung đột trong một file, hãy stage và commit để hoàn tất merge.
 
 > **Mẹo:** Với xung đột phức tạp cần sửa tay, bạn có thể sửa thẳng file. Xoá các dấu xung đột (`<<<<<<<`, `=======`, `>>>>>>>`) và giữ nội dung bạn muốn.
+
+### Thao tác Git đang dở dang
+
+Khi một lần merge, rebase, cherry-pick hoặc revert dừng giữa chừng, dù bắt đầu từ Zode hay từ terminal, bảng Git ghi tên thao tác đó phía trên mục **Changes**:
+
+- **Continue** làm tiếp với message Git đã chuẩn bị sẵn, không mở trình soạn thảo nào. Nút bị khoá cho tới khi mọi file xung đột đã được giải quyết và stage.
+- **Skip** (rebase, cherry-pick và revert) bỏ qua commit mà Git đang dừng ở đó. Zode hỏi lại trước: phần xung đột đã giải quyết và các thay đổi đã stage sẽ mất, riêng rebase mất mọi thay đổi trên file đang được theo dõi.
+- **Abort** đưa nhánh về đúng chỗ trước khi thao tác bắt đầu. Zode hỏi lại trước: phần xung đột đã giải quyết và các thay đổi đã stage sẽ mất, riêng rebase mất mọi thay đổi trên file đang được theo dõi.
+
+Nếu Git từ chối một bước, bấm **View Log** trên thông báo để xem Git in ra gì.
 
 ## Stash
 

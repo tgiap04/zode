@@ -79,6 +79,7 @@ impl NotificationState {
     pub(crate) fn post(
         &self,
         notification: &Notification,
+        silent: bool,
         platform_window: SafeHwnd,
         validation_number: usize,
     ) {
@@ -90,6 +91,7 @@ impl NotificationState {
         }
         match build_and_show(
             notification,
+            silent,
             app_user_model_id,
             platform_window,
             validation_number,
@@ -203,6 +205,7 @@ fn forget_toast(live_toasts: &LiveToasts, id: &str) {
 
 fn build_and_show(
     notification: &Notification,
+    silent: bool,
     app_user_model_id: &HSTRING,
     platform_window: SafeHwnd,
     validation_number: usize,
@@ -210,6 +213,9 @@ fn build_and_show(
     let xml = ToastNotificationManager::GetTemplateContent(ToastTemplateType::ToastText02)?;
     set_text(&xml, 0, notification.title.as_ref())?;
     set_text(&xml, 1, notification.body.as_ref())?;
+    if silent {
+        silence(&xml)?;
+    }
 
     let toast = ToastNotification::CreateToastNotification(&xml)?;
     // `Tag`/`Group` are what let a second post with the same
@@ -255,6 +261,14 @@ fn build_and_show(
 fn set_text(xml: &XmlDocument, index: u32, text: &str) -> windows::core::Result<()> {
     let nodes = xml.GetElementsByTagName(&HSTRING::from("text"))?;
     nodes.Item(index)?.SetInnerText(&HSTRING::from(text))
+}
+
+/// Adds `<audio silent="true"/>`, without which a toast plays the system sound.
+fn silence(xml: &XmlDocument) -> windows::core::Result<()> {
+    let audio = xml.CreateElement(&HSTRING::from("audio"))?;
+    audio.SetAttribute(&HSTRING::from("silent"), &HSTRING::from("true"))?;
+    xml.DocumentElement()?.AppendChild(&audio)?;
+    Ok(())
 }
 
 /// Marshals a toast event from whatever thread WinRT delivered it on back to

@@ -6,6 +6,7 @@ use browser_data::{
     read_file,
 };
 use gpui::{AppContext as _, Context, Entity, Render, SharedString, Window, http_client::Host};
+use i18n::{t, tr, tr_plural};
 use ui::{Callout, prelude::*};
 use ui_input::{
     InputField,
@@ -62,7 +63,7 @@ impl CookiesPage {
                 .list()
                 .default_profile(),
             sites: cx
-                .new(|cx| InputField::new(window, cx, "All sites, or some: github.com, x.com")),
+                .new(|cx| InputField::new(window, cx, t("All sites, or some: github.com, x.com"))),
             browsers: None,
             importing: false,
             outcome: None,
@@ -85,7 +86,7 @@ impl CookiesPage {
     }
 
     fn import_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = ask_for_path(false, "Import", cx);
+        let path = ask_for_path(false, t("Import"), cx);
         let profile = self.profile.clone();
         cx.spawn_in(window, async move |this, cx| {
             let path = path.await;
@@ -170,19 +171,23 @@ impl CookiesPage {
 
 fn outcome(taken: usize, refused: usize, skipped: &[String], profile: &str) -> SharedString {
     let mut said = match taken {
-        0 => "No cookies were added.".to_string(),
-        1 => format!("1 cookie is now in {profile}."),
-        _ => format!("{taken} cookies are now in {profile}."),
+        0 => t("No cookies were added.").to_string(),
+        _ => tr_plural!(
+            taken,
+            "1 cookie is now in {profile}.",
+            "{count} cookies are now in {profile}.",
+            profile
+        ),
     };
     if refused > 0 {
-        said.push_str(&format!(" The browser refused {refused}."));
+        said.push_str(&tr!(" The browser refused {refused}.", refused));
     }
     for sentence in skipped {
         said.push(' ');
         said.push_str(sentence);
     }
     if taken > 0 {
-        said.push_str(" Reload a page to be signed in there.");
+        said.push_str(t(" Reload a page to be signed in there."));
     }
     said.into()
 }
@@ -235,7 +240,7 @@ impl Render for CookiesPage {
                     profile.account.clone().map(SharedString::from),
                     Button::new(
                         SharedString::from(format!("import-{}-{index}", browser.label)),
-                        "Import",
+                        t("Import"),
                     )
                     .disabled(self.importing)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -245,9 +250,9 @@ impl Render for CookiesPage {
             }
         }
         page(
-            "Import Cookies",
-            "Copies sign-ins from a browser on this computer, so pages here know you. Anyone who \
-             has your cookies is signed in as you, and so is an agent that works in this profile.",
+            t("Import Cookies"),
+            t("Copies sign-ins from a browser on this computer, so pages here know you. Anyone who \
+             has your cookies is signed in as you, and so is an agent that works in this profile."),
             self.problem.as_ref(),
         )
         .when_some(self.outcome.clone(), |page, outcome| {
@@ -263,29 +268,29 @@ impl Render for CookiesPage {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(Label::new("Into the profile"))
+                        .child(Label::new(t("Into the profile")))
                         .child(profile_picker(self, window, cx)),
                 )
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(Label::new("For the sites"))
+                        .child(Label::new(t("For the sites")))
                         .child(div().flex_1().min_w_0().child(self.sites.clone())),
                 )
                 .when(self.importing, |form| {
                     form.child(muted(
-                        "Importing… Your system may ask for permission to read the browser's key.",
+                        t("Importing… Your system may ask for permission to read the browser's key."),
                     ))
                 })],
             cx,
         ))
         .child(
-            section("From a browser").child(match &self.browsers {
-                None => muted("Looking for browsers…").into_any_element(),
+            section(t("From a browser")).child(match &self.browsers {
+                None => muted(t("Looking for browsers…")).into_any_element(),
                 Some(_) if rows.is_empty() => empty(
                     IconName::Public,
-                    "No browser found",
-                    "Chrome, Edge, Brave, Vivaldi, Chromium and Firefox are looked for",
+                    t("No browser found"),
+                    t("Chrome, Edge, Brave, Vivaldi, Chromium and Firefox are looked for"),
                     cx,
                 )
                 .into_any_element(),
@@ -293,16 +298,16 @@ impl Render for CookiesPage {
             }),
         )
         .child(
-            section("From a file").child(card(
+            section(t("From a file")).child(card(
                 [row(
                     glyph(IconName::File),
-                    Label::new("cookies.txt or JSON"),
+                    Label::new(t("cookies.txt or JSON")),
                     Some(
-                        "What cookie export extensions write. The way in for cookies that newer \
-                         versions of Chrome lock to themselves."
+                        t("What cookie export extensions write. The way in for cookies that newer \
+                         versions of Chrome lock to themselves.")
                             .into(),
                     ),
-                    Button::new("import-file", "Choose File…")
+                    Button::new("import-file", t("Choose File…"))
                         .disabled(self.importing)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.import_from_file(window, cx)),

@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 use container::{ContainerError, ResourceAction, ResourceKind, RunState};
 use gpui::{AnyElement, Context, Window};
+use i18n::{t, tr};
 use ui::{CommonAnimationExt as _, prelude::*};
 
 use crate::branch_switch_modals::{BranchSwitchError, ConfirmBranchSwitch};
@@ -35,8 +36,8 @@ pub(crate) enum SwitchStage {
 impl SwitchStage {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            SwitchStage::Switching => "Switching\u{2026}",
-            SwitchStage::Restarting => "Restarting\u{2026}",
+            SwitchStage::Switching => t("Switching\u{2026}"),
+            SwitchStage::Restarting => t("Restarting\u{2026}"),
         }
     }
 }
@@ -228,7 +229,7 @@ impl ContainerPanel {
                     });
                 }
                 Err(failure) => this.show_switch_error(
-                    "Could not read the checkout's state".into(),
+                    t("Could not read the checkout's state").into(),
                     failure.to_string(),
                     window,
                     cx,
@@ -254,8 +255,8 @@ impl ContainerPanel {
     ) {
         let Some(backend) = self.backend().cloned() else {
             self.show_switch_error(
-                "Could not switch".into(),
-                "There is no container engine to restart containers with, so nothing was changed."
+                t("Could not switch").into(),
+                t("There is no container engine to restart containers with, so nothing was changed.")
                     .into(),
                 window,
                 cx,
@@ -289,7 +290,7 @@ impl ContainerPanel {
                         this.branch_switch = None;
                         this.probe_checkout(cx);
                         this.show_switch_error(
-                            format!("Could not switch to {}", target.title()),
+                            tr!("Could not switch to {title}", title = target.title()),
                             failure.to_string(),
                             window,
                             cx,
@@ -353,17 +354,12 @@ impl ContainerPanel {
                 if !failures.is_empty() {
                     let lines: Vec<String> = failures
                         .iter()
-                        .map(|(name, error)| format!("{name}: {error}"))
+                        .map(|(name, error)| format!("{name}: {}", error.shown()))
                         .collect();
                     this.show_switch_error(
-                        format!("Switched to {}, but a restart failed", target.title()),
-                        format!(
-                            "The checkout moved to {} ({}), but these containers failed to \
-                             restart:\n{}",
-                            target.title(),
-                            short(&commit),
-                            lines.join("\n")
-                        ),
+                        tr!("Switched to {title}, but a restart failed", title = target.title()),
+                        tr!("The checkout moved to {title} ({commit}), but these containers failed to \
+                             restart:\n{failures}", title = target.title(), commit = short(&commit), failures = lines.join("\n")),
                         window,
                         cx,
                     );
@@ -474,7 +470,7 @@ impl ContainerPanel {
                 .debug_selector(|| "container-switch-branch".into())
                 .flex_none()
                 .child(
-                    Button::new("container-switch-branch-button", "Switch Branch\u{2026}")
+                    Button::new("container-switch-branch-button", t("Switch Branch\u{2026}"))
                         .style(ButtonStyle::Outlined)
                         .label_size(LabelSize::Small)
                         .on_click(

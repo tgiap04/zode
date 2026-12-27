@@ -13,6 +13,7 @@ use gpui::{
     IntoElement, IsZero, Pixels, Render, Resource, RetainAllImageCache, ScrollHandle, SharedString,
     SharedUri, Subscription, Task, WeakEntity, Window, point,
 };
+use i18n::{t, tr};
 use language::{BufferEvent, LanguageRegistry};
 use markdown::{CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
 use project::search::SearchQuery;
@@ -1021,9 +1022,9 @@ impl Item for MarkdownPreviewView {
             .map(|editor_state| {
                 let buffer = editor_state.editor.read(cx).buffer().read(cx);
                 let title = buffer.title(cx);
-                format!("Preview {}", title).into()
+                tr!("Preview {title}", title).into()
             })
-            .unwrap_or_else(|| SharedString::from("Markdown Preview"))
+            .unwrap_or_else(|| SharedString::from(t("Markdown Preview")))
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {

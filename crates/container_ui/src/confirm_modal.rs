@@ -17,6 +17,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, Task, Window,
 };
+use i18n::{t, t_context, tr, translated};
 use ui::{
     Checkbox, CopyButton, KeyBinding, Modal, ModalFooter, ModalHeader, Section, ToggleState,
     prelude::*,
@@ -90,7 +91,7 @@ impl ConfirmDestructive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let placeholder = format!("Type {}", plan.confirmation());
+        let placeholder = tr!("Type {text}", text = plan.confirmation());
         let input = cx.new(|cx| InputField::new(window, cx, &placeholder));
         Self {
             plan,
@@ -176,9 +177,9 @@ impl ConfirmDestructive {
                         this.clear_answer(window, cx);
                     }
                     Ok(None) => {
-                        this.planning_error = Some("Nothing is left to take down.".to_string())
+                        this.planning_error = Some(t("Nothing is left to take down.").to_string())
                     }
-                    Err(error) => this.planning_error = Some(error.to_string()),
+                    Err(error) => this.planning_error = Some(error.shown()),
                 }
                 // The tick follows the plan that is really held, so a failed
                 // question does not leave it claiming something the list is not.
@@ -195,7 +196,7 @@ impl ConfirmDestructive {
     /// Empties the field and rewrites its placeholder for the word that is
     /// expected now.
     fn clear_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = format!("Type {}", self.expected());
+        let placeholder = tr!("Type {text}", text = self.expected());
         let editor = self.input.read(cx).editor().clone();
         editor.set_placeholder_text(&placeholder, window, cx);
         editor.clear(window, cx);
@@ -309,9 +310,9 @@ impl ConfirmDestructive {
         let this = cx.entity().downgrade();
         let force = self.force_wanted;
         let notice = if self.offers_force() {
-            "Still in use. The engine refuses to remove these unless forced."
+            t("Still in use. The engine refuses to remove these unless forced.")
         } else {
-            "Still in use. The engine will not remove these until nothing uses them."
+            t("Still in use. The engine will not remove these until nothing uses them.")
         };
         Some(
             v_flex()
@@ -363,7 +364,7 @@ impl ConfirmDestructive {
                                                     ToggleState::Unselected
                                                 },
                                             )
-                                            .label("Force removal")
+                                            .label(t("Force removal"))
                                             .label_size(LabelSize::Small)
                                             .on_click(
                                                 move |state, window, cx| {
@@ -382,9 +383,11 @@ impl ConfirmDestructive {
                                             "confirm-destructive-force-effect".into()
                                         })
                                         .child(
-                                            Label::new(effect)
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
+                                            Label::new(
+                                                translated(&effect).map_or(effect, str::to_string),
+                                            )
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
                                         ),
                                 )
                         }),
@@ -402,15 +405,16 @@ impl Render for ConfirmDestructive {
         let focus_handle = self.focus_handle.clone();
         let (title, verb) = match self.plan.intent() {
             Intent::ComposeDown { .. } => (
-                format!(
-                    "Take down {}",
-                    self.plan
-                        .compose_target()
-                        .map_or("the project", |target| target.project.as_str())
-                ),
-                "Take Down",
+                match self.plan.compose_target() {
+                    Some(target) => tr!("Take down {project}", project = target.project),
+                    None => t("Take down the project").to_string(),
+                },
+                t("Take Down"),
             ),
-            _ => (format!("Remove {} item(s)", targets.len()), "Remove"),
+            _ => (
+                tr!("Remove {count} item(s)", count = targets.len()),
+                t("Remove"),
+            ),
         };
         let volumes = self.replan.is_some().then(|| {
             let this = cx.entity().downgrade();
@@ -423,7 +427,7 @@ impl Render for ConfirmDestructive {
                     ToggleState::Unselected
                 },
             )
-            .label("Also remove volumes")
+            .label(t("Also remove volumes"))
             .label_size(LabelSize::Small)
             .on_click(move |state, window, cx| {
                 let with_volumes = *state == ToggleState::Selected;
@@ -505,9 +509,11 @@ impl Render for ConfirmDestructive {
                                 })
                                 .when_some(self.plan.warning(), |element, warning| {
                                     element.child(
-                                        Label::new(warning.to_string())
-                                            .size(LabelSize::Small)
-                                            .color(Color::Error),
+                                        Label::new(
+                                            translated(warning).unwrap_or(warning).to_string(),
+                                        )
+                                        .size(LabelSize::Small)
+                                        .color(Color::Error),
                                     )
                                 })
                                 .child(
@@ -519,9 +525,12 @@ impl Render for ConfirmDestructive {
                                                 .gap_1()
                                                 .items_center()
                                                 .child(
-                                                    Label::new("Type")
-                                                        .size(LabelSize::Small)
-                                                        .color(Color::Muted),
+                                                    Label::new(t_context(
+                                                        "before the text to type",
+                                                        "Type",
+                                                    ))
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted),
                                                 )
                                                 .child(
                                                     div()
@@ -538,9 +547,12 @@ impl Render for ConfirmDestructive {
                                                         ),
                                                 )
                                                 .child(
-                                                    Label::new("to confirm")
-                                                        .size(LabelSize::Small)
-                                                        .color(Color::Muted),
+                                                    Label::new(t_context(
+                                                        "after the text to type",
+                                                        "to confirm",
+                                                    ))
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Muted),
                                                 )
                                                 // Copying is offered because the name has
                                                 // to be read off the list above either way,
@@ -552,7 +564,7 @@ impl Render for ConfirmDestructive {
                                                         "confirm-destructive-copy",
                                                         confirmation,
                                                     )
-                                                    .tooltip_label("Copy the text to type"),
+                                                    .tooltip_label(t("Copy the text to type")),
                                                 ),
                                         )
                                         .child(self.input.clone()),
@@ -564,11 +576,10 @@ impl Render for ConfirmDestructive {
                             h_flex()
                                 .gap_1()
                                 .child(
-                                    Button::new("confirm-destructive-cancel", "Cancel").on_click(
-                                        cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                            this.cancel(cx)
-                                        }),
-                                    ),
+                                    Button::new("confirm-destructive-cancel", t("Cancel"))
+                                        .on_click(cx.listener(
+                                            |this, _: &ClickEvent, _window, cx| this.cancel(cx),
+                                        )),
                                 )
                                 .child(
                                     Button::new("confirm-destructive-go", verb)

@@ -15,6 +15,7 @@ use anyhow::Context as _;
 use database::client::DriverError;
 use database::protocol::{ColumnDef, ErrorCode};
 use gpui::{App, Context, Task, Window};
+use i18n::{error_text, t, tr};
 use std::sync::Arc;
 
 /// What opening a connection came to, decided while the node is borrowed and
@@ -122,7 +123,7 @@ impl DatabasePanel {
 
         let Some(drivers) = self.drivers(cx) else {
             if let Some(node) = self.connections.get_mut(index) {
-                node.state = NodeState::Failed("This window is closing.".into());
+                node.state = NodeState::Failed(t("This window is closing.").into());
             }
             cx.notify();
             return;
@@ -138,13 +139,15 @@ impl DatabasePanel {
                 // looking for an extension that was never the answer.
                 let descriptor = drivers.registry(cx).read(cx).get(&config.driver).cloned();
                 let failure = match &descriptor {
-                    None => Some(format!(
-                        "no database driver called `{}` -- is the extension that provides it installed?",
-                        config.driver
+                    None => Some(tr!(
+                        "no database driver called `{driver}` -- is the extension that provides it installed?",
+                        driver = config.driver
                     )),
-                    Some(descriptor) if !descriptor.is_installed() => {
-                        Some(crate::session::not_installed(&config.driver))
-                    }
+                    Some(descriptor) if !descriptor.is_installed() => Some(
+                        crate::session::not_installed(&config.driver)
+                            .shown()
+                            .to_string(),
+                    ),
                     Some(_) => None,
                 };
                 if let Some(message) = failure {
@@ -210,12 +213,12 @@ impl DatabasePanel {
                         Err(error) => match Outcome::for_error(&error) {
                             Outcome::NeedsPassword if !after_refusal(unattended) => {
                                 node.state = NodeState::Failed(
-                                    "Needs a password: click to enter it.".into(),
+                                    t("Needs a password: click to enter it.").into(),
                                 );
                                 Outcome::Failed
                             }
                             outcome => {
-                                node.state = NodeState::Failed(format!("{error:#}").into());
+                                node.state = NodeState::Failed(error_text(&error).into());
                                 outcome
                             }
                         },
@@ -344,12 +347,13 @@ impl DatabasePanel {
                             );
                             this.notices.insert(
                                 key.clone(),
-                                format!("Could not refresh: {error:#}").into(),
+                                tr!("Could not refresh: {error}", error = error_text(&error))
+                                    .into(),
                             );
                             Vec::new()
                         }
                         Err(error) => {
-                            node.state = NodeState::Failed(format!("{error:#}").into());
+                            node.state = NodeState::Failed(error_text(&error).into());
                             Vec::new()
                         }
                     }
@@ -487,9 +491,10 @@ impl DatabasePanel {
                 self.open_table = None;
                 self.set_notice(
                     index,
-                    Some(format!(
-                        "Could not read the columns of {}: {error:#}",
-                        browse.table
+                    Some(tr!(
+                        "Could not read the columns of {table}: {error}",
+                        table = browse.table,
+                        error = error_text(&error)
                     )),
                 );
             }
@@ -544,7 +549,7 @@ impl DatabasePanel {
                         let connection = open.connection;
                         this.open_table = None;
                         if let Some(node) = this.connections.get_mut(connection) {
-                            node.state = NodeState::Failed(format!("{error:#}").into());
+                            node.state = NodeState::Failed(error_text(&error).into());
                         }
                     }
                 }
@@ -607,10 +612,12 @@ impl DatabasePanel {
                     // Tables are on screen, so this is a refresh: they stay.
                     Err(error) if schema.tables.is_some() => {
                         log::warn!("could not read the tables of `{name}` again: {error:#}");
-                        this.notices
-                            .insert(key.clone(), format!("Could not refresh: {error:#}").into());
+                        this.notices.insert(
+                            key.clone(),
+                            tr!("Could not refresh: {error}", error = error_text(&error)).into(),
+                        );
                     }
-                    Err(error) => node.state = NodeState::Failed(format!("{error:#}").into()),
+                    Err(error) => node.state = NodeState::Failed(error_text(&error).into()),
                 }
                 cx.notify();
             })

@@ -11,6 +11,7 @@
 //! reading sidebar state at that point.
 
 use gpui::{App, PathPromptOptions, SharedString, WeakEntity, Window};
+use i18n::t;
 use project::ProjectGroupKey;
 use workspace::MultiWorkspace;
 
@@ -91,7 +92,7 @@ pub(crate) fn prompt_for_logo(
         directories: false,
         multiple: false,
         show_hidden: false,
-        prompt: Some("Choose Logo".into()),
+        prompt: Some(t("Choose Logo").into()),
     });
     let multi_workspace = multi_workspace.clone();
     let key = key.clone();

@@ -8,6 +8,7 @@ use gpui::{
     Focusable, Global, InteractiveElement, ParentElement, Render, SharedString, Styled,
     Subscription, Task, WeakEntity, Window, rems,
 };
+use i18n::{t, tr};
 use itertools::Itertools;
 use picker::{Picker, PickerDelegate, highlighted_match_with_paths::HighlightedMatch};
 use project::{TaskSourceKind, task_store::TaskStore};
@@ -67,8 +68,8 @@ impl RunOn {
 
     fn label(&self) -> SharedString {
         match self {
-            RunOn::AsSetInTask => "As Set in the Task".into(),
-            RunOn::ThisMachine => "This Machine".into(),
+            RunOn::AsSetInTask => t("As Set in the Task").into(),
+            RunOn::ThisMachine => t("This Machine").into(),
             RunOn::Host(host) => host.clone().into(),
         }
     }
@@ -122,9 +123,9 @@ impl TasksModalDelegate {
             reveal_target: Some(RevealTarget::Center),
         }) = &task_overrides
         {
-            Arc::from("Find a task, or run a command in the central pane")
+            Arc::from(t("Find a task, or run a command in the central pane"))
         } else {
-            Arc::from("Find a task, or run a command")
+            Arc::from(t("Find a task, or run a command"))
         };
         Self {
             task_store,
@@ -181,11 +182,11 @@ impl TasksModalDelegate {
                 .trigger_with_tooltip(
                     Button::new(
                         "tasks-run-on-trigger",
-                        format!("Run on: {}", self.run_on.label()),
+                        tr!("Run on: {label}", label = self.run_on.label()),
                     )
                     .label_size(LabelSize::Small)
                     .end_icon(Icon::new(IconName::ChevronUpDown).size(IconSize::XSmall)),
-                    Tooltip::text("Choose the machine the task runs on"),
+                    Tooltip::text(t("Choose the machine the task runs on")),
                 )
                 .menu(move |window, cx| {
                     let picker = picker.clone();
@@ -751,7 +752,9 @@ impl PickerDelegate for TasksModalDelegate {
                                         .checked_sub(1);
                                     picker.refresh(window, cx);
                                 }))
-                                .tooltip(|_, cx| Tooltip::simple("Delete from Recent Tasks", cx)),
+                                .tooltip(|_, cx| {
+                                    Tooltip::simple(t("Delete from Recent Tasks"), cx)
+                                }),
                         );
                         item.end_slot_on_hover(delete_button)
                     } else {
@@ -829,7 +832,7 @@ impl PickerDelegate for TasksModalDelegate {
             .last_scheduled_task(None)
             .is_some()
         {
-            Some(("Rerun Last Task", Rerun::default().boxed_clone()))
+            Some((t("Rerun Last Task"), Rerun::default().boxed_clone()))
         } else {
             None
         };
@@ -863,9 +866,9 @@ impl PickerDelegate for TasksModalDelegate {
                         .boxed_clone();
                         this.child({
                             let spawn_oneshot_label = if current_modifiers.secondary() {
-                                "Spawn Oneshot Without History"
+                                t("Spawn Oneshot Without History")
                             } else {
-                                "Spawn Oneshot"
+                                t("Spawn Oneshot")
                             };
 
                             Button::new("spawn-onehshot", spawn_oneshot_label)
@@ -877,9 +880,9 @@ impl PickerDelegate for TasksModalDelegate {
                     } else if current_modifiers.secondary() {
                         this.child({
                             let label = if is_recent_selected {
-                                "Rerun Without History"
+                                t("Rerun Without History")
                             } else {
-                                "Spawn Without History"
+                                t("Spawn Without History")
                             };
                             Button::new("spawn", label)
                                 .key_binding(KeyBinding::for_action(&menu::SecondaryConfirm, cx))
@@ -889,8 +892,11 @@ impl PickerDelegate for TasksModalDelegate {
                         })
                     } else {
                         this.child({
-                            let run_entry_label =
-                                if is_recent_selected { "Rerun" } else { "Spawn" };
+                            let run_entry_label = if is_recent_selected {
+                                t("Rerun")
+                            } else {
+                                t("Spawn")
+                            };
 
                             Button::new("spawn", run_entry_label)
                                 .key_binding(KeyBinding::for_action(&menu::Confirm, cx))

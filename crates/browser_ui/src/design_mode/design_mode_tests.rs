@@ -545,3 +545,128 @@ async fn a_toolbar_button_acts_on_its_own_tab_whatever_holds_the_keyboard(cx: &m
     assert!(picking(&right, cx), "the tab whose button it is");
     assert!(!picking(&left, cx), "not the one the keyboard is in");
 }
+
+use super::picture_drawing::{INK, PictureDrawing};
+use gpui::{Modifiers, MouseButton, Pixels, Point, point};
+
+/// A picked element whose picture is white, ready to be drawn on.
+async fn with_a_picture(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Workspace>,
+    Entity<BrowserView>,
+    Arc<FakeFs>,
+    &mut VisualTestContext,
+) {
+    let (log, workspace, tab, fs, cx) = picking(cx).await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(60, 40, image::Rgba([255; 4]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    log.borrow_mut()
+        .screenshot_replies
+        .push_back(png.into_inner());
+    say(&log, &tab, element(1), cx);
+    (workspace, tab, fs, cx)
+}
+
+fn open_drawing(tab: &Entity<BrowserView>, cx: &mut VisualTestContext) {
+    let design_notes = tab.read_with(cx, |tab, _| tab.design_notes.clone());
+    design_notes.update_in(cx, |notes, window, cx| notes.draw(1, window, cx));
+    cx.run_until_parked();
+}
+
+fn drawing_is_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.active_modal::<PictureDrawing>(cx).is_some()
+    })
+}
+
+/// Drags across the picture as shown, between places given as fractions of it.
+fn drag(from: (f32, f32), to: (f32, f32), cx: &mut VisualTestContext) {
+    let area = cx
+        .debug_bounds("picture-drawing")
+        .expect("the picture is shown");
+    let at = |(x, y): (f32, f32)| -> Point<Pixels> {
+        area.origin + point(area.size.width * x, area.size.height * y)
+    };
+    cx.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(at(to), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn picture_path(tab: &Entity<BrowserView>, cx: &mut VisualTestContext) -> PathBuf {
+    notes(tab, cx, |notes, _| {
+        notes.notes[0]
+            .picture
+            .as_ref()
+            .expect("the note has a picture")
+            .path
+            .clone()
+    })
+}
+
+async fn kept(fs: &Arc<FakeFs>, path: &std::path::Path) -> image::RgbaImage {
+    let png = fs.load_bytes(path).await.unwrap();
+    image::load_from_memory(&png).unwrap().to_rgba8()
+}
+
+fn inked_rows(picture: &image::RgbaImage) -> Vec<bool> {
+    [10, 30]
+        .into_iter()
+        .map(|row| (0..picture.width()).any(|x| *picture.get_pixel(x, row) == INK))
+        .collect()
+}
+
+#[gpui::test]
+async fn what_is_drawn_on_a_notes_picture_is_what_the_agent_gets(cx: &mut TestAppContext) {
+    let (workspace, tab, fs, cx) = with_a_picture(cx).await;
+    let before = picture_path(&tab, cx);
+    open_drawing(&tab, cx);
+    assert!(drawing_is_open(&workspace, cx));
+
+    drag((0.1, 0.25), (0.9, 0.25), cx);
+    drag((0.1, 0.75), (0.9, 0.75), cx);
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+
+    assert!(!drawing_is_open(&workspace, cx));
+    let after = picture_path(&tab, cx);
+    assert_ne!(after, before);
+    assert_eq!(inked_rows(&kept(&fs, &after).await), [true, true]);
+    assert!(
+        fs.load_bytes(&before).await.is_err(),
+        "a picture no agent was told of is not left behind"
+    );
+
+    // Drawn on again, the earlier lines are still there to be taken back.
+    open_drawing(&tab, cx);
+    let shapes = workspace.read_with(cx, |workspace, cx| {
+        let drawing = workspace.active_modal::<PictureDrawing>(cx).unwrap();
+        drawing.read(cx).shapes.len()
+    });
+    assert_eq!(shapes, 2);
+    let undo = cx.debug_bounds("picture-drawing-undo").unwrap();
+    cx.simulate_click(undo.center(), Modifiers::default());
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+
+    let undone = picture_path(&tab, cx);
+    assert_eq!(inked_rows(&kept(&fs, &undone).await), [true, false]);
+}
+
+#[gpui::test]
+async fn a_cancelled_drawing_changes_nothing(cx: &mut TestAppContext) {
+    let (workspace, tab, fs, cx) = with_a_picture(cx).await;
+    let before = picture_path(&tab, cx);
+    open_drawing(&tab, cx);
+
+    drag((0.1, 0.25), (0.9, 0.25), cx);
+    cx.dispatch_action(menu::Cancel);
+    cx.run_until_parked();
+
+    assert!(!drawing_is_open(&workspace, cx));
+    assert_eq!(picture_path(&tab, cx), before);
+    assert_eq!(inked_rows(&kept(&fs, &before).await), [false, false]);
+}

@@ -60,6 +60,19 @@ query PullRequestDetails($owner: String!, $name: String!, $number: Int!) {
       isInMergeQueue
       isMergeQueueEnabled
       viewerCanDeleteHeadRef
+      viewerCanUpdate
+      viewerCanEnableAutoMerge
+      viewerCanDisableAutoMerge
+      autoMergeRequest {
+        mergeMethod
+        enabledBy {
+          login
+        }
+      }
+      mergeQueueEntry {
+        position
+        state
+      }
       headRepository {
         nameWithOwner
       }
@@ -118,6 +131,7 @@ query PullRequestDetails($owner: String!, $name: String!, $number: Int!) {
           additions
           deletions
           changeType
+          viewerViewedState
         }
       }
     }

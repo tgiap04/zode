@@ -1,8 +1,10 @@
-use devices::SectionState;
+use devices::{DeviceState, SectionState};
 use gpui::{AnyElement, Context, Window};
+use i18n::{mark, t, tr, translate};
 use ui::design_metrics::panel;
 use ui::prelude::*;
 
+use crate::agent_access::AgentDeviceAccess;
 use crate::device_row_render::missing_tool;
 use crate::device_snapshot::{SectionId, memory_line};
 use crate::devices_panel::DevicesPanel;
@@ -14,6 +16,7 @@ impl Render for DevicesPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .children(self.render_summary(cx))
+            .children(self.render_agent_uses(cx))
             .child(self.render_body(cx))
     }
 }
@@ -65,7 +68,7 @@ impl DevicesPanel {
                             .fixed_size(px(panel::RELOAD_BUTTON), px(panel::RELOAD_RADIUS))
                             .loading(reading)
                             .disabled(reading)
-                            .tooltip(|_window, cx| ui::Tooltip::simple("Reload", cx))
+                            .tooltip(|_window, cx| ui::Tooltip::simple(t("Reload"), cx))
                             .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
                     ),
                 )
@@ -73,18 +76,85 @@ impl DevicesPanel {
         )
     }
 
+    /// Which agent may use which device, each with the button that takes it
+    /// away. Apart from the device rows: a device can be in use before the
+    /// list was read again, or by an agent of another project.
+    fn render_agent_uses(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let uses = AgentDeviceAccess::global(cx)?.read(cx).uses();
+        let own_project = self.project.upgrade().map(|project| project.entity_id());
+        let rows: Vec<AnyElement> = uses
+            .into_iter()
+            .filter(|used| {
+                self.find_device(&used.key)
+                    .is_none_or(|device| device.state != DeviceState::Shutdown)
+            })
+            .enumerate()
+            .map(|(index, used)| {
+                let mut text = tr!(
+                    "{agent} is using {device}",
+                    agent = used.agent,
+                    device = used.device
+                );
+                if Some(used.project) != own_project {
+                    text.push_str(&format!(" · {}", used.project_name));
+                }
+                let (tab, key) = (used.tab, used.key);
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .justify_between()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(Label::new(text).size(LabelSize::Small).truncate()),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("agent-take-away-{index}"))
+                            .child(
+                                Button::new(
+                                    SharedString::from(format!("agent-take-away-{index}")),
+                                    "Take away",
+                                )
+                                .label_size(LabelSize::Small)
+                                .on_click(cx.listener(
+                                    move |_, _, _window, cx| {
+                                        if let Some(access) = AgentDeviceAccess::global(cx) {
+                                            access.update(cx, |access, cx| {
+                                                access.take_away(tab, &key, cx)
+                                            });
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        (!rows.is_empty()).then(|| {
+            v_flex()
+                .flex_none()
+                .w_full()
+                .px(rems_from_px(panel::SECTION_PADDING_X))
+                .pb_1()
+                .gap_1()
+                .children(rows)
+                .into_any_element()
+        })
+    }
+
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         if !self.is_supported(cx) {
             return note(
                 "devices-remote-message",
-                "Devices works with projects on this computer only.",
+                t("Devices works with projects on this computer only."),
             );
         }
         let Some(snapshot) = &self.snapshot else {
             let text = if self.is_reading() {
-                "Reading devices…"
+                t("Reading devices…")
             } else {
-                "Open this panel to read the devices."
+                t("Open this panel to read the devices.")
             };
             return note("devices-waiting", text);
         };
@@ -108,23 +178,23 @@ impl DevicesPanel {
             .children(self.render_run_note(cx))
             .when(!ios_hidden, |list| {
                 list.child(self.render_group(
-                    "iOS Simulators",
-                    "No simulators installed.",
+                    mark("iOS Simulators"),
+                    mark("No simulators installed."),
                     vec![(SectionId::IosSimulators, &snapshot.ios_simulators)],
                     panel::FIRST_SECTION_PADDING_TOP,
                     cx,
                 ))
             })
             .child(self.render_group(
-                "Android Emulators",
-                "No emulators created.",
+                mark("Android Emulators"),
+                mark("No emulators created."),
                 vec![(SectionId::AndroidEmulators, &snapshot.android_emulators)],
                 panel::SECTION_PADDING_TOP,
                 cx,
             ))
             .child(self.render_group(
-                "Physical Devices",
-                "No physical devices. Connect one with USB debugging on, then Reload.",
+                mark("Physical Devices"),
+                mark("No physical devices. Connect one with USB debugging on, then Reload."),
                 physical_ios.into_iter().chain(physical_android).collect(),
                 panel::SECTION_PADDING_TOP,
                 cx,
@@ -149,12 +219,12 @@ impl DevicesPanel {
             .border_color(cx.theme().colors().border)
             .child(
                 Label::new(
-                    "Allow Accessibility so Zode can hide each device's window when you switch projects.",
+                    t("Allow Accessibility so Zode can hide each device's window when you switch projects."),
                 )
                 .size(LabelSize::Small),
             )
             .child(
-                Button::new("devices-window-access-open", "Open Settings")
+                Button::new("devices-window-access-open", t("Open Settings"))
                     .label_size(LabelSize::Small)
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.request_window_access(cx)
@@ -180,7 +250,7 @@ impl DevicesPanel {
                 .px(rems_from_px(panel::SECTION_PADDING_X))
                 .pt(rems_from_px(top_padding))
                 .pb(rems_from_px(4.))
-                .child(Label::section_caption(title)),
+                .child(Label::section_caption(translate(title))),
         );
         for (id, state) in sections {
             if let Some(message) = self.section_errors.get(&id) {
@@ -189,7 +259,7 @@ impl DevicesPanel {
                         .px(rems_from_px(panel::SECTION_PADDING_X))
                         .pb_1()
                         .child(
-                            Label::new(format!("Could not read this list again: {message}"))
+                            Label::new(tr!("Could not read this list again: {message}", message))
                                 .size(LabelSize::Small)
                                 .color(Color::Error),
                         ),
@@ -211,7 +281,7 @@ impl DevicesPanel {
                             .px(rems_from_px(panel::SECTION_PADDING_X))
                             .pb_1()
                             .child(
-                                Label::new(message.clone())
+                                Label::new(message.shown().to_string())
                                     .size(LabelSize::Small)
                                     .color(Color::Error),
                             ),
@@ -226,7 +296,7 @@ impl DevicesPanel {
                     .px(rems_from_px(panel::SECTION_PADDING_X))
                     .pb_1()
                     .child(
-                        Label::new(empty_text)
+                        Label::new(translate(empty_text))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),

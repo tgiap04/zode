@@ -18,6 +18,7 @@ use futures::{
     AsyncReadExt as _, AsyncWriteExt as _,
     future::{Either, select},
 };
+use i18n::{Message, mark, tr_message};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use util::{ResultExt as _, command::Stdio, paths::SanitizedPath};
 
@@ -67,36 +68,43 @@ impl CarriedFiles {
     }
 
     /// What to tell the user of the paths left out, if any were.
-    pub fn problem(&self) -> Option<String> {
+    pub fn problem(&self) -> Option<Message> {
         const NAMED: usize = 3;
         let first = self.skipped.first()?;
-        let mut names: Vec<&str> = self
+        let names: Vec<&str> = self
             .skipped
             .iter()
             .take(NAMED)
             .map(|skipped| skipped.path.as_str())
             .collect();
         let more = self.skipped.len().saturating_sub(NAMED);
-        let more_named = format!("{more} more");
-        if more > 0 {
-            names.push(&more_named);
-        }
         let reason = match &first.reason {
             SkipReason::TooLarge => {
-                "too large to copy; share the directory instead of copying it".to_string()
+                mark("too large to copy; share the directory instead of copying it").into()
             }
-            SkipReason::NotInside => "not a directory inside the repository".to_string(),
-            SkipReason::TrackedElsewhere => {
+            SkipReason::NotInside => mark("not a directory inside the repository").into(),
+            SkipReason::TrackedElsewhere => mark(
                 "some commit has files in it, and checking that out would change the main \
-                 checkout's"
-                    .to_string()
-            }
+                     checkout's",
+            )
+            .into(),
             SkipReason::Failed(error) => error.clone(),
         };
-        Some(format!(
-            "The new worktree was made without {}: {reason}",
-            names.join(", ")
-        ))
+        let names = names.join(", ");
+        Some(if more > 0 {
+            tr_message!(
+                "The new worktree was made without {names}, {more} more: {reason}",
+                names,
+                more,
+                reason
+            )
+        } else {
+            tr_message!(
+                "The new worktree was made without {names}: {reason}",
+                names,
+                reason
+            )
+        })
     }
 }
 
@@ -471,9 +479,12 @@ async fn included_paths(git: &GitBinary, main: &Path) -> Result<BTreeSet<String>
     let Ok(metadata) = std::fs::symlink_metadata(&include_file) else {
         return Ok(BTreeSet::new());
     };
-    anyhow::ensure!(metadata.is_file(), "it is not a file");
-    anyhow::ensure!(metadata.len() <= MAX_INCLUDE_FILE_BYTES, "it is too large");
-    let text = std::fs::read_to_string(&include_file).context("it could not be read")?;
+    anyhow::ensure!(metadata.is_file(), mark("it is not a file"));
+    anyhow::ensure!(
+        metadata.len() <= MAX_INCLUDE_FILE_BYTES,
+        mark("it is too large")
+    );
+    let text = std::fs::read_to_string(&include_file).context(mark("it could not be read"))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let patterns = patterns(main, text)?;
 

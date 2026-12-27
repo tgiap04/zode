@@ -6,6 +6,7 @@
 //! there run against the same code. Sessions open when something first needs
 //! the machine and close once nothing has used them for a while.
 
+use i18n::Message;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -170,7 +171,7 @@ impl ExecutionSession {
             let mut first_error = None;
             for adding in adding {
                 if let Err(error) = adding.await {
-                    first_error.get_or_insert_with(|| anyhow::anyhow!("{error:#}"));
+                    first_error.get_or_insert_with(|| anyhow::anyhow!(Message::of(&error)));
                 }
             }
             for sync in syncs {

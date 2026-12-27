@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use fs::FakeFs;
 use git::repository::UpstreamTrackingStatus;
-use git_ui::pull_request_host::remote_head;
+use git_ui::pull_request_host::{PullRequestHost as _, remote_head};
 use github::{FakeGithubBackend, FakeWrite, fake_pull_request, fake_pull_request_details};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -14,8 +14,8 @@ use super::*;
 use crate::github_view::{AuthState, GithubView, Session};
 use crate::github_view_session::{end_test_session, hold_test_session, test_session};
 use crate::issues::issues_test_support::init;
-use crate::pull_requests::PullRequestDetailView;
 use crate::pull_requests::create_pull_request::{destination, open_form_for_checkout, route};
+use crate::pull_requests::{GithubPullRequests, PullRequestDetailView};
 
 const FORK: &str = "https://github.com/me/repo.git";
 const PARENT: &str = "https://github.com/octo/repo.git";
@@ -30,8 +30,10 @@ fn id(owner: &str) -> RepositoryId {
 
 fn issue(repository: &str) -> LinkedIssue {
     LinkedIssue {
-        repository: repository.to_string(),
-        number: 12,
+        reference: zode_actions::IssueReference::GitHub {
+            repository: repository.to_string(),
+            number: 12,
+        },
         title: "Login fails".to_string(),
         url: "https://github.com/octo/repo/issues/12".to_string(),
     }
@@ -383,6 +385,26 @@ fn the_issue_is_named_once_and_in_full_from_another_repository() {
         body_with_issue("", &issue("octo/repo"), false, &base),
         "Refs #12\n"
     );
+}
+
+#[test]
+fn a_trackers_issue_is_referred_to_by_its_key_and_never_closed() {
+    let base = id("octo");
+    let issue = LinkedIssue {
+        reference: zode_actions::IssueReference::Tracker {
+            tracker: "Jira".to_string(),
+            key: "ABC-12".to_string(),
+        },
+        title: "Login fails".to_string(),
+        url: "https://acme.atlassian.net/browse/ABC-12".to_string(),
+    };
+    for close in [true, false] {
+        let body = |body: &str| body_with_issue(body, &issue, close, &base);
+        assert_eq!(body("Text"), "Text\n\nRefs ABC-12\n");
+        assert_eq!(body("See ABC-123"), "See ABC-123\n\nRefs ABC-12\n");
+        assert_eq!(body("Fixes abc-12."), "Fixes abc-12.");
+    }
+    assert!(!closes("Fixes ABC-12", &issue, &base));
 }
 
 #[gpui::test]
@@ -741,4 +763,69 @@ async fn a_checked_pull_request_needs_a_branch_of_its_own(cx: &mut TestAppContex
     assert!(another.await.is_ok());
     drop(workspace);
     assert!(pushed_to(&fs, "origin").is_empty());
+}
+
+/// The line on a worktree's card: asked of GitHub only through a tab that is
+/// signed in, of the repository the fork came from, by the fork's branches.
+#[gpui::test]
+async fn a_cards_pull_request_is_asked_only_through_a_signed_in_tab(cx: &mut TestAppContext) {
+    let (_fs, workspace, repository, cx) =
+        checkout(&[("origin", FORK), ("upstream", PARENT)], cx).await;
+    let ask = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            GithubPullRequests.branch_pull_requests(
+                workspace,
+                repository.read(cx),
+                vec!["fix".to_string()],
+                cx,
+            )
+        })
+    };
+    assert!(ask(cx).is_none(), "no tab, nothing sent");
+
+    let mut pull_request = fake_pull_request(5, "Fix \u{202E}it");
+    pull_request.head_ref_name = "fix".to_string();
+    pull_request.is_cross_repository = true;
+    let mut details = fake_pull_request_details(pull_request.clone());
+    details.head_repository = Some("me/repo".to_string());
+    let backend = Arc::new(
+        FakeGithubBackend::new()
+            .with_pull_request(&id("octo"), pull_request)
+            .with_pull_request_details(&id("octo"), details),
+    );
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let tab = workspace.update_in(cx, |workspace, window, cx| {
+        let tab = cx.new(|cx| GithubView::new(project.clone(), cx));
+        workspace.add_item_to_active_pane(Box::new(tab.clone()), None, true, window, cx);
+        tab
+    });
+    tab.update(cx, |tab, cx| {
+        let session = Session {
+            login: "octocat".into(),
+            token_source: github::TokenSource::GhCli,
+            backend: backend.clone(),
+            scopes: Default::default(),
+        };
+        tab.set_auth(AuthState::SignedIn(session), cx);
+    });
+
+    let found = ask(cx)
+        .expect("asked once signed in")
+        .await
+        .expect("the fake answers");
+    let found = found.get("fix").expect("the branch has one");
+    assert_eq!(found.number, 5);
+    assert!(!found.title.contains('\u{202E}'), "{}", found.title);
+    assert!(found.title.contains("202E"), "{}", found.title);
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        GithubPullRequests.open_pull_request(workspace, repository.clone(), 5, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.items_of_type::<PullRequestDetailView>(cx).count(),
+            1
+        );
+    });
 }

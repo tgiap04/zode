@@ -409,7 +409,15 @@ async fn the_sessions_capability_is_advertised_only_when_it_is_switched_on(
         (
             true,
             true,
-            vec!["terminal", "files", "sessions", "upload", "open", "push"],
+            vec![
+                "terminal",
+                "files",
+                "sessions",
+                "upload",
+                "open",
+                "workspace",
+                "push",
+            ],
         ),
     ] {
         let (_rig, browser, mut connected) = connected(cx, with_files, on).await;

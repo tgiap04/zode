@@ -40,6 +40,8 @@ agent_toolkit.workspace = true
 agent_notify.workspace = true
 agent_ui.workspace = true
 agent_usage.workspace = true
+i18n.workspace = true
+jump_palette.workspace = true
 keep_awake.workspace = true
 anyhow.workspace = true
 askpass.workspace = true
@@ -52,7 +54,10 @@ chrono.workspace = true
 clap.workspace = true
 cli.workspace = true
 client.workspace = true
+code_hosts_ui.workspace = true
 collections.workspace = true
+context_server.workspace = true
+credentials_provider.workspace = true
 command_palette.workspace = true
 component.workspace = true
 component_preview.workspace = true
@@ -69,11 +74,13 @@ debugger_ui.workspace = true
 dev_container.workspace = true
 devices_ui.workspace = true
 diagnostics.workspace = true
+dictation.workspace = true
 editor.workspace = true
 encoding_selector.workspace = true
 env_logger.workspace = true
 extension.workspace = true
 extension_host.workspace = true
+extension_panels.workspace = true
 extensions_ui.workspace = true
 feature_flags.workspace = true
 feedback.workspace = true
@@ -99,6 +106,7 @@ image_viewer.workspace = true
 input_latency_ui.workspace = true
 inspector_ui.workspace = true
 install_cli.workspace = true
+issue_trackers_ui.workspace = true
 journal.workspace = true
 json_schema_store.workspace = true
 keymap_editor.workspace = true
@@ -157,6 +165,7 @@ tab_switcher.workspace = true
 task.workspace = true
 tasks_ui.workspace = true
 telemetry.workspace = true
+terminal.workspace = true
 terminal_view.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
@@ -183,12 +192,17 @@ workspace.workspace = true
 zode_actions.workspace = true
 zode_account.workspace = true
 zode_account_ui.workspace = true
+zode_credentials_provider.workspace = true
 zode_env_sync.workspace = true
 zode_env_sync_ui.workspace = true
 zode_sync.workspace = true
 zode_env_vars.workspace = true
 zlog.workspace = true
 zlog_settings.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 etw_tracing.workspace = true
@@ -218,16 +232,19 @@ image.workspace = true
 pkg-config = "0.3.22"
 
 [dev-dependencies]
+tempfile.workspace = true
 browser_ui = { workspace = true, features = ["test-support"] }
 agent_usage = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["input-latency-histogram", "test-support"] }
+i18n = { workspace = true, features = ["test-support"] }
 image_viewer = { workspace = true, features = ["test-support"] }
 itertools.workspace = true
 language = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
 semver.workspace = true
+terminal = { workspace = true, features = ["test-support"] }
 terminal_view = { workspace = true, features = ["test-support"] }
 title_bar = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

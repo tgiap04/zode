@@ -2,6 +2,8 @@ use crate::{
     conflict_view::ConflictAddon,
     git_panel::{GitPanel, GitPanelAddon, GitStatusEntry},
     git_panel_settings::GitPanelSettings,
+    image_diff_view::{ImageDiffView, image_format},
+    picker_prompt,
 };
 use anyhow::{Context as _, Result, anyhow};
 use buffer_diff::{BufferDiff, DiffHunkSecondaryStatus};
@@ -13,26 +15,30 @@ use editor::{
     scroll::Autoscroll,
 };
 
+use git::repository::FileVersion;
 use git::{
     Commit, StageAll, StageAndNext, ToggleStaged, UnstageAll, UnstageAndNext, repository::RepoPath,
     status::FileStatus,
 };
 use gpui::{
     Action, AnyElement, App, AppContext as _, AsyncWindowContext, Entity, EventEmitter,
-    FocusHandle, Focusable, Render, Subscription, Task, WeakEntity, actions,
+    FocusHandle, Focusable, Global, Render, SharedString, Subscription, Task, WeakEntity, WindowId,
+    actions,
 };
+use i18n::{mark, t, tr, tr_plural};
 use language::{Anchor, Buffer, BufferId, Capability, OffsetRangeExt};
 use multi_buffer::{MultiBuffer, PathKey};
 use project::{
     Project, ProjectPath,
     git_store::{
         Repository,
-        branch_diff::{self, BranchDiffEvent, DiffBase},
+        branch_diff::{self, BranchDiffEvent, ChangedFile, DiffBase},
     },
 };
 use settings::{Settings, SettingsStore};
 use smol::future::yield_now;
 use std::any::{Any, TypeId};
+use std::path::Path;
 use std::sync::Arc;
 use theme::ActiveTheme;
 use ui::{DiffStat, KeyBinding, Tooltip, prelude::*, vertical_divider};
@@ -72,6 +78,8 @@ pub struct ProjectDiff {
     review_comment_count: usize,
     /// Read off the status entries when the file list changes, not on every toolbar render.
     summary: DiffSummary,
+    /// The changed files that are pictures, which the text below cannot show.
+    images: Vec<ChangedFile>,
     _task: Task<Result<()>>,
     _subscription: Subscription,
 }
@@ -250,19 +258,37 @@ impl ProjectDiff {
         cx: &mut App,
     ) -> Task<Result<Entity<Self>>> {
         let Some(repo) = project.read(cx).git_store().read(cx).active_repository() else {
-            return Task::ready(Err(anyhow!("No active repository")));
+            return Task::ready(Err(anyhow!(mark("No active repository"))));
         };
         let main_branch = repo.update(cx, |repo, _| repo.default_branch(true));
+        let directory = repo.read(cx).work_directory_abs_path.clone();
+        let chosen = cx
+            .try_global::<ChosenBases>()
+            .and_then(|bases| {
+                bases
+                    .0
+                    .get(&(window.window_handle().window_id(), directory))
+            })
+            .cloned();
+        // A branch or tag chosen before may have been deleted since.
+        let chosen_resolves = chosen
+            .as_ref()
+            .map(|base| repo.update(cx, |repo, _| repo.show(format!("{base}^{{commit}}"))));
         window.spawn(cx, async move |cx| {
-            let main_branch = main_branch
-                .await??
-                .context("Could not determine default branch")?;
+            let chosen = match (chosen, chosen_resolves) {
+                (Some(base), Some(resolves)) => resolves.await?.is_ok().then_some(base),
+                _ => None,
+            };
+            let base_ref = match chosen {
+                Some(base) => base,
+                None => main_branch
+                    .await??
+                    .context(mark("Could not determine default branch"))?,
+            };
 
             let branch_diff = cx.new_window_entity(|window, cx| {
                 branch_diff::BranchDiff::new(
-                    DiffBase::Merge {
-                        base_ref: main_branch,
-                    },
+                    DiffBase::Merge { base_ref },
                     project.clone(),
                     window,
                     cx,
@@ -400,12 +426,133 @@ impl ProjectDiff {
             pending_scroll: None,
             review_comment_count: 0,
             summary,
+            images: Vec::new(),
             _task: task,
             _subscription: Subscription::join(
                 branch_diff_subscription,
                 Subscription::join(editor_subscription, review_comment_subscription),
             ),
         }
+    }
+
+    fn open_image(
+        &self,
+        path: RepoPath,
+        old: Option<FileVersion>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repository) = self.branch_diff.read(cx).repo().cloned() else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        // Opening it takes this tab off the screen, which the workspace tells
+        // it while this click still holds it.
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    ImageDiffView::open(
+                        repository,
+                        path,
+                        old,
+                        FileVersion::Worktree,
+                        workspace,
+                        window,
+                        cx,
+                    );
+                })
+                .ok();
+        });
+    }
+
+    fn render_changed_images(&self, cx: &mut Context<Self>) -> Div {
+        const SHOWN: usize = 20;
+        let more = self.images.len().saturating_sub(SHOWN);
+        h_flex()
+            .w_full()
+            .flex_none()
+            .flex_wrap()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
+            .child(Label::new(t("Changed images:")).color(Color::Muted))
+            .children(
+                self.images
+                    .iter()
+                    .take(SHOWN)
+                    .enumerate()
+                    .map(|(index, file)| {
+                        let path = file.repo_path.clone();
+                        let old = file.old.clone();
+                        let shown = path.as_unix_str().to_string();
+                        let selector = format!("changed-image-{shown}");
+                        let name = path.file_name().unwrap_or(&shown).to_string();
+                        div().debug_selector(move || selector).child(
+                            Button::new(("changed-image", index), name)
+                                .tooltip(Tooltip::text(shown))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_image(path.clone(), old.clone(), window, cx)
+                                })),
+                        )
+                    }),
+            )
+            .when(more > 0, |this| {
+                this.child(Label::new(tr!("and {count} more", count = more)).color(Color::Muted))
+            })
+    }
+
+    /// Asks which branch or tag to take the diff against.
+    fn choose_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.branch_diff.read(cx).repo().cloned() else {
+            return;
+        };
+        let branches = repository.read(cx).branch_list.clone();
+        let tags = repository.update(cx, |repository, _| repository.tags());
+        let workspace = self.workspace.clone();
+        let window_id = window.window_handle().window_id();
+        cx.spawn_in(window, async move |this, cx| {
+            let tags = tags.await??;
+            let (labels, refs): (Vec<SharedString>, Vec<SharedString>) = branches
+                .iter()
+                .map(|branch| (branch.name().to_string().into(), branch.ref_name.clone()))
+                .chain(tags.iter().map(|tag| {
+                    (
+                        tr!("{name} (tag)", name = tag.name).into(),
+                        format!("refs/tags/{}", tag.name).into(),
+                    )
+                }))
+                .unzip();
+            let chosen = cx.update(|window, cx| {
+                picker_prompt::prompt(
+                    t("Compare with a branch or tag"),
+                    labels,
+                    workspace,
+                    window,
+                    cx,
+                )
+            })?;
+            if let Some(base) = chosen.await.and_then(|index| refs.get(index).cloned()) {
+                this.update(cx, |this, cx| this.set_base(base, window_id, cx))?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn set_base(&mut self, base_ref: SharedString, window_id: WindowId, cx: &mut Context<Self>) {
+        let Some(repository) = self.branch_diff.read(cx).repo() else {
+            return;
+        };
+        let directory = repository.read(cx).work_directory_abs_path.clone();
+        cx.default_global::<ChosenBases>()
+            .0
+            .insert((window_id, directory), base_ref.clone());
+        self.branch_diff
+            .update(cx, |branch_diff, cx| branch_diff.set_base(base_ref, cx));
+        cx.emit(EditorEvent::TitleChanged);
+        cx.notify();
     }
 
     pub fn diff_base<'a>(&'a self, cx: &'a App) -> &'a DiffBase {
@@ -759,6 +906,10 @@ impl ProjectDiff {
                 let load_buffers = branch_diff.load_buffers(cx);
                 (branch_diff.repo().cloned(), load_buffers)
             });
+            this.images = this.branch_diff.read(cx).changed_files(cx);
+            this.images
+                .retain(|file| image_format(&file.repo_path).is_some());
+            cx.notify();
             let mut previous_buffers = this
                 .multibuffer
                 .read(cx)
@@ -964,8 +1115,10 @@ impl Item for ProjectDiff {
 
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
         match self.branch_diff.read(cx).diff_base() {
-            DiffBase::Head => "Uncommitted Changes".into(),
-            DiffBase::Merge { base_ref } => format!("Changes since {}", base_ref).into(),
+            DiffBase::Head => t("Uncommitted Changes").into(),
+            DiffBase::Merge { base_ref } => {
+                tr!("Changes since {base}", base = base_label(base_ref)).into()
+            }
         }
     }
 
@@ -1114,10 +1267,26 @@ impl Render for ProjectDiff {
             )
             .bg(cx.theme().colors().editor_background)
             .flex()
+            .flex_col()
+            .size_full()
+            .when(!self.images.is_empty(), |el| {
+                el.child(self.render_changed_images(cx))
+            })
+            .child(self.render_text_changes(is_empty, cx))
+    }
+}
+
+impl ProjectDiff {
+    fn render_text_changes(&self, is_empty: bool, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
             .items_center()
             .justify_center()
-            .size_full()
-            .when(is_empty, |el| {
+            // With pictures listed above, there is something that changed.
+            .when(is_empty && self.images.is_empty(), |el| {
                 let remote_button = if let Some(panel) = self
                     .workspace
                     .upgrade()
@@ -1134,19 +1303,19 @@ impl Render for ProjectDiff {
                         .child(
                             h_flex()
                                 .justify_around()
-                                .child(Label::new("No uncommitted changes")),
+                                .child(Label::new(t("No uncommitted changes"))),
                         )
                         .map(|el| match remote_button {
                             Some(button) => el.child(h_flex().justify_around().child(button)),
                             None => el.child(
                                 h_flex()
                                     .justify_around()
-                                    .child(Label::new("Remote up to date")),
+                                    .child(Label::new(t("Remote up to date"))),
                             ),
                         })
                         .child(
                             h_flex().justify_around().mt_1().child(
-                                Button::new("project-diff-close-button", "Close")
+                                Button::new("project-diff-close-button", t("Close"))
                                     // .style(ButtonStyle::Transparent)
                                     .key_binding(KeyBinding::for_action_in(
                                         &CloseActiveItem::default(),
@@ -1435,9 +1604,8 @@ impl DiffSummary {
 
     fn files_text(&self) -> String {
         match self.files {
-            0 => "No changes".to_string(),
-            1 => "1 file".to_string(),
-            files => format!("{files} files"),
+            0 => t("No changes").to_string(),
+            files => tr_plural!(files, "{count} file", "{count} files"),
         }
     }
 
@@ -1505,10 +1673,10 @@ impl Render for ProjectDiffToolbar {
                 h_group_sm()
                     .when(button_states.selection, |el| {
                         el.child(
-                            Button::new("stage", "Toggle Staged")
+                            Button::new("stage", t("Toggle Staged"))
                                 .style(ButtonStyle::Filled)
                                 .tooltip(Tooltip::for_action_title_in(
-                                    "Toggle Staged",
+                                    t("Toggle Staged"),
                                     &ToggleStaged,
                                     &focus_handle,
                                 ))
@@ -1520,10 +1688,10 @@ impl Render for ProjectDiffToolbar {
                     })
                     .when(!button_states.selection, |el| {
                         el.child(
-                            Button::new("stage", "Stage")
+                            Button::new("stage", t("Stage"))
                                 .style(ButtonStyle::Filled)
                                 .tooltip(Tooltip::for_action_title_in(
-                                    "Stage and go to next hunk",
+                                    t("Stage and go to next hunk"),
                                     &StageAndNext,
                                     &focus_handle,
                                 ))
@@ -1537,10 +1705,10 @@ impl Render for ProjectDiffToolbar {
                                 })),
                         )
                         .child(
-                            Button::new("unstage", "Unstage")
+                            Button::new("unstage", t("Unstage"))
                                 .style(ButtonStyle::Filled)
                                 .tooltip(Tooltip::for_action_title_in(
-                                    "Unstage and go to next hunk",
+                                    t("Unstage and go to next hunk"),
                                     &UnstageAndNext,
                                     &focus_handle,
                                 ))
@@ -1559,15 +1727,15 @@ impl Render for ProjectDiffToolbar {
                 el.child(
                     Button::new(
                         "send-review",
-                        if review_comments == 1 {
-                            "Send Comment to Agent".to_string()
-                        } else {
-                            format!("Send {review_comments} Comments to Agent")
-                        },
+                        tr_plural!(
+                            review_comments,
+                            "Send Comment to Agent",
+                            "Send {count} Comments to Agent"
+                        ),
                     )
                     .style(ButtonStyle::Filled)
                     .tooltip(Tooltip::for_action_title_in(
-                        "Put the review at a running agent's input",
+                        t("Put the review at a running agent's input"),
                         &editor::actions::SendReviewToAgent,
                         &focus_handle,
                     ))
@@ -1591,7 +1759,7 @@ impl Render for ProjectDiffToolbar {
                         IconButton::new("up", IconName::ArrowUp)
                             .shape(ui::IconButtonShape::Square)
                             .tooltip(Tooltip::for_action_title_in(
-                                "Go to previous hunk",
+                                t("Go to previous hunk"),
                                 &GoToPreviousHunk,
                                 &focus_handle,
                             ))
@@ -1604,7 +1772,7 @@ impl Render for ProjectDiffToolbar {
                         IconButton::new("down", IconName::ArrowDown)
                             .shape(ui::IconButtonShape::Square)
                             .tooltip(Tooltip::for_action_title_in(
-                                "Go to next hunk",
+                                t("Go to next hunk"),
                                 &GoToHunk,
                                 &focus_handle,
                             ))
@@ -1621,10 +1789,10 @@ impl Render for ProjectDiffToolbar {
                         button_states.unstage_all && !button_states.stage_all,
                         |el| {
                             el.child(
-                                Button::new("unstage-all", "Unstage All")
+                                Button::new("unstage-all", t("Unstage All"))
                                     .style(ButtonStyle::Filled)
                                     .tooltip(Tooltip::for_action_title_in(
-                                        "Unstage all changes",
+                                        t("Unstage all changes"),
                                         &UnstageAll,
                                         &focus_handle,
                                     ))
@@ -1641,11 +1809,11 @@ impl Render for ProjectDiffToolbar {
                                 // todo make it so that changing to say "Unstaged"
                                 // doesn't change the position.
                                 div().child(
-                                    Button::new("stage-all", "Stage All")
+                                    Button::new("stage-all", t("Stage All"))
                                         .style(ButtonStyle::Filled)
                                         .disabled(!button_states.stage_all)
                                         .tooltip(Tooltip::for_action_title_in(
-                                            "Stage all changes",
+                                            t("Stage all changes"),
                                             &StageAll,
                                             &focus_handle,
                                         ))
@@ -1657,10 +1825,10 @@ impl Render for ProjectDiffToolbar {
                         },
                     )
                     .child(
-                        Button::new("commit", "Commit")
+                        Button::new("commit", t("Commit"))
                             .style(ButtonStyle::Brand)
                             .tooltip(Tooltip::for_action_title_in(
-                                "Commit",
+                                t("Commit"),
                                 &Commit,
                                 &focus_handle,
                             ))
@@ -1723,9 +1891,23 @@ impl Render for BranchDiffToolbar {
         let (additions, deletions) = project_diff.read(cx).calculate_changed_lines(cx);
 
         let is_multibuffer_empty = project_diff.read(cx).multibuffer.read(cx).is_empty();
+        let base = match project_diff.read(cx).diff_base(cx) {
+            DiffBase::Merge { base_ref } => base_label(base_ref).to_string(),
+            DiffBase::Head => return div(),
+        };
 
         diff_toolbar_row(cx)
             .child(diff_style_toggle(&project_diff, cx))
+            .child(
+                Button::new("branch-diff-base", tr!("Base: {base}", base))
+                    .label_size(LabelSize::Small)
+                    .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::XSmall))
+                    .tooltip(Tooltip::text(t("Compare With Another Branch or Tag")))
+                    .on_click(move |_, window, cx| {
+                        project_diff
+                            .update(cx, |project_diff, cx| project_diff.choose_base(window, cx))
+                    }),
+            )
             .when(!is_multibuffer_empty, |this| {
                 this.child(DiffStat::new(
                     "branch-diff-stat",
@@ -1734,6 +1916,21 @@ impl Render for BranchDiffToolbar {
                 ))
             })
     }
+}
+
+/// The base chosen for a repository's branch diff, kept for as long as its
+/// window is open.
+#[derive(Default)]
+struct ChosenBases(HashMap<(WindowId, Arc<Path>), SharedString>);
+
+impl Global for ChosenBases {}
+
+/// A ref as the reader knows it.
+fn base_label(base_ref: &str) -> &str {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|prefix| base_ref.strip_prefix(prefix))
+        .unwrap_or(base_ref)
 }
 
 struct BranchDiffAddon {
@@ -1793,7 +1990,7 @@ mod tests {
     use db::indoc;
     use editor::test::editor_test_context::{EditorTestContext, assert_state_with_diff};
     use git::status::{TrackedStatus, UnmergedStatus, UnmergedStatusCode};
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
     use project::FakeFs;
     use serde_json::json;
     use settings::{DiffViewStyle, SettingsStore};
@@ -1825,6 +2022,105 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             crate::init(cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_changed_images_are_listed_and_open(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({
+                ".git": {},
+                "logo.ppm": "P3\n1 1\n255\n0 0 0\n",
+                "notes.txt": "new\n",
+            }),
+        )
+        .await;
+        fs.set_head_and_index_for_repo(
+            path!("/project/.git").as_ref(),
+            &[
+                ("logo.ppm", "P3\n2 1\n255\n0 0 0 0 0 0\n".into()),
+                ("notes.txt", "old\n".into()),
+            ],
+        );
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        cx.focus(&workspace);
+        cx.update(|window, cx| {
+            window.dispatch_action(project_diff::Diff.boxed_clone(), cx);
+        });
+        cx.run_until_parked();
+
+        let listed = cx
+            .debug_bounds("changed-image-logo.ppm")
+            .expect("the image is listed above the text");
+        assert!(cx.debug_bounds("changed-image-notes.txt").is_none());
+        cx.simulate_click(listed.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace
+                    .active_item_as::<crate::image_diff_view::ImageDiffView>(cx)
+                    .is_some()
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_changed_images_against_a_branch_compare_with_it(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({ ".git": {}, "logo.ppm": "P3\n1 1\n255\n0 0 0\n" }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let diff = cx
+            .update(|window, cx| {
+                ProjectDiff::new_with_default_branch(project.clone(), workspace.clone(), window, cx)
+            })
+            .await
+            .unwrap();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(diff.clone()), None, true, window, cx);
+        });
+        cx.run_until_parked();
+
+        fs.set_head_for_repo(
+            Path::new(path!("/project/.git")),
+            &[("logo.ppm", "P3\n1 1\n255\n0 0 0\n".into())],
+            "sha",
+        );
+        fs.set_merge_base_content_for_repo(
+            Path::new(path!("/project/.git")),
+            &[("logo.ppm", "P3\n3 1\n255\n0 0 0 0 0 0 0 0 0\n".into())],
+        );
+        cx.run_until_parked();
+
+        let listed = cx
+            .debug_bounds("changed-image-logo.ppm")
+            .expect("the image the branch changed is listed");
+        cx.simulate_click(listed.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            let view = workspace
+                .active_item_as::<crate::image_diff_view::ImageDiffView>(cx)
+                .expect("the two versions are shown");
+            let old = view.read(cx).old.describe("absent");
+            assert!(old.starts_with("3 \u{d7} 1 px, "), "{old}");
         });
     }
 
@@ -2784,6 +3080,86 @@ mod tests {
                     }))
                 )
             ])
+        );
+    }
+
+    #[gpui::test]
+    async fn test_branch_diff_base_is_chosen_and_remembered(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ ".git": {}, "a.txt": "A" }))
+            .await;
+        let dot_git = Path::new(path!("/project/.git"));
+        let set_tag = |present: bool| {
+            fs.with_git_state(dot_git, true, |state| {
+                if present {
+                    state.refs.insert("refs/tags/v1".into(), "abc".into());
+                } else {
+                    state.refs.remove("refs/tags/v1");
+                }
+            })
+            .unwrap();
+        };
+        set_tag(true);
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+
+        let open = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                ProjectDiff::deploy_branch_diff(workspace, &BranchDiff, window, cx)
+            });
+            cx.run_until_parked();
+            workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .items_of_type::<ProjectDiff>(cx)
+                    .next()
+                    .expect("the branch diff is open")
+            })
+        };
+        let title = |diff: &Entity<ProjectDiff>, cx: &mut VisualTestContext| {
+            diff.read_with(cx, |diff, cx| diff.tab_content_text(0, cx))
+        };
+        let close = |diff: &Entity<ProjectDiff>, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.active_pane().update(cx, |pane, cx| {
+                    pane.remove_item(diff.entity_id(), false, false, window, cx)
+                });
+            });
+            cx.run_until_parked();
+        };
+
+        let diff = open(cx);
+        assert_eq!(title(&diff, cx), "Changes since origin/main");
+        diff.update_in(cx, |diff, window, cx| diff.choose_base(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("v1");
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert_eq!(title(&diff, cx), "Changes since v1");
+        diff.read_with(cx, |diff, cx| {
+            assert_eq!(
+                diff.diff_base(cx),
+                &DiffBase::Merge {
+                    base_ref: "refs/tags/v1".into()
+                }
+            );
+        });
+
+        close(&diff, cx);
+        let diff = open(cx);
+        assert_eq!(title(&diff, cx), "Changes since v1", "remembered");
+
+        close(&diff, cx);
+        set_tag(false);
+        let diff = open(cx);
+        assert_eq!(
+            title(&diff, cx),
+            "Changes since origin/main",
+            "a base that is gone gives way to the default"
         );
     }
 

@@ -3,6 +3,7 @@ use crate::rail::rail_button;
 use crate::rail_agents_grid::{AgentTile, AgentsGrid};
 use agent_ui::{AgentView, configured_agent_id};
 use gpui::{Action, Anchor, AnyElement, App, AppContext as _, Context, Entity, WeakEntity, Window};
+use i18n::t;
 use settings::{RailAgentMode, RailDefaultAgent, RegisterSetting, Settings};
 use ui::design_metrics::overlay;
 use ui::{ContextMenu, ContextMenuEntry, Tooltip, prelude::*, right_click_menu};
@@ -207,9 +208,9 @@ impl Sidebar {
         // Said on the button, so a click that will not ask first never looks
         // like one that will.
         let tooltip_meta = if skips_prompts(agent, mode, is_active) {
-            "Starts without permission prompts. Right-click for all agents"
+            t("Starts without permission prompts. Right-click for all agents")
         } else {
-            "Right-click for all agents"
+            t("Right-click for all agents")
         };
 
         Some(
@@ -274,7 +275,7 @@ pub(crate) fn agent_menu(
             .row_height(overlay::MENU_ITEM_HEIGHT_TALL)
             .min_width(rems_from_px(overlay::NEW_MENU_WIDTH).into())
             .item(session_entry(
-                "New Session",
+                t("New Session"),
                 IconName::Plus,
                 Color::Default,
                 NewAgent {
@@ -290,7 +291,7 @@ pub(crate) fn agent_menu(
         // form of this lives on the worktree row, where it belongs.
         if has_bypass_flag(agent) {
             menu.item(session_entry(
-                "New Session Without Permission Prompts",
+                t("New Session Without Permission Prompts"),
                 IconName::FastForward,
                 Color::Warning,
                 NewAgent {

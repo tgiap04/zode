@@ -5,6 +5,7 @@ use gpui::{
     App, Context, Entity, EntityInputHandler as _, Focusable as _, Pixels, Point, WeakEntity,
     Window,
 };
+use i18n::t;
 use settings::Settings as _;
 use translate::TranslateSettings;
 use workspace::Workspace;
@@ -27,12 +28,12 @@ pub enum ReplaceBlocked {
 impl std::fmt::Display for ReplaceBlocked {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::EditorClosed => "The editor was closed.",
-            Self::ReadOnly => "The editor is read-only.",
-            Self::TextChanged => "The text changed since it was translated.",
-            Self::SpansExcerpts => "The selection spans more than one excerpt.",
-            Self::TerminalClosed => "The terminal was closed.",
-            Self::TerminalBusy => "The agent is still working. Replace once it stops.",
+            Self::EditorClosed => t("The editor was closed."),
+            Self::ReadOnly => t("The editor is read-only."),
+            Self::TextChanged => t("The text changed since it was translated."),
+            Self::SpansExcerpts => t("The selection spans more than one excerpt."),
+            Self::TerminalClosed => t("The terminal was closed."),
+            Self::TerminalBusy => t("The agent is still working. Replace once it stops."),
         })
     }
 }

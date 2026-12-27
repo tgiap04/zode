@@ -55,6 +55,7 @@ driver-test-suite = []
 
 [dependencies]
 anyhow.workspace = true
+i18n.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true

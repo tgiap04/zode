@@ -14,6 +14,7 @@ use gpui::{
     AbsoluteLength, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Point,
     SharedString, Task, WeakEntity, Window,
 };
+use i18n::{t, tr};
 use settings::{Settings as _, SettingsStore};
 use std::sync::Arc;
 use ui::{ContextMenu, prelude::*};
@@ -294,7 +295,7 @@ impl DatabasePanel {
         );
 
         let tree_filter_input = cx.new(|cx| {
-            InputField::new(window, cx, "Filter tables").start_icon(IconName::MagnifyingGlass)
+            InputField::new(window, cx, t("Filter tables")).start_icon(IconName::MagnifyingGlass)
         });
         let tree_filter_edited = tree_filter_input.read(cx).editor().clone().subscribe(
             Box::new({
@@ -608,12 +609,15 @@ impl DatabasePanel {
         let name = node.config.name.clone();
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
-            &format!("Remove the connection \"{name}\"?"),
-            Some(
+            &tr!("Remove the connection \"{name}\"?", name),
+            Some(t(
                 "Its saved password is removed from this machine as well. \
                  The database itself is not touched.",
-            ),
-            &["Remove", "Cancel"],
+            )),
+            &[
+                gpui::PromptButton::new(t("Remove")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {

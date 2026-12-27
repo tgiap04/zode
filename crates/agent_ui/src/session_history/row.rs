@@ -1,43 +1,78 @@
 use crate::session_history::{
-    panel::{AgentHistoryPanel, CountState},
+    panel::{AgentHistoryPanel, CountState, Said},
     panel_style::{count_pill, session_chip},
+    view::{self, Group},
 };
-use agent_sessions::{AgentKind, Fork, SessionSummary};
+use agent_sessions::{Fork, SessionSummary, Voice};
 use gpui::{Anchor, AnyElement, Context, FontWeight, Window};
+use i18n::{t, tr, tr_plural};
 use std::path::PathBuf;
 use ui::design_metrics::panel;
 use ui::{
     ContextMenu, ContextMenuEntry, Disclosure, IconName, Indicator, PopoverMenu, PopoverMenuHandle,
     Tooltip, prelude::*,
 };
-use util::ResultExt as _;
+use util::{ResultExt as _, paths::PathExt as _};
 
-/// An agent group's header: disclosure, vendor mark, name, and total.
+/// A section's header: disclosure, the agent's mark or the folder's, its name,
+/// and total.
 ///
 /// The glyph comes from `crate::agent_icon` rather than a match of its own — the
 /// rail, the tab, the session row and this header must all draw the same mark,
 /// and a fourth copy of the mapping is a fourth place to forget.
-pub(crate) fn render_agent_group(
+pub(crate) fn render_group(
     ix: usize,
-    agent: AgentKind,
+    group: &Group,
     count: usize,
     collapsed: bool,
     cx: &mut Context<AgentHistoryPanel>,
 ) -> impl IntoElement {
+    let (icon, name, folder) = match group {
+        Group::Agent(agent) => (
+            Some(Icon::new(crate::agent_icon(agent.builtin_agent_id()))),
+            agent.label().to_string(),
+            None,
+        ),
+        Group::Project(folder) => (
+            Some(Icon::new(IconName::Folder)),
+            view::project_name(folder),
+            Some(folder.compact().to_string_lossy().into_owned()),
+        ),
+        Group::Day(day) => (
+            None,
+            view::day_label(*day, view::day_of(std::time::SystemTime::now())),
+            None,
+        ),
+    };
+    let group = group.clone();
     list_slot().child(
-        group_row(("agent-history-agent", ix), cx)
+        group_row(("agent-history-group", ix), cx)
             .debug_selector(move || format!("agent-history-group-row:{ix}"))
             .font_weight(FontWeight::SEMIBOLD)
             .child(Disclosure::new(
-                ("agent-history-agent-toggle", ix),
+                ("agent-history-group-toggle", ix),
                 !collapsed,
             ))
-            .child(Icon::new(crate::agent_icon(agent.builtin_agent_id())).size(IconSize::Small))
-            .child(div().flex_1().child(Label::new(agent.label())))
+            .children(icon.map(|icon| icon.size(IconSize::Small)))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .overflow_hidden()
+                    .child(Label::new(name).single_line())
+                    .children(folder.map(|folder| {
+                        Label::new(folder)
+                            .size(LabelSize::Caption)
+                            .color(Color::Muted)
+                            .single_line()
+                            .truncate()
+                    })),
+            )
             .child(count_pill(count, cx))
             .on_click(cx.listener(move |this, _, _window, cx| {
-                if !this.collapsed_agents.remove(&agent) {
-                    this.collapsed_agents.insert(agent);
+                if !this.collapsed.remove(&group) {
+                    this.collapsed.insert(group.clone());
                 }
                 cx.notify();
             })),
@@ -80,9 +115,11 @@ pub(crate) fn render_session(
     let expanded = panel.expanded_rows.contains(&session.id);
     let alive = panel.cwd_alive(&session.cwd);
     let controls = resume_controls(alive, panel.can_fork(session));
+    let every_project = panel.lists_every_project(cx);
     let can_reveal = panel.can_reveal(cx);
     let roots = panel.project_roots(cx);
     let menu_handle = panel.menu_handle(&session.id);
+    let account = panel.account_label(session);
     let title = crate::SessionNames::try_global(cx)
         .and_then(|names| names.read(cx).name(&session.id).cloned())
         .unwrap_or_else(|| session.title.clone().into());
@@ -141,16 +178,26 @@ pub(crate) fn render_session(
             .child(render_preview(session, expanded))
             .children(snippet.map(|snippet| render_snippet(ix, snippet)))
             .child(render_facts(session, panel, cx))
-            .child(render_badges(session, &roots, alive, open, cx))
+            .children(every_project.then(|| render_project(session)))
+            .child(render_badges(
+                session,
+                &roots,
+                alive,
+                every_project,
+                open,
+                account,
+                cx,
+            ))
+            .children(
+                panel
+                    .excerpts
+                    .get(&session.id)
+                    .map(|said| render_excerpt(ix, said)),
+            )
             .children(expanded.then(|| render_details(session, cx)))
             .on_click(cx.listener({
-                let id = session.id.clone();
-                move |this, _, _window, cx| {
-                    if !this.expanded_rows.remove(&id) {
-                        this.expanded_rows.insert(id.clone());
-                    }
-                    cx.notify();
-                }
+                let session = session.clone();
+                move |this, _, _window, cx| this.toggle_row(&session, cx)
             })),
     )
 }
@@ -177,15 +224,15 @@ pub(crate) fn resume_controls(alive: bool, can_fork: bool) -> ResumeControls {
     ResumeControls {
         resume: alive,
         resume_tooltip: if alive {
-            "Resume in Worktree"
+            t("Resume in Worktree")
         } else {
-            "Resume in Worktree — the directory is gone"
+            t("Resume in Worktree — the directory is gone")
         },
         fork: alive && can_fork,
         fork_tooltip: match (alive, can_fork) {
-            (true, true) => "Continue in New Session…",
-            (false, _) => "Continue in New Session — the directory is gone",
-            (true, false) => "Continue in New Session — this agent does not support forking",
+            (true, true) => t("Continue in New Session…"),
+            (false, _) => t("Continue in New Session — the directory is gone"),
+            (true, false) => t("Continue in New Session — this agent does not support forking"),
         },
     }
 }
@@ -215,7 +262,7 @@ fn render_controls(
                     IconButton::new(("go-to-tab", ix), IconName::ArrowUpRight)
                         .icon_size(IconSize::Small)
                         .visible_on_hover(group.clone())
-                        .tooltip(Tooltip::text("Go to Tab"))
+                        .tooltip(Tooltip::text(t("Go to Tab")))
                         .on_click(cx.listener({
                             let agent = project::AgentId::new(session.agent.builtin_agent_id());
                             let id = session.id.clone();
@@ -358,7 +405,7 @@ fn render_menu(
 
                     menu = add(
                         menu,
-                        "Resume in Worktree",
+                        t("Resume in Worktree"),
                         IconName::PlayFilled,
                         controls.resume,
                         |panel, session, window, cx| {
@@ -368,7 +415,7 @@ fn render_menu(
                     if can_skip_prompts {
                         menu = add(
                             menu,
-                            "Resume Without Permission Prompts",
+                            t("Resume Without Permission Prompts"),
                             IconName::PlayFilled,
                             controls.resume,
                             |panel, session, window, cx| {
@@ -378,53 +425,65 @@ fn render_menu(
                     }
                     menu = add(
                         menu,
-                        "Continue in New Session…",
+                        t("Continue in New Session…"),
                         IconName::Plus,
                         controls.fork,
                         |panel, session, window, cx| panel.resume(session, Fork::New, window, cx),
                     );
                     let handoff_panel = panel.clone();
                     let handoff_session = session.clone();
-                    menu = menu.submenu("Continue in Another Agent", move |mut menu, _, _| {
-                        for agent in project::offered_agents() {
-                            let panel = handoff_panel.clone();
-                            let session = handoff_session.clone();
-                            let id = agent.id;
-                            menu = menu.entry(agent.display_name, None, move |window, cx| {
-                                panel
-                                    .update(cx, |panel, cx| {
-                                        panel.continue_in_agent(&session, id, window, cx)
-                                    })
-                                    .log_err();
+                    // Each of the three carries the session on, or is a line to
+                    // paste that would: none of it may happen in another folder
+                    // than the session's own.
+                    if !controls.resume {
+                        menu = menu.item(
+                            ContextMenuEntry::new(t("Continue in Another Agent")).disabled(true),
+                        );
+                    } else {
+                        menu =
+                            menu.submenu(t("Continue in Another Agent"), move |mut menu, _, _| {
+                                for agent in project::offered_agents() {
+                                    let panel = handoff_panel.clone();
+                                    let session = handoff_session.clone();
+                                    let id = agent.id;
+                                    menu =
+                                        menu.entry(agent.display_name, None, move |window, cx| {
+                                            panel
+                                                .update(cx, |panel, cx| {
+                                                    panel
+                                                        .continue_in_agent(&session, id, window, cx)
+                                                })
+                                                .log_err();
+                                        });
+                                }
+                                menu
                             });
-                        }
-                        menu
-                    });
+                    }
                     menu = add(
                         menu,
-                        "Copy Resume Command",
+                        t("Copy Resume Command"),
                         IconName::Copy,
-                        true,
+                        controls.resume,
                         |panel, session, _window, cx| panel.copy_resume_command(session, cx),
                     );
                     menu = menu.separator();
                     menu = add(
                         menu,
-                        "Open Log",
+                        t("Open Log"),
                         IconName::FileCode,
                         has_log,
                         |panel, session, window, cx| panel.open_log(session, window, cx),
                     );
                     menu = add(
                         menu,
-                        "Reveal Log",
+                        t("Reveal Log"),
                         IconName::Folder,
                         has_log && can_reveal,
                         |panel, session, _window, cx| panel.reveal_log(session, cx),
                     );
                     menu = add(
                         menu,
-                        "Open Working Directory",
+                        t("Open Working Directory"),
                         IconName::Folder,
                         can_open_directory,
                         |panel, session, _window, cx| panel.open_working_directory(session, cx),
@@ -432,14 +491,14 @@ fn render_menu(
                     menu = menu.separator();
                     menu = add(
                         menu,
-                        "Copy Session ID",
+                        t("Copy Session ID"),
                         IconName::Copy,
                         true,
                         |panel, session, _window, cx| panel.copy(session.id.to_string(), cx),
                     );
                     menu = add(
                         menu,
-                        "Copy Log Path",
+                        t("Copy Log Path"),
                         IconName::Copy,
                         has_log,
                         |panel, session, _window, cx| {
@@ -451,7 +510,7 @@ fn render_menu(
                     menu = menu.separator();
                     add(
                         menu,
-                        "Delete",
+                        t("Delete"),
                         IconName::Trash,
                         can_delete,
                         |panel, session, window, cx| panel.delete(session, window, cx),
@@ -467,7 +526,7 @@ fn render_menu(
             IconButton::new(("agent-history-menu-trigger", ix), IconName::Ellipsis)
                 .icon_size(IconSize::Small)
                 .when(!menu_open, |button| button.visible_on_hover(group))
-                .tooltip(Tooltip::text("More…")),
+                .tooltip(Tooltip::text(t("More…"))),
         )
 }
 
@@ -519,20 +578,56 @@ fn render_snippet(ix: usize, snippet: SharedString) -> impl IntoElement {
         )
 }
 
+/// The last things said, for a row that is open. Plain text: what is in a
+/// transcript is shown, never acted on.
+fn render_excerpt(ix: usize, said: &Said) -> impl IntoElement {
+    let lines = v_flex()
+        .w_full()
+        .gap_1()
+        .debug_selector(move || format!("agent-history-excerpt:{ix}"));
+    let muted = |text: &'static str| {
+        Label::new(text)
+            .size(LabelSize::Caption)
+            .color(Color::Muted)
+    };
+    match said {
+        Said::Reading { .. } => lines.child(muted(t("Reading the conversation…"))),
+        Said::Read(said) if said.is_empty() => {
+            lines.child(muted(t("This agent keeps no conversation to show")))
+        }
+        Said::Read(said) => lines.children(said.iter().map(|utterance| {
+            v_flex()
+                .w_full()
+                .child(muted(speaker(utterance.voice)))
+                .child(Label::new(utterance.text.clone()).size(LabelSize::Small))
+        })),
+    }
+}
+
+pub(crate) fn speaker(voice: Voice) -> &'static str {
+    match voice {
+        Voice::User => t("You"),
+        Voice::Agent => t("Agent"),
+        Voice::Tool => t("Did"),
+    }
+}
+
 /// Agent, message counts, when, and which model — the row of secondary facts.
 fn render_facts(session: &SessionSummary, panel: &AgentHistoryPanel, cx: &App) -> impl IntoElement {
     let counts = panel.counts.get(&session.id).copied();
     let messages = match counts {
         // `…` while the scan runs. A zero here would read as an empty session.
-        Some(CountState::Pending) | None => Some("… msgs".to_string()),
-        Some(CountState::Ready(counts)) => {
-            counts.messages.map(|messages| format!("{messages} msgs"))
-        }
+        Some(CountState::Pending) | None => Some(t("… msgs").to_string()),
+        Some(CountState::Ready(counts)) => counts
+            .messages
+            .map(|messages| tr!("{count} msgs", count = messages)),
     };
     let subagents = match counts {
-        Some(CountState::Ready(counts)) if counts.subagents > 0 => {
-            Some(format!("{} subagents", counts.subagents))
-        }
+        Some(CountState::Ready(counts)) if counts.subagents > 0 => Some(tr_plural!(
+            counts.subagents,
+            "{count} subagent",
+            "{count} subagents"
+        )),
         _ => None,
     };
     // Relative ("15 minutes ago"), in the reader's own timezone.
@@ -576,18 +671,43 @@ fn fact(text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
+/// Which project a session is of, by name and folder, for a list that holds
+/// every project's.
+fn render_project(session: &SessionSummary) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .gap_1p5()
+        .overflow_hidden()
+        .child(Label::new(view::project_name(&session.cwd)).size(LabelSize::Caption))
+        .child(
+            Label::new(session.cwd.compact().to_string_lossy().into_owned())
+                .size(LabelSize::Caption)
+                .color(Color::Muted)
+                .single_line()
+                .truncate(),
+        )
+}
+
 /// Which worktree this session belongs to, and which branch it was on.
 fn render_badges(
     session: &SessionSummary,
     roots: &[PathBuf],
     alive: bool,
+    every_project: bool,
     open: bool,
+    account: Option<SharedString>,
     cx: &mut Context<AgentHistoryPanel>,
 ) -> impl IntoElement {
     let worktree = if !alive {
-        Some(("Unavailable worktree", Some(Color::Warning)))
+        let label = if every_project {
+            t("Folder is gone")
+        } else {
+            t("Unavailable worktree")
+        };
+        Some((label, Some(Color::Warning)))
     } else if session.is_within(roots) {
-        Some(("Current worktree", None))
+        Some((t("Current worktree"), None))
     } else {
         None
     };
@@ -595,8 +715,9 @@ fn render_badges(
         .w_full()
         .gap_1p5()
         .flex_wrap()
-        .children(open.then(|| session_chip("Open", None, true, None, cx)))
+        .children(open.then(|| session_chip(t("Open"), None, true, None, cx)))
         .children(worktree.map(|(label, colour)| session_chip(label, None, false, colour, cx)))
+        .children(account.map(|label| session_chip(label, None, false, None, cx)))
         .children(
             session
                 .branch
@@ -611,13 +732,13 @@ fn render_details(
     session: &SessionSummary,
     _cx: &mut Context<AgentHistoryPanel>,
 ) -> impl IntoElement {
-    let mut lines = vec![format!("Session {}", session.id)];
-    lines.push(format!("Directory {}", session.cwd.display()));
+    let mut lines = vec![tr!("Session {id}", id = session.id)];
+    lines.push(tr!("Directory {cwd}", cwd = session.cwd.display()));
     if let Some(log) = &session.log_path {
-        lines.push(format!(
-            "Log {} ({})",
-            log.display(),
-            crate::session_history::actions::format_bytes(session.log_bytes)
+        lines.push(tr!(
+            "Log {log} ({size})",
+            log = log.display(),
+            size = crate::session_history::actions::format_bytes(session.log_bytes)
         ));
     }
     v_flex().w_full().gap_0p5().children(

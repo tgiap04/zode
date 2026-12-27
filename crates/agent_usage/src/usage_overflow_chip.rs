@@ -2,6 +2,7 @@
 //! Orca's `usage-overflow-chip.tsx` (MIT).
 
 use gpui::{Div, FontWeight, Stateful};
+use i18n::tr;
 use ui::{Tooltip, design_metrics::overlay, prelude::*};
 
 use crate::usage_chips::Chip;
@@ -9,7 +10,7 @@ use crate::usage_chips::Chip;
 /// `Also: Claude 64% used, Codex 3% used`.
 fn also<'a>(folded: impl Iterator<Item = &'a Chip>) -> String {
     let names: Vec<&str> = folded.map(|chip| chip.summary.as_str()).collect();
-    format!("Also: {}", names.join(", "))
+    tr!("Also: {names}", names = names.join(", "))
 }
 
 /// The pill reading `+{count}`.

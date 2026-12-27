@@ -10,12 +10,13 @@ use gpui::{
     AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     SharedString, Task, WeakEntity, Window,
 };
+use i18n::{error_text, mark, t, translate};
 use ui_input::InputField;
 use util::ResultExt as _;
 
 use crate::devices_panel::DevicesPanel;
 
-const PANEL_CLOSED: &str = "The Devices panel is closed.";
+const PANEL_CLOSED: &str = mark("The Devices panel is closed.");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -69,7 +70,7 @@ impl WirelessModal {
     }
 
     fn new_code_field(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputField> {
-        cx.new(|cx| InputField::new(window, cx, "6-digit code").masked(true))
+        cx.new(|cx| InputField::new(window, cx, t("6-digit code")).masked(true))
     }
 
     /// Clearing alone would leave the code one undo away.
@@ -102,7 +103,7 @@ impl WirelessModal {
         ) {
             (Ok(address), Ok(code)) => (address, code),
             (Err(error), _) | (_, Err(error)) => {
-                self.error = Some(error.to_string().into());
+                self.error = Some(error.message().shown().to_string().into());
                 cx.notify();
                 return;
             }
@@ -111,7 +112,7 @@ impl WirelessModal {
         // exists only inside `code`, which is moved into the adb command.
         self.forget_code(window, cx);
         let Some(panel) = self.panel.upgrade() else {
-            self.error = Some(PANEL_CLOSED.into());
+            self.error = Some(translate(PANEL_CLOSED).into());
             cx.notify();
             return;
         };
@@ -123,7 +124,7 @@ impl WirelessModal {
                 this.working = None;
                 match result {
                     Ok(()) => this.show_step(Step::Connect, true, window, cx),
-                    Err(error) => this.error = Some(format!("{error:#}").into()),
+                    Err(error) => this.error = Some(error_text(&error).into()),
                 }
                 cx.notify();
             })
@@ -140,13 +141,13 @@ impl WirelessModal {
         let address = match parse_wireless_address(address.trim()) {
             Ok(address) => address,
             Err(error) => {
-                self.error = Some(error.to_string().into());
+                self.error = Some(error.message().shown().to_string().into());
                 cx.notify();
                 return;
             }
         };
         let Some(panel) = self.panel.upgrade() else {
-            self.error = Some(PANEL_CLOSED.into());
+            self.error = Some(translate(PANEL_CLOSED).into());
             cx.notify();
             return;
         };
@@ -165,7 +166,7 @@ impl WirelessModal {
                             .log_err();
                         cx.emit(DismissEvent);
                     }
-                    Err(error) => this.error = Some(format!("{error:#}").into()),
+                    Err(error) => this.error = Some(error_text(&error).into()),
                 }
                 cx.notify();
             })

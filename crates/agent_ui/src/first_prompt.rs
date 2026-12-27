@@ -7,6 +7,7 @@
 use std::{path::Path, time::Duration};
 
 use gpui::{AsyncWindowContext, Entity, WeakEntity};
+use i18n::{mark, tr_message};
 use project::agent_server_store::{
     AgentId, CLAUDE_CODE_AGENT_ID, CODEX_AGENT_ID, COPILOT_AGENT_ID, CURSOR_AGENT_ID,
     GEMINI_AGENT_ID, OPENCODE_AGENT_ID,
@@ -14,7 +15,10 @@ use project::agent_server_store::{
 use workspace::Workspace;
 use zode_actions::agent::PermissionPrompts;
 
-use crate::agent_view::{AgentView, SessionOrigin};
+use crate::{
+    agent_view::{AgentView, SessionOrigin},
+    orchestration::ModelChoice,
+};
 
 /// How long a new tab's CLI gets to start before its prompt is given up on.
 pub(crate) const READY_WITHIN: Duration = Duration::from_secs(90);
@@ -148,8 +152,10 @@ pub(crate) async fn wait_until_ready(
         waited += POLL;
         anyhow::ensure!(
             waited < READY_WITHIN,
-            "The agent did not get to its prompt within {} seconds",
-            READY_WITHIN.as_secs()
+            tr_message!(
+                "The agent did not get to its prompt within {seconds} seconds",
+                seconds = READY_WITHIN.as_secs()
+            )
         );
     }
     Ok(())
@@ -164,9 +170,12 @@ pub(crate) async fn submit_now(
     // Looked at before the paste as well: a prompt that is a numbered list hides
     // a menu afterwards, and another agent may have written it.
     let menu = view.read_with(cx, |view, cx| view.shows_menu(cx))?;
-    anyhow::ensure!(!menu, "The agent is asking something. Answer it first.");
+    anyhow::ensure!(
+        !menu,
+        mark("The agent is asking something. Answer it first.")
+    );
     let pasted = view.update(cx, |view, cx| view.paste_prompt(prompt, cx))?;
-    anyhow::ensure!(pasted, "The agent is no longer running");
+    anyhow::ensure!(pasted, mark("The agent is no longer running"));
     let pasted_at = view.read_with(cx, |view, cx| view.last_input_at(cx))?;
     cx.background_executor().timer(BEFORE_ENTER).await;
     let (typed_at, approving) = view.read_with(cx, |view, cx| {
@@ -174,37 +183,48 @@ pub(crate) async fn submit_now(
     })?;
     anyhow::ensure!(
         typed_at == pasted_at,
-        "Something was typed just then. What was to be sent is at the prompt, to be sent or cleared."
+        mark(
+            "Something was typed just then. What was to be sent is at the prompt, to be sent or cleared."
+        )
     );
     anyhow::ensure!(
         !approving,
-        "The agent is asking something. Answer it first."
+        mark("The agent is asking something. Answer it first.")
     );
     // One that came up meanwhile would take Enter as its answer. A prompt that
     // is a numbered list looks like one itself.
     if !crate::agent_view::is_menu(&format!("\u{276f} {prompt}")) {
         let menu = view.read_with(cx, |view, cx| view.shows_menu(cx))?;
-        anyhow::ensure!(!menu, "The agent is asking something. Answer it first.");
+        anyhow::ensure!(
+            !menu,
+            mark("The agent is asking something. Answer it first.")
+        );
     }
     view.update(cx, |view, cx| view.press_enter(cx))?
 }
 
-/// Opens `agent` behind the active tab, in `directory`, on `prompt`.
+/// Opens `agent` behind the active tab, in `directory`, on `prompt`, to run on
+/// `model`.
 pub(crate) async fn open_with_prompt(
     workspace: &WeakEntity<Workspace>,
     agent: &str,
     title: &str,
     directory: Option<std::path::PathBuf>,
     prompt: String,
+    model: ModelChoice,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<Entity<AgentView>> {
     anyhow::ensure!(
         project::builtin_agent(agent).is_some(),
-        "There is no agent called {agent:?}"
+        tr_message!(
+            "There is no agent called {agent}",
+            agent = format_args!("{:?}", agent)
+        )
     );
     let opened = workspace.update_in(cx, |workspace, window, cx| {
-        let mut origin =
-            SessionOrigin::for_new_tab(&AgentId::new(agent.to_string())).starting_on(prompt);
+        let mut origin = SessionOrigin::for_new_tab(&AgentId::new(agent.to_string()))
+            .starting_on(prompt)
+            .running_on(model);
         if let Some(directory) = directory {
             origin = origin.starting_in(directory);
         }
@@ -220,7 +240,7 @@ pub(crate) async fn open_with_prompt(
     })?;
     let view = opened
         .await
-        .ok_or_else(|| anyhow::anyhow!("The agent's tab could not be opened"))?;
+        .ok_or_else(|| anyhow::anyhow!(mark("The agent's tab could not be opened")))?;
     let title = title.trim();
     if !title.is_empty() {
         cx.update(|_, cx| view.update(cx, |view, cx| view.set_name(title.to_string().into(), cx)))?;

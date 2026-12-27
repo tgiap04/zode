@@ -47,6 +47,7 @@
   - [Giao diện (Theme)](./themes.md)
   - [Giao diện biểu tượng](./icon-themes.md)
   - [Phông chữ và tinh chỉnh hiển thị](./visual-customization.md)
+- [Ngôn ngữ giao diện](./interface-language.md)
 - [Phím tắt](./key-bindings.md)
   - [Chế độ Vim](./vim.md)
   - [Chế độ Helix](./helix.md)
@@ -132,6 +133,7 @@
 
 - [Tổng quan](./extensions.md)
 - [Cài đặt extension](./extensions/installing-extensions.md)
+- [Bảng và khung xem file](./extensions/extension-panels.md)
 - [Phát triển extension](./extensions/developing-extensions.md)
 - [Khả năng của extension](./extensions/capabilities.md)
 - [Extension ngôn ngữ](./extensions/languages.md)
@@ -139,6 +141,7 @@
 - [Extension giao diện](./extensions/themes.md)
 - [Extension giao diện biểu tượng](./extensions/icon-themes.md)
 - [Extension snippet](./extensions/snippets.md)
+- [Phát triển bảng và khung xem file](./extensions/developing-panels.md)
 
 # Chuyển từ công cụ khác sang
 
@@ -162,11 +165,13 @@
 - [Giao thức chia sẻ nhóm](./team-sharing-protocol.md)
 - [Bảo mật chia sẻ nhóm](./team-sharing-security.md)
 - [Điều khiển từ xa](./remote-control.md)
+- [Zode không cần màn hình](./serve.md)
 - [Bảo mật điều khiển từ xa](./remote-control-security.md)
 - [Giao thức điều khiển từ xa](./remote-control-protocol.md)
 - [Vai trò](./roles.md)
 - [Tin cậy worktree](./worktree-trust.md)
 - [Telemetry](./telemetry.md)
+- [Quản lý agent](./managing-agents.md)
 - [Chỉ báo mức dùng agent](./agent-usage.md)
 - [Phiên agent qua các lần khởi động lại](./agent-sessions.md)
 - [Giữ màn hình luôn sáng](./keep-display-awake.md)
@@ -176,7 +181,10 @@
 - [Thiết bị](./devices.md)
 - [Trình duyệt](./browser.md)
 - [Dịch](./translate.md)
+- [Đọc chính tả](./dictation.md)
 - [GitHub](./github.md)
+- [Jira và Linear](./jira-and-linear.md)
+- [GitLab, Bitbucket, Azure DevOps và Gitea](./code-hosts.md)
 
 # Phát triển Zode
 

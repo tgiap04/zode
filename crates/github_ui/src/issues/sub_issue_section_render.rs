@@ -1,5 +1,6 @@
 use github::{Issue, IssueState, ParentIssue};
 use gpui::{AnyElement, Window};
+use i18n::{t, tr};
 use ui::{Tooltip, prelude::*};
 use workspace::Workspace;
 
@@ -68,7 +69,7 @@ impl IssueDetailView {
             .sub_issues_error
             .iter()
             .chain(&self.epic.parent_error)
-            .map(|error| callout(Severity::Warning, error.to_string()))
+            .map(|error| callout(Severity::Warning, format!("{error:#}")))
             .collect::<Vec<_>>();
         Some(
             v_flex()
@@ -83,7 +84,7 @@ impl IssueDetailView {
                         .debug_selector(|| "github-sub-issues-header".into())
                         .flex_wrap()
                         .gap_2()
-                        .child(Label::new("Sub-issues").size(LabelSize::Small))
+                        .child(Label::new(t("Sub-issues")).size(LabelSize::Small))
                         .when_some(progress, |row, progress| {
                             row.child(
                                 Label::new(progress)
@@ -94,14 +95,14 @@ impl IssueDetailView {
                         .child(div().flex_1())
                         .when(editable, |row| {
                             row.child(
-                                small_button("github-sub-issue-add", "Add existing")
+                                small_button("github-sub-issue-add", t("Add existing"))
                                     .disabled(self.epic.writing)
                                     .on_click(cx.listener(|this, _, _window, cx| {
                                         this.open_picker(PickerPurpose::AddSubIssue, cx)
                                     })),
                             )
                             .child(
-                                small_button("github-sub-issue-create", "Create sub-issue")
+                                small_button("github-sub-issue-create", t("Create sub-issue"))
                                     .disabled(self.epic.writing)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.create_sub_issue(window, cx)
@@ -123,7 +124,7 @@ impl IssueDetailView {
     fn render_parent(&self, editable: bool, cx: &mut Context<Self>) -> AnyElement {
         let writing = self.epic.writing;
         let row = h_flex().gap_1().child(
-            Label::new("Parent")
+            Label::new(t("Parent"))
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         );
@@ -133,14 +134,14 @@ impl IssueDetailView {
                 .when(editable, |row| {
                     row.child(div().flex_1())
                         .child(
-                            small_button("github-parent-change", "Change")
+                            small_button("github-parent-change", t("Change"))
                                 .disabled(writing)
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     this.open_picker(PickerPurpose::SetParent, cx)
                                 })),
                         )
                         .child(
-                            small_button("github-parent-clear", "Clear")
+                            small_button("github-parent-clear", t("Clear"))
                                 .disabled(writing)
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     this.request_clear_parent(cx)
@@ -149,13 +150,13 @@ impl IssueDetailView {
                 }),
             None => row
                 .child(
-                    Label::new("None")
+                    Label::new(t("None"))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
                 .when(editable, |row| {
                     row.child(div().flex_1()).child(
-                        small_button("github-parent-set", "Set parent")
+                        small_button("github-parent-set", t("Set parent"))
                             .disabled(writing)
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.open_picker(PickerPurpose::SetParent, cx)
@@ -247,7 +248,7 @@ impl IssueDetailView {
                 row.child(
                     IconButton::new(("github-sub-issue-up", index), IconName::ArrowUp)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Move up"))
+                        .tooltip(Tooltip::text(t("Move up")))
                         .disabled(writing || index == 0)
                         .on_click(cx.listener({
                             let node_id = node_id.clone();
@@ -259,7 +260,7 @@ impl IssueDetailView {
                 .child(
                     IconButton::new(("github-sub-issue-down", index), IconName::ArrowDown)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Move down"))
+                        .tooltip(Tooltip::text(t("Move down")))
                         .disabled(writing || last)
                         .on_click(cx.listener({
                             let node_id = node_id.clone();
@@ -271,7 +272,7 @@ impl IssueDetailView {
                 .child(
                     IconButton::new(("github-sub-issue-remove", index), IconName::Close)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Remove from sub-issues"))
+                        .tooltip(Tooltip::text(t("Remove from sub-issues")))
                         .disabled(writing)
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.request_remove_sub_issue(&node_id, cx)
@@ -283,15 +284,15 @@ impl IssueDetailView {
 
     fn render_pending_removal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let question = match self.epic.pending_removal.as_ref()? {
-            PendingRemoval::SubIssue(sub_issue) => format!(
-                "Remove #{} “{}” from this issue's sub-issues? The issue itself is kept.",
-                sub_issue.number,
-                reveal_hidden_characters(&sub_issue.title)
+            PendingRemoval::SubIssue(sub_issue) => tr!(
+                "Remove #{number} “{title}” from this issue's sub-issues? The issue itself is kept.",
+                number = sub_issue.number,
+                title = reveal_hidden_characters(&sub_issue.title)
             ),
-            PendingRemoval::Parent(parent) => format!(
-                "Take this issue out of #{} “{}”? Both issues are kept.",
-                parent.number,
-                reveal_hidden_characters(&parent.title)
+            PendingRemoval::Parent(parent) => tr!(
+                "Take this issue out of #{number} “{title}”? Both issues are kept.",
+                number = parent.number,
+                title = reveal_hidden_characters(&parent.title)
             ),
         };
         Some(
@@ -302,14 +303,14 @@ impl IssueDetailView {
                     h_flex()
                         .gap_1()
                         .child(
-                            small_button("github-epic-confirm-remove", "Remove")
+                            small_button("github-epic-confirm-remove", t("Remove"))
                                 .disabled(self.epic.writing)
                                 .on_click(
                                     cx.listener(|this, _, _window, cx| this.confirm_removal(cx)),
                                 ),
                         )
                         .child(
-                            small_button("github-epic-cancel-remove", "Cancel").on_click(
+                            small_button("github-epic-cancel-remove", t("Cancel")).on_click(
                                 cx.listener(|this, _, _window, cx| this.cancel_removal(cx)),
                             ),
                         ),
@@ -323,12 +324,12 @@ impl IssueDetailView {
         let field = picker
             .field
             .get_or_insert_with(|| {
-                single_line_editor("#number or words, then Enter", "", window, cx)
+                single_line_editor(t("#number or words, then Enter"), "", window, cx)
             })
             .clone();
         let label = match picker.purpose {
-            PickerPurpose::AddSubIssue => "Add an existing issue as a sub-issue",
-            PickerPurpose::SetParent => "Choose the parent issue",
+            PickerPurpose::AddSubIssue => t("Add an existing issue as a sub-issue"),
+            PickerPurpose::SetParent => t("Choose the parent issue"),
         };
         let results = picker
             .results
@@ -361,7 +362,7 @@ impl IssueDetailView {
             .collect::<Vec<_>>();
         let status = if picker.searching {
             Some(
-                Label::new("Searching…")
+                Label::new(t("Searching…"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -394,7 +395,7 @@ impl IssueDetailView {
                         .child(
                             IconButton::new("github-picker-close", IconName::Close)
                                 .icon_size(IconSize::Small)
-                                .tooltip(Tooltip::text("Close"))
+                                .tooltip(Tooltip::text(t("Close")))
                                 .on_click(
                                     cx.listener(|this, _, _window, cx| this.close_picker(cx)),
                                 ),

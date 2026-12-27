@@ -1,0 +1,40 @@
+[package]
+name = "code_hosts"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/code_hosts.rs"
+
+[features]
+default = []
+# An in-memory host, so the tab can be tested without reaching a real one.
+test-support = ["dep:parking_lot"]
+
+[dependencies]
+base64.workspace = true
+credentials_provider.workspace = true
+futures.workspace = true
+gpui.workspace = true
+http_client.workspace = true
+i18n.workspace = true
+imara-diff.workspace = true
+issue_trackers.workspace = true
+parking_lot = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+urlencoding.workspace = true
+
+[dev-dependencies]
+code_hosts = { path = ".", features = ["test-support"] }
+github.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+http_client = { workspace = true, features = ["test-support"] }
+issue_trackers = { workspace = true, features = ["test-support"] }
+parking_lot.workspace = true

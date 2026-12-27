@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use collections::HashMap;
 use gpui::{Anchor, Entity, WeakEntity};
+use i18n::{t, tr};
 use project::debugger::session::{ThreadId, ThreadStatus};
 use ui::{CommonAnimationExt, ContextMenu, DropdownMenu, DropdownStyle, Indicator, prelude::*};
 use util::{maybe, truncate_and_trailoff};
@@ -23,14 +24,14 @@ impl SessionListEntry {
         let mut label = String::new();
         for ancestor in &self.ancestors {
             label.push_str(&ancestor.update(cx, |ancestor, cx| {
-                ancestor.label(cx).unwrap_or("(child)".into())
+                ancestor.label(cx).unwrap_or(t("(child)").into())
             }));
             label.push_str(" » ");
         }
         label.push_str(
             &self
                 .leaf
-                .update(cx, |leaf, cx| leaf.label(cx).unwrap_or("(child)".into())),
+                .update(cx, |leaf, cx| leaf.label(cx).unwrap_or(t("(child)").into())),
         );
         let label = truncate_and_trailoff(&label, MAX_LABEL_CHARS);
 
@@ -118,10 +119,10 @@ impl DebugPanel {
         let weak = cx.weak_entity();
         let trigger_label = if let Some(active_session) = active_session.clone() {
             active_session.update(cx, |active_session, cx| {
-                active_session.label(cx).unwrap_or("(child)".into())
+                active_session.label(cx).unwrap_or(t("(child)").into())
             })
         } else {
-            SharedString::new_static("Unknown Session")
+            SharedString::new_static(t("Unknown Session"))
         };
         let running_state = running_state.read(cx);
 
@@ -293,7 +294,7 @@ impl DebugPanel {
                 thread
                     .name
                     .is_empty()
-                    .then(|| format!("Tid: {}", thread.id))
+                    .then(|| tr!("Tid: {id}", id = thread.id))
                     .unwrap_or_else(|| thread.name.clone())
             });
 
@@ -310,7 +311,7 @@ impl DebugPanel {
                             let entry_name = thread
                                 .name
                                 .is_empty()
-                                .then(|| format!("Tid: {}", thread.id))
+                                .then(|| tr!("Tid: {id}", id = thread.id))
                                 .unwrap_or_else(|| thread.name);
                             let entry_name = truncate_and_trailoff(&entry_name, MAX_LABEL_CHARS);
 

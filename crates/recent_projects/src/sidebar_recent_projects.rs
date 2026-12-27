@@ -6,6 +6,7 @@ use gpui::{
     Action, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     Subscription, Task, WeakEntity, Window,
 };
+use i18n::t;
 use picker::{
     Picker, PickerDelegate,
     highlighted_match_with_paths::{HighlightedMatch, HighlightedMatchWithPaths},
@@ -23,6 +24,52 @@ use workspace::{
 use zode_actions::OpenRemote;
 
 use crate::{highlights_for_path, icon_for_remote_connection, open_remote_project};
+
+/// Opens a recent project from `workspace`'s window: a local one there, a
+/// remote one in its place.
+pub fn open_recent_workspace(
+    workspace: &Entity<Workspace>,
+    location: &SerializedWorkspaceLocation,
+    paths: &PathList,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let paths = paths.paths().to_vec();
+    let requesting_window = window.window_handle().downcast::<MultiWorkspace>();
+    match location {
+        SerializedWorkspaceLocation::Local => {
+            if let Some(handle) = requesting_window {
+                cx.defer(move |cx| {
+                    if let Some(task) = handle
+                        .update(cx, |multi_workspace, window, cx| {
+                            multi_workspace.open_project(paths, OpenMode::Activate, window, cx)
+                        })
+                        .log_err()
+                    {
+                        task.detach_and_log_err(cx);
+                    }
+                });
+            }
+        }
+        SerializedWorkspaceLocation::Remote(connection) => {
+            let mut connection = connection.clone();
+            if let RemoteConnectionOptions::Ssh(connection) = &mut connection {
+                crate::RemoteSettings::get_global(cx)
+                    .fill_connection_options_from_settings(connection);
+            };
+            let app_state = workspace.read(cx).app_state().clone();
+            let open_options = OpenOptions {
+                requesting_window,
+                ..Default::default()
+            };
+            window
+                .spawn(cx, async move |cx| {
+                    open_remote_project(connection, paths, app_state, open_options, cx).await
+                })
+                .detach_and_prompt_err(t("Failed to open project"), window, cx, |_, _, _| None);
+        }
+    }
+}
 
 pub struct SidebarRecentProjects {
     pub picker: Entity<Picker<SidebarRecentProjectsDelegate>>,
@@ -151,7 +198,7 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
     type ListItem = AnyElement;
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Search recent projects…".into()
+        t("Search recent projects…").into()
     }
 
     /// Always a popover, so no modal close button floats over the query row.
@@ -266,49 +313,7 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
             return;
         };
 
-        match location {
-            SerializedWorkspaceLocation::Local => {
-                if let Some(handle) = window.window_handle().downcast::<MultiWorkspace>() {
-                    let paths = candidate_workspace_paths.paths().to_vec();
-                    cx.defer(move |cx| {
-                        if let Some(task) = handle
-                            .update(cx, |multi_workspace, window, cx| {
-                                multi_workspace.open_project(paths, OpenMode::Activate, window, cx)
-                            })
-                            .log_err()
-                        {
-                            task.detach_and_log_err(cx);
-                        }
-                    });
-                }
-            }
-            SerializedWorkspaceLocation::Remote(connection) => {
-                let mut connection = connection.clone();
-                workspace.update(cx, |workspace, cx| {
-                    let app_state = workspace.app_state().clone();
-                    let replace_window = window.window_handle().downcast::<MultiWorkspace>();
-                    let open_options = OpenOptions {
-                        requesting_window: replace_window,
-                        ..Default::default()
-                    };
-                    if let RemoteConnectionOptions::Ssh(connection) = &mut connection {
-                        crate::RemoteSettings::get_global(cx)
-                            .fill_connection_options_from_settings(connection);
-                    };
-                    let paths = candidate_workspace_paths.paths().to_vec();
-                    cx.spawn_in(window, async move |_, cx| {
-                        open_remote_project(connection.clone(), paths, app_state, open_options, cx)
-                            .await
-                    })
-                    .detach_and_prompt_err(
-                        "Failed to open project",
-                        window,
-                        cx,
-                        |_, _, _| None,
-                    );
-                });
-            }
-        }
+        open_recent_workspace(&workspace, location, candidate_workspace_paths, window, cx);
         cx.emit(DismissEvent);
     }
 
@@ -316,9 +321,9 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
         let text = if self.workspaces.is_empty() {
-            "Recently opened projects will show up here"
+            t("Recently opened projects will show up here")
         } else {
-            "No matches"
+            t("No matches")
         };
         Some(text.into())
     }
@@ -397,7 +402,7 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
                 )
                 .tooltip(move |_, cx| {
                     Tooltip::with_meta(
-                        "Open Project in This Window",
+                        t("Open Project in This Window"),
                         None,
                         tooltip_path.clone(),
                         cx,
@@ -428,7 +433,7 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
                                 .w_full()
                                 .gap_1()
                                 .justify_between()
-                                .child(Label::new("Add Local Folders"))
+                                .child(Label::new(t("Add Local Folders")))
                                 .child(KeyBinding::for_action_in(&open_action, &focus_handle, cx)),
                         )
                         .on_click(cx.listener(move |_, _, window, cx| {
@@ -443,7 +448,7 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
                                 .w_full()
                                 .gap_1()
                                 .justify_between()
-                                .child(Label::new("Add Remote Folder"))
+                                .child(Label::new(t("Add Remote Folder")))
                                 .child(KeyBinding::for_action(
                                     &OpenRemote {
                                         from_existing_connection: false,

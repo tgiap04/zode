@@ -8,6 +8,7 @@
 //! which has nothing pinned yet: it remembers the sealer on first sight,
 //! unverified (the residual risk the security page states).
 
+use i18n::tr_message;
 use std::collections::BTreeMap;
 
 use crate::client::{MemberKey, OutgoingEnvelope, SealedEnvelope};
@@ -100,8 +101,10 @@ pub fn open_envelopes(
         if *count > 1 {
             problems.push((
                 *version,
-                TeamCryptoError::Malformed(format!(
-                    "the server sent {count} envelopes for team key version {version}"
+                TeamCryptoError::Malformed(tr_message!(
+                    "the server sent {count} envelopes for team key version {version}",
+                    count,
+                    version
                 ))
                 .into(),
             ));

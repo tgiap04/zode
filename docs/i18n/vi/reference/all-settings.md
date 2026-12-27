@@ -418,6 +418,20 @@ Giá trị `integer` từ `100` đến `900`
 Hai tùy chọn `left_padding` và `right_padding` xác định chiều rộng tương đối của phần đệm trái và phải
 quanh khung trung tâm trong workspace khi bật chế độ bố cục căn giữa. Giá trị hợp lệ nằm trong khoảng từ `0` đến `0.4`.
 
+## CLI
+
+- Mô tả: Lệnh `zode` được làm gì ngoài việc mở file. Bật `allow_control` thì `zode worktree`, `zode terminal`, `zode agent` và `zode automation` điều khiển được Zode đang chạy, và mọi chương trình chạy được các lệnh đó cũng vậy, kể cả agent trong một tab. Chỉ đọc từ cài đặt của riêng bạn, không bao giờ từ cài đặt của dự án. Xem [Điều khiển Zode đang chạy](./cli.md#điều-khiển-zode-đang-chạy).
+- Cài đặt: `cli`
+- Mặc định:
+
+```json [settings]
+{
+  "cli": {
+    "allow_control": false
+  }
+}
+```
+
 ## Đóng khi file bị xóa
 
 - Mô tả: Có tự động đóng tab trình soạn thảo khi file tương ứng bị xóa khỏi đĩa hay không.
@@ -512,6 +526,24 @@ Xem [tài liệu Git](../git.md#diff-view-styles) để biết thêm chi tiết.
 **Tùy chọn**
 
 Giá trị `boolean`
+
+## Đọc chính tả
+
+- Mô tả: Cách biến lời nói thành chữ cho ô đang có con trỏ. Xem [Đọc chính tả](../dictation.md).
+- Cài đặt: `dictation`
+- Mặc định:
+
+```json [settings]
+{
+  "dictation": {
+    "engine": "automatic",
+    "language": "",
+    "microphone": "",
+    "service_address": "",
+    "service_model": "whisper-1"
+  }
+}
+```
 
 ## Tích hợp direnv
 
@@ -2405,6 +2437,16 @@ Giá trị `boolean`
 
 Giá trị `boolean`
 
+## Giữ máy không ngủ
+
+- Mô tả: Có giữ máy không ngủ khi một agent đang xuất dữ liệu, còn màn hình vẫn được tắt, hay không. Không có tác dụng khi màn hình đang được giữ, và được nhả khi chạy pin. macOS và Windows. Xem [Chỉ giữ máy không ngủ](../keep-display-awake.md#chỉ-giữ-máy-không-ngủ).
+- Cài đặt: `keep_system_awake`
+- Mặc định: `false`
+
+**Tùy chọn**
+
+Giá trị `boolean`
+
 ## Thông báo khi agent xong việc
 
 - Mô tả: Có gửi thông báo hệ điều hành khi agent trả lời xong, đang chờ bạn duyệt, hoặc CLI của nó thoát hay không -- gửi bất kể cửa sổ có tiêu điểm hay không. Với tab Claude có phiên được theo dõi, "trả lời xong" lấy từ cuối lượt trong transcript và thông báo chờ duyệt lấy từ hộp thoại cấp quyền của nó. Với mọi agent khác, `quiet_period_ms` là thời gian nó phải im lặng sau lần xuất dữ liệu cuối trước khi "trả lời xong" được kích hoạt; đây là debounce, không phải bảo đảm, vì agent có thể dừng lâu hơn mức này khi đang chạy công cụ hoặc chờ model. Sàn là 2000ms. Xem [Thông báo khi agent xong việc](../agent-finished-notifications.md) để biết đánh đổi, bảng nền tảng và cách tắt.
@@ -2415,7 +2457,13 @@ Giá trị `boolean`
 {
   "agent_finished_notification": {
     "enabled": true,
-    "quiet_period_ms": 12000
+    "quiet_period_ms": 12000,
+    "finished": true,
+    "needs_you": true,
+    "cli_ended": true,
+    "sound": "default",
+    "volume": 1.0,
+    "dock_badge": true
   }
 }
 ```
@@ -2424,6 +2472,10 @@ Giá trị `boolean`
 
 - `enabled`: `boolean`
 - `quiet_period_ms`: `integer` dương, tính bằng mili giây, sàn là `2000`
+- `finished`, `needs_you`, `cli_ended`: `boolean`, mỗi loại thông báo một công tắc
+- `sound`: `"default"`, `"none"`, hoặc đường dẫn tới file WAV, AIFF, MP3, FLAC hay Ogg Vorbis
+- `volume`: từ `0.0` đến `1.0`, cho file âm thanh
+- `dock_badge`: `boolean`, con số trên biểu tượng Dock của macOS
 
 ## Remote control
 
@@ -3263,6 +3315,17 @@ Giá trị `boolean`
 **Tùy chọn**
 
 Giá trị `boolean`
+
+## Đề nghị chuyển tiếp cổng
+
+- Mô tả: Có đề nghị chuyển tiếp một cổng mà chương trình vừa bắt đầu lắng nghe trên host SSH hoặc container hay không. Không cổng nào được chuyển tiếp nếu bạn không yêu cầu. Mỗi mục trong `ssh_connections` có thể đặt giá trị riêng. Xem [Danh sách cổng](../remote-development.md#ports-list).
+- Cài đặt: `offer_port_forwarding`
+- Mặc định: `"ask"`
+
+**Tùy chọn**
+
+1. `"ask"`: đề nghị mỗi cổng mới một lần, qua thông báo có nút Forward
+2. `"never"`: không đề nghị; danh sách cổng vẫn hiện chúng
 
 ## Ẩn giá trị riêng tư
 
@@ -4585,6 +4648,20 @@ Giá trị `boolean`
 }
 ```
 
+### Terminal: Chạy tiếp khi thoát Zode
+
+- Mô tả: Đang thử nghiệm. Terminal trong dự án trên máy này có chạy tiếp khi bạn thoát Zode, cùng những gì đang chạy trong đó, và hiện lại ở lần mở sau hay không. Có tác dụng với terminal mở sau đó. Xem [Terminal vẫn chạy tiếp](../terminal.md#terminals-that-keep-running).
+- Cài đặt: `keep_running`
+- Mặc định: `false`
+
+```json [settings]
+{
+  "terminal": {
+    "keep_running": true
+  }
+}
+```
+
 ### Terminal: Đoán trước chữ gõ
 
 - Mô tả: Vẽ ngay thứ bạn gõ, trước khi đầu kia của một terminal chậm (ssh, dự án từ xa) phản hồi, rồi sửa lại khi phản hồi về tới. Xem [Đoán trước chữ gõ](../terminal.md#đoán-trước-chữ-gõ).
@@ -5357,6 +5434,20 @@ Bạn có thể định nghĩa chúng trong cài đặt người dùng hoặc c�
 }
 ```
 
+## Devices
+
+- Mô tả: Agent được làm gì với simulator và emulator. Bật `agent_tools` thì agent trong dự án trên máy này có công cụ chụp màn hình máy đang chạy, cài và mở app, đọc log của app, còn trên Android thì bấm và gõ được. Xem [Thiết bị](../devices.md).
+- Cài đặt: `devices`
+- Mặc định:
+
+```json [settings]
+{
+  "devices": {
+    "agent_tools": false
+  }
+}
+```
+
 ## Bảng Devices
 
 - Mô tả: Tùy biến bảng Devices, nơi liệt kê simulator iOS, emulator Android và thiết bị thật. Xem [Thiết bị](../devices.md).
@@ -5595,6 +5686,40 @@ Giá trị `integer` từ `6` đến `100` pixel (gồm cả hai đầu)
 **Tùy chọn**
 
 Giá trị `integer` từ `100` đến `900`
+
+## Ngôn ngữ giao diện
+
+- Mô tả: Ngôn ngữ cho chữ của chính Zode: menu, bảng, hộp thoại và cài đặt. Phần chưa dịch hiện bằng tiếng Anh.
+- Cài đặt: `ui_language`
+- Mặc định: `"system"`
+
+**Tuỳ chọn**
+
+1. Theo ngôn ngữ của hệ điều hành, hoặc tiếng Anh khi Zode chưa có ngôn ngữ đó:
+
+```json [settings]
+{
+  "ui_language": "system"
+}
+```
+
+2. Luôn dùng tiếng Anh:
+
+```json [settings]
+{
+  "ui_language": "en"
+}
+```
+
+3. Luôn dùng tiếng Việt:
+
+```json [settings]
+{
+  "ui_language": "vi"
+}
+```
+
+Xem [Ngôn ngữ giao diện](../interface-language.md) để biết những gì được dịch và cách thêm ngôn ngữ.
 
 ## Profile cài đặt
 

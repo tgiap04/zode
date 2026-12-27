@@ -11,6 +11,7 @@ use container::{
 };
 use futures::StreamExt as _;
 use futures::future::Either;
+use i18n::{Message, mark, t};
 use project::Project;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -75,13 +76,13 @@ pub(crate) enum Busy {
 impl Busy {
     pub(crate) fn progress_label(self) -> &'static str {
         match self {
-            Busy::Action(ResourceAction::Start) => "Starting\u{2026}",
-            Busy::Action(ResourceAction::Stop) => "Stopping\u{2026}",
-            Busy::Action(ResourceAction::Restart) => "Restarting\u{2026}",
-            Busy::Action(ResourceAction::Pause) => "Pausing\u{2026}",
-            Busy::Action(ResourceAction::Unpause) => "Resuming\u{2026}",
-            Busy::Planning => "Planning\u{2026}",
-            Busy::Removing => "Removing\u{2026}",
+            Busy::Action(ResourceAction::Start) => t("Starting\u{2026}"),
+            Busy::Action(ResourceAction::Stop) => t("Stopping\u{2026}"),
+            Busy::Action(ResourceAction::Restart) => t("Restarting\u{2026}"),
+            Busy::Action(ResourceAction::Pause) => t("Pausing\u{2026}"),
+            Busy::Action(ResourceAction::Unpause) => t("Resuming\u{2026}"),
+            Busy::Planning => t("Planning\u{2026}"),
+            Busy::Removing => t("Removing\u{2026}"),
         }
     }
 }
@@ -460,7 +461,7 @@ impl ContainerPanel {
         };
         let Some(resolving) = resolve(cx) else {
             self.state = ListState::Failed(ContainerError::HostUnavailable {
-                detail: "the project was closed".to_string(),
+                detail: mark("the project was closed").into(),
             });
             cx.notify();
             return;
@@ -474,7 +475,7 @@ impl ContainerPanel {
                     Ok(host) => this.adopt_host(host, cx),
                     Err(error) => {
                         this.state = ListState::Failed(ContainerError::HostUnavailable {
-                            detail: format!("{error:#}"),
+                            detail: Message::of(&error),
                         });
                         cx.notify();
                     }
@@ -853,9 +854,11 @@ impl ContainerPanel {
     /// Says why a plan built for an engine the panel has since left was dropped.
     pub(crate) fn refuse_stale_plan(&mut self, cx: &mut Context<Self>) {
         self.last_error = Some(ContainerError::Invalid {
-            detail: "the engine changed while the removal was being confirmed, so nothing \
-                     was removed"
-                .to_string(),
+            detail: mark(
+                "the engine changed while the removal was being confirmed, so nothing \
+                 was removed",
+            )
+            .into(),
         });
         cx.notify();
     }

@@ -1,4 +1,5 @@
 use gpui::{AnyElement, DismissEvent, Render, Window};
+use i18n::{t, tr, tr_plural};
 use itertools::Itertools as _;
 use ui::{Checkbox, Modal, ModalFooter, ModalHeader, Section, ToggleState, Tooltip, prelude::*};
 
@@ -20,7 +21,7 @@ impl SeveralRepositoriesModal {
                         .color(Color::Muted),
                 )
                 .child(
-                    Label::new("Working…")
+                    Label::new(t("Working…"))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -28,7 +29,7 @@ impl SeveralRepositoriesModal {
             Progress::Done(outcome) => render_outcome(index, outcome),
             Progress::Waiting | Progress::Failed(_) => {
                 let (text, color) = if row.committed {
-                    ("Committed, not pushed".to_string(), Color::Muted)
+                    (t("Committed, not pushed").to_string(), Color::Muted)
                 } else {
                     change_summary(changes, take)
                 };
@@ -41,7 +42,7 @@ impl SeveralRepositoriesModal {
         let target = (self.after == After::PullRequest && !done).then(|| {
             pull_request_host(repository, cx)
                 .and_then(|host| host.target(repository))
-                .map_or("\u{2192} not on GitHub".to_string(), |target| {
+                .map_or(t("\u{2192} not on GitHub").to_string(), |target| {
                     format!("\u{2192} {target}")
                 })
         });
@@ -114,7 +115,7 @@ impl SeveralRepositoriesModal {
                 column.child(
                     check(
                         "several-repositories-new-files",
-                        "Add new files too",
+                        t("Add new files too"),
                         self.with_new_files,
                     )
                     .on_click(cx.listener(
@@ -128,7 +129,7 @@ impl SeveralRepositoriesModal {
             .child(
                 check(
                     "several-repositories-push",
-                    "Push",
+                    t("Push"),
                     self.after != After::Nothing,
                 )
                 .on_click(cx.listener(|this, state: &ToggleState, _window, cx| {
@@ -142,7 +143,7 @@ impl SeveralRepositoriesModal {
             .child(
                 check(
                     "several-repositories-pull-requests",
-                    "Push and open a pull request into each default branch",
+                    t("Push and open a pull request into each default branch"),
                     self.after == After::PullRequest,
                 )
                 .on_click(cx.listener(|this, state: &ToggleState, _window, cx| {
@@ -159,18 +160,17 @@ impl SeveralRepositoriesModal {
                         .pl_6()
                         .gap_1()
                         .child(
-                            check("several-repositories-draft", "As drafts", self.draft).on_click(
-                                cx.listener(|this, state: &ToggleState, _window, cx| {
+                            check("several-repositories-draft", t("As drafts"), self.draft)
+                                .on_click(cx.listener(|this, state: &ToggleState, _window, cx| {
                                     this.draft = *state == ToggleState::Selected;
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         )
                         .child(
-                            Label::new(
+                            Label::new(t(
                                 "Opened with the account signed in to Zode's GitHub tab. A fork's \
                                  goes to the repository it was made from.",
-                            )
+                            ))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                         ),
@@ -182,26 +182,32 @@ impl SeveralRepositoriesModal {
 
 /// What the commit takes from a repository, and what it leaves.
 pub(super) fn change_summary(changes: Changes, take: Take) -> (String, Color) {
-    let files = |count: usize| if count == 1 { "file" } else { "files" };
     if changes.conflicts > 0 {
         return (
-            format!(
-                "{} {} in conflict",
+            tr_plural!(
                 changes.conflicts,
-                files(changes.conflicts)
+                "{count} file in conflict",
+                "{count} files in conflict"
             ),
             Color::Error,
         );
     }
     let taken = take.count(changes);
     if !changes.any() {
-        return ("No changes".to_string(), Color::Muted);
+        return (t("No changes").to_string(), Color::Muted);
     }
-    let staged = if take == Take::Staged { " staged" } else { "" };
-    let mut text = format!("{taken} {}{staged}", files(taken));
-    if take == Take::Tracked && changes.new > 0 {
-        text.push_str(&format!(", {} new left out", changes.new));
-    }
+    let text = if take == Take::Staged {
+        tr_plural!(taken, "{count} file staged", "{count} files staged")
+    } else if take == Take::Tracked && changes.new > 0 {
+        tr_plural!(
+            taken,
+            "{count} file, {left_out} new left out",
+            "{count} files, {left_out} new left out",
+            left_out = changes.new
+        )
+    } else {
+        tr_plural!(taken, "{count} file", "{count} files")
+    };
     (text, Color::Muted)
 }
 
@@ -223,9 +229,9 @@ impl Render for SeveralRepositoriesModal {
             .iter()
             .any(|row| matches!(row.progress, Progress::Failed(_)));
         let confirm = match (running, failed) {
-            (true, _) => "Working…",
-            (false, true) => "Try Again",
-            (false, false) => "Commit",
+            (true, _) => t("Working…"),
+            (false, true) => t("Try Again"),
+            (false, false) => t("Commit"),
         };
         v_flex()
             .key_context("SeveralRepositoriesModal")
@@ -248,7 +254,7 @@ impl Render for SeveralRepositoriesModal {
             .w(rems(40.))
             .child(
                 Modal::new("several-repositories", None)
-                    .header(ModalHeader::new().headline("Commit in several repositories"))
+                    .header(ModalHeader::new().headline(t("Commit in several repositories")))
                     .section(
                         Section::new().child(
                             v_flex()
@@ -261,9 +267,9 @@ impl Render for SeveralRepositoriesModal {
                                         .children(rows),
                                 )
                                 .children(differing.map(|branches| {
-                                    Label::new(format!(
-                                        "They are on different branches: {}.",
-                                        branches.join(", ")
+                                    Label::new(tr!(
+                                        "They are on different branches: {branches}.",
+                                        branches = branches.join(", ")
                                     ))
                                     .size(LabelSize::Small)
                                     .color(Color::Warning)
@@ -288,7 +294,7 @@ impl Render for SeveralRepositoriesModal {
                                 .child(
                                     Button::new(
                                         "several-repositories-close",
-                                        if all_done { "Close" } else { "Cancel" },
+                                        if all_done { t("Close") } else { t("Cancel") },
                                     )
                                     .disabled(running)
                                     .on_click(
@@ -315,8 +321,8 @@ impl Render for SeveralRepositoriesModal {
 
 fn render_outcome(index: usize, outcome: &Outcome) -> AnyElement {
     let steps = [
-        outcome.committed.then_some("Committed"),
-        outcome.pushed.then_some("Pushed"),
+        outcome.committed.then_some(t("Committed")),
+        outcome.pushed.then_some(t("Pushed")),
     ];
     h_flex()
         .gap_1p5()
@@ -333,9 +339,9 @@ fn render_outcome(index: usize, outcome: &Outcome) -> AnyElement {
         .children(outcome.pull_request.as_ref().map(|pull_request| {
             let url = pull_request.url.clone();
             let tooltip = if pull_request.was_open {
-                "It was open already"
+                t("It was open already")
             } else {
-                "Opens the pull request in the browser"
+                t("Opens the pull request in the browser")
             };
             Button::new(
                 ("several-repositories-pull-request", index),

@@ -27,6 +27,7 @@
 //! showed its own mark twice and no row showed whether it was on. A menu whose
 //! entire job is to say what is on cannot spend its tick slot on decoration.
 
+use i18n::mark;
 use settings::StatusBarSettingsContent;
 use workspace::StatusBarSettings;
 
@@ -42,14 +43,14 @@ pub(crate) struct ToggleableItem {
 
 // The agents with accounts stand first and are no rows of the table.
 pub(crate) const CLAUDE_ITEM: ToggleableItem = ToggleableItem {
-    label: "Claude Usage",
+    label: mark("Claude Usage"),
     read: |settings| settings.claude_usage_button,
     write: |content, on| {
         content.change_first_usage_button(|content| content.claude_usage_button = Some(on))
     },
 };
 pub(crate) const CODEX_ITEM: ToggleableItem = ToggleableItem {
-    label: "Codex Usage",
+    label: mark("Codex Usage"),
     read: |settings| settings.codex_usage_button,
     write: |content, on| {
         content.change_first_usage_button(|content| content.codex_usage_button = Some(on))

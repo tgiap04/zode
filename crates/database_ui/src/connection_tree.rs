@@ -2,6 +2,7 @@ use crate::database_panel::{ConnectionNode, DatabasePanel, NodeState};
 use crate::safe_mode::SafetyLevel;
 use database::protocol::{ColumnDef, TableKind, TableRef};
 use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, Stateful, Window};
+use i18n::{t, tr};
 use ui::{
     CommonAnimationExt as _, HighlightedLabel, ListItem, ListItemSpacing, Tooltip, prelude::*,
 };
@@ -85,7 +86,7 @@ impl DatabasePanel {
         if filter.is_active() {
             if rows.is_empty() {
                 rows.push(Row::Note {
-                    text: format!("Nothing matches “{}”", filter.text()).into(),
+                    text: tr!("Nothing matches “{text}”", text = filter.text()).into(),
                     depth: 0,
                 });
             }
@@ -134,11 +135,11 @@ impl DatabasePanel {
                 }
                 match &schema.tables {
                     None => rows.push(Row::Note {
-                        text: "Loading…".into(),
+                        text: t("Loading…").into(),
                         depth,
                     }),
                     Some(tables) if tables.is_empty() => rows.push(Row::Note {
-                        text: "No tables".into(),
+                        text: t("No tables").into(),
                         depth,
                     }),
                     Some(tables) => {
@@ -170,9 +171,9 @@ impl DatabasePanel {
                     rows.extend(schema_row);
                     rows.push(Row::Note {
                         text: if schema_open {
-                            "Loading…"
+                            t("Loading…")
                         } else {
-                            "Not loaded — expand to search"
+                            t("Not loaded — expand to search")
                         }
                         .into(),
                         depth,
@@ -223,7 +224,7 @@ impl DatabasePanel {
             }
             match columns {
                 None => rows.push(Row::Note {
-                    text: "Loading columns…".into(),
+                    text: t("Loading columns…").into(),
                     depth: depth + 1,
                 }),
                 Some(columns) => {
@@ -274,7 +275,7 @@ impl DatabasePanel {
                                 .color(Color::Muted),
                         )
                         .child(
-                            Label::new("Project")
+                            Label::new(t("Project"))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                                 .truncate(),
@@ -285,7 +286,7 @@ impl DatabasePanel {
                         .icon_size(IconSize::Small)
                         .loading(self.reading_project_connections)
                         .tooltip(|_window, cx| {
-                            Tooltip::simple("Read this project's .idea data sources again", cx)
+                            Tooltip::simple(t("Read this project's .idea data sources again"), cx)
                         })
                         .on_click(cx.listener(|this, _event, window, cx| {
                             this.load_project_connections(window, cx)
@@ -302,7 +303,7 @@ impl DatabasePanel {
                                 .color(Color::Muted),
                         )
                         .child(
-                            Label::new(format!("Team · {name}"))
+                            Label::new(tr!("Team · {name}", name))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                                 .truncate(),
@@ -315,7 +316,7 @@ impl DatabasePanel {
                             *team.read(cx).status() == TeamVaultStatus::Working
                         }))
                         .tooltip(|_window, cx| {
-                            Tooltip::simple("Load the connections your team shares", cx)
+                            Tooltip::simple(t("Load the connections your team shares"), cx)
                         })
                         .on_click(
                             cx.listener(|this, _event, _window, cx| this.load_team_connections(cx)),
@@ -529,9 +530,9 @@ impl DatabasePanel {
             .tooltip(move |_window, cx| {
                 Tooltip::simple(
                     if connected {
-                        "Disconnect, stopping the driver"
+                        t("Disconnect, stopping the driver")
                     } else {
-                        "Connect again"
+                        t("Connect again")
                     },
                     cx,
                 )

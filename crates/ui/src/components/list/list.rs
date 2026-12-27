@@ -1,5 +1,6 @@
 use component::{Component, ComponentScope, example_group_with_title, single_example};
 use gpui::AnyElement;
+use i18n::t;
 use smallvec::SmallVec;
 
 use crate::{Label, ListHeader, ListItem, prelude::*};
@@ -115,23 +116,23 @@ impl Component for List {
                         single_example(
                             "Simple List",
                             List::new()
-                                .child(ListItem::new("item1").child(Label::new("Item 1")))
-                                .child(ListItem::new("item2").child(Label::new("Item 2")))
-                                .child(ListItem::new("item3").child(Label::new("Item 3")))
+                                .child(ListItem::new("item1").child(Label::new(t("Item 1"))))
+                                .child(ListItem::new("item2").child(Label::new(t("Item 2"))))
+                                .child(ListItem::new("item3").child(Label::new(t("Item 3"))))
                                 .into_any_element(),
                         ),
                         single_example(
                             "With Header",
                             List::new()
-                                .header(ListHeader::new("Section Header"))
-                                .child(ListItem::new("item1").child(Label::new("Item 1")))
-                                .child(ListItem::new("item2").child(Label::new("Item 2")))
+                                .header(ListHeader::new(t("Section Header")))
+                                .child(ListItem::new("item1").child(Label::new(t("Item 1"))))
+                                .child(ListItem::new("item2").child(Label::new(t("Item 2"))))
                                 .into_any_element(),
                         ),
                         single_example(
                             "Empty List",
                             List::new()
-                                .empty_message("No items to display")
+                                .empty_message(t("No items to display"))
                                 .into_any_element(),
                         ),
                     ],

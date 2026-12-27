@@ -23,6 +23,7 @@ use editor::{
     },
     scroll::Autoscroll,
 };
+use i18n::{Message, mark, t, tr};
 use project::InlayId;
 
 /// Marker types
@@ -78,8 +79,11 @@ impl EditorBlock {
         on_close: CloseBlockFn,
         cx: &mut Context<Session>,
     ) -> anyhow::Result<Self> {
-        let editor = editor.upgrade().context("editor is not open")?;
-        let workspace = editor.read(cx).workspace().context("workspace dropped")?;
+        let editor = editor.upgrade().context(mark("editor is not open"))?;
+        let workspace = editor
+            .read(cx)
+            .workspace()
+            .context(mark("workspace dropped"))?;
 
         let execution_view = cx.new(|cx| ExecutionView::new(status, workspace.downgrade(), cx));
 
@@ -186,7 +190,7 @@ impl EditorBlock {
                         .icon_color(Color::Muted)
                         .size(ButtonSize::Compact)
                         .shape(IconButtonShape::Square)
-                        .tooltip(Tooltip::text("Close output area"))
+                        .tooltip(Tooltip::text(t("Close output area")))
                         .on_click(move |_, window, cx| {
                             if let BlockId::Custom(block_id) = block_id {
                                 (on_close)(block_id, window, cx)
@@ -347,7 +351,9 @@ impl Session {
                 if let Some(project) = project {
                     SshRunningKernel::new(spec, working_directory, project, relay, window, cx)
                 } else {
-                    Task::ready(Err(anyhow::anyhow!("No project associated with editor")))
+                    Task::ready(Err(anyhow::anyhow!(mark(
+                        "No project associated with editor"
+                    ))))
                 }
             }
             KernelSpecification::WslRemote(spec) => WslRunningKernel::new(
@@ -391,7 +397,7 @@ impl Session {
                     }
                     Err(err) => {
                         this.update(cx, |session, cx| {
-                            session.kernel_errored(format!("{err:#}"), cx);
+                            session.kernel_errored(Message::of(&err), cx);
                         })
                         .ok();
                     }
@@ -411,7 +417,7 @@ impl Session {
         self.relay_id() == relay_id
     }
 
-    pub fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
+    pub fn kernel_errored(&mut self, error_message: Message, cx: &mut Context<Self>) {
         // What is left of the kernel has nothing to add, and must not be taken for
         // the kernel that is started next.
         self.kernel_relay = None;
@@ -967,18 +973,18 @@ impl Render for Session {
                     .as_ref()
                     .map(|info| info.language_info.name.clone()),
                 Some(
-                    Button::new("interrupt", "Interrupt")
+                    Button::new("interrupt", t("Interrupt"))
                         .style(ButtonStyle::Subtle)
                         .on_click(cx.listener(move |session, _, _, cx| {
                             session.interrupt(cx);
                         })),
                 ),
             ),
-            Kernel::StartingKernel(_) => (Some("Starting".into()), None),
-            Kernel::ErroredLaunch(err) => (Some(format!("Error: {err}")), None),
-            Kernel::ShuttingDown => (Some("Shutting Down".into()), None),
-            Kernel::Shutdown => (Some("Shutdown".into()), None),
-            Kernel::Restarting => (Some("Restarting".into()), None),
+            Kernel::StartingKernel(_) => (Some(t("Starting").into()), None),
+            Kernel::ErroredLaunch(err) => (Some(tr!("Error: {error}", error = err)), None),
+            Kernel::ShuttingDown => (Some(t("Shutting Down").into()), None),
+            Kernel::Shutdown => (Some(t("Shutdown").into()), None),
+            Kernel::Restarting => (Some(t("Restarting").into()), None),
         };
 
         KernelListItem::new(self.kernel_specification.clone())
@@ -1003,7 +1009,7 @@ impl Render for Session {
             .child(Label::new(self.kernel_specification.name()))
             .children(status_text.map(|status_text| Label::new(format!("({status_text})"))))
             .button(
-                Button::new("shutdown", "Shutdown")
+                Button::new("shutdown", t("Shutdown"))
                     .style(ButtonStyle::Subtle)
                     .disabled(self.kernel.is_shutting_down())
                     .on_click(cx.listener(move |session, _, window, cx| {
@@ -1043,7 +1049,7 @@ impl KernelSession for KernelRelay {
         self.forward(cx, |session, cx| session.route(message, window, cx));
     }
 
-    fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
+    fn kernel_errored(&mut self, error_message: Message, cx: &mut Context<Self>) {
         self.forward(cx, |session, cx| {
             session.kernel_errored(error_message, cx);
             cx.notify();
@@ -1105,7 +1111,7 @@ impl KernelSession for Session {
         }
     }
 
-    fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
+    fn kernel_errored(&mut self, error_message: Message, cx: &mut Context<Self>) {
         self.kernel_errored(error_message, cx);
     }
 }
@@ -1401,7 +1407,7 @@ mod tests {
                 }
             });
             relay.update(cx, |relay, cx| {
-                relay.kernel_errored("its tunnel was closed".to_string(), cx);
+                relay.kernel_errored("its tunnel was closed".into(), cx);
             });
 
             session.read_with(cx, |session, _| {
@@ -1461,7 +1467,7 @@ mod tests {
 
         // What the reading of its messages ends with.
         relay.update(cx, |relay, cx| {
-            relay.kernel_errored("the kernel was given up".to_string(), cx);
+            relay.kernel_errored("the kernel was given up".into(), cx);
         });
         cx.run_until_parked();
 

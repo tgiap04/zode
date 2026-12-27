@@ -2,6 +2,7 @@
 //! failure, plus the search caption and "Load more".
 
 use gpui::{AnyElement, px};
+use i18n::{t, tr};
 use ui::{Callout, Tooltip, prelude::*};
 
 use crate::github_view_render::empty_state;
@@ -45,7 +46,7 @@ impl IssueList {
         Some(match self.placeholder_for(no_visible_rows)? {
             ListPlaceholder::Loading => v_flex()
                 .id("github-issues-loading")
-                .tooltip(Tooltip::text("Loading issues…"))
+                .tooltip(Tooltip::text(t("Loading issues…")))
                 .children((0..3).map(|index| skeleton_row(index, cx)))
                 .into_any_element(),
             ListPlaceholder::Failed(error) => div()
@@ -53,10 +54,10 @@ impl IssueList {
                 .child(
                     Callout::new()
                         .severity(Severity::Warning)
-                        .title("Could not load the issues")
-                        .description(error.to_string())
+                        .title(t("Could not load the issues"))
+                        .description(format!("{error:#}"))
                         .actions_slot(
-                            Button::new("github-issues-retry", "Retry")
+                            Button::new("github-issues-retry", t("Retry"))
                                 .label_size(LabelSize::Small)
                                 .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
                         ),
@@ -64,28 +65,28 @@ impl IssueList {
                 .into_any_element(),
             ListPlaceholder::NoIssues => empty_state(
                 IconName::TodoProgress,
-                "No issues here".to_string(),
-                "Change the filters, or open a new one.",
+                t("No issues here").to_string(),
+                t("Change the filters, or open a new one."),
                 Some(self.render_new_issue_button(cx)),
             ),
             ListPlaceholder::NoMatches(text) => empty_state(
                 IconName::MagnifyingGlass,
-                format!(
-                    "No loaded issue matches “{}”",
-                    reveal_hidden_characters(text.trim())
+                tr!(
+                    "No loaded issue matches “{text}”",
+                    text = reveal_hidden_characters(text.trim())
                 ),
-                "Press Enter to search all of the repository's issues on GitHub.",
+                t("Press Enter to search all of the repository's issues on GitHub."),
                 None,
             ),
             ListPlaceholder::NoSearchResults(text) => empty_state(
                 IconName::MagnifyingGlass,
-                format!(
-                    "GitHub found no issues for “{}”",
-                    reveal_hidden_characters(&text)
+                tr!(
+                    "GitHub found no issues for “{text}”",
+                    text = reveal_hidden_characters(&text)
                 ),
-                "Try fewer or different words, or clear the search.",
+                t("Try fewer or different words, or clear the search."),
                 Some(
-                    Button::new("github-issues-empty-clear-search", "Clear search")
+                    Button::new("github-issues-empty-clear-search", t("Clear search"))
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx)))
                         .into_any_element(),
@@ -110,9 +111,9 @@ impl IssueList {
                         .color(Color::Muted),
                 )
                 .child(
-                    Label::new(format!(
-                        "GitHub search results for “{}”",
-                        reveal_hidden_characters(searched)
+                    Label::new(tr!(
+                        "GitHub search results for “{searched}”",
+                        searched = reveal_hidden_characters(searched)
                     ))
                     .size(LabelSize::Small)
                     .color(Color::Muted)
@@ -121,7 +122,7 @@ impl IssueList {
                 )
                 .child(div().flex_1())
                 .child(
-                    Button::new("github-issues-back-to-list", "Back to list")
+                    Button::new("github-issues-back-to-list", t("Back to list"))
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx))),
                 )
@@ -142,7 +143,11 @@ impl IssueList {
                 .child(
                     Button::new(
                         "github-issues-load-more",
-                        if loading { "Loading…" } else { "Load more" },
+                        if loading {
+                            t("Loading…")
+                        } else {
+                            t("Load more")
+                        },
                     )
                     .label_size(LabelSize::Small)
                     .disabled(loading)

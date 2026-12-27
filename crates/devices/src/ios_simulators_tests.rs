@@ -90,7 +90,7 @@ fn unknown_states_are_busy_by_name_and_otherwise_unusable() {
         [
             DeviceState::Starting,
             DeviceState::Stopping,
-            DeviceState::Unusable("Bewildered".to_string()),
+            DeviceState::Unusable("Bewildered".into()),
         ],
         "an unavailable simulator is left out"
     );

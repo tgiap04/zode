@@ -48,7 +48,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_sessions::{AgentKind, SessionIndex, SessionProvider};
-use gpui::{App, Entity, Task, WeakEntity, Window};
+use gpui::{App, Entity, PromptButton, Task, WeakEntity, Window};
+use i18n::{mark, t, tr, translate};
 use util::ResultExt as _;
 use workspace::Workspace;
 use workspace::pane::SaveIntent;
@@ -58,7 +59,7 @@ use workspace::pane::SaveIntent;
 /// Not `agent_ui::PROJECT_SCOPE`: that sentence disclaims a search box the
 /// session-history panel has and a checkout confirmation does not. A
 /// checkout's scope is the worktree being removed, stated plainly instead.
-const WORKTREE_SCOPE: &str = "Every session that ran in this worktree goes.";
+const WORKTREE_SCOPE: &str = mark("Every session that ran in this worktree goes.");
 
 /// Where a project's agent sessions are, which decides who may plan -- and
 /// who carries out -- the deletion of a checkout's sessions.
@@ -171,17 +172,17 @@ pub(crate) fn checkout_session_plan(
 /// creating a worktree of the same name fail later.
 fn checkout_removal_detail(label: &str, path: &Path, branch: Option<&str>) -> String {
     match branch {
-        None => format!(
-            "{}\n\nThe worktree at {} will be removed. Its branch and its commits stay.",
+        None => tr!(
+            "{label}\n\nThe worktree at {path} will be removed. Its branch and its commits stay.",
             label,
-            path.display()
+            path = path.display()
         ),
-        Some(branch) => format!(
-            "{}\n\nThe worktree at {} will be removed. Its branch {} stays unless you \
+        Some(branch) => tr!(
+            "{label}\n\nThe worktree at {path} will be removed. Its branch {branch} stays unless you \
              delete it too; it is kept anyway while it holds commits not yet merged \
              into its upstream or the current branch.",
             label,
-            path.display(),
+            path = path.display(),
             branch
         ),
     }
@@ -212,10 +213,12 @@ pub(crate) fn confirm_detail(
         plan.trashed(),
         plan.commanded(),
         plan.total_bytes,
-        WORKTREE_SCOPE,
+        translate(WORKTREE_SCOPE),
     );
-    format!(
-        "{removal}\n\n{sessions}\n\nAny agent still running in this worktree will be stopped first."
+    tr!(
+        "{removal}\n\n{sessions}\n\nAny agent still running in this worktree will be stopped first.",
+        removal,
+        sessions
     )
 }
 
@@ -256,24 +259,41 @@ pub(crate) fn confirm_choices(
         delete_branch: true,
     };
     let mut choices = match (plan.is_empty(), has_branch) {
-        (true, false) => vec![("Delete", Some(worktree_only))],
+        (true, false) => vec![(t("Delete"), Some(worktree_only))],
         (true, true) => vec![
-            ("Delete Worktree and Branch", Some(with_branch)),
-            ("Delete Worktree Only", Some(worktree_only)),
+            (t("Delete Worktree and Branch"), Some(with_branch)),
+            (t("Delete Worktree Only"), Some(worktree_only)),
         ],
         (false, false) => vec![
-            ("Delete Worktree and Sessions", Some(with_sessions)),
-            ("Delete Worktree Only", Some(worktree_only)),
+            (t("Delete Worktree and Sessions"), Some(with_sessions)),
+            (t("Delete Worktree Only"), Some(worktree_only)),
         ],
         (false, true) => vec![
-            ("Delete Worktree, Branch and Sessions", Some(everything)),
-            ("Delete Worktree and Sessions", Some(with_sessions)),
-            ("Delete Worktree and Branch", Some(with_branch)),
-            ("Delete Worktree Only", Some(worktree_only)),
+            (t("Delete Worktree, Branch and Sessions"), Some(everything)),
+            (t("Delete Worktree and Sessions"), Some(with_sessions)),
+            (t("Delete Worktree and Branch"), Some(with_branch)),
+            (t("Delete Worktree Only"), Some(worktree_only)),
         ],
     };
-    choices.push(("Cancel", None));
+    choices.push((t("Cancel"), None));
     choices
+}
+
+/// The buttons of a prompt from its choices, the last of which is always Cancel.
+/// Escape takes the button that is marked so, whatever language it is written in.
+pub(crate) fn prompt_buttons<Choice>(choices: &[(&'static str, Choice)]) -> Vec<PromptButton> {
+    let last = choices.len().saturating_sub(1);
+    choices
+        .iter()
+        .enumerate()
+        .map(|(index, (label, _))| {
+            if index == last {
+                PromptButton::cancel(*label)
+            } else {
+                PromptButton::new(*label)
+            }
+        })
+        .collect()
 }
 
 /// Reads the prompt's answer against the very list it was built from. A
@@ -431,6 +451,22 @@ mod tests {
             updated_at: std::time::SystemTime::UNIX_EPOCH,
             log_bytes: 1024,
         }
+    }
+
+    #[test]
+    fn escape_finds_the_cancel_button_in_any_language() {
+        let _language = i18n::set_language_for_test("vi");
+        let plan = checkout_session_plan(
+            SessionsLiveOn::ThisMachine,
+            None,
+            Path::new("/repo/wt-a"),
+            &[],
+        );
+        let choices = confirm_choices(&plan, true);
+        let buttons = prompt_buttons(&choices);
+        let cancels: Vec<bool> = buttons.iter().map(PromptButton::is_cancel).collect();
+        assert_eq!(cancels, [false, false, true]);
+        assert_eq!(buttons[2].label().as_ref(), "Huỷ");
     }
 
     /// The index is the host's, so a remote checkout's sessions are planned

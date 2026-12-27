@@ -7,11 +7,13 @@
 //! screen for as long as a device is in control.
 
 use gpui::{Anchor, AnyElement, App, Entity, Notification, Subscription, WeakEntity, Window};
+use i18n::{Message, mark, t, tr, translate};
 use ui::design_metrics::overlay;
 use ui::{ButtonLike, ContextMenu, Indicator, PopoverMenu, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, StatusItemView, Toast, Workspace, notifications::NotificationId};
 
+use crate::hosting::shown_device_name;
 use crate::{
     pairing_flow::PendingDecision,
     pairing_modal::PairingModal,
@@ -40,7 +42,7 @@ pub(crate) fn upgrade_offered(state: &HostState) -> bool {
 }
 
 /// What the indicator adds while pushes are refused for want of a plan.
-pub(crate) const PUSH_NEEDS_PRO: &str = "Push notifications to your devices need Pro.";
+pub(crate) const PUSH_NEEDS_PRO: &str = mark("Push notifications to your devices need Pro.");
 
 /// [`idle_status`], with a word about pushes when the plan stopped them.
 pub(crate) fn idle_status_with_push(
@@ -56,16 +58,19 @@ pub(crate) fn idle_status_with_push(
     } else {
         color
     };
-    Some((format!("{tooltip} {PUSH_NEEDS_PRO}"), color))
+    Some((format!("{tooltip} {}", translate(PUSH_NEEDS_PRO)), color))
 }
 
 /// "Controlled by Ada's laptop", "Controlled by 2 devices".
 pub(crate) fn controlled_by(sessions: &[SessionInfo]) -> String {
     match sessions {
         [] => String::new(),
-        [only] if only.device_name.is_empty() => "Controlled by a device".to_string(),
-        [only] => format!("Controlled by {}", only.device_name),
-        several => format!("Controlled by {} devices", several.len()),
+        [only] if only.device_name.is_empty() => t("Controlled by a device").to_string(),
+        [only] => tr!(
+            "Controlled by {device}",
+            device = shown_device_name(&only.device_name)
+        ),
+        several => tr!("Controlled by {count} devices", count = several.len()),
     }
 }
 
@@ -76,23 +81,23 @@ pub(crate) fn idle_status(state: &HostState) -> Option<(String, Color)> {
     let status = match state {
         HostState::Disabled => return None,
         HostState::Online => (
-            "Remote control is on. Your paired devices can connect.".to_string(),
+            t("Remote control is on. Your paired devices can connect.").to_string(),
             Color::Muted,
         ),
         HostState::Starting => (
-            "Remote control is starting\u{2026}".to_string(),
+            t("Remote control is starting\u{2026}").to_string(),
             Color::Muted,
         ),
         HostState::Reconnecting => (
-            "Remote control lost the relay and is reconnecting\u{2026}".to_string(),
+            t("Remote control lost the relay and is reconnecting\u{2026}").to_string(),
             Color::Warning,
         ),
         HostState::Failed(reason) => (
-            format!("Remote control could not start: {reason}"),
+            tr!("Remote control could not start: {reason}", reason),
             Color::Error,
         ),
-        HostState::SignedOut => (problem_message(state)?, Color::Warning),
-        HostState::Halted(_) => (problem_message(state)?, Color::Error),
+        HostState::SignedOut => (problem_message(state)?.shown().to_string(), Color::Warning),
+        HostState::Halted(_) => (problem_message(state)?.shown().to_string(), Color::Error),
     };
     Some(status)
 }
@@ -101,13 +106,13 @@ pub(crate) fn idle_status(state: &HostState) -> Option<(String, Color)> {
 /// on, said in a line instead of a sentence.
 pub(crate) fn menu_headline(state: &HostState) -> (&'static str, Color) {
     match state {
-        HostState::Disabled => ("Remote control is off", Color::Muted),
-        HostState::Online => ("Remote control is on", Color::Success),
-        HostState::Starting => ("Remote control is starting\u{2026}", Color::Muted),
-        HostState::Reconnecting => ("Reconnecting\u{2026}", Color::Warning),
-        HostState::SignedOut => ("Signed out", Color::Warning),
-        HostState::Halted(_) => ("Remote control stopped", Color::Error),
-        HostState::Failed(_) => ("Remote control could not start", Color::Error),
+        HostState::Disabled => (t("Remote control is off"), Color::Muted),
+        HostState::Online => (t("Remote control is on"), Color::Success),
+        HostState::Starting => (t("Remote control is starting\u{2026}"), Color::Muted),
+        HostState::Reconnecting => (t("Reconnecting\u{2026}"), Color::Warning),
+        HostState::SignedOut => (t("Signed out"), Color::Warning),
+        HostState::Halted(_) => (t("Remote control stopped"), Color::Error),
+        HostState::Failed(_) => (t("Remote control could not start"), Color::Error),
     }
 }
 
@@ -226,14 +231,17 @@ pub(crate) fn is_pairing_notification(id: &str) -> bool {
 fn pairing_notification(session_id: u32, device_name: &str) -> Notification {
     let device_name = device_name.trim();
     let title = if device_name.is_empty() {
-        "A device wants to control this Zode".to_string()
+        t("A device wants to control this Zode").to_string()
     } else {
-        format!("{device_name} wants to control this Zode")
+        tr!(
+            "{device} wants to control this Zode",
+            device = shown_device_name(device_name)
+        )
     };
     Notification {
         id: format!("{PAIRING_NOTIFICATION_PREFIX}{session_id}").into(),
         title: title.into(),
-        body: "Switch to Zode to compare the six digits.".into(),
+        body: t("Switch to Zode to compare the six digits.").into(),
         awaits_user: true,
     }
 }
@@ -310,9 +318,12 @@ impl RemoteControlIndicator {
             return;
         }
         let message = if device_name.is_empty() {
-            "A device is now controlling this Zode".to_string()
+            t("A device is now controlling this Zode").to_string()
         } else {
-            format!("{device_name} is now controlling this Zode")
+            tr!(
+                "{device} is now controlling this Zode",
+                device = shown_device_name(device_name)
+            )
         };
         self.workspace
             .update(cx, |workspace, cx| {
@@ -330,9 +341,12 @@ impl RemoteControlIndicator {
             return;
         }
         let message = if device_name.is_empty() {
-            "A device is now paired with this Zode".to_string()
+            t("A device is now paired with this Zode").to_string()
         } else {
-            format!("{device_name} is now paired with this Zode")
+            tr!(
+                "{device} is now paired with this Zode",
+                device = shown_device_name(device_name)
+            )
         };
         self.workspace
             .update(cx, |workspace, cx| {
@@ -347,7 +361,7 @@ impl RemoteControlIndicator {
     /// Tells the person that remote control stopped or could not do something.
     fn report_problem(
         &mut self,
-        message: &str,
+        message: &Message,
         retry: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -356,17 +370,17 @@ impl RemoteControlIndicator {
             return;
         }
         let host = self.host.clone();
-        let message = message.to_string();
+        let message = message.shown().to_string();
         let upgrade = upgrade_offered(self.host.read(cx).state());
         self.workspace
             .update(cx, |workspace, cx| {
                 let toast = Toast::new(NotificationId::unique::<ProblemToast>(), message);
                 let toast = if retry {
-                    toast.on_click("Try again", move |_window, cx| {
+                    toast.on_click(t("Try again"), move |_window, cx| {
                         host.update(cx, |host, cx| host.retry(cx));
                     })
                 } else if upgrade {
-                    toast.on_click("Upgrade\u{2026}", |_window, cx| {
+                    toast.on_click(t("Upgrade\u{2026}"), |_window, cx| {
                         cx.open_url(&zode_account::pricing_url());
                     })
                 } else {
@@ -451,25 +465,27 @@ impl RemoteControlIndicator {
                         .child(Label::new(headline).weight(gpui::FontWeight::SEMIBOLD))
                         .into_any_element()
                 })
-                .when(push_needs_upgrade, |menu| menu.label(PUSH_NEEDS_PRO))
+                .when(push_needs_upgrade, |menu| {
+                    menu.label(translate(PUSH_NEEDS_PRO))
+                })
                 .when(upgrade, |menu| {
-                    menu.entry("Upgrade\u{2026}", None, |_window, cx| {
+                    menu.entry(t("Upgrade\u{2026}"), None, |_window, cx| {
                         cx.open_url(&zode_account::pricing_url());
                     })
                     .separator()
                 })
                 .when(anyone_connected, |menu| {
-                    menu.entry("Disconnect All Devices", None, move |_window, cx| {
+                    menu.entry(t("Disconnect All Devices"), None, move |_window, cx| {
                         disconnect_host.update(cx, |host, cx| host.disconnect_all(cx));
                     })
                 })
-                .entry("Turn Off Remote Control", None, |_window, cx| {
+                .entry(t("Turn Off Remote Control"), None, |_window, cx| {
                     crate::disable_remote_control(cx);
                 })
                 .destructive_entry()
                 .separator()
                 .entry(
-                    "Pair a Phone with QR Code\u{2026}",
+                    t("Pair a Phone with QR Code\u{2026}"),
                     None,
                     move |window, cx| {
                         let host = pair_host.clone();
@@ -480,16 +496,20 @@ impl RemoteControlIndicator {
                             .log_err();
                     },
                 )
-                .entry("Manage Trusted Devices\u{2026}", None, move |window, cx| {
-                    let host = manage_host.clone();
-                    workspace
-                        .update(cx, |workspace, cx| {
-                            workspace.toggle_modal(window, cx, move |window, cx| {
-                                TrustedDevicesModal::new(host, window, cx)
-                            });
-                        })
-                        .log_err();
-                })
+                .entry(
+                    t("Manage Trusted Devices\u{2026}"),
+                    None,
+                    move |window, cx| {
+                        let host = manage_host.clone();
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.toggle_modal(window, cx, move |window, cx| {
+                                    TrustedDevicesModal::new(host, window, cx)
+                                });
+                            })
+                            .log_err();
+                    },
+                )
         })
     }
 }
@@ -556,9 +576,12 @@ impl RemoteControlIndicator {
             .trim()
             .to_string();
         let tooltip = if device.is_empty() {
-            "A device wants to control this Zode. Click to compare the six digits.".to_string()
+            t("A device wants to control this Zode. Click to compare the six digits.").to_string()
         } else {
-            format!("{device} wants to control this Zode. Click to compare the six digits.")
+            tr!(
+                "{device} wants to control this Zode. Click to compare the six digits.",
+                device = shown_device_name(&device)
+            )
         };
         let host = self.host.clone();
         let workspace = self.workspace.clone();
@@ -567,7 +590,7 @@ impl RemoteControlIndicator {
             div()
                 .debug_selector(|| "remote-control-review-pairing".into())
                 .child(
-                    Button::new("remote-control-review-pairing", "Pairing Request")
+                    Button::new("remote-control-review-pairing", t("Pairing Request"))
                         .style(ButtonStyle::Tinted(ui::TintColor::Accent))
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Screen).size(IconSize::Small))
@@ -622,7 +645,7 @@ impl RemoteControlIndicator {
                                     .color(Color::Warning),
                             ),
                     ),
-                Tooltip::text(format!("{label}. Click to disconnect or turn it off.")),
+                Tooltip::text(tr!("{label}. Click to disconnect or turn it off.", label)),
             )
             .into_any_element()
     }

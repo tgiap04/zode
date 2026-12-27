@@ -24,6 +24,7 @@ use gpui::{
     MouseDownEvent, Pixels, Point, ScrollStrategy, Subscription, Task, UniformListScrollHandle,
     Window, uniform_list,
 };
+use i18n::t;
 use ui::design_metrics::container as metrics;
 use ui::{ContextMenu, WithScrollbar, prelude::*};
 
@@ -166,11 +167,11 @@ impl LogView {
         let view = cx.weak_entity();
         let menu = ContextMenu::build(window, cx, move |menu, _window, _cx| {
             menu.when_some(line, move |menu, line| {
-                menu.entry("Copy Line", None, move |_window, cx| {
+                menu.entry(t("Copy Line"), None, move |_window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(line.plain_text()));
                 })
             })
-            .entry("Copy All", None, move |_window, cx| {
+            .entry(t("Copy All"), None, move |_window, cx| {
                 if let Err(error) = view.update(cx, |view, cx| view.copy_all(cx)) {
                     log::debug!("log view gone before it was copied: {error}");
                 }
@@ -253,12 +254,12 @@ impl LogView {
             .pt(px(metrics::LOG_PADDING_Y))
             .gap_2()
             .child(
-                Label::new("Log ended")
+                Label::new(t("Log ended"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
             .child(
-                Button::new("container-log-follow-again", "Follow again")
+                Button::new("container-log-follow-again", t("Follow again"))
                     .style(ButtonStyle::Outlined)
                     .label_size(LabelSize::Small)
                     .on_click(move |_, window, cx| follow_again(window, cx)),
@@ -296,8 +297,8 @@ impl Render for LogView {
         let colors = cx.theme().colors();
         let body = if self.lines.is_empty() {
             let message = match self.state {
-                LogState::Following => "Waiting for output\u{2026}",
-                LogState::Ended => "Nothing was logged.",
+                LogState::Following => t("Waiting for output\u{2026}"),
+                LogState::Ended => t("Nothing was logged."),
             };
             div()
                 .size_full()

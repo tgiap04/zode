@@ -3,6 +3,7 @@ use editor::{
     movement,
 };
 use gpui::{Action, Context, Window};
+use i18n::tr;
 use language::{Bias, SelectionGoal};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -51,7 +52,10 @@ impl Vim {
                 .filter(|reg| !reg.text.is_empty())
                 else {
                     vim.set_status_label(
-                        format!("Nothing in register {}", selected_register.unwrap_or('"')),
+                        tr!(
+                            "Nothing in register {register}",
+                            register = selected_register.unwrap_or('"')
+                        ),
                         cx,
                     );
                     return;
@@ -267,7 +271,10 @@ impl Vim {
                 })
                 .filter(|reg| !reg.text.is_empty()) else {
                     vim.set_status_label(
-                        format!("Nothing in register {}", selected_register.unwrap_or('"')),
+                        tr!(
+                            "Nothing in register {register}",
+                            register = selected_register.unwrap_or('"')
+                        ),
                         cx,
                     );
                     return;
@@ -315,7 +322,10 @@ impl Vim {
                 })
                 .filter(|reg| !reg.text.is_empty()) else {
                     vim.set_status_label(
-                        format!("Nothing in register {}", selected_register.unwrap_or('"')),
+                        tr!(
+                            "Nothing in register {register}",
+                            register = selected_register.unwrap_or('"')
+                        ),
                         cx,
                     );
                     return;

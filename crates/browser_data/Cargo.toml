@@ -21,6 +21,7 @@ async_zip.workspace = true
 base64.workspace = true
 cbc = { version = "0.1", features = ["alloc"] }
 futures.workspace = true
+i18n.workspace = true
 log.workspace = true
 ring.workspace = true
 rusqlite.workspace = true

@@ -10,6 +10,7 @@
 //! browser.
 
 use gpui::SharedString;
+use i18n::{Message, mark, tr_message};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -260,36 +261,37 @@ impl PlanLimit {
     /// the server's `used` counts this device is not part of the contract, and
     /// a sentence that is off by one about somebody's own machines reads as a
     /// bug in the count.
-    pub fn sentence(&self) -> String {
+    pub fn message(&self) -> Message {
         match &self.reason {
             PlanLimitReason::SyncDeviceLimit => match self.limit {
-                Some(limit) => format!(
-                    "The Free plan syncs {limit} devices and this one is past the limit, so it won't sync. Revoke a device on the web or upgrade."
-                ),
-                None => "This device is past the Free plan's device limit, so it won't sync. Revoke a device on the web or upgrade.".to_string(),
+                Some(limit) => tr_message!("The Free plan syncs {limit} devices and this one is past the limit, so it won't sync. Revoke a device on the web or upgrade.", limit),
+                None => mark("This device is past the Free plan's device limit, so it won't sync. Revoke a device on the web or upgrade.").into(),
             },
             PlanLimitReason::EnvSyncNotInPlan => {
-                ".env sync is part of Pro. Nothing was uploaded; your synced files are still readable.".to_string()
+                mark(".env sync is part of Pro. Nothing was uploaded; your synced files are still readable.").into()
             }
             PlanLimitReason::TeamVaultNotInPlan => {
-                "Shared team files are part of the Team plan. Nothing was uploaded.".to_string()
+                mark("Shared team files are part of the Team plan. Nothing was uploaded.").into()
             }
             PlanLimitReason::TeamInactive => {
-                "Your team's plan has ended. Shared files are read-only.".to_string()
+                mark("Your team's plan has ended. Shared files are read-only.").into()
             }
             PlanLimitReason::TeamSeatUnavailable => {
-                "Your team has more members than paid seats, and you are past them. Ask the team owner to add a seat.".to_string()
+                mark("Your team has more members than paid seats, and you are past them. Ask the team owner to add a seat.").into()
             }
-            PlanLimitReason::Other(slug) => format!(
-                "Your plan does not cover this ({slug}). See your plan on the web."
-            ),
+            PlanLimitReason::Other(slug) => tr_message!("Your plan does not cover this ({slug}). See your plan on the web.", slug),
         }
+    }
+
+    /// The same sentence in the language of the interface.
+    pub fn sentence(&self) -> String {
+        self.message().shown().to_string()
     }
 }
 
 impl std::fmt::Display for PlanLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.sentence())
+        self.message().fmt(f)
     }
 }
 

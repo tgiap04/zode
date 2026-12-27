@@ -7,10 +7,14 @@
 use std::time::Duration;
 
 use agent_ui::{AgentView, TurnEvent};
-use gpui::{App, Context, EntityId, Notification, SharedString};
+use gpui::{App, AppContext as _, Context, EntityId, Notification, SharedString};
+use i18n::t;
 use util::ResultExt as _;
 
-use crate::agent_notify_settings::AgentFinishedNotificationSetting;
+use crate::agent_notify_settings::{
+    AgentFinishedNotificationSetting, NotificationKind, NotificationSound,
+};
+use crate::agent_notify_sound::load_sound;
 use crate::agent_notify_watch::AgentNotifier;
 use crate::{AgentAttention, AttentionKind, HEURISTIC_ANSWER_MIN_GAP, HEURISTIC_ANSWER_QUIET};
 
@@ -140,19 +144,22 @@ impl AgentNotifier {
                 if watched.approval_notified {
                     return;
                 }
-                if !posts_to_the_desktop(cx) {
+                if !posts_to_the_desktop(NotificationKind::NeedsYou, cx) {
                     return;
                 }
                 // "Answer" rather than "approval": the same wait covers a
                 // permission dialog, a plan to approve and a question the
                 // agent asked, and only the first is an approval.
-                cx.post_notification(Notification {
-                    id: format!("{id}-approval").into(),
-                    title,
-                    body: "Waiting for your answer".into(),
-                    awaits_user: true,
-                });
                 watched.approval_notified = true;
+                self.post(
+                    Notification {
+                        id: format!("{id}-approval").into(),
+                        title,
+                        body: t("Waiting for your answer").into(),
+                        awaits_user: true,
+                    },
+                    cx,
+                );
             }
             TurnEvent::ApprovalCleared => {
                 watched.approval_notified = false;
@@ -188,17 +195,20 @@ impl AgentNotifier {
         if watched.notified {
             return;
         }
-        if !posts_to_the_desktop(cx) {
+        if !posts_to_the_desktop(NotificationKind::Finished, cx) {
             return;
         }
 
-        cx.post_notification(Notification {
-            id: format!("{id}-answer").into(),
-            title: title.clone(),
-            body: "Finished answering".into(),
-            awaits_user: false,
-        });
         watched.notified = true;
+        self.post(
+            Notification {
+                id: format!("{id}-answer").into(),
+                title: title.clone(),
+                body: t("Finished answering").into(),
+                awaits_user: false,
+            },
+            cx,
+        );
     }
 
     /// Raises the answer in progress as an event, once.
@@ -267,16 +277,56 @@ impl AgentNotifier {
             });
         }
 
-        if !posts_to_the_desktop(cx) {
+        if !posts_to_the_desktop(NotificationKind::CliEnded, cx) {
             return;
         }
 
-        cx.post_notification(Notification {
-            id: format!("{id}-exit").into(),
-            title: title.clone(),
-            body: "Session ended".into(),
-            awaits_user: false,
-        });
+        self.post(
+            Notification {
+                id: format!("{id}-exit").into(),
+                title: title.clone(),
+                body: t("Session ended").into(),
+                awaits_user: false,
+            },
+            cx,
+        );
+    }
+
+    /// Posts `notification` with the sound the user chose. With a sound file
+    /// the posting waits for the file to be read, because whether the
+    /// system's own sound is wanted depends on the file being usable.
+    fn post(&mut self, notification: Notification, cx: &mut Context<Self>) {
+        match AgentFinishedNotificationSetting::sound(cx) {
+            NotificationSound::SystemDefault => cx.post_notification(notification),
+            NotificationSound::Silent => cx.post_silent_notification(notification),
+            NotificationSound::File { path, volume } => {
+                let load = cx.background_spawn({
+                    let path = path.clone();
+                    async move { load_sound(&path) }
+                });
+                cx.spawn(async move |this, cx| {
+                    let loaded = load.await;
+                    this.update(cx, |this, cx| match loaded {
+                        Ok(data) => {
+                            this.clear_sound_failure();
+                            cx.post_silent_notification(notification);
+                            (this.play_sound)(data, volume);
+                        }
+                        Err(error) => {
+                            if this.note_sound_failure(&path) {
+                                log::warn!(
+                                    "using the default notification sound instead of {path:?}: \
+                                     {error:#}"
+                                );
+                            }
+                            cx.post_notification(notification);
+                        }
+                    })
+                    .log_err();
+                })
+                .detach();
+            }
+        }
     }
 
     /// Routes a click on a posted notification back to the tab it named.
@@ -306,10 +356,10 @@ impl AgentNotifier {
     }
 }
 
-/// Whether a desktop notification is both wanted and possible here. The
-/// [`AgentAttention`] events are raised either way.
-fn posts_to_the_desktop(cx: &App) -> bool {
-    cx.can_post_notifications() && AgentFinishedNotificationSetting::is_enabled(cx)
+/// Whether a desktop notification of this kind is both wanted and possible
+/// here. The [`AgentAttention`] events are raised either way.
+fn posts_to_the_desktop(kind: NotificationKind, cx: &App) -> bool {
+    cx.can_post_notifications() && AgentFinishedNotificationSetting::wants(kind, cx)
 }
 
 /// Whether a tab needs to be looked at again, given which terminal (if any)

@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 use agent_toolkit::skills::{self, Candidate, Records, SKILL_FOLDERS, Skill};
 use anyhow::{Context as _, Result};
 use gpui::{Context, Entity, PromptLevel, Render, SharedString, Window};
+use i18n::{mark, t, tr};
 use ui::{Checkbox, prelude::*};
 use ui_input::InputField;
 
@@ -71,11 +72,11 @@ impl SkillsPage {
                 InputField::new(
                     window,
                     cx,
-                    "owner/repository, an address, or a folder on this machine",
+                    t("owner/repository, an address, or a folder on this machine"),
                 )
             }),
             filter: cx.new(|cx| {
-                InputField::new(window, cx, "Filter").start_icon(IconName::MagnifyingGlass)
+                InputField::new(window, cx, t("Filter")).start_icon(IconName::MagnifyingGlass)
             }),
             agents: SKILL_FOLDERS
                 .iter()
@@ -161,9 +162,16 @@ impl SkillsPage {
     fn remove(&mut self, skill: Skill, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Remove {} from {}?", skill.name, agent_name(skill.agent)),
-            Some(&format!("{} is deleted.", skill.path.display())),
-            &["Remove", "Cancel"],
+            &tr!(
+                "Remove {name} from {agent}?",
+                name = skill.name,
+                agent = agent_name(skill.agent)
+            ),
+            Some(&tr!("{path} is deleted.", path = skill.path.display())),
+            &[
+                gpui::PromptButton::new(t("Remove")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -189,7 +197,10 @@ impl SkillsPage {
         let key = format!("{}-{}", skill.agent, skill.path.display());
         let detail = match &skill.source {
             Some(source) => format!("{} · {source}", agent_name(skill.agent)),
-            None => format!("{} · not installed by Zode", agent_name(skill.agent)),
+            None => tr!(
+                "{agent} · not installed by Zode",
+                agent = agent_name(skill.agent)
+            ),
         };
         let (to_update, to_remove) = (skill.clone(), skill.clone());
         row(
@@ -199,7 +210,7 @@ impl SkillsPage {
             h_flex().gap_1().when(skill.source.is_some(), |actions| {
                 actions
                     .child(
-                        Button::new(SharedString::from(format!("update-{key}")), "Update")
+                        Button::new(SharedString::from(format!("update-{key}")), t("Update"))
                             .disabled(self.fetching.is_some())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.update_skill(to_update.clone(), cx)
@@ -219,7 +230,7 @@ fn folder_of(skill: &Skill) -> Result<String> {
     Ok(skill
         .path
         .file_name()
-        .context("the skill has no folder")?
+        .context(mark("the skill has no folder"))?
         .to_string_lossy()
         .into_owned())
 }
@@ -249,14 +260,14 @@ impl Render for SkillsPage {
                     .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| this.fetch(cx)))
                     .child(div().flex_1().min_w_0().child(self.source.clone()))
                     .child(
-                        Button::new("fetch", "Find Skills")
+                        Button::new("fetch", t("Find Skills"))
                             .style(ButtonStyle::Filled)
                             .disabled(self.fetching.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.fetch(cx))),
                     ),
             )
             .when_some(self.fetching.clone(), |form, source| {
-                form.child(muted(format!("Fetching {source}…")))
+                form.child(muted(tr!("Fetching {source}…", source)))
             })
             .when(!candidates.is_empty(), |form| {
                 form.child(
@@ -264,7 +275,7 @@ impl Render for SkillsPage {
                         .gap_x_4()
                         .gap_y_1()
                         .flex_wrap()
-                        .child(muted("Install for"))
+                        .child(muted(t("Install for")))
                         .children(SKILL_FOLDERS.iter().map(|(id, name, _)| {
                             Checkbox::new(
                                 SharedString::from(format!("for-{id}")),
@@ -283,18 +294,20 @@ impl Render for SkillsPage {
                             ))
                         })),
                 )
-                .child(muted(
+                .child(muted(t(
                     "A skill tells an agent what to do and can carry scripts it will run. Read \
                      one before you install it.",
-                ))
+                )))
             });
         page(
-            "Skills",
-            "Instructions agents read when a task calls for them, kept in each agent's own \
+            t("Skills"),
+            t(
+                "Instructions agents read when a task calls for them, kept in each agent's own \
              skills folder.",
+            ),
             self.problem.as_ref(),
         )
-        .child(section("Add from a repository or a folder").child(card([add], cx)))
+        .child(section(t("Add from a repository or a folder")).child(card([add], cx)))
         .when(!candidates.is_empty(), |page| {
             let rows: Vec<_> = candidates
                 .into_iter()
@@ -306,7 +319,7 @@ impl Render for SkillsPage {
                         Some(description.into()),
                         Button::new(
                             SharedString::from(format!("install-{}", candidate.subpath)),
-                            "Install",
+                            t("Install"),
                         )
                         .style(ButtonStyle::Filled)
                         .disabled(self.agents.is_empty())
@@ -316,7 +329,7 @@ impl Render for SkillsPage {
                     )
                 })
                 .collect();
-            page.child(section(format!("Found ({})", rows.len())).child(card(rows, cx)))
+            page.child(section(tr!("Found ({count})", count = rows.len())).child(card(rows, cx)))
         })
         .child(
             v_flex()
@@ -324,19 +337,21 @@ impl Render for SkillsPage {
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(section(format!("Installed ({})", installed.len())).flex_1())
+                        .child(
+                            section(tr!("Installed ({count})", count = installed.len())).flex_1(),
+                        )
                         .child(div().w(rems(14.)).child(self.filter.clone())),
                 )
                 .child(if shown.is_empty() {
                     let (title, hint) = if installed.is_empty() {
                         (
-                            "No skills yet",
-                            "Find some above, for example in anthropics/skills",
+                            t("No skills yet"),
+                            t("Find some above, for example in anthropics/skills"),
                         )
                     } else {
                         (
-                            "Nothing by that name",
-                            "Change the filter to see the others",
+                            t("Nothing by that name"),
+                            t("Change the filter to see the others"),
                         )
                     };
                     empty(IconName::Book, title, hint, cx)

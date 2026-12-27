@@ -1,6 +1,7 @@
 //! What the other-Zodes dialog draws for each of its states.
 
 use gpui::{Entity, FontWeight, SharedString, Window};
+use i18n::{t, tr, tr_plural};
 use release_channel::AppVersion;
 use remote::RelayConnectionOptions;
 use remote_relay_client::{
@@ -34,14 +35,16 @@ struct AgentRow {
 impl RelayDevices {
     fn render_host_row(&self, host: &RelayHost, cx: &mut Context<Self>) -> gpui::AnyElement {
         let status = if host.key_changed {
-            "Its key changed since it was paired. The other Zode may have been reinstalled or \
-             replaced."
+            t(
+                "Its key changed since it was paired. The other Zode may have been reinstalled or \
+             replaced.",
+            )
         } else if host.paired {
-            "Paired"
+            t("Paired")
         } else if host.public_key.is_none() {
-            "Not ready to pair"
+            t("Not ready to pair")
         } else {
-            "Not paired yet"
+            t("Not paired yet")
         };
         let dot = if host.online {
             Color::Success
@@ -52,21 +55,21 @@ impl RelayDevices {
         let action = {
             let host = host.clone();
             if host.key_changed {
-                Button::new(SharedString::from(format!("repair-{id}")), "Pair Again")
+                Button::new(SharedString::from(format!("repair-{id}")), t("Pair Again"))
                     .label_size(LabelSize::Small)
                     .height(px(dialog::DEVICE_ROW_BUTTON_HEIGHT).into())
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.forget_and_pair(host.clone(), cx)),
                     )
             } else if host.paired {
-                Button::new(SharedString::from(format!("connect-{id}")), "Connect")
+                Button::new(SharedString::from(format!("connect-{id}")), t("Connect"))
                     .label_size(LabelSize::Small)
                     .height(px(dialog::DEVICE_ROW_BUTTON_HEIGHT).into())
                     .style(ButtonStyle::Filled)
                     .disabled(!host.online)
                     .on_click(cx.listener(move |this, _, _, cx| this.connect(host.clone(), cx)))
             } else {
-                Button::new(SharedString::from(format!("pair-{id}")), "Pair…")
+                Button::new(SharedString::from(format!("pair-{id}")), t("Pair…"))
                     .label_size(LabelSize::Small)
                     .height(px(dialog::DEVICE_ROW_BUTTON_HEIGHT).into())
                     .disabled(!host.online || host.public_key.is_none())
@@ -107,7 +110,7 @@ impl RelayDevices {
                                 Label::new(if host.online {
                                     status.to_string()
                                 } else {
-                                    format!("{status}, offline")
+                                    tr!("{status}, offline", status)
                                 })
                                 .size(LabelSize::Caption)
                                 .color(if host.key_changed {
@@ -139,12 +142,13 @@ impl RelayDevices {
         let content = match step {
             PairingStep::Requesting => v_flex()
                 .gap_2()
-                .child(body(format!("Asking {name} to pair…")))
+                .child(body(tr!("Asking {name} to pair…", name)))
                 .into_any_element(),
             PairingStep::Comparing { digits } => v_flex()
-                .child(body(format!(
+                .child(body(tr!(
                     "{name} should be showing the same six digits. Only continue if they are \
-                     identical."
+                     identical.",
+                    name
                 )))
                 .child(
                     v_flex()
@@ -163,7 +167,7 @@ impl RelayDevices {
                         // for a test to find its bounds and click it.
                         .child(
                             div().debug_selector(|| "relay-digits-differ".into()).child(
-                                Button::new("digits-differ", "Digits Differ")
+                                Button::new("digits-differ", t("Digits Differ"))
                                     .style(ButtonStyle::Filled)
                                     .on_click({
                                         let attempt = attempt.clone();
@@ -176,7 +180,7 @@ impl RelayDevices {
                         )
                         .child(
                             div().debug_selector(|| "relay-digits-match".into()).child(
-                                Button::new("digits-match", "The Digits Match")
+                                Button::new("digits-match", t("The Digits Match"))
                                     .style(ButtonStyle::Brand)
                                     .on_click({
                                         let attempt = attempt.clone();
@@ -192,19 +196,20 @@ impl RelayDevices {
                 .into_any_element(),
             PairingStep::WaitingForHost => v_flex()
                 .gap_2()
-                .child(body(format!(
-                    "Now confirm on {name} that the digits match."
+                .child(body(tr!(
+                    "Now confirm on {name} that the digits match.",
+                    name
                 )))
                 .into_any_element(),
             PairingStep::Verifying => v_flex()
                 .gap_2()
-                .child(body(format!("Checking that {name} holds the key…")))
+                .child(body(tr!("Checking that {name} holds the key…", name)))
                 .into_any_element(),
             PairingStep::Done => v_flex()
                 .gap_2()
-                .child(body(format!("{name} is paired.")))
+                .child(body(tr!("{name} is paired.", name)))
                 .child(
-                    Button::new("continue-after-pairing", "Continue")
+                    Button::new("continue-after-pairing", t("Continue"))
                         .style(ButtonStyle::Brand)
                         .on_click({
                             let host = attempt.read(cx).host().clone();
@@ -273,14 +278,18 @@ impl RelayDevices {
 
         let no_terminals = terminals.is_empty();
         let open_note = if !same_version {
-            Some(format!(
+            Some(tr!(
                 "{name} runs version {host_version} and this Zode runs {local_version}. Update \
                  both to the same version to open its projects. Its terminals and agents below \
-                 still work."
+                 still work.",
+                name,
+                host_version,
+                local_version
             ))
         } else if !can_open {
-            Some(format!(
-                "{name} was built without the project server, so its projects cannot be opened."
+            Some(tr!(
+                "{name} was built without the project server, so its projects cannot be opened.",
+                name
             ))
         } else {
             None
@@ -292,7 +301,7 @@ impl RelayDevices {
                     .gap_2()
                     .p_3()
                     .child(
-                        Button::new("open-project", format!("Open a Project on {name}"))
+                        Button::new("open-project", tr!("Open a Project on {name}", name))
                             .style(ButtonStyle::Brand)
                             .disabled(open_note.is_some())
                             .on_click({
@@ -324,16 +333,18 @@ impl RelayDevices {
                     .overflow_y_scroll()
                     .child(
                         v_flex()
-                            .child(ListSubHeader::new("Agents").inset(true))
+                            .child(ListSubHeader::new(t("Agents")).inset(true))
                             .children(self.agent_rows(session, agents, cx))
-                            .when(!any_agents, |this| this.child(empty_note("None running")))
-                            .child(ListSubHeader::new("Terminals").inset(true))
+                            .when(!any_agents, |this| {
+                                this.child(empty_note(t("None running")))
+                            })
+                            .child(ListSubHeader::new(t("Terminals")).inset(true))
                             .children(
                                 terminals
                                     .into_iter()
                                     .map(|terminal| self.terminal_row(session, terminal, cx)),
                             )
-                            .when(no_terminals, |this| this.child(empty_note("None open"))),
+                            .when(no_terminals, |this| this.child(empty_note(t("None open")))),
                     ),
             )
             .into_any_element()
@@ -374,7 +385,7 @@ impl RelayDevices {
                             ),
                     )
                     .end_slot(
-                        Button::new(SharedString::from(format!("agent-{}", agent.id)), "Open")
+                        Button::new(SharedString::from(format!("agent-{}", agent.id)), t("Open"))
                             .label_size(LabelSize::Small)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_terminal(session.clone(), terminal.clone(), window, cx)
@@ -403,7 +414,7 @@ impl RelayDevices {
         .end_slot(
             Button::new(
                 SharedString::from(format!("terminal-{}", terminal.id)),
-                "Open",
+                t("Open"),
             )
             .label_size(LabelSize::Small)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -418,14 +429,14 @@ impl Render for RelayDevices {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.state {
             State::Loading => centred_message()
-                .child(Label::new("Looking for your other Zodes…").color(Color::Muted))
+                .child(Label::new(t("Looking for your other Zodes…")).color(Color::Muted))
                 .into_any_element(),
             State::Hosts(hosts) if hosts.is_empty() => centred_message()
-                .child(Label::new("No other Zodes on this account."))
+                .child(Label::new(t("No other Zodes on this account.")))
                 .child(
-                    Label::new(
+                    Label::new(t(
                         "On the other computer, sign in and turn on remote control in settings.",
-                    )
+                    ))
                     .color(Color::Muted)
                     .size(LabelSize::Small),
                 )
@@ -457,7 +468,7 @@ impl Render for RelayDevices {
             State::Connecting(host) => v_flex()
                 .p_3()
                 .child(
-                    Label::new(format!("Connecting to {}…", host.name))
+                    Label::new(tr!("Connecting to {name}…", name = host.name))
                         .color(Color::Muted)
                         .truncate(),
                 )
@@ -489,7 +500,7 @@ impl Render for RelayDevices {
                     h_flex()
                         .w_full()
                         .items_center()
-                        .child(Headline::new("Other Zodes").size(HeadlineSize::Small))
+                        .child(Headline::new(t("Other Zodes")).size(HeadlineSize::Small))
                         .children(online_count.map(|count| {
                             div()
                                 .ml_auto()
@@ -500,7 +511,7 @@ impl Render for RelayDevices {
             .section(Section::new().padded(false).child(body))
             .footer(
                 ModalFooter::new().end_slot(
-                    Button::new("relay-back", "\u{2190} Back")
+                    Button::new("relay-back", t("\u{2190} Back"))
                         .style(ButtonStyle::Filled)
                         .size(ButtonSize::Medium)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -536,19 +547,23 @@ fn empty_note(text: &'static str) -> gpui::Div {
 
 fn agent_status_label(status: AgentStatus) -> &'static str {
     match status {
-        AgentStatus::Working => "Working",
-        AgentStatus::WaitingForInput => "Waiting for you",
-        AgentStatus::Idle => "Idle",
-        AgentStatus::Finished => "Finished",
-        AgentStatus::Failed => "Failed",
-        AgentStatus::Unknown => "Status unknown",
+        AgentStatus::Working => t("Working"),
+        AgentStatus::WaitingForInput => t("Waiting for you"),
+        AgentStatus::Idle => t("Idle"),
+        AgentStatus::Finished => t("Finished"),
+        AgentStatus::Failed => t("Failed"),
+        AgentStatus::Unknown => t("Status unknown"),
     }
 }
 
 /// How many Zodes the account lists and how many of them answer, for the dialog's header.
 fn host_count_label(total: usize, online: usize) -> String {
-    let noun = if total == 1 { "Zode" } else { "Zodes" };
-    format!("{total} {noun} \u{b7} {online} online")
+    tr_plural!(
+        total,
+        "{count} Zode \u{b7} {online} online",
+        "{count} Zodes \u{b7} {online} online",
+        online
+    )
 }
 
 #[cfg(test)]

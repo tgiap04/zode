@@ -7,6 +7,7 @@
 use anyhow::{Context as _, Result, anyhow};
 use credentials_provider::CredentialsProvider;
 use gpui::AsyncApp;
+use i18n::mark;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
@@ -73,25 +74,28 @@ pub(crate) async fn read(
 ) -> Result<Secret> {
     let head = given(keychain, &head_url(id, entry), cx)
         .await?
-        .context("the credential store did not give what was saved")?;
-    let head: Head =
-        serde_json::from_slice(&head).context("what checks the saved secret is unreadable")?;
+        .context(mark("the credential store did not give what was saved"))?;
+    let head: Head = serde_json::from_slice(&head)
+        .context(mark("what checks the saved secret is unreadable"))?;
     // Sized at once, so that no copy is left behind by growing.
     let mut bytes = Zeroizing::new(Vec::with_capacity(entry.count * PART_BYTES));
     for part in 1..=entry.count {
         let next = given(keychain, &part_url(id, entry, part), cx)
             .await?
-            .context("a part of the saved secret is missing")?;
+            .context(mark("a part of the saved secret is missing"))?;
         if next.len() > PART_BYTES {
-            return Err(anyhow!("a part of the saved secret is not what was saved"));
+            return Err(anyhow!(mark(
+                "a part of the saved secret is not what was saved"
+            )));
         }
         bytes.extend_from_slice(&next);
     }
     if digest(&bytes) != head.digest {
-        return Err(anyhow!("the saved secret is not what was saved"));
+        return Err(anyhow!(mark("the saved secret is not what was saved")));
     }
     // The error of a conversion would hold the bytes, so it is not passed on.
-    let text = std::str::from_utf8(&bytes).map_err(|_| anyhow!("the saved secret is not text"))?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| anyhow!(mark("the saved secret is not text")))?;
     Ok(Zeroizing::new(text.to_string()))
 }
 

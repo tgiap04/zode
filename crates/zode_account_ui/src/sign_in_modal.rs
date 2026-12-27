@@ -4,6 +4,7 @@ use gpui::{
     App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, Focusable, FontWeight,
     SharedString, Subscription, Task, Window,
 };
+use i18n::t;
 use ui::{Modal, ModalFooter, ModalHeader, Section, Tooltip, prelude::*};
 use workspace::ModalView;
 use zode_account::{Account, AccountStatus};
@@ -133,8 +134,8 @@ impl Render for SignInModal {
                 Modal::new("account-sign-in", None)
                     .header(
                         ModalHeader::new()
-                            .child(Headline::new("Sign in to Zode").size(HeadlineSize::Small))
-                            .description("Optional — the editor works either way."),
+                            .child(Headline::new(t("Sign in to Zode")).size(HeadlineSize::Small))
+                            .description(t("Optional — the editor works either way.")),
                     )
                     .child(
                         // The code is the one thing that has to travel to
@@ -157,7 +158,7 @@ impl Render for SignInModal {
                             .child(
                                 Button::new(
                                     "account-copy-code",
-                                    if copied { "Copied" } else { "Copy Code" },
+                                    if copied { t("Copied") } else { t("Copy Code") },
                                 )
                                 .label_size(LabelSize::Small)
                                 .color(if copied { Color::Success } else { Color::Muted })
@@ -180,7 +181,7 @@ impl Render for SignInModal {
                         Section::new()
                             .child(
                                 // The only filled button in the window.
-                                Button::new("account-open-browser", "Open Browser to Approve")
+                                Button::new("account-open-browser", t("Open Browser to Approve"))
                                     .full_width()
                                     .style(ButtonStyle::Filled)
                                     .end_icon(
@@ -198,9 +199,9 @@ impl Render for SignInModal {
                                     .pt_1()
                                     .gap_0p5()
                                     .child(
-                                        Label::new(
+                                        Label::new(t(
                                             "No browser here? Open this and enter the code:",
-                                        )
+                                        ))
                                         .size(LabelSize::XSmall)
                                         .color(Color::Muted),
                                     )
@@ -221,14 +222,14 @@ impl Render for SignInModal {
                         .start_slot(
                             // Says the window is doing something. Without it a
                             // modal that only polls looks frozen.
-                            Label::new("Waiting for approval…")
+                            Label::new(t("Waiting for approval…"))
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
                         )
                         .end_slot(
                             h_flex().gap_1().child(
-                                Button::new("account-cancel-sign-in", "Cancel")
-                                    .tooltip(Tooltip::text("Stops waiting and stops polling"))
+                                Button::new("account-cancel-sign-in", t("Cancel"))
+                                    .tooltip(Tooltip::text(t("Stops waiting and stops polling")))
                                     .on_click(cx.listener(|this, _, _window, cx| this.cancel(cx))),
                             ),
                         ),

@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use gpui::{Task, Window};
+use i18n::{mark, t, tr, tr_message};
 use project::git_store::RepositoryId;
 use ui::prelude::*;
 use util::command::CommandHost;
@@ -44,11 +45,11 @@ impl HostCli {
     fn install_hint(self) -> &'static str {
         match self {
             HostCli::Gh => {
-                "Install the GitHub CLI (https://cli.github.com) and run `gh auth login`."
+                t("Install the GitHub CLI (https://cli.github.com) and run `gh auth login`.")
             }
-            HostCli::Glab => {
-                "Install the GitLab CLI (https://gitlab.com/gitlab-org/cli) and run `glab auth login`."
-            }
+            HostCli::Glab => t(
+                "Install the GitLab CLI (https://gitlab.com/gitlab-org/cli) and run `glab auth login`.",
+            ),
         }
     }
 }
@@ -66,13 +67,14 @@ fn choose_cli(installed: &[HostCli], remote: Option<&str>) -> Result<HostCli, St
     match installed.first() {
         Some(&cli) => Ok(cli),
         None => Err(match remote {
-            None => format!(
-                "No hosting CLI found on PATH.\n{}",
-                HostCli::Gh.install_hint()
+            None => tr!(
+                "No hosting CLI found on PATH.\n{hint}",
+                hint = HostCli::Gh.install_hint()
             ),
-            Some(host) => format!(
-                "No hosting CLI found on PATH on {host}.\nOn {host}: {}",
-                HostCli::Gh.install_hint()
+            Some(host) => tr!(
+                "No hosting CLI found on PATH on {host}.\nOn {host}: {hint}",
+                host,
+                hint = HostCli::Gh.install_hint()
             ),
         }),
     }
@@ -82,13 +84,14 @@ fn choose_cli(installed: &[HostCli], remote: Option<&str>) -> Result<HostCli, St
 /// command to run, because the editor deliberately will not run it.
 fn not_signed_in_message(cli: HostCli, remote: Option<&str>) -> String {
     match remote {
-        None => format!(
+        None => tr!(
             "{bin} is installed but not signed in. Run `{bin} auth login` in a terminal, then try again.",
             bin = cli.binary()
         ),
-        Some(host) => format!(
+        Some(host) => tr!(
             "{bin} is installed on {host} but not signed in. Run `{bin} auth login` in a terminal on {host}, then try again.",
-            bin = cli.binary()
+            bin = cli.binary(),
+            host
         ),
     }
 }
@@ -108,7 +111,7 @@ async fn is_installed(host: &dyn CommandHost, cli: HostCli) -> Result<bool> {
     let remote = host.remote_name();
     let place = remote
         .as_ref()
-        .map(|host| format!(" on {host}"))
+        .map(|host| tr_message!(" on {host}", host))
         .unwrap_or_default();
     let output = match command.output().await {
         Ok(output) => output,
@@ -116,8 +119,11 @@ async fn is_installed(host: &dyn CommandHost, cli: HostCli) -> Result<bool> {
             return Ok(false);
         }
         Err(error) => {
-            return Err(anyhow::Error::new(error)
-                .context(format!("could not run {} --version{place}", cli.binary())));
+            return Err(anyhow::Error::new(error).context(tr_message!(
+                "could not run {binary} --version{place}",
+                binary = cli.binary(),
+                place
+            )));
         }
     };
     if output.status.success() {
@@ -126,11 +132,12 @@ async fn is_installed(host: &dyn CommandHost, cli: HostCli) -> Result<bool> {
     if output.status.code() == Some(COMMAND_NOT_FOUND_EXIT) {
         return Ok(false);
     }
-    anyhow::bail!(
-        "{} --version failed{place}: {}",
-        cli.binary(),
-        String::from_utf8_lossy(&output.stderr).trim()
-    )
+    anyhow::bail!(tr_message!(
+        "{binary} --version failed{place}: {stderr}",
+        binary = cli.binary(),
+        place,
+        stderr = String::from_utf8_lossy(&output.stderr).trim()
+    ))
 }
 
 /// Whether the CLI already has a session. The output is deliberately discarded
@@ -153,7 +160,9 @@ async fn is_authenticated(host: &dyn CommandHost, cli: HostCli) -> Result<bool> 
 fn validate_repository_name(name: &str) -> Result<()> {
     anyhow::ensure!(
         !name.starts_with('-'),
-        "A repository name cannot start with `-`, because the hosting CLI would read it as an option."
+        mark(
+            "A repository name cannot start with `-`, because the hosting CLI would read it as an option."
+        )
     );
     Ok(())
 }
@@ -202,17 +211,20 @@ async fn create(
         )?
         .output()
         .await
-        .with_context(|| format!("running {}", cli.binary()))?;
+        .with_context(|| tr_message!("running {binary}", binary = cli.binary()))?;
 
     let place = host
         .remote_name()
-        .map(|host| format!(" on {host}"))
+        .map(|host| tr_message!(" on {host}", host))
         .unwrap_or_default();
     anyhow::ensure!(
         output.status.success(),
-        "{} repo create failed{place}:\n{}",
-        cli.binary(),
-        String::from_utf8_lossy(&output.stderr).trim()
+        tr_message!(
+            "{binary} repo create failed{place}:\n{stderr}",
+            binary = cli.binary(),
+            place,
+            stderr = String::from_utf8_lossy(&output.stderr).trim()
+        )
     );
     Ok(())
 }
@@ -323,7 +335,7 @@ impl crate::branch_panel::panel::BranchPanel {
                 let project = workspace.read(cx).project().clone();
                 project.update(cx, |project, cx| project.command_host(cx))
             }
-            None => Task::ready(Err(anyhow::anyhow!("the workspace was closed"))),
+            None => Task::ready(Err(anyhow::anyhow!(mark("the workspace was closed")))),
         };
         let task: Task<Result<HostCli>> = cx.background_spawn(async move {
             let host: Arc<dyn CommandHost> = host.await?;
@@ -340,7 +352,7 @@ impl crate::branch_panel::panel::BranchPanel {
                 cx.update(|cx| {
                     workspace.update(cx, |workspace, cx| {
                         let toast = notifications::status_toast::StatusToast::new(
-                            format!("Created the repository on {}", cli.binary()),
+                            tr!("Created the repository on {cli}", cli = cli.binary()),
                             cx,
                             |this, _| {
                                 this.icon(
@@ -376,12 +388,12 @@ impl crate::branch_panel::panel::BranchPanel {
                 .py_1p5()
                 .gap_1()
                 .child(
-                    Label::new("No remote")
+                    Label::new(t("No remote"))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
                 .child(
-                    Button::new("create-remote-repo", "Create on Host…")
+                    Button::new("create-remote-repo", t("Create on Host…"))
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(move |panel, _, window, cx| {
                             panel.create_remote_repository(id, window, cx);
@@ -522,10 +534,14 @@ mod tests {
                 cwd.map(Path::to_path_buf),
             ));
             let Some(answer) = self.answer else {
-                anyhow::bail!(
-                    "{program} cannot be run on {}: no local command reaches it",
-                    self.name.as_deref().unwrap_or("this machine")
-                );
+                anyhow::bail!(tr_message!(
+                    "{program} cannot be run on {name}: no local command reaches it",
+                    program,
+                    name = self
+                        .name
+                        .as_deref()
+                        .map_or_else(|| mark("this machine").into(), i18n::Message::as_is)
+                ));
             };
             let mut command = util::command::Command::new(self.program);
             command.args(["-c", answer]);

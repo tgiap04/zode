@@ -457,7 +457,10 @@
     "bindings": {
       // Change the default action on `menu::Confirm` by setting the parameter
       // "ctrl-alt-o": ["projects::OpenRecent", { "create_new_window": true }],
+      // Held, it listens while down; tapped, until tapped again.
+      "ctrl-alt-shift-v": "dictation::Toggle",
       "ctrl-r": ["projects::OpenRecent", { "create_new_window": false }],
+      "ctrl-alt-shift-j": "jump_palette::Toggle",
       // Change to open path modal for existing remote connection by setting the parameter
       // "ctrl-shift-alt-o": "["projects::OpenRemote", { "from_existing_connection": true }]",
       "ctrl-shift-alt-o": ["projects::OpenRemote", { "from_existing_connection": false, "create_new_window": false }],

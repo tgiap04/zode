@@ -3,6 +3,7 @@
 //! here, so it follows the CLI's updates and the user's account.
 
 use gpui::{AnyElement, App, Global, ReadGlobal as _, SharedString, Task, Window};
+use i18n::{error_text, mark, t};
 use project::agent_server_store::{AgentId, builtin_agent};
 use project::commit_message_generation::commit_message_agent_id;
 use settings::{CommitMessageModel, SettingsStore};
@@ -24,7 +25,7 @@ pub(crate) enum ModelList {
 
 /// Why there is no list when no local project is open. Not kept with the
 /// lists: a project opened later can answer.
-const NO_LOCAL_PROJECT: &str = "Open a local project to list its models";
+const NO_LOCAL_PROJECT: &str = mark("Open a local project to list its models");
 
 /// Each agent's list, asked for once per run of the app and again on Reload.
 #[derive(Default)]
@@ -67,7 +68,7 @@ impl CommitMessageModelLists {
         let load = cx.spawn(async move |cx| {
             let list = match listing.await {
                 Ok(models) => ModelList::Loaded(models.into_iter().map(Into::into).collect()),
-                Err(error) => ModelList::Failed(format!("{error:#}").into()),
+                Err(error) => ModelList::Failed(error_text(&error).into()),
             };
             cx.update(|cx| {
                 let lists = cx.default_global::<Self>();
@@ -141,7 +142,7 @@ pub(crate) fn render_commit_message_model_field(
                 IconButton::new("commit-message-models-trigger", IconName::ChevronDown)
                     .icon_size(IconSize::Small)
                     .tab_index(0_isize)
-                    .tooltip(Tooltip::text("Models This Agent Lists")),
+                    .tooltip(Tooltip::text(t("Models This Agent Lists"))),
             )
             .menu(move |window, cx| {
                 let list = list.clone();
@@ -162,9 +163,9 @@ pub(crate) fn render_commit_message_model_field(
         .gap_0p5()
         .child(field)
         .child(
-            Label::new(
+            Label::new(t(
                 "This agent's CLI cannot be fully locked down; read its messages before committing",
-            )
+            ))
             .size(LabelSize::XSmall)
             .color(Color::Muted),
         )
@@ -181,14 +182,14 @@ fn model_menu(
 ) -> ContextMenu {
     match list {
         ModelList::Loading => {
-            menu = menu.label("Loading models…");
+            menu = menu.label(t("Loading models…"));
         }
         ModelList::Failed(error) => {
             menu = menu.label(error);
         }
         ModelList::Loaded(models) => {
             menu = menu.toggleable_entry(
-                "Agent's Default",
+                t("Agent's Default"),
                 current.is_empty(),
                 ui::IconPosition::End,
                 None,
@@ -213,9 +214,10 @@ fn model_menu(
             }
         }
     }
-    menu.separator().entry("Reload Models", None, move |_, cx| {
-        CommitMessageModelLists::load(agent, cx)
-    })
+    menu.separator()
+        .entry(t("Reload Models"), None, move |_, cx| {
+            CommitMessageModelLists::load(agent, cx)
+        })
 }
 
 fn write_model(

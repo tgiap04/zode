@@ -2,6 +2,7 @@
 //! opened unasked unless it is GitHub's own page, and never over plain http.
 
 use gpui::{App, PromptLevel, Window};
+use i18n::{t, tr};
 use url::Url;
 
 use crate::pull_requests::pr_detail_view::PullRequestDetailView;
@@ -42,7 +43,7 @@ pub fn check_link_host(address: &str) -> String {
         .ok()
         .and_then(|url| url.host_str().map(str::to_string))
         .map_or_else(
-            || "an unreadable address".to_string(),
+            || t("an unreadable address").to_string(),
             |host| reveal_hidden_characters(&host).into_owned(),
         )
 }
@@ -54,11 +55,15 @@ impl PullRequestDetailView {
             CheckLink::Confirm { host, url } => {
                 let answer = window.prompt(
                     PromptLevel::Warning,
-                    &format!("This check's link leads to {host}"),
-                    Some(&format!(
-                        "A CI service chose it, not GitHub. It opens {url}. Open it anyway?"
+                    &tr!("This check's link leads to {host}", host),
+                    Some(&tr!(
+                        "A CI service chose it, not GitHub. It opens {url}. Open it anyway?",
+                        url
                     )),
-                    &["Open", "Cancel"],
+                    &[
+                        gpui::PromptButton::new(t("Open")),
+                        gpui::PromptButton::cancel(t("Cancel")),
+                    ],
                     cx,
                 );
                 cx.spawn(async move |cx| {
@@ -73,11 +78,12 @@ impl PullRequestDetailView {
                 // The answer is not needed: the prompt only informs.
                 drop(window.prompt(
                     PromptLevel::Warning,
-                    "This check's link was not opened",
-                    Some(&format!(
-                        "Only https addresses are opened. It reads {shown}."
+                    t("This check's link was not opened"),
+                    Some(&tr!(
+                        "Only https addresses are opened. It reads {shown}.",
+                        shown
                     )),
-                    &["OK"],
+                    &[gpui::PromptButton::ok(t("Ok"))],
                     cx,
                 ));
             }

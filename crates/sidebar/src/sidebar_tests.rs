@@ -22,6 +22,8 @@ pub(crate) fn init_test(cx: &mut TestAppContext) {
         browser_ui::init_with_fake_pages(cx);
         github_ui::init(cx);
         github_ui::use_test_environment(cx);
+        issue_trackers_ui::init(cx);
+        code_hosts_ui::init(cx);
         // The container tab's search field is an editor; the app installs the
         // factory behind every `InputField` here too.
         editor::init(cx);

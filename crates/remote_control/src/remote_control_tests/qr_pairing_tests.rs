@@ -12,14 +12,14 @@ use super::*;
 use crate::RemoteHostEvent;
 
 /// What a phone gets out of the QR code.
-struct ScannedCode {
+pub(super) struct ScannedCode {
     host_device_id: String,
     fingerprint: [u8; 32],
-    secret: [u8; QR_SECRET_LEN],
+    pub(super) secret: [u8; QR_SECRET_LEN],
     expires_at: u64,
 }
 
-fn parse_code(uri: &str) -> ScannedCode {
+pub(super) fn parse_code(uri: &str) -> ScannedCode {
     let query = uri
         .strip_prefix("zode://pair?")
         .expect("the zode scheme and the pair host");
@@ -65,7 +65,7 @@ fn shown_code(rig: &Rig, cx: &mut TestAppContext) -> Option<ScannedCode> {
 
 /// Asks to pair as `browser` and answers the host's nonce with a reveal that
 /// carries a proof made from `secret`. Returns the pairing session.
-fn pair_with_proof(
+pub(super) fn pair_with_proof(
     rig: &Rig,
     browser: &Browser,
     secret: [u8; QR_SECRET_LEN],

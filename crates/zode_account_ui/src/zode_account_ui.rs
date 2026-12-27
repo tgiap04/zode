@@ -16,6 +16,7 @@ mod sync_modal;
 mod test_support;
 
 use gpui::{App, Window, actions};
+use i18n::{mark, t, tr, translate};
 use ui::prelude::*;
 use workspace::Workspace;
 use zode_account::{Account, AccountStatus, PlanSource, PlanStatus, PlanSummary, PlanTier};
@@ -243,10 +244,10 @@ fn rotate_recovery_key(
 pub fn sync_summary(status: &SyncStatus) -> Option<SharedString> {
     match status {
         SyncStatus::Idle => None,
-        SyncStatus::Working => Some("Syncing…".into()),
+        SyncStatus::Working => Some(t("Syncing…").into()),
         SyncStatus::Done(text) => Some(text.clone()),
-        SyncStatus::NeedsKey => Some("No recovery key on this machine".into()),
-        SyncStatus::KeyMismatch => Some("Stored data needs a different recovery key".into()),
+        SyncStatus::NeedsKey => Some(t("No recovery key on this machine").into()),
+        SyncStatus::KeyMismatch => Some(t("Stored data needs a different recovery key").into()),
         SyncStatus::PlanLimited(limit) => Some(limit.sentence().into()),
         SyncStatus::Failed(text) => Some(text.clone()),
     }
@@ -256,35 +257,36 @@ pub fn sync_summary(status: &SyncStatus) -> Option<SharedString> {
 pub fn plan_summary(plan: &PlanSummary) -> SharedString {
     match plan.tier {
         PlanTier::Free => match plan.limits.sync_devices.max {
-            Some(max) => format!(
-                "Plan: Free · {} of {max} synced devices",
-                plan.limits.sync_devices.used
+            Some(max) => tr!(
+                "Plan: Free · {used} of {max} synced devices",
+                used = plan.limits.sync_devices.used,
+                max
             )
             .into(),
-            None => "Plan: Free".into(),
+            None => t("Plan: Free").into(),
         },
         PlanTier::Pro => {
             let when = if plan.source == PlanSource::Lifetime {
-                Some("lifetime".to_string())
+                Some(t("lifetime").to_string())
             } else if plan.status == PlanStatus::Canceling {
                 plan.ends_at
                     .as_ref()
                     .and_then(|at| short_date(at))
-                    .map(|date| format!("ends {date}"))
+                    .map(|date| tr!("ends {date}", date))
             } else {
                 plan.renews_at
                     .as_ref()
                     .and_then(|at| short_date(at))
-                    .map(|date| format!("renews {date}"))
+                    .map(|date| tr!("renews {date}", date))
             };
             match when {
-                Some(when) => format!("Plan: Pro ({when})").into(),
-                None => "Plan: Pro".into(),
+                Some(when) => tr!("Plan: Pro ({when})", when).into(),
+                None => t("Plan: Pro").into(),
             }
         }
         PlanTier::Team => match &plan.team {
-            Some(team) => format!("Plan: Team \u{2014} {}", team.name).into(),
-            None => "Plan: Team".into(),
+            Some(team) => tr!("Plan: Team \u{2014} {team}", team = team.name).into(),
+            None => t("Plan: Team").into(),
         },
     }
 }
@@ -293,7 +295,18 @@ pub fn plan_summary(plan: &PlanSummary) -> SharedString {
 /// that is not one gives `None` rather than a wrong date.
 fn short_date(iso: &str) -> Option<String> {
     const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        mark("Jan"),
+        mark("Feb"),
+        mark("Mar"),
+        mark("Apr"),
+        mark("May"),
+        mark("Jun"),
+        mark("Jul"),
+        mark("Aug"),
+        mark("Sep"),
+        mark("Oct"),
+        mark("Nov"),
+        mark("Dec"),
     ];
     let date = iso.get(..10)?;
     let mut parts = date.split('-');
@@ -301,7 +314,9 @@ fn short_date(iso: &str) -> Option<String> {
     let month: usize = month.parse().ok()?;
     let day: u8 = day.parse().ok()?;
     let name = MONTHS.get(month.checked_sub(1)?)?;
-    (1..=31).contains(&day).then(|| format!("{day} {name}"))
+    (1..=31)
+        .contains(&day)
+        .then(|| tr!("{day} {month}", day, month = translate(name)))
 }
 
 /// What the account menu offers about the plan.
@@ -332,12 +347,12 @@ pub fn plan_menu(plan: Option<&PlanSummary>) -> PlanMenu {
 /// One line describing the account, for a tooltip or a menu header.
 pub fn status_summary(status: &AccountStatus) -> SharedString {
     match status {
-        AccountStatus::SignedOut => "Sign in to Zode".into(),
+        AccountStatus::SignedOut => t("Sign in to Zode").into(),
         AccountStatus::WaitingForApproval { user_code, .. } => {
-            format!("Waiting for approval — {user_code}").into()
+            tr!("Waiting for approval — {user_code}", user_code).into()
         }
         AccountStatus::SignedIn(user) => user.email.clone(),
-        AccountStatus::Offline(user) => format!("{} (offline)", user.email).into(),
+        AccountStatus::Offline(user) => tr!("{email} (offline)", email = user.email).into(),
     }
 }
 

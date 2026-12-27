@@ -2,6 +2,7 @@
 //! `usage-roster-metrics.tsx` and `UsageRosterRowSummary.tsx` (MIT).
 
 use gpui::{AnyElement, FontWeight};
+use i18n::t;
 use ui::{Tooltip, design_metrics::overlay, prelude::*};
 
 use crate::{
@@ -150,7 +151,7 @@ pub(crate) fn summary(view: &RowView, usage: &CompactUsage, cx: &App) -> Div {
             ))
         }
         CompactUsage::NotChecked => {
-            right.child(muted("No reading yet", overlay::USAGE_PANEL_STATUS_SIZE))
+            right.child(muted(t("No reading yet"), overlay::USAGE_PANEL_STATUS_SIZE))
         }
     }
 }

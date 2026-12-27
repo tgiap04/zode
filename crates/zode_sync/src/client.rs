@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use futures::AsyncReadExt as _;
 use http_client::{AsyncBody, HttpClient, Request};
+use i18n::{Message, mark, tr_message};
 use serde::{Deserialize, Serialize};
 use zode_account::PlanLimit;
 
@@ -23,10 +24,10 @@ pub struct RemoteDocument {
 /// user on a train that their account is broken.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientError {
-    Unreachable(String),
+    Unreachable(Message),
     /// The session was refused. The caller should stop rather than retry.
     Unauthorized,
-    Rejected(String),
+    Rejected(Message),
     /// The account's plan does not cover this request (HTTP 402).
     ///
     /// Kept apart from `Unauthorized` on purpose: that one means "sign in
@@ -35,14 +36,24 @@ pub enum ClientError {
     PlanLimit(PlanLimit),
 }
 
-impl std::fmt::Display for ClientError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ClientError {
+    pub fn message(&self) -> Message {
         match self {
-            Self::Unreachable(detail) => write!(f, "the sync service is unreachable: {detail}"),
-            Self::Unauthorized => write!(f, "the sync service refused this session"),
-            Self::Rejected(detail) => write!(f, "the sync service rejected the request: {detail}"),
-            Self::PlanLimit(limit) => write!(f, "{limit}"),
+            Self::Unreachable(detail) => {
+                tr_message!("the sync service is unreachable: {detail}", detail)
+            }
+            Self::Unauthorized => mark("the sync service refused this session").into(),
+            Self::Rejected(detail) => {
+                tr_message!("the sync service rejected the request: {detail}", detail)
+            }
+            Self::PlanLimit(limit) => limit.message(),
         }
+    }
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 
@@ -93,7 +104,7 @@ pub async fn fetch(
     };
 
     let parsed: DocumentResponse = serde_json::from_str(&body).map_err(|_| {
-        ClientError::Rejected("the sync service answered with unusable JSON".into())
+        ClientError::Rejected(mark("the sync service answered with unusable JSON").into())
     })?;
     Ok(Some(RemoteDocument {
         blob: parsed.blob,
@@ -116,7 +127,7 @@ pub async fn fetch_body(
 ) -> Result<Option<String>, ClientError> {
     let request = build(api_url, access_token, resource, "GET")?
         .body(AsyncBody::default())
-        .map_err(|_| ClientError::Unreachable("the request could not be built".into()))?;
+        .map_err(|_| ClientError::Unreachable(mark("the request could not be built").into()))?;
 
     let (status, body) = send(http_client, request).await?;
 
@@ -141,7 +152,7 @@ pub async fn store(
     precondition: Precondition<'_>,
 ) -> Result<WriteOutcome, ClientError> {
     let payload = serde_json::to_string(&PutBody { blob })
-        .map_err(|_| ClientError::Unreachable("the request could not be built".into()))?;
+        .map_err(|_| ClientError::Unreachable(mark("the request could not be built").into()))?;
 
     let builder =
         build(api_url, access_token, resource, "PUT")?.header("Content-Type", "application/json");
@@ -152,13 +163,15 @@ pub async fn store(
 
     let request = builder
         .body(AsyncBody::from(payload))
-        .map_err(|_| ClientError::Unreachable("the request could not be built".into()))?;
+        .map_err(|_| ClientError::Unreachable(mark("the request could not be built").into()))?;
 
     let (status, body) = send(http_client, request).await?;
 
     if status == 409 {
         let parsed: DocumentResponse = serde_json::from_str(&body).map_err(|_| {
-            ClientError::Rejected("the sync service answered a conflict without a document".into())
+            ClientError::Rejected(
+                mark("the sync service answered a conflict without a document").into(),
+            )
         })?;
         return Ok(WriteOutcome::Conflict(RemoteDocument {
             blob: parsed.blob,
@@ -171,7 +184,7 @@ pub async fn store(
     classify(status, &body)?;
 
     let parsed: StoredResponse = serde_json::from_str(&body).map_err(|_| {
-        ClientError::Rejected("the sync service answered with unusable JSON".into())
+        ClientError::Rejected(mark("the sync service answered with unusable JSON").into())
     })?;
     Ok(WriteOutcome::Stored {
         revision: parsed.revision,
@@ -187,7 +200,7 @@ pub async fn forget(
 ) -> Result<(), ClientError> {
     let request = build(api_url, access_token, resource, "DELETE")?
         .body(AsyncBody::default())
-        .map_err(|_| ClientError::Unreachable("the request could not be built".into()))?;
+        .map_err(|_| ClientError::Unreachable(mark("the request could not be built").into()))?;
 
     let (status, body) = send(http_client, request).await?;
     if status == 404 {
@@ -224,7 +237,7 @@ pub async fn request(
     };
     let request = builder
         .body(body)
-        .map_err(|_| ClientError::Unreachable("the request could not be built".into()))?;
+        .map_err(|_| ClientError::Unreachable(mark("the request could not be built").into()))?;
     send(http_client, request).await
 }
 
@@ -252,13 +265,13 @@ async fn send(
     let mut response = http_client
         .send(request)
         .await
-        .map_err(|_| ClientError::Unreachable("the endpoint could not be reached".into()))?;
+        .map_err(|_| ClientError::Unreachable(mark("the endpoint could not be reached").into()))?;
 
     let status = response.status().as_u16();
     let mut body = String::new();
     if response.body_mut().read_to_string(&mut body).await.is_err() {
         return Err(ClientError::Unreachable(
-            "the response could not be read".into(),
+            mark("the response could not be read").into(),
         ));
     }
     Ok((status, body))
@@ -279,8 +292,9 @@ pub fn classify(status: u16, body: &str) -> Result<(), ClientError> {
         )));
     }
     if status >= 500 {
-        return Err(ClientError::Unreachable(format!(
-            "the server answered {status}"
+        return Err(ClientError::Unreachable(tr_message!(
+            "the server answered {status}",
+            status
         )));
     }
 
@@ -294,7 +308,7 @@ pub fn classify(status: u16, body: &str) -> Result<(), ClientError> {
     let slug = serde_json::from_str::<ErrorBody>(body)
         .map(|parsed| parsed.error)
         .unwrap_or_else(|_| format!("http_{status}"));
-    Err(ClientError::Rejected(slug))
+    Err(ClientError::Rejected(slug.into()))
 }
 
 #[cfg(test)]

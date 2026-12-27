@@ -7,6 +7,7 @@ use dap_types::{
 };
 use futures::{AsyncRead, AsyncReadExt as _, AsyncWrite, FutureExt as _, channel::oneshot, select};
 use gpui::{AppContext as _, AsyncApp, BackgroundExecutor, Task};
+use i18n::{mark, tr_message};
 use parking_lot::Mutex;
 use proto::ErrorExt;
 use settings::Settings as _;
@@ -205,7 +206,7 @@ impl TransportDelegate {
                     Ok(()) => {
                         pending_requests
                             .lock()
-                            .flush(anyhow!("debugger shutdown unexpectedly"));
+                            .flush(anyhow!(mark("debugger shutdown unexpectedly")));
                     }
                     Err(e) => {
                         pending_requests.lock().flush(e);
@@ -342,7 +343,9 @@ impl TransportDelegate {
                 Self::receive_server_message(&mut reader, &mut recv_buffer, log_handlers.as_ref())
                     .await;
             match result {
-                ConnectionResult::Timeout => anyhow::bail!("Timed out when connecting to debugger"),
+                ConnectionResult::Timeout => {
+                    anyhow::bail!(mark("Timed out when connecting to debugger"))
+                }
                 ConnectionResult::ConnectionReset => {
                     log::info!("Debugger closed the connection");
                     return Ok(());
@@ -381,10 +384,10 @@ impl TransportDelegate {
                 anyhow::bail!(error_message);
             };
 
-            anyhow::bail!(
-                "Received error response from adapter. Response: {:?}",
-                response
-            );
+            anyhow::bail!(tr_message!(
+                "Received error response from adapter. Response: {response}",
+                response = format_args!("{:?}", response)
+            ));
         }
     }
 
@@ -504,7 +507,7 @@ impl TcpTransport {
         let connection_args = binary
             .connection
             .as_ref()
-            .context("No connection arguments provided")?;
+            .context(mark("No connection arguments provided"))?;
 
         let host = connection_args.host;
         let port = connection_args.port;
@@ -603,7 +606,7 @@ impl Transport for TcpTransport {
         executor.clone().spawn(async move {
             select! {
                 _ = executor.timer(Duration::from_millis(timeout)).fuse() => {
-                    anyhow::bail!("Connection to TCP DAP timeout {address}");
+                    anyhow::bail!(tr_message!("Connection to TCP DAP timeout {address}", address));
                 },
                 result = executor.clone().spawn(async move {
                     loop {
@@ -624,7 +627,7 @@ impl Transport for TcpTransport {
                                         } else {
                                             String::from_utf8_lossy(&output.stderr).to_string()
                                         };
-                                        anyhow::bail!("{output}\nerror: process exited before debugger attached.");
+                                        anyhow::bail!(tr_message!("{output}\nerror: process exited before debugger attached.", output));
                                     }
                                 }
 
@@ -659,9 +662,9 @@ impl StdioTransport {
         cx: &mut AsyncApp,
     ) -> Result<Self> {
         let Some(binary_command) = &binary.command else {
-            bail!(
+            bail!(mark(
                 "When using the `stdio` transport, the path to a debug adapter binary must be set by Zode."
-            );
+            ));
         };
         let mut command = util::command::new_std_command(&binary_command);
 
@@ -711,8 +714,8 @@ impl Transport for StdioTransport {
         let result = util::maybe!({
             let mut process = self.process.lock();
             Ok((
-                Box::new(process.stdin.take().context("Cannot reconnect")?) as _,
-                Box::new(process.stdout.take().context("Cannot reconnect")?) as _,
+                Box::new(process.stdin.take().context(mark("Cannot reconnect"))?) as _,
+                Box::new(process.stdout.take().context(mark("Cannot reconnect"))?) as _,
             ))
         });
         Task::ready(result)
@@ -832,7 +835,7 @@ impl FakeTransport {
         loop {
             match TransportDelegate::receive_server_message(&mut reader, &mut buffer, None).await {
                 ConnectionResult::Timeout => {
-                    anyhow::bail!("Timed out when connecting to debugger");
+                    anyhow::bail!(mark("Timed out when connecting to debugger"));
                 }
                 ConnectionResult::ConnectionReset => {
                     log::info!("Debugger closed the connection");
@@ -981,8 +984,8 @@ impl Transport for FakeTransport {
                 stdout_reader,
             } => util::maybe!({
                 Ok((
-                    Box::new(stdin_writer.take().context("Cannot reconnect")?) as _,
-                    Box::new(stdout_reader.take().context("Cannot reconnect")?) as _,
+                    Box::new(stdin_writer.take().context(mark("Cannot reconnect"))?) as _,
+                    Box::new(stdout_reader.take().context(mark("Cannot reconnect"))?) as _,
                 ))
             }),
             FakeTransportKind::Tcp { executor, .. } => {

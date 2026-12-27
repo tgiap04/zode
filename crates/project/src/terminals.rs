@@ -26,7 +26,7 @@ use util::{
 
 use crate::{
     Project, ProjectPath,
-    hosted_terminals::{HostedAs, HostedLook},
+    hosted_terminals::{HostedAs, HostedLook, KeptNote},
 };
 
 pub struct Terminals {
@@ -70,6 +70,21 @@ struct RpcLaunch {
     args: Vec<String>,
     env: HashMap<String, String>,
     working_directory: Option<Arc<Path>>,
+}
+
+/// What is particular to the shell of a terminal tab.
+#[derive(Default)]
+struct ShellTab {
+    /// Set to have the agent host run it, so that it outlives the app.
+    kept: Option<KeptNote>,
+    /// Printed above what the shell prints.
+    line: Option<String>,
+}
+
+fn say(line: Option<String>, terminal: &Entity<Terminal>, cx: &mut App) {
+    if let Some(line) = line {
+        terminal.update(cx, |terminal, cx| terminal.say(&line, cx));
+    }
 }
 
 impl Project {
@@ -374,9 +389,11 @@ impl Project {
                             HostedLook {
                                 settings,
                                 task: task_state,
-                                completion_tx,
+                                completion_tx: Some(completion_tx),
                                 path_style,
                                 window_id: cx.entity_id().as_u64(),
+                                title: None,
+                                kept: None,
                             },
                             cx,
                         ));
@@ -444,7 +461,33 @@ impl Project {
         cwd: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
-        self.create_terminal_shell_internal(cwd, false, cx)
+        self.create_terminal_shell_internal(cwd, false, ShellTab::default(), cx)
+    }
+
+    /// Creates the shell of a terminal tab. It outlives the app when the user
+    /// asked for that and the project is on this machine, and is then to be
+    /// ended with [`Terminal::end_kept`] when its tab is closed.
+    pub fn create_tab_terminal(
+        &mut self,
+        cwd: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        self.create_tab_terminal_saying(cwd, None, cx)
+    }
+
+    /// [`Self::create_tab_terminal`], with a line of Zode's own above what the
+    /// shell prints.
+    pub fn create_tab_terminal_saying(
+        &mut self,
+        cwd: Option<PathBuf>,
+        line: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Entity<Terminal>>> {
+        let tab = ShellTab {
+            kept: self.note_for_kept_terminal(cx),
+            line,
+        };
+        self.create_terminal_shell_internal(cwd, false, tab, cx)
     }
 
     /// Creates a local terminal even if the project is remote.
@@ -461,7 +504,11 @@ impl Project {
             // Local project: use project directory like normal terminals
             self.active_project_directory(cx).map(|p| p.to_path_buf())
         };
-        self.create_terminal_shell_internal(working_directory, true, cx)
+        let tab = ShellTab {
+            kept: self.note_for_kept_terminal(cx),
+            line: None,
+        };
+        self.create_terminal_shell_internal(working_directory, true, tab, cx)
     }
 
     /// Internal method for creating terminal shells.
@@ -471,6 +518,7 @@ impl Project {
         &mut self,
         cwd: Option<PathBuf>,
         force_local: bool,
+        tab: ShellTab,
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Terminal>>> {
         let path = cwd.map(|p| Arc::from(&*p));
@@ -536,7 +584,7 @@ impl Project {
         cx.spawn(async move |project, cx| {
             let shell_kind = ShellKind::new(&shell, path_style.is_windows());
             let mut env = env_task.await.unwrap_or_default();
-            env.extend(settings.env);
+            env.extend(settings.env.clone());
             if let Some(marker) = &footprint_marker {
                 env.insert(
                     process_footprint::MARKER_VARIABLE.to_string(),
@@ -587,6 +635,50 @@ impl Project {
                     .await;
             }
 
+            let ShellTab { kept, mut line } = tab;
+            if let Some(note) = kept {
+                let look = HostedLook {
+                    settings: settings.clone(),
+                    task: None,
+                    completion_tx: None,
+                    path_style,
+                    window_id: project.entity_id().as_u64(),
+                    title: None,
+                    kept: None,
+                };
+                let started = cx
+                    .update(|cx| {
+                        crate::hosted_terminals::start_terminal(
+                            note,
+                            settings.shell.clone(),
+                            env.clone(),
+                            local_path.as_deref().map(Path::to_path_buf),
+                            activation_script.clone(),
+                            look,
+                            cx,
+                        )
+                    })
+                    .await;
+                match started {
+                    Ok((builder, connection)) => {
+                        return project.update(cx, move |this, cx| {
+                            let terminal = this.add_local_terminal(builder, cx);
+                            say(line, &terminal, cx);
+                            connection.connect(&terminal, cx);
+                            terminal
+                        });
+                    }
+                    Err(error) => {
+                        log::warn!("a terminal will end with Zode: {error:#}");
+                        let not_kept = format!("This terminal will end with Zode: {error}");
+                        line = Some(match line {
+                            Some(line) => format!("{line}. {not_kept}"),
+                            None => not_kept,
+                        });
+                    }
+                }
+            }
+
             let builder = project
                 .update(cx, move |_, cx| {
                     let (shell, env) = {
@@ -618,6 +710,7 @@ impl Project {
                 .await?;
             project.update(cx, move |this, cx| {
                 let terminal_handle = cx.new(|cx| builder.subscribe(cx));
+                say(line, &terminal_handle, cx);
 
                 this.terminals
                     .local_handles
@@ -648,6 +741,11 @@ impl Project {
         cx: &mut Context<'_, Project>,
         cwd: Option<PathBuf>,
     ) -> Task<Result<Entity<Terminal>>> {
+        let source = terminal.read(cx);
+        if source.kept_id().is_some() || (source.task().is_none() && self.keeps_terminals(cx)) {
+            let cwd = source.working_directory().or(cwd);
+            return self.create_tab_terminal(cwd, cx);
+        }
         // We cannot clone the task's terminal, as it will effectively re-spawn the task, which might not be desirable.
         // For now, create a new shell instead.
         if terminal.read(cx).task().is_some() {
@@ -970,6 +1068,8 @@ impl Project {
                                 rows: u32::from(rows),
                             })
                         }
+                        // Only of terminals kept on this machine.
+                        RemoteTerminalCommand::Reset(_) => Ok(()),
                         RemoteTerminalCommand::Close => {
                             let closed = proto_client
                                 .request(proto::CloseTerminal {

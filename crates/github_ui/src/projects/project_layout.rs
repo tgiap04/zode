@@ -10,6 +10,7 @@ use github::{
     ProjectDetails, ProjectField, ProjectFieldKind, ProjectItemContent, ProjectV2Item,
     ProjectValue, ProjectView, ProjectViewLayout,
 };
+use i18n::{t, tr};
 
 /// Which group of the column field a board column holds.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -84,13 +85,13 @@ pub fn board_columns_in_order(
     let Some(field) = column_field(view, details) else {
         return vec![BoardColumn {
             key: ColumnKey::NoValue,
-            name: "No value".to_string(),
+            name: t("No value").to_string(),
             items: ordered,
         }];
     };
     let mut columns = vec![BoardColumn {
         key: ColumnKey::NoValue,
-        name: format!("No {}", field.name),
+        name: tr!("No {field}", field = field.name),
         items: Vec::new(),
     }];
     match &field.kind {
@@ -345,7 +346,7 @@ pub fn item_title(item: &ProjectV2Item) -> &str {
         ProjectItemContent::Issue { title, .. }
         | ProjectItemContent::PullRequest { title, .. }
         | ProjectItemContent::DraftIssue { title } => title,
-        ProjectItemContent::Redacted => "Hidden item",
+        ProjectItemContent::Redacted => t("Hidden item"),
     }
 }
 

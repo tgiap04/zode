@@ -8,7 +8,7 @@ use collections::HashMap;
 use editor::{Editor, EditorEvent};
 use git::repository::RepoPath;
 use git_ui::askpass_modal::{AskPassModal, askpass_delegate_for_view};
-use git_ui::git_panel::format_git_error_toast_message;
+use git_ui::git_panel::git_error_shown;
 use git_ui::pull_request_host::{LinkedIssue, write_pull_request_description};
 use github::check_log_tail::clean_text;
 use github::{GithubError, NewPullRequest, PullRequestLink, RepositoryId, RepositoryVisibility};
@@ -16,6 +16,7 @@ use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     Global, Subscription, Task, WeakEntity, Window,
 };
+use i18n::{t, tr, translate};
 use project::git_store::Repository;
 use project::{Project, ProjectPath};
 use util::ResultExt as _;
@@ -182,13 +183,13 @@ impl CreatePullRequestDialog {
         }
         let filled_in = (!has_draft).then(|| (draft.title.clone(), draft.body.clone()));
         let base = draft.base;
-        let title = single_line_editor("What does it change?", &draft.title, window, cx);
+        let title = single_line_editor(t("What does it change?"), &draft.title, window, cx);
         let base_branch = draft.base_branch.unwrap_or_default();
         let base_branch = single_line_editor("main", &base_branch, window, cx);
         let languages = project.read(cx).languages().clone();
         let body = markdown_editor(
             8,
-            "What changed and why. Markdown is supported.",
+            t("What changed and why. Markdown is supported."),
             &draft.body,
             Some(languages),
             window,
@@ -326,7 +327,7 @@ impl CreatePullRequestDialog {
 
     fn lookup_failed(&mut self, error: GithubError, cx: &mut Context<Self>) {
         report_if_revoked(&error, &self.signed_in.session, cx);
-        self.lookup_error = Some(error.to_string());
+        self.lookup_error = Some(format!("{error:#}"));
     }
 
     /// Leaves a branch the user typed alone.
@@ -380,8 +381,9 @@ impl CreatePullRequestDialog {
             return None;
         }
         if self.route.is_own_base(&self.base, &base_branch) {
-            return Some(format!(
-                "The checkout is on {base_branch} itself. Make a branch for the change first."
+            return Some(tr!(
+                "The checkout is on {base_branch} itself. Make a branch for the change first.",
+                base_branch
             ));
         }
         if self.pushes_to_default {
@@ -418,7 +420,7 @@ impl CreatePullRequestDialog {
             write_pull_request_description(&self.project, self.repository.clone(), cx)
         else {
             self.error = Some(
-                "Choose an agent with the commit box's Generate Commit Message button first."
+                t("Choose an agent with the commit box's Generate Commit Message button first.")
                     .to_string(),
             );
             cx.notify();
@@ -434,8 +436,8 @@ impl CreatePullRequestDialog {
                 match written {
                     Ok(_) if now != before => {
                         this.error = Some(
-                            "The agent finished after you had started to type, so your text was \
-                             kept."
+                            t("The agent finished after you had started to type, so your text was \
+                             kept.")
                                 .to_string(),
                         );
                     }
@@ -443,7 +445,7 @@ impl CreatePullRequestDialog {
                         this.fill_in(draft.title, draft.body, window, cx);
                     }
                     Err(error) => {
-                        this.error = Some(format_git_error_toast_message(&error));
+                        this.error = Some(git_error_shown(&error));
                         this.fill_in_template(window, cx);
                     }
                 }
@@ -488,7 +490,7 @@ impl CreatePullRequestDialog {
         }
         let title = self.title.read(cx).text(cx).trim().to_string();
         if title.is_empty() {
-            self.title_error = Some(TITLE_REQUIRED);
+            self.title_error = Some(translate(TITLE_REQUIRED));
             cx.notify();
             return;
         }
@@ -503,9 +505,9 @@ impl CreatePullRequestDialog {
         let mut body = self.body.read(cx).text(cx);
         if let Some(issue) = &self.issue {
             if !self.closes_issue && closes(&body, issue, &self.base) {
-                self.error = Some(format!(
-                    "The description says that it closes {}. Take that out of it, or tick the box.",
-                    issue_reference(issue, &self.base)
+                self.error = Some(tr!(
+                    "The description says that it closes {base}. Take that out of it, or tick the box.",
+                    base = issue_reference(issue, &self.base)
                 ));
                 cx.notify();
                 return;
@@ -579,7 +581,7 @@ impl CreatePullRequestDialog {
                 if let Some(error) = error.downcast_ref::<GithubError>() {
                     report_if_revoked(error, &self.signed_in.session, cx);
                 }
-                self.error = Some(clean_text(&format_git_error_toast_message(&error)));
+                self.error = Some(clean_text(&git_error_shown(&error)));
             }
         }
         cx.notify();

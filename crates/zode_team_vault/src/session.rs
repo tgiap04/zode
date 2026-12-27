@@ -1,3 +1,4 @@
+use i18n::{mark, t, tr};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -77,17 +78,15 @@ pub enum TeamVaultStatus {
 impl TeamVaultStatus {
     pub fn sentence(&self) -> SharedString {
         match self {
-            Self::NoTeam => "you are not in a team".into(),
-            Self::NeedsRecoveryKey => "enter your recovery key first".into(),
-            Self::SharingKeyUnreadable => "Your sharing key does not open with the recovery key on this machine. Enter the recovery key you use elsewhere, or replace your sharing key: admins must then grant you the team key again, in every team.".into(),
-            Self::Working => "Syncing team vault…".into(),
-            Self::KeyPending => "waiting for an admin to grant you the team key".into(),
-            Self::SealerNotVerified { email, .. } => format!(
-                "{email} sealed the current team key for you, and their key is not verified on this machine. Open Members, compare their fingerprint with them, then trust it."
-            )
+            Self::NoTeam => t("you are not in a team").into(),
+            Self::NeedsRecoveryKey => t("enter your recovery key first").into(),
+            Self::SharingKeyUnreadable => t("Your sharing key does not open with the recovery key on this machine. Enter the recovery key you use elsewhere, or replace your sharing key: admins must then grant you the team key again, in every team.").into(),
+            Self::Working => t("Syncing team vault…").into(),
+            Self::KeyPending => t("waiting for an admin to grant you the team key").into(),
+            Self::SealerNotVerified { email, .. } => tr!("{email} sealed the current team key for you, and their key is not verified on this machine. Open Members, compare their fingerprint with them, then trust it.", email)
             .into(),
-            Self::Ready => "ready".into(),
-            Self::ReadOnly => "Your team's plan has ended. Shared files are read-only.".into(),
+            Self::Ready => t("ready").into(),
+            Self::ReadOnly => t("Your team's plan has ended. Shared files are read-only.").into(),
             Self::PlanLimited(limit) => limit.sentence().into(),
             Self::Failed(message) => message.clone(),
         }
@@ -611,7 +610,7 @@ impl TeamVaultSession {
     ) -> Task<Result<(), TeamVaultError>> {
         if self.status != TeamVaultStatus::SharingKeyUnreadable {
             return Task::ready(Err(TeamVaultError::Storage(
-                "your sharing key opens on this machine; nothing to replace".into(),
+                mark("your sharing key opens on this machine; nothing to replace").into(),
             )));
         }
         let account = self.account.clone();
@@ -624,7 +623,7 @@ impl TeamVaultSession {
                 let dek = zode_sync::keystore::read(&credentials, &context.credential.user_id, cx)
                     .await
                     .ok_or_else(|| {
-                        TeamVaultError::Storage("this machine has no recovery key".into())
+                        TeamVaultError::Storage(mark("this machine has no recovery key").into())
                     })?;
                 replace_stored_sharing_key(&context, &dek).await
             }
@@ -766,13 +765,13 @@ impl TeamVaultSession {
         self.trust
             .as_mut()
             .map(|(_, trust)| trust)
-            .ok_or_else(|| TeamVaultError::Storage("not loaded".into()))
+            .ok_or_else(|| TeamVaultError::Storage(mark("not loaded").into()))
     }
 
     fn persist_trust(&mut self, cx: &mut Context<Self>) -> SaveHandle {
         use futures::FutureExt as _;
         let Some((user_id, trust)) = &self.trust else {
-            return Task::ready(Err(TeamVaultError::Storage("not loaded".into()))).shared();
+            return Task::ready(Err(TeamVaultError::Storage(mark("not loaded").into()))).shared();
         };
         let handle = pins::save(user_id, trust, self.last_save.take(), cx);
         self.last_save = Some(handle.clone());
@@ -834,7 +833,7 @@ impl TeamVaultSession {
         self.refresh_after_plan = false;
         self.set_status(
             TeamVaultStatus::Failed(
-                "Could not read your plan from Zode's service. Check your connection, then try again."
+                t("Could not read your plan from Zode's service. Check your connection, then try again.")
                     .into(),
             ),
             cx,
@@ -914,7 +913,7 @@ impl TeamVaultSession {
                     return;
                 }
             }
-            other => TeamVaultStatus::Failed(other.to_string().into()),
+            other => TeamVaultStatus::Failed(format!("{other:#}").into()),
         };
         self.set_status(status, cx);
     }
@@ -958,7 +957,7 @@ impl From<ClientError> for Stop {
 
 /// The session entity went away while an operation was in flight.
 fn closed(_: anyhow::Error) -> TeamVaultError {
-    TeamVaultError::Storage("the session closed".into())
+    TeamVaultError::Storage(mark("the session closed").into())
 }
 
 async fn load_team(
@@ -1194,7 +1193,7 @@ async fn replace_stored_sharing_key(
         && open_stored_key(dek, user_id, &document.blob).is_ok()
     {
         return Err(TeamVaultError::Storage(
-            "your sharing key opens on this machine; nothing was replaced".into(),
+            mark("your sharing key opens on this machine; nothing was replaced").into(),
         ));
     }
 
@@ -1387,7 +1386,7 @@ async fn write_after(
                 .map(|(_, trust)| trust.key_version_floor(team_id))
         })
         .map_err(closed)?
-        .ok_or_else(|| TeamVaultError::Storage("not loaded".into()))?;
+        .ok_or_else(|| TeamVaultError::Storage(mark("not loaded").into()))?;
     if key_version < floor {
         return Err(TeamCryptoError::KeyVersionRollback {
             seen: floor,
@@ -1568,7 +1567,7 @@ fn seen_seq(
         this.trust
             .as_ref()
             .map(|(_, trust)| trust.seen_seq(team_id, &entry.as_hex()))
-            .ok_or_else(|| TeamVaultError::Storage("not loaded".into()))
+            .ok_or_else(|| TeamVaultError::Storage(mark("not loaded").into()))
     })
     .map_err(closed)?
 }
@@ -1595,7 +1594,7 @@ fn trust_snapshot(
         this.trust.as_ref().map(|(_, trust)| trust.clone())
     })
     .map_err(closed)?
-    .ok_or_else(|| TeamVaultError::Storage("not loaded".into()))
+    .ok_or_else(|| TeamVaultError::Storage(mark("not loaded").into()))
 }
 
 async fn context(
@@ -1624,7 +1623,7 @@ async fn context(
 /// session, so it does not claim the server refused anything.
 pub(crate) fn no_credential() -> TeamVaultError {
     TeamVaultError::Client(ClientError::Unreachable(
-        "check your connection, and that you are signed in".into(),
+        mark("check your connection, and that you are signed in").into(),
     ))
 }
 

@@ -74,6 +74,57 @@ không xoá gì và báo cho bạn. Tab mở mới thì Zode không biết id ph
 một tab như vậy của cùng agent đang chạy trong thư mục đó (với Antigravity là trong
 dự án đó), việc xoá bị từ chối: hãy đóng tab đó trước.
 
+## Xem lại các phiên
+
+Bảng lịch sử liệt kê các phiên của dự án đang mở. Bật **All projects** để liệt kê phiên của mọi thư mục trên máy, nhóm
+theo dự án hoặc theo ngày; công tắc này tắt cho tới khi bạn bật, và Zode nhớ lựa chọn đó. Dự án từ xa và phiên cộng tác
+không có công tắc này.
+
+Mở tiếp phiên của dự án khác thì Zode mở thư mục của nó trước, như khi bạn mở một thư mục, rồi mới mở phiên trong đó.
+Phiên mà thư mục không còn nữa sẽ được báo rõ: vẫn đọc và xoá được, nhưng không mở tiếp được, vì khi đó CLI phải chạy ở
+chỗ khác.
+
+Nút lọc thu hẹp danh sách theo agent, theo lần hoạt động gần nhất, và theo việc có tab nào đang hiển thị phiên đó không.
+Ô tìm kiếm tìm chữ trong nội dung đã trao đổi. Bấm vào một dòng để đọc vài câu cuối giữa bạn và agent; việc đọc không
+khởi chạy gì cả.
+
+## Các CLI khác
+
+Phiên của những CLI sau được liệt kê, tìm kiếm, đọc và mở tiếp trên máy này:
+
+| CLI        | Zode đọc ở đâu  | Mở tiếp bằng            |
+| ---------- | --------------- | ----------------------- |
+| Gemini CLI | `~/.gemini/tmp` | `gemini --resume`       |
+| Cursor CLI | `~/.cursor`     | `cursor-agent --resume` |
+| Droid      | `~/.factory`    | `droid --resume`        |
+| Kimi       | `~/.kimi-code`  | `kimi --session`        |
+
+`GEMINI_CLI_HOME`, `FACTORY_HOME_OVERRIDE` và `KIMI_CODE_HOME` đổi chỗ kho dữ liệu khi được đặt bằng đường dẫn đầy đủ.
+Zode không xoá và không rẽ nhánh các phiên này, cũng không liệt kê chúng từ máy từ xa. Phiên mà Zode không xác định được
+thư mục từ kho dữ liệu thì bị bỏ qua. Amp, Qwen Code, Goose và Crush không được liệt kê: Zode không biết định dạng dữ
+liệu chúng lưu.
+
+## Phiên của nhiều tài khoản
+
+Khi có nhiều [tài khoản](./managing-agents.md#opencode-devin-và-kimi-code) OpenCode hoặc Kimi Code, bảng lịch sử liệt kê,
+tìm kiếm và xem trước phiên của tất cả, và mỗi dòng ghi tên tài khoản đã chạy phiên đó. **Own sign-in** là đăng nhập mà
+CLI của bạn có sẵn ngoài Zode.
+
+Mở tiếp, rẽ nhánh và xoá đều diễn ra trong đúng tài khoản đó, dù hiện đang chọn tài khoản nào. **Copy Resume Command** kèm
+theo thư mục của tài khoản, nên lệnh chạy được trong shell của bạn. Khi tài khoản đã bị xoá thì phiên của nó cũng mất, và
+Zode báo điều đó thay vì mở một cuộc hội thoại khác. Nếu không đọc được kho của một tài khoản, phiên của nó sẽ vắng mặt,
+cuối bảng ghi tên tài khoản đó, còn các tài khoản khác vẫn được liệt kê như thường.
+
+Tính năng này dành cho dự án trên máy này; máy từ xa chỉ liệt kê phiên của đăng nhập sẵn có trên đó. Phiên của Devin không
+được liệt kê.
+
+## Đọc việc subagent đã làm
+
+Trong dự án trên máy này, bấm chuột phải vào tab của một phiên Claude Code, Codex hoặc OpenCode rồi chọn **Read
+Subagents**. Zode liệt kê các subagent phiên đó đã khởi chạy, kể cả đã xong, và cho xem những gì subagent bạn chọn đã nói
+và làm. Chỉ để đọc, và với cuộc hội thoại dài thì chỉ hiện phần cuối. Tab mà Zode không biết phiên, chẳng hạn tab Codex
+bạn mở mới, không có mục này.
+
 ## Phiên rẽ nhánh không được theo dõi
 
 **Continue in New Session…** trong bảng lịch sử sẽ rẽ nhánh một phiên. Tab

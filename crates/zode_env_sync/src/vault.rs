@@ -3,6 +3,7 @@ use serde::Deserialize;
 use crate::EnvCryptoError;
 use crate::ids::EntryId;
 use crate::manifest::Manifest;
+use i18n::tr_message;
 
 /// One row of `GET /api/env`. No ciphertext — see the backend docs.
 #[derive(Clone, Debug, Deserialize)]
@@ -21,8 +22,9 @@ struct ListResponse {
 
 /// Reads the listing the server answered with.
 pub fn parse_listing(body: &str) -> Result<Vec<RemoteEntry>, EnvCryptoError> {
-    let parsed: ListResponse = serde_json::from_str(body)
-        .map_err(|error| EnvCryptoError::Malformed(format!("the entry listing: {error}")))?;
+    let parsed: ListResponse = serde_json::from_str(body).map_err(|error| {
+        EnvCryptoError::Malformed(tr_message!("the entry listing: {error}", error))
+    })?;
     Ok(parsed.entries)
 }
 

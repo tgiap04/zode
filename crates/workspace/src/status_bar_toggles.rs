@@ -17,6 +17,7 @@
 //! supplies the specific getter and setter per item.
 
 use gpui::{App, Context, Entity, Window};
+use i18n::t;
 use settings::{SettingsContent, SettingsStore, update_settings_file};
 use ui::{ContextMenu, IconPosition, rems_from_px};
 
@@ -152,13 +153,13 @@ pub(crate) fn build_item_menu(
                 .reserve_check_column(true);
             let has_left = rows.iter().any(|row| row.side == StatusBarSide::Left);
             let has_right = rows.iter().any(|row| row.side == StatusBarSide::Right);
-            let menu = append_side_rows(menu, "Left", StatusBarSide::Left, &rows, cx);
+            let menu = append_side_rows(menu, t("Left"), StatusBarSide::Left, &rows, cx);
             let menu = if has_left && has_right {
                 menu.separator()
             } else {
                 menu
             };
-            append_side_rows(menu, "Right", StatusBarSide::Right, &rows, cx)
+            append_side_rows(menu, t("Right"), StatusBarSide::Right, &rows, cx)
         })
     }
 }

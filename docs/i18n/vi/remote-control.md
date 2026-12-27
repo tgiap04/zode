@@ -149,6 +149,47 @@ khi một agent trên A cần bạn, kể cả khi trang đã đóng hoặc đi�
   đọc được tên tab. Chúng vẫn biết lúc nào có thông báo được gửi.
 - Thông báo đẩy có ở mọi gói, kể cả Free.
 
+## Làm việc với dự án từ điện thoại
+
+App Zode trên điện thoại có thêm hai mục cho mỗi Zode đã ghép nối: **Mã nguồn** và
+**Mức sử dụng**. Hai mục này chỉ hiện khi A hỗ trợ: Zode cũ hơn thì không có, app
+cũ hơn cũng không hiện. Trình duyệt chưa có phần này.
+
+**Mã nguồn** liệt kê các thư mục đang mở trên A. Trong mỗi thư mục có:
+
+| Mục              | Làm được gì                                                                                                                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Thay đổi**     | Xem các file đã đổi và diff của từng file. Stage, bỏ stage, bỏ thay đổi, commit phần đã stage kèm nội dung, và push.                                                                                   |
+| **Tệp**          | Duyệt thư mục, đọc file văn bản, sửa rồi lưu.                                                                                                                                                          |
+| **Pull request** | Xem pull request của nhánh hiện tại: tiêu đề, kiểm tra, mô tả và diff của từng file. Bình luận, duyệt hoặc yêu cầu sửa, và merge. Mọi việc đi qua [tài khoản GitHub đã đăng nhập](./github.md) trên A. |
+
+**Mức sử dụng** cho thấy con số gần nhất A đọc được cho thanh trạng thái, theo từng
+tài khoản agent. Mục này chỉ để xem, và để trống khi thanh trạng thái không hiện
+mức sử dụng.
+
+- Bỏ thay đổi, merge và bỏ phần đang sửa dở lần nào cũng hỏi lại bạn.
+- Git chạy trên A, với hook và chữ ký commit của A. Khi cần passphrase hay đăng
+  nhập, điện thoại báo bạn làm bước đó trên máy tính, không bao giờ hỏi mật khẩu.
+- Push không bao giờ ép (force) và chỉ đi tới đúng nơi điện thoại đang hiện, ví dụ
+  `origin/feature`. Nhánh luôn được push lên nhánh cùng tên, kể cả khi nó tách ra từ
+  `origin/main` và đang theo dõi nhánh đó, trừ khi cấu hình Git trên A quy định khác.
+  Nhánh mới sẽ lên remote duy nhất; nếu có nhiều remote, lần đầu hãy push trên máy tính.
+- Pull request đã checkout trong Zode thì phải push trên máy tính, vì phần push cần
+  lên đúng nhánh của pull request đó và Zode hỏi lại trước khi đẩy.
+- Bạn bỏ hay commit đúng những gì điện thoại đang hiện. Nếu lúc đó file hoặc phần đã
+  stage trên A đã khác, hay file định bỏ đang có phần sửa chưa lưu, thì A không làm gì
+  và danh sách được tải lại.
+- Việc nào chạy lâu, chẳng hạn commit có hook chậm, thì bấm **Dừng** được. Quá 10 phút
+  A cũng tự dừng. Hãy xem lại dự án trước khi làm lại, vì có thể một phần đã xong.
+- File chỉ được lưu khi vẫn đúng như lúc bạn đọc. Nếu nó đã đổi trên A, hoặc đang
+  có phần sửa chưa lưu ở đó, thì không lưu gì cả và nội dung bạn gõ vẫn còn trên
+  điện thoại.
+- Dự án ở [Restricted Mode](./worktree-trust.md) chỉ xem được, không sửa được.
+- Mỗi thay đổi đều hiện một [toast](#while-you-are-being-controlled) trên A.
+- Mất kết nối giữa chừng thì A vẫn làm cho xong, và khi kết nối lại điện thoại hỏi
+  kết quả chứ không gửi lại thay đổi đó. Nếu Zode vừa khởi động lại thì không ai
+  biết kết quả, app sẽ nhắc bạn xem lại trước.
+
 ## Điều khiển A từ một Zode khác
 
 Từ máy khác, trong Zode:
@@ -201,6 +242,9 @@ biểu tượng màn hình nhỏ: xám khi sẵn sàng, vàng khi đang kết n�
   tab mở, và cả ở workspace phía trước của cửa sổ khi đó là một
   workspace khác, rồi biến mất sau năm giây. Mở một phiên đang
   chạy thì không có toast.
+- Khi điện thoại thay đổi gì đó trong dự án, một toast nêu tên điện thoại, việc nó
+  vừa làm và tên dự án, ví dụ `My phone committed the staged changes in zode`. Nhiều thay đổi cùng loại
+  liên tiếp dùng chung một toast.
 - Bấm chỉ báo để **Disconnect All Devices**, **Turn Off Remote
   Control**, **Pair a Phone with QR Code…**, hoặc **Manage Trusted Devices…**.
 - Các việc đó cũng có dưới dạng action trong bảng lệnh (command palette)
@@ -238,19 +282,22 @@ dừng lại và yêu cầu bạn đăng nhập lại, còn khoá và các ghép
 
 ## Giới hạn
 
-| Giới hạn                                    | Giá trị                                                             |
-| ------------------------------------------- | ------------------------------------------------------------------- |
-| Zode online làm máy chủ, mỗi tài khoản      | 4                                                                   |
-| Thiết bị điều khiển kết nối, mỗi tài khoản  | 8                                                                   |
-| Phiên mở tới một máy chủ                    | 4 (thiết bị thứ năm bị từ chối, xem bên dưới)                       |
-| Băng thông qua relay                        | Free: 5 GiB mỗi ngày cho mỗi tài khoản; Pro và Team: không giới hạn |
-| Yêu cầu liệt kê file và phiên, mỗi thiết bị | 4 cùng lúc; vượt quá thì yêu cầu được trả lời `rate_limited`        |
-| Tiếp tục phiên, mỗi thiết bị                | Một lần mỗi lúc, cách nhau 3 giây; sớm hơn là `rate_limited`        |
-| Thông báo đẩy                               | Mọi gói; tối đa 10 mỗi phút và 60 mỗi giờ cho mỗi máy chủ           |
-| Ngắt khi rảnh                               | `idle_timeout_minutes`, mặc định 30                                 |
-| Terminal trong dự án từ một Zode khác       | 16 cùng lúc, tính cả những cái đang đóng                            |
-| Project server đang dừng cùng lúc           | 4; dự án khác bị từ chối với `rate_limited`                         |
-| Mở kết nối relay                            | Bỏ cuộc sau 20 giây, rồi thử lại với backoff                        |
+| Giới hạn                                    | Giá trị                                                                                |
+| ------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Zode online làm máy chủ, mỗi tài khoản      | 4                                                                                      |
+| Thiết bị điều khiển kết nối, mỗi tài khoản  | 8                                                                                      |
+| Phiên mở tới một máy chủ                    | 4 (thiết bị thứ năm bị từ chối, xem bên dưới)                                          |
+| Băng thông qua relay                        | Free: 5 GiB mỗi ngày cho mỗi tài khoản; Pro và Team: không giới hạn                    |
+| Yêu cầu liệt kê file và phiên, mỗi thiết bị | 4 cùng lúc; vượt quá thì yêu cầu được trả lời `rate_limited`                           |
+| Tiếp tục phiên, mỗi thiết bị                | Một lần mỗi lúc, cách nhau 3 giây; sớm hơn là `rate_limited`                           |
+| Thay đổi từ điện thoại, mỗi thiết bị        | Mỗi repository một việc mỗi lúc, tối đa 10 phút; stage hoặc bỏ tối đa 500 file một lần |
+| File lưu từ điện thoại                      | 256 KiB                                                                                |
+| Diff của một file trên điện thoại           | 512 KiB, dài hơn thì cắt ở ranh giới dòng                                              |
+| Thông báo đẩy                               | Mọi gói; tối đa 10 mỗi phút và 60 mỗi giờ cho mỗi máy chủ                              |
+| Ngắt khi rảnh                               | `idle_timeout_minutes`, mặc định 30                                                    |
+| Terminal trong dự án từ một Zode khác       | 16 cùng lúc, tính cả những cái đang đóng                                               |
+| Project server đang dừng cùng lúc           | 4; dự án khác bị từ chối với `rate_limited`                                            |
+| Mở kết nối relay                            | Bỏ cuộc sau 20 giây, rồi thử lại với backoff                                           |
 
 Thiết bị thứ năm cố kết nối tới một Zode đã có bốn thiết bị kết nối sẽ bị
 từ chối với "this Zode already has 4 devices connected; disconnect one to
@@ -263,7 +310,10 @@ hết hạn mức, các kết nối đóng và kết nối mới bị từ chố
 
 ## Những gì không được cung cấp
 
-Duyệt là chỉ đọc và đi qua những gì A đã quét, không phải đĩa của nó.
+Việc duyệt đi qua những gì A đã quét, không phải đĩa của nó. Trên trình duyệt thì
+chỉ đọc; điện thoại sửa được những gì thì xem ở
+[Làm việc với dự án từ điện thoại](#work-in-a-project-from-the-phone), và hai điểm
+đầu dưới đây cũng áp dụng ở đó.
 
 - File bạn đã liệt kê trong `private_files`, file bị ẩn bởi
   `file_scan_exclusions`, và symlink không được cung cấp.

@@ -12,6 +12,7 @@
 //! IDE database, Linux keyring and Windows DPAPI sources, and without its
 //! fallbacks to the dashboard's older usage routes.
 
+use i18n::{mark, tr_message};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,8 +42,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(30);
 const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-const SIGN_IN_AGAIN: &str = "sign-in refused; run `cursor-agent login`";
-const REQUEST_FAILED: &str = "Cursor usage request failed";
+const SIGN_IN_AGAIN: &str = mark("sign-in refused; run `cursor-agent login`");
+const REQUEST_FAILED: &str = mark("Cursor usage request failed");
 
 /// A Cursor access token and what its JWT says about itself.
 pub struct CursorToken {
@@ -340,21 +341,24 @@ pub fn outcome_for_reply(status: u16, body: &str) -> Outcome {
             Some(reading) => Outcome::Clear(
                 Failure::new(
                     FailureKind::UsageUnavailable,
-                    "Cursor reported no usage allowance for this account",
+                    mark("Cursor reported no usage allowance for this account"),
                 )
                 .on_plan(reading.plan)
                 .unavailable(),
             ),
             None => Outcome::Keep(Failure::new(
                 FailureKind::Parse,
-                "the usage reply could not be read",
+                mark("the usage reply could not be read"),
             )),
         },
         401 => Outcome::Keep(Failure::new(FailureKind::StaleToken, SIGN_IN_AGAIN)),
-        429 => Outcome::Keep(Failure::new(FailureKind::RateLimited, "asked too often")),
+        429 => Outcome::Keep(Failure::new(
+            FailureKind::RateLimited,
+            mark("asked too often"),
+        )),
         status => Outcome::Keep(Failure::new(
             FailureKind::Server,
-            format!("the usage endpoint answered {status}"),
+            tr_message!("the usage endpoint answered {status}", status),
         )),
     }
 }
@@ -379,7 +383,7 @@ pub async fn request_usage(http_client: Arc<dyn HttpClient>, token: &CursorToken
     else {
         return Outcome::Keep(Failure::new(
             FailureKind::Unknown,
-            "the usage request could not be built",
+            mark("the usage request could not be built"),
         ));
     };
     let Ok(mut response) = http_client.send(request).await else {
@@ -394,7 +398,7 @@ pub async fn request_usage(http_client: Arc<dyn HttpClient>, token: &CursorToken
         Err(NoReply::TimedOut | NoReply::Unreachable) => {
             return Outcome::Keep(Failure::new(
                 FailureKind::Network,
-                "the usage reply could not be read",
+                mark("the usage reply could not be read"),
             ));
         }
     };
@@ -410,8 +414,10 @@ pub async fn request_usage(http_client: Arc<dyn HttpClient>, token: &CursorToken
 fn kept_in_keychain() -> Outcome {
     Outcome::Clear(Failure::new(
         FailureKind::NeedsPermission,
-        "Cursor Agent keeps its sign-in in the keychain; turn on \
+        mark(
+            "Cursor Agent keeps its sign-in in the keychain; turn on \
          Cursor Usage From Keychain to read it",
+        ),
     ))
 }
 
@@ -453,7 +459,7 @@ async fn ask_with(
     {
         return Outcome::Keep(Failure::new(
             FailureKind::StaleToken,
-            "sign-in expired; run `cursor-agent login`",
+            mark("sign-in expired; run `cursor-agent login`"),
         ));
     }
     let read = request_usage(http_client, token);
@@ -461,7 +467,7 @@ async fn ask_with(
         executor.timer(REQUEST_TIMEOUT).await;
         Outcome::Keep(Failure::new(
             FailureKind::Network,
-            "the usage endpoint did not answer in time",
+            mark("the usage endpoint did not answer in time"),
         ))
     };
     smol::future::or(read, timeout).await

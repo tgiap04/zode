@@ -22,6 +22,7 @@ use futures::future::LocalBoxFuture;
 use git::repository::{FetchOptions, Remote};
 use github::{PullRequest, RepositoryId, parse_github_remote};
 use gpui::{App, AsyncApp, Entity};
+use i18n::{t, tr};
 use project::Project;
 use project::git_store::{Repository, RepositoryState};
 
@@ -43,9 +44,9 @@ pub enum CheckoutBlocker {
 impl CheckoutBlocker {
     pub fn explanation(&self) -> &'static str {
         match self {
-            Self::CollabGuest => "Checkout is off in a collaborator's project",
-            Self::NoMatchingRemote => "No git remote in this project points at the repository",
-            Self::UnsafeHeadName => "The head branch's name is not safe to check out",
+            Self::CollabGuest => t("Checkout is off in a collaborator's project"),
+            Self::NoMatchingRemote => t("No git remote in this project points at the repository"),
+            Self::UnsafeHeadName => t("The head branch's name is not safe to check out"),
         }
     }
 }
@@ -103,11 +104,12 @@ pub trait CheckoutGit {
     fn current_branch(&self, cx: &App) -> Option<String>;
     fn fetch(&self, options: FetchOptions, cx: &mut App) -> LocalBoxFuture<'static, Result<()>>;
     /// Makes the branch and switches to it, as `git switch -c <name> <base>`
-    /// does.
+    /// does. With `track_base` a pull and a push go to `base`.
     fn create_branch(
         &self,
         name: String,
         base: String,
+        track_base: bool,
         cx: &mut App,
     ) -> LocalBoxFuture<'static, Result<()>>;
     fn change_branch(&self, name: String, cx: &mut App) -> LocalBoxFuture<'static, Result<()>>;
@@ -138,6 +140,12 @@ pub enum CheckoutSource {
 }
 
 impl CheckoutSource {
+    /// Whether the fetched ref is a branch of the remote, to pull from and push
+    /// to. `refs/pull/<n>/head` is none, and GitHub takes no push there.
+    fn is_remote_branch(&self) -> bool {
+        matches!(self, Self::SameRepository { .. })
+    }
+
     /// What to fetch from `remote`, and the ref it lands in.
     pub fn fetch_and_base(&self, remote: &str) -> (FetchOptions, String) {
         match self {
@@ -215,13 +223,15 @@ pub async fn run_checkout(
     }
     if cx.update(|cx| git.has_uncommitted_changes(cx)) {
         return CheckoutOutcome::Refused(
-            "The working tree has uncommitted changes. Commit or stash them, then check out again."
+            t("The working tree has uncommitted changes. Commit or stash them, then check out again.")
                 .to_string(),
         );
     }
     let branches = match cx.update(|cx| git.local_branches(cx)).await {
         Ok(branches) => branches,
-        Err(error) => return CheckoutOutcome::Failed(format!("Could not list branches: {error}")),
+        Err(error) => {
+            return CheckoutOutcome::Failed(tr!("Could not list branches: {error}", error));
+        }
     };
     let exists = branches.iter().any(|branch| branch == &request.branch_name);
     let branch = request.branch_name.clone();
@@ -231,18 +241,26 @@ pub async fn run_checkout(
     if exists {
         return match cx.update(|cx| git.change_branch(branch.clone(), cx)).await {
             Ok(()) => CheckoutOutcome::SwitchedToExisting { branch },
-            Err(error) => CheckoutOutcome::Failed(format!("Could not switch to {branch}: {error}")),
+            Err(error) => {
+                CheckoutOutcome::Failed(tr!("Could not switch to {branch}: {error}", branch, error))
+            }
         };
     }
     let (fetch_options, base) = request.source.fetch_and_base(&request.remote);
     if let Err(error) = cx.update(|cx| git.fetch(fetch_options, cx)).await {
-        return CheckoutOutcome::Failed(format!("Could not fetch {}: {error}", request.remote));
+        return CheckoutOutcome::Failed(tr!(
+            "Could not fetch {remote}: {error}",
+            remote = request.remote,
+            error
+        ));
     }
     let fetched = match cx.update(|cx| git.resolve_commit(base.clone(), cx)).await {
         Ok(commit) => commit.trim().to_string(),
         Err(error) => {
-            return CheckoutOutcome::Failed(format!(
-                "Could not read {base} after the fetch: {error}"
+            return CheckoutOutcome::Failed(tr!(
+                "Could not read {base} after the fetch: {error}",
+                base,
+                error
             ));
         }
     };
@@ -253,30 +271,47 @@ pub async fn run_checkout(
     // to be known before it runs.
     let previous = cx.update(|cx| git.current_branch(cx));
     if let Err(error) = cx
-        .update(|cx| git.create_branch(branch.clone(), base, cx))
+        .update(|cx| {
+            let track_base = request.source.is_remote_branch();
+            git.create_branch(branch.clone(), base, track_base, cx)
+        })
         .await
     {
-        return CheckoutOutcome::Failed(format!("Could not create {branch}: {error}"));
+        return CheckoutOutcome::Failed(tr!("Could not create {branch}: {error}", branch, error));
     }
     let created = cx
         .update(|cx| git.resolve_commit(format!("refs/heads/{branch}"), cx))
         .await;
-    let started_at = match created {
+    let created = match created {
         Ok(commit) if commit.trim().eq_ignore_ascii_case(&fetched) => None,
-        Ok(commit) => Some(format!("starts at {}", short_commit(commit.trim()))),
-        Err(error) => Some(format!("could not be read back ({error})")),
+        created => Some(created),
     };
-    if let Some(started_at) = started_at {
+    if let Some(created) = created {
         let cleanup = undo_new_branch(&*git, &branch, previous, cx).await;
-        return CheckoutOutcome::Failed(format!(
-            "The new branch {started_at}, not at the pull request's head {}: the git host may \
-             be too old to start a branch from a fetched ref. {cleanup}",
-            short_commit(&fetched)
-        ));
+        let head = short_commit(&fetched);
+        return CheckoutOutcome::Failed(match created {
+            Ok(commit) => tr!(
+                "The new branch starts at {commit}, not at the pull request's head {head}: the \
+                 git host may be too old to start a branch from a fetched ref. {cleanup}",
+                commit = short_commit(commit.trim()),
+                head,
+                cleanup
+            ),
+            Err(error) => tr!(
+                "The new branch could not be read back ({error}), not at the pull request's head \
+                 {head}: the git host may be too old to start a branch from a fetched ref. \
+                 {cleanup}",
+                error,
+                head,
+                cleanup
+            ),
+        });
     }
     match cx.update(|cx| git.change_branch(branch.clone(), cx)).await {
         Ok(()) => CheckoutOutcome::CheckedOut { branch },
-        Err(error) => CheckoutOutcome::Failed(format!("Could not switch to {branch}: {error}")),
+        Err(error) => {
+            CheckoutOutcome::Failed(tr!("Could not switch to {branch}: {error}", branch, error))
+        }
     }
 }
 
@@ -291,25 +326,38 @@ async fn undo_new_branch(
     cx: &mut AsyncApp,
 ) -> String {
     let Some(previous) = previous else {
-        return format!(
+        return tr!(
             "{branch} is checked out and was not removed: the checkout started from a detached \
              HEAD, so there is no branch to go back to. Switch to another branch and delete \
-             {branch} yourself."
+             {branch} yourself.",
+            branch
         );
     };
     if let Err(error) = cx
         .update(|cx| git.change_branch(previous.clone(), cx))
         .await
     {
-        return format!(
+        return tr!(
             "{branch} is checked out and was not removed: switching back to {previous} failed \
-             ({error}). Switch back and delete {branch} yourself."
+             ({error}). Switch back and delete {branch} yourself.",
+            branch,
+            previous,
+            error
         );
     }
     match git.force_delete_new_branch(branch.to_string(), cx).await {
-        Ok(()) => format!("{branch} was deleted and you are back on {previous}."),
+        Ok(()) => tr!(
+            "{branch} was deleted and you are back on {previous}.",
+            branch,
+            previous
+        ),
         Err(error) => {
-            format!("You are back on {previous}; {branch} could not be deleted ({error}).")
+            tr!(
+                "You are back on {previous}; {branch} could not be deleted ({error}).",
+                previous,
+                branch,
+                error
+            )
         }
     }
 }
@@ -399,10 +447,15 @@ impl CheckoutGit for RepositoryGit {
         &self,
         name: String,
         base: String,
+        track_base: bool,
         cx: &mut App,
     ) -> LocalBoxFuture<'static, Result<()>> {
         let create = self.repository.update(cx, |repository, _| {
-            repository.create_branch(name, Some(base))
+            if track_base {
+                repository.create_tracking_branch(name, base)
+            } else {
+                repository.create_branch(name, Some(base))
+            }
         });
         async move { create.await? }.boxed_local()
     }

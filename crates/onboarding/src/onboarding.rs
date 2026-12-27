@@ -6,6 +6,7 @@ use gpui::{
     IntoElement, KeyContext, Render, ScrollHandle, SharedString, Subscription, Task, WeakEntity,
     Window, actions, img,
 };
+use i18n::t;
 use settings::SettingsStore;
 use std::sync::Arc;
 use ui::{
@@ -231,13 +232,13 @@ impl Render for Onboarding {
                                             .child(
                                                 v_flex()
                                                     .child(
-                                                        Headline::new("Welcome to Zode")
+                                                        Headline::new(t("Welcome to Zode"))
                                                             .size(HeadlineSize::Small),
                                                     )
                                                     .child(
-                                                        Label::new(
+                                                        Label::new(t(
                                                             "Your agents, your data, your editor",
-                                                        )
+                                                        ))
                                                         .color(Color::Muted)
                                                         .size(LabelSize::Small)
                                                         .italic(),
@@ -245,7 +246,7 @@ impl Render for Onboarding {
                                             ),
                                     )
                                     .child({
-                                        Button::new("finish_setup", "Finish Setup")
+                                        Button::new("finish_setup", t("Finish Setup"))
                                             .style(ButtonStyle::Brand)
                                             .size(ButtonSize::Medium)
                                             .width(rems_from_px(200.))
@@ -279,7 +280,7 @@ impl Item for Onboarding {
     type Event = ItemEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "Onboarding".into()
+        t("Onboarding").into()
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {

@@ -1,0 +1,146 @@
+interface panels {
+    /// How a piece of text reads.
+    enum text-style {
+        /// Ordinary text.
+        normal,
+        /// Text that matters less than what is around it.
+        muted,
+        /// The title of what follows.
+        heading,
+        /// Something went well.
+        success,
+        /// Something to look at.
+        warning,
+        /// Something went wrong.
+        error,
+    }
+
+    /// A piece of plain text. It is drawn as written, never read as Markdown.
+    record text {
+        content: string,
+        style: text-style,
+    }
+
+    /// A block of code.
+    record code {
+        content: string,
+        /// The name of the language to highlight it as, such as `Rust`.
+        language: option<string>,
+    }
+
+    /// How much a button stands out.
+    enum button-style {
+        normal,
+        primary,
+    }
+
+    /// A button. Pressing it sends `event.pressed`.
+    record button {
+        /// Names the button in events. No two parts of a tree share an ID.
+        id: string,
+        label: string,
+        style: button-style,
+        disabled: bool,
+    }
+
+    /// A single line of text to edit. Editing it sends `event.changed`, and
+    /// pressing Enter in it sends `event.submitted`.
+    record text-field {
+        /// Names the field in events. No two parts of a tree share an ID.
+        id: string,
+        label: option<string>,
+        value: string,
+        placeholder: string,
+        disabled: bool,
+    }
+
+    /// A checkbox. Pressing it sends `event.toggled`.
+    record checkbox {
+        /// Names the checkbox in events. No two parts of a tree share an ID.
+        id: string,
+        label: string,
+        checked: bool,
+        disabled: bool,
+    }
+
+    /// What stands before each child of a list.
+    enum list-style {
+        bulleted,
+        numbered,
+    }
+
+    /// A table of plain text. Every row has as many cells as there are columns.
+    record table {
+        columns: list<string>,
+        rows: list<list<string>>,
+    }
+
+    /// How far along something is.
+    record progress {
+        label: option<string>,
+        /// Between 0 and 1, or none when it is not known.
+        value: option<f32>,
+    }
+
+    /// One part of a tree. Only `list`, `column` and `row` have children.
+    variant part {
+        text(text),
+        markdown(string),
+        code(code),
+        button(button),
+        text-field(text-field),
+        checkbox(checkbox),
+        %list(list-style),
+        table(table),
+        progress(progress),
+        separator,
+        /// Children one below the other.
+        column,
+        /// Children side by side, wrapping when there is no room.
+        row,
+    }
+
+    /// A part with the positions of its children in `tree.nodes`.
+    record node {
+        part: part,
+        children: list<u32>,
+    }
+
+    /// What to draw. The first node is the root, and every other node is the
+    /// child of exactly one node.
+    record tree {
+        nodes: list<node>,
+    }
+
+    /// The text of a text field.
+    record text-change {
+        id: string,
+        value: string,
+    }
+
+    /// The state of a checkbox.
+    record checkbox-change {
+        id: string,
+        checked: bool,
+    }
+
+    /// Something the user did in a panel or a file view.
+    variant event {
+        /// The button with this ID was pressed.
+        pressed(string),
+        /// The text of a field changed. Fast typing arrives as one change.
+        changed(text-change),
+        /// Enter was pressed in a field.
+        submitted(text-change),
+        /// A checkbox was pressed.
+        toggled(checkbox-change),
+        /// The user asked for fresh contents.
+        refresh,
+    }
+
+    /// Asks for a panel or a file view to be drawn again, after a delay. Zode
+    /// draws it at most twice a second this way, and only while it is showing.
+    ///
+    /// The ID is the one the extension manifest gives it.
+    request-redraw: func(id: string, after-milliseconds: u32) -> result<_, string>;
+}

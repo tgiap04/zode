@@ -1,6 +1,7 @@
 //! One read of every agent's quota, handed out an agent at a time so that each
 //! is drawn as soon as it answers.
 
+use i18n::mark;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -91,7 +92,7 @@ pub(crate) struct Wanted {
 /// it: longer than the slowest that ends by itself, and an end all the same,
 /// because a store whose read never ends reads nothing again.
 const PART_DEADLINE: Duration = Duration::from_secs(3 * 60);
-const TOO_SLOW: &str = "the usage was not read in time";
+const TOO_SLOW: &str = mark("the usage was not read in time");
 
 /// Whether this build may read the machine it runs on. A test build never does:
 /// it reads what a test stood in for and nothing else, so a fixture that forgets
@@ -458,13 +459,13 @@ async fn read_claude(
                     }
                     None => Err(claude::Unavailable::Request(Failure::new(
                         FailureKind::Unknown,
-                        "Claude sign-in status is unavailable",
+                        mark("Claude sign-in status is unavailable"),
                     ))),
                 }
             }
             Err(reason) => Err(claude::Unavailable::Request(Failure::new(
                 FailureKind::KeychainUnavailable,
-                reason,
+                reason.as_str(),
             ))),
         },
     };
@@ -516,11 +517,11 @@ async fn read_codex(
                     }
                     None => Err(codex::Unavailable::Answered(Failure::new(
                         FailureKind::Unknown,
-                        "Codex sign-in status is unavailable",
+                        mark("Codex sign-in status is unavailable"),
                     ))),
                 }
             }
-            Err(reason) => Err(codex::Unavailable::Failed(reason)),
+            Err(reason) => Err(codex::Unavailable::Failed(reason.as_str().into())),
         },
     };
     Part::Codex {

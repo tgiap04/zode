@@ -10,6 +10,7 @@ mod messages;
 mod noise_session;
 mod pairing;
 mod qr_pairing;
+mod workspace;
 
 #[cfg(test)]
 mod remote_relay_protocol_tests;
@@ -38,6 +39,17 @@ pub use pairing::{
 pub use qr_pairing::{
     QR_PROOF_LEN, QR_SECRET_LEN, QR_SESSION_TTL, QrSecret, host_key_fingerprint, qr_confirm_code,
     qr_pairing_uri, qr_proof, verify_qr_proof,
+};
+
+pub use workspace::{
+    AccountUsage, ChangedFile, ChangesReply, DecodedRequest, FileState, IdentifiedReply,
+    IdentifiedRequest, MAX_CHANGED_PATHS, MAX_OPERATION_LEN, MAX_SAVED_FILE_BYTES,
+    MAX_WORKSPACE_MESSAGE_BYTES, MAX_WORKSPACE_PART_BYTES, MergeChoice, PullRequestCheck,
+    PullRequestFile, PullRequestSummary, ReviewVerdict, ShownFile, StagedState, UsageWindow,
+    WORKSPACE_CAPABILITY, WORKSPACE_CHANNEL_ID, WORKSPACE_LENGTH_BYTES, WorkspaceChange,
+    WorkspaceMessageError, WorkspaceMessageReader, WorkspaceReply, WorkspaceRequest,
+    decode_workspace_reply, decode_workspace_request, encode_workspace_message,
+    split_workspace_text, workspace_error,
 };
 
 /// Version of the relay framing and of the encrypted channel.

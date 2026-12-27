@@ -1,6 +1,7 @@
 use client::TelemetrySettings;
 use fs::Fs;
 use gpui::{App, IntoElement};
+use i18n::t;
 use project::project_settings::ProjectSettings;
 use settings::{BaseKeymap, Settings, update_settings_file};
 use terminal::terminal_settings::TerminalSettings;
@@ -25,33 +26,40 @@ fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement
             Appearance::Dark => ThemeAppearanceMode::Dark,
         });
 
-    return h_flex().justify_between().child(Label::new("Theme")).child(
-        ToggleButtonGroup::single_row(
-            "theme-selector-onboarding-dark-light",
-            [
-                ThemeAppearanceMode::Light,
-                ThemeAppearanceMode::Dark,
-                ThemeAppearanceMode::System,
-            ]
-            .map(|mode| {
-                const MODE_NAMES: [SharedString; 3] = [
-                    SharedString::new_static("Light"),
-                    SharedString::new_static("Dark"),
-                    SharedString::new_static("System"),
-                ];
-                ToggleButtonSimple::new(MODE_NAMES[mode as usize].clone(), move |_, _, cx| {
-                    write_mode_change(mode, cx);
+    return h_flex()
+        .justify_between()
+        .child(Label::new(t("Theme")))
+        .child(
+            ToggleButtonGroup::single_row(
+                "theme-selector-onboarding-dark-light",
+                [
+                    ThemeAppearanceMode::Light,
+                    ThemeAppearanceMode::Dark,
+                    ThemeAppearanceMode::System,
+                ]
+                .map(|mode| {
+                    let name = match mode {
+                        ThemeAppearanceMode::Light => t("Light"),
+                        ThemeAppearanceMode::Dark => t("Dark"),
+                        ThemeAppearanceMode::System => t("System"),
+                    };
+                    ToggleButtonSimple::new(name, move |_, _, cx| {
+                        write_mode_change(mode, cx);
 
-                    telemetry::event!("Welcome Theme mode Changed", from = theme_mode, to = mode);
-                })
-            }),
-        )
-        .size(ToggleButtonGroupSize::Medium)
-        .tab_index(tab_index)
-        .selected_index(theme_mode as usize)
-        .style(ui::ToggleButtonGroupStyle::Outlined)
-        .width(rems_from_px(3. * 64.)),
-    );
+                        telemetry::event!(
+                            "Welcome Theme mode Changed",
+                            from = theme_mode,
+                            to = mode
+                        );
+                    })
+                }),
+            )
+            .size(ToggleButtonGroupSize::Medium)
+            .tab_index(tab_index)
+            .selected_index(theme_mode as usize)
+            .style(ui::ToggleButtonGroupStyle::Outlined)
+            .width(rems_from_px(3. * 64.)),
+        );
 
     fn write_mode_change(mode: ThemeAppearanceMode, cx: &mut App) {
         let fs = <dyn Fs>::global(cx);
@@ -85,11 +93,11 @@ fn render_font_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement 
 
     v_flex()
         .gap_2()
-        .child(Label::new("Fonts"))
+        .child(Label::new(t("Fonts")))
         .child(
             h_flex()
                 .justify_between()
-                .child(Label::new("Interface").color(Color::Muted))
+                .child(Label::new(t("Interface")).color(Color::Muted))
                 .child(render_font_menu(
                     "onboarding-ui-font",
                     ui_font,
@@ -100,7 +108,7 @@ fn render_font_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement 
         .child(
             h_flex()
                 .justify_between()
-                .child(Label::new("Editor").color(Color::Muted))
+                .child(Label::new(t("Editor")).color(Color::Muted))
                 .child(render_font_menu(
                     "onboarding-buffer-font",
                     buffer_font,
@@ -111,7 +119,7 @@ fn render_font_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement 
         .child(
             h_flex()
                 .justify_between()
-                .child(Label::new("Terminal").color(Color::Muted))
+                .child(Label::new(t("Terminal")).color(Color::Muted))
                 .child(render_font_menu(
                     "onboarding-terminal-font",
                     terminal_font,
@@ -124,7 +132,7 @@ fn render_font_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement 
         .child(
             h_flex()
                 .justify_between()
-                .child(Label::new("Editor size").color(Color::Muted))
+                .child(Label::new(t("Editor size")).color(Color::Muted))
                 .child(render_font_size_toggle(current_size, tab_index)),
         )
 }
@@ -223,7 +231,7 @@ fn render_telemetry_section(tab_index: &mut isize, cx: &App) -> impl IntoElement
             SwitchField::new(
                 "onboarding-telemetry-metrics",
                 None::<&str>,
-                Some("Help improve Zode by sending anonymous usage data".into()),
+                Some(t("Help improve Zode by sending anonymous usage data").into()),
                 if TelemetrySettings::get_global(cx).metrics {
                     ui::ToggleState::Selected
                 } else {
@@ -263,7 +271,7 @@ fn render_telemetry_section(tab_index: &mut isize, cx: &App) -> impl IntoElement
                 "onboarding-telemetry-crash-reports",
                 None::<&str>,
                 Some(
-                    "Help fix Zode by sending crash reports so we can fix critical issues fast"
+                    t("Help fix Zode by sending crash reports so we can fix critical issues fast")
                         .into(),
                 ),
                 if TelemetrySettings::get_global(cx).diagnostics {
@@ -313,7 +321,7 @@ fn render_base_keymap_section(tab_index: &mut isize, cx: &mut App) -> impl IntoE
         BaseKeymap::TextMate | BaseKeymap::None => None,
     };
 
-    return v_flex().gap_2().child(Label::new("Base Keymap")).child(
+    return v_flex().gap_2().child(Label::new(t("Base Keymap"))).child(
         ToggleButtonGroup::two_rows(
             "base_keymap_selection",
             [
@@ -367,8 +375,8 @@ fn render_vim_mode_switch(tab_index: &mut isize, cx: &mut App) -> impl IntoEleme
     };
     SwitchField::new(
         "onboarding-vim-mode",
-        Some("Vim Mode"),
-        Some("Coming from Neovim? Use our first-class implementation of Vim Mode".into()),
+        Some(t("Vim Mode")),
+        Some(t("Coming from Neovim? Use our first-class implementation of Vim Mode").into()),
         toggle_state,
         {
             let fs = <dyn Fs>::global(cx);
@@ -404,12 +412,17 @@ fn render_worktree_auto_trust_switch(tab_index: &mut isize, cx: &mut App) -> imp
         ui::ToggleState::Unselected
     };
 
-    let tooltip_description = "Zode can only allow services like language servers, project settings, and MCP servers to run after you mark a new project as trusted.";
+    let tooltip_description = t(
+        "Zode can only allow services like language servers, project settings, and MCP servers to run after you mark a new project as trusted.",
+    );
 
     SwitchField::new(
         "onboarding-auto-trust-worktrees",
-        Some("Trust All Projects By Default"),
-        Some("Automatically mark all new projects as trusted to unlock all Zode's features".into()),
+        Some(t("Trust All Projects By Default")),
+        Some(
+            t("Automatically mark all new projects as trusted to unlock all Zode's features")
+                .into(),
+        ),
         toggle_state,
         {
             let fs = <dyn Fs>::global(cx);

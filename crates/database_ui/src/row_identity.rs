@@ -7,6 +7,7 @@
 //! column that happens to look unique.
 use crate::query::Page;
 use database::protocol::{Cell, ResultColumn};
+use i18n::{t, tr};
 
 /// The key of one row: its columns and what they hold.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,16 +38,22 @@ pub(crate) enum NoRowIdentity {
 impl NoRowIdentity {
     pub(crate) fn message(&self) -> String {
         match self {
-            Self::NotATable => "read-only: not a table".into(),
-            Self::NoKey => "read-only: no primary key".into(),
+            Self::NotATable => t("read-only: not a table").into(),
+            Self::NoKey => t("read-only: no primary key").into(),
             Self::KeyColumnMissing(column) => {
-                format!("read-only: key column {column} is not in the result")
+                tr!(
+                    "read-only: key column {column} is not in the result",
+                    column
+                )
             }
-            Self::NullInKey(column) => format!("read-only: key column {column} is NULL"),
+            Self::NullInKey(column) => tr!("read-only: key column {column} is NULL", column),
             Self::UnnamableKey(column) => {
-                format!("read-only: key column {column} cannot be written back exactly")
+                tr!(
+                    "read-only: key column {column} cannot be written back exactly",
+                    column
+                )
             }
-            Self::NoSuchRow => "read-only: no such row".into(),
+            Self::NoSuchRow => t("read-only: no such row").into(),
         }
     }
 }

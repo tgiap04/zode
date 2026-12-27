@@ -6,6 +6,7 @@
 
 mod account_launch;
 mod actions;
+mod activity_feed;
 mod agent_attention;
 mod agent_browser_env;
 mod agent_browser_launch;
@@ -18,6 +19,8 @@ mod agent_view;
 mod agents_settings;
 mod automations;
 mod checkout_notes;
+pub mod cli_control;
+mod cli_versions;
 mod first_prompt;
 mod hibernation;
 mod hosted;
@@ -26,11 +29,14 @@ mod missing_binary;
 mod orchestration;
 mod permission_bypass;
 pub mod prompt_to_agent;
+mod selection_to_agent;
 mod session_handoff;
 mod session_history;
 mod session_names;
 mod session_store;
 mod skill_sources;
+mod sleep_check;
+mod subagent_transcript;
 pub mod subagents;
 mod turn_tracker;
 
@@ -62,6 +68,7 @@ pub use session_store::{ProjectSessionSource, SessionStore, project_session_sour
 pub use turn_tracker::TurnEvent;
 
 use gpui::{App, AppContext as _, Context, Window};
+use i18n::t;
 use project::AgentId;
 use workspace::Workspace;
 use zode_actions::agent::{NewAgent, OpenAgent, ToggleAgent};
@@ -73,6 +80,8 @@ pub fn start_automations(cx: &mut App) {
 }
 
 pub fn init(cx: &mut App) {
+    account_launch::separate::list_their_sessions();
+
     // The agent is an item of the editor's panes, so the workspace's own
     // item-restore machinery is what brings a tab back — the same path an editor,
     // a terminal or an image view comes home by.
@@ -98,6 +107,7 @@ pub fn init(cx: &mut App) {
             },
         );
         manager::register(workspace);
+        selection_to_agent::register(workspace);
         workspace.register_action(|workspace, action: &OpenAgent, window, cx| {
             AgentView::open(workspace, action.agent.as_str(), action.mode, window, cx);
         });
@@ -141,7 +151,7 @@ fn update_agent_clis(window: &mut Window, cx: &mut Context<Workspace>) {
                 workspace.show_toast(
                     workspace::Toast::new(
                         workspace::notifications::NotificationId::unique::<NoAgentClis>(),
-                        "No agent CLI is installed on this machine",
+                        t("No agent CLI is installed on this machine"),
                     )
                     .autohide(),
                     cx,

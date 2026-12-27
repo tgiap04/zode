@@ -1,3 +1,4 @@
+use i18n::{Message, mark, tr_message};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -25,16 +26,22 @@ pub struct SyncContext {
 pub enum SyncError {
     Client(ClientError),
     Crypto(SyncCryptoError),
-    Io(String),
+    Io(Message),
+}
+
+impl SyncError {
+    pub fn message(&self) -> Message {
+        match self {
+            Self::Client(error) => error.message(),
+            Self::Crypto(error) => error.message(),
+            Self::Io(detail) => detail.clone(),
+        }
+    }
 }
 
 impl std::fmt::Display for SyncError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Client(error) => write!(f, "{error}"),
-            Self::Crypto(error) => write!(f, "{error}"),
-            Self::Io(detail) => write!(f, "{detail}"),
-        }
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 
@@ -183,13 +190,14 @@ pub fn apply_remote(
     // a copy of the new file, which is worth nothing to someone trying to get
     // their old one back.
     artifact::back_up(artifact).map_err(|error| {
-        SyncError::Io(format!(
-            "could not back up the current file, so it was not replaced: {error}"
+        SyncError::Io(tr_message!(
+            "could not back up the current file, so it was not replaced: {error}",
+            error
         ))
     })?;
 
     artifact::write_atomic(&artifact.path, remote)
-        .map_err(|error| SyncError::Io(format!("could not write the file: {error}")))?;
+        .map_err(|error| SyncError::Io(tr_message!("could not write the file: {error}", error)))?;
 
     let mut state = SyncState::load(state_path);
     state.record(kind, revision, artifact::hash(remote));
@@ -203,8 +211,9 @@ pub async fn push(
     artifact: &Artifact,
     state_path: &Path,
 ) -> Result<PushOutcome, SyncError> {
-    let Some(local) = artifact::read(&artifact.path)
-        .map_err(|error| SyncError::Io(format!("could not read the local file: {error}")))?
+    let Some(local) = artifact::read(&artifact.path).map_err(|error| {
+        SyncError::Io(tr_message!("could not read the local file: {error}", error))
+    })?
     else {
         return Ok(PushOutcome::NothingToPush);
     };
@@ -271,7 +280,7 @@ pub async fn push_content(
                     }))
                 }
                 WriteOutcome::Gone => Err(SyncError::Client(ClientError::Rejected(
-                    "the sync service could neither replace nor create the document".into(),
+                    mark("the sync service could neither replace nor create the document").into(),
                 ))),
             }
         }
@@ -290,8 +299,9 @@ pub async fn overwrite_remote(
     revision: &str,
     state_path: &Path,
 ) -> Result<PushOutcome, SyncError> {
-    let Some(local) = artifact::read(&artifact.path)
-        .map_err(|error| SyncError::Io(format!("could not read the local file: {error}")))?
+    let Some(local) = artifact::read(&artifact.path).map_err(|error| {
+        SyncError::Io(tr_message!("could not read the local file: {error}", error))
+    })?
     else {
         return Ok(PushOutcome::NothingToPush);
     };
@@ -329,7 +339,9 @@ pub async fn overwrite_remote_content(
 
 fn read_local(artifact: &Artifact) -> Result<String, SyncError> {
     Ok(artifact::read(&artifact.path)
-        .map_err(|error| SyncError::Io(format!("could not read the local file: {error}")))?
+        .map_err(|error| {
+            SyncError::Io(tr_message!("could not read the local file: {error}", error))
+        })?
         .unwrap_or_default())
 }
 
@@ -366,7 +378,7 @@ fn decrypt_document(
     let envelope = crate::envelope::from_blob(blob)?;
     let plaintext = crate::envelope::decrypt(dek, &context.credential.user_id, kind, &envelope)?;
     String::from_utf8(plaintext)
-        .map_err(|_| SyncCryptoError::Malformed("the decrypted content is not text".into()))
+        .map_err(|_| SyncCryptoError::Malformed(mark("the decrypted content is not text").into()))
 }
 
 fn record(kind: Kind, revision: String, local: &str, state_path: &Path) -> Result<(), SyncError> {
@@ -376,7 +388,10 @@ fn record(kind: Kind, revision: String, local: &str, state_path: &Path) -> Resul
 }
 
 fn save(state: &SyncState, state_path: &Path) -> Result<(), SyncError> {
-    state
-        .save(state_path)
-        .map_err(|error| SyncError::Io(format!("could not record the sync state: {error}")))
+    state.save(state_path).map_err(|error| {
+        SyncError::Io(tr_message!(
+            "could not record the sync state: {error}",
+            error
+        ))
+    })
 }

@@ -22,6 +22,7 @@ use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use collections::HashMap;
 use gpui::{AssetSource, SMOOTH_SVG_SCALE_FACTOR};
+use i18n::mark;
 use resvg::usvg;
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
 
@@ -59,7 +60,7 @@ fn inspect(text: &str, assets: &dyn AssetSource) -> Result<Option<Svg>> {
     let document = Document::parse_with_options(text, options)?;
     let root = document.root_element();
     if root.tag_name().name() != "svg" {
-        bail!("not an SVG");
+        bail!(mark("not an SVG"));
     }
     require_size(root)?;
 
@@ -98,7 +99,7 @@ fn inspect(text: &str, assets: &dyn AssetSource) -> Result<Option<Svg>> {
         (tree.size().height() * SMOOTH_SVG_SCALE_FACTOR) as u32,
     );
     if canvas.0 == 0 || canvas.1 == 0 {
-        bail!("it has no size that can be drawn");
+        bail!(mark("it has no size that can be drawn"));
     }
     if !fits_in_image(canvas) || !drawing::is_affordable(&tree, canvas)? {
         return Ok(None);
@@ -115,7 +116,7 @@ fn require_size(root: Node) -> Result<()> {
     };
     let is_length = |name: &str| attribute(name).is_some_and(|length| !length.contains('%'));
     if attribute("viewBox").is_none() && !(is_length("width") && is_length("height")) {
-        bail!("it gives no size that can be drawn");
+        bail!(mark("it gives no size that can be drawn"));
     }
     Ok(())
 }
@@ -125,15 +126,15 @@ fn refuse_costly_kind(element: Node) -> Result<()> {
     match element.tag_name().name() {
         // Its picture of the pattern is as large as the pattern says, times
         // whatever scales it, which the size of the canvas does not bound.
-        "pattern" => bail!("patterns are not drawn"),
-        "feImage" => bail!("filters that load images are not drawn"),
+        "pattern" => bail!(mark("patterns are not drawn")),
+        "feImage" => bail!(mark("filters that load images are not drawn")),
         // Numbers of theirs set how long and how much they take.
-        "filter" => bail!("filters are not drawn"),
-        "mask" => bail!("masks are not drawn"),
+        "filter" => bail!(mark("filters are not drawn")),
+        "mask" => bail!(mark("masks are not drawn")),
         // Drawn again at every point of a path.
-        "marker" => bail!("markers are not drawn"),
+        "marker" => bail!(mark("markers are not drawn")),
         // They copy the text or the outline of another element.
-        "tref" | "textPath" => bail!("text that refers to other elements is not drawn"),
+        "tref" | "textPath" => bail!(mark("text that refers to other elements is not drawn")),
         _ => Ok(()),
     }
 }
@@ -147,7 +148,7 @@ fn is_affordable_to_read(element: Node) -> Result<bool> {
         if name == "clip-path" && value.contains("inherit")
             || name == "style" && value.contains("inherit") && value.contains("clip-path")
         {
-            bail!("it hands down a clip path");
+            bail!(mark("it hands down a clip path"));
         }
         let is_long_by_nature = name == "href" && is_image
             || matches!(name, "d" | "points") && attribute.namespace().is_none();
@@ -173,12 +174,12 @@ fn picture(address: &str) -> Result<(u32, u32)> {
     let (data, format) = formats
         .iter()
         .find_map(|(prefix, format)| Some((address.strip_prefix(prefix)?, *format)))
-        .context("it loads an image from outside itself")?;
+        .context(mark("it loads an image from outside itself"))?;
     let mut encoded = data.to_string();
     encoded.retain(|character| !character.is_ascii_whitespace());
     let bytes = STANDARD_INDIFFERENT.decode(&encoded)?;
     if image::guess_format(&bytes)? != format {
-        bail!("an image inside it is not what it says it is");
+        bail!(mark("an image inside it is not what it says it is"));
     }
     Ok(image_dimensions(&bytes, format)?)
 }

@@ -6,6 +6,7 @@ use gpui::Action;
 use gpui::FocusHandle;
 use gpui::IntoElement;
 use gpui::Stateful;
+use i18n::t;
 use smallvec::{SmallVec, smallvec};
 use theme::ActiveTheme;
 
@@ -183,9 +184,9 @@ impl Component for AlertModal {
                     example_group(vec![single_example(
                         "Basic Alert",
                         AlertModal::new("simple-modal")
-                            .title("Do you want to leave the current call?")
+                            .title(t("Do you want to leave the current call?"))
                             .child(
-                                "The current window will be closed, and connections to any shared projects will be terminated."
+                                t("The current window will be closed, and connections to any shared projects will be terminated.")
                             )
                             .primary_action("Leave Call")
                             .dismiss_label("Cancel")
@@ -203,7 +204,7 @@ impl Component for AlertModal {
                                         h_flex()
                                             .gap_1()
                                             .child(Icon::new(IconName::Warning).color(Color::Warning))
-                                            .child(Headline::new("Unrecognized Workspace").size(HeadlineSize::Small))
+                                            .child(Headline::new(t("Unrecognized Workspace")).size(HeadlineSize::Small))
                                     )
                                     .child(
                                         h_flex()
@@ -212,16 +213,16 @@ impl Component for AlertModal {
                                     )
                             )
                             .child(
-                                "Untrusted workspaces are opened in Restricted Mode to protect your system.
-Review .zode/settings.json for any extensions or commands configured by this project.",
+                                t("Untrusted workspaces are opened in Restricted Mode to protect your system.
+Review .zode/settings.json for any extensions or commands configured by this project."),
                             )
                             .child(
                                 v_flex()
                                     .mt_1()
-                                    .child(Label::new("Restricted mode prevents:").color(Color::Muted))
-                                    .child(ListBulletItem::new("Project settings from being applied"))
-                                    .child(ListBulletItem::new("Language servers from running"))
-                                    .child(ListBulletItem::new("MCP integrations from installing"))
+                                    .child(Label::new(t("Restricted mode prevents:")).color(Color::Muted))
+                                    .child(ListBulletItem::new(t("Project settings from being applied")))
+                                    .child(ListBulletItem::new(t("Language servers from running")))
+                                    .child(ListBulletItem::new(t("MCP integrations from installing")))
                             )
                             .footer(
                                 h_flex()
@@ -229,13 +230,13 @@ Review .zode/settings.json for any extensions or commands configured by this pro
                                     .justify_between()
                                     .child(
                                         Checkbox::new("trust-parent", ToggleState::Unselected)
-                                            .label("Trust all projects in parent directory")
+                                            .label(t("Trust all projects in parent directory"))
                                     )
                                     .child(
                                         h_flex()
                                             .gap_1()
-                                            .child(Button::new("restricted", "Stay in Restricted Mode").color(Color::Muted))
-                                            .child(Button::new("trust", "Trust and Continue").style(ButtonStyle::Filled))
+                                            .child(Button::new("restricted", t("Stay in Restricted Mode")).color(Color::Muted))
+                                            .child(Button::new("trust", t("Trust and Continue")).style(ButtonStyle::Filled))
                                     )
                             )
                             .width(rems(40.))

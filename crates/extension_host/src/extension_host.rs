@@ -17,8 +17,8 @@ use extension::extension_builder::{CompileExtensionOptions, ExtensionBuilder};
 use extension::{
     ExtensionContextServerProxy, ExtensionDatabaseDriver, ExtensionDatabaseDriverProxy,
     ExtensionDebugAdapterProviderProxy, ExtensionEvents, ExtensionGrammarProxy, ExtensionHostProxy,
-    ExtensionLanguageProxy, ExtensionLanguageServerProxy, ExtensionSnippetProxy,
-    ExtensionThemeProxy,
+    ExtensionLanguageProxy, ExtensionLanguageServerProxy, ExtensionPanelProxy,
+    ExtensionSnippetProxy, ExtensionThemeProxy,
 };
 use fs::{Fs, RemoveOptions};
 use futures::future::join_all;
@@ -1212,6 +1212,9 @@ impl ExtensionStore {
             for driver in extension.manifest.database_drivers.keys() {
                 self.proxy.unregister_database_driver(driver.clone(), cx);
             }
+            if extension.manifest.has_panels() {
+                self.proxy.unregister_panels(extension_id.clone(), cx);
+            }
         }
 
         self.wasm_extensions
@@ -1464,6 +1467,10 @@ impl ExtensionStore {
                     for debug_adapter in manifest.debug_locators.keys() {
                         this.proxy
                             .register_debug_locator(extension.clone(), debug_adapter.clone());
+                    }
+
+                    if manifest.has_panels() {
+                        this.proxy.register_panels(extension.clone(), cx);
                     }
                 }
 

@@ -3,6 +3,7 @@
 //! `xcodebuild`, which resolves packages and may run project code, so they
 //! run only once the caller has passed the worktree trust check.
 
+use i18n::{Message, mark, tr_message};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -31,13 +32,13 @@ pub(crate) async fn plan_xcode(
     scheme: Option<&str>,
 ) -> Result<PlannedRun, RunRefusal> {
     if host.os() != HostOs::MacOs {
-        return Err(unsupported("Xcode projects run on a Mac only."));
+        return Err(unsupported(mark("Xcode projects run on a Mac only.")));
     }
     if device.kind == DeviceKind::IosPhysical {
-        return Err(unsupported(
+        return Err(unsupported(mark(
             "Xcode projects run on a simulator only: an iPhone needs the app signed for it, \
              which Zode does not set up. Run it on this iPhone from Xcode.",
-        ));
+        )));
     }
     let ready = ready_device(device, snapshot)?;
     if ready.platform != TargetPlatform::Ios {
@@ -46,7 +47,7 @@ pub(crate) async fn plan_xcode(
             platform: ready.platform,
         });
     }
-    validate_xcode_name("Xcode project", &container.file_name)?;
+    validate_xcode_name(mark("Xcode project"), &container.file_name)?;
     let container_path = project
         .directory
         .join(&container.file_name)
@@ -59,9 +60,9 @@ pub(crate) async fn plan_xcode(
             let mut schemes = list_schemes(runner, flag, &container_path).await?;
             match schemes.len() {
                 0 => {
-                    return Err(unsupported(format!(
-                        "{} has no scheme that builds an app.",
-                        container.file_name
+                    return Err(unsupported(tr_message!(
+                        "{file_name} has no scheme that builds an app.",
+                        file_name = container.file_name
                     )));
                 }
                 1 => schemes.remove(0),
@@ -69,7 +70,7 @@ pub(crate) async fn plan_xcode(
             }
         }
     };
-    validate_xcode_name("scheme", &scheme)?;
+    validate_xcode_name(mark("scheme"), &scheme)?;
     let destination = format!("id={}", ready.run_id);
     let args = |extra: &[&str]| -> Vec<String> {
         [flag, container_path.as_str(), "-scheme", scheme.as_str()]
@@ -91,7 +92,7 @@ pub(crate) async fn plan_xcode(
     settings_args.extend(args(&[]));
     let product = read_app_product(runner, settings_args, &scheme).await?;
     validate_app_path(&product.path)?;
-    validate_identifier("bundle id", &product.bundle_id)?;
+    validate_identifier(mark("bundle id"), &product.bundle_id)?;
 
     // The build names the container relative to the project's directory,
     // where the task runs.
@@ -134,7 +135,7 @@ pub(crate) async fn plan_xcode(
     }))
 }
 
-fn unsupported(reason: impl Into<String>) -> RunRefusal {
+fn unsupported(reason: impl Into<Message>) -> RunRefusal {
     RunRefusal::Unsupported {
         reason: reason.into(),
     }
@@ -143,7 +144,7 @@ fn unsupported(reason: impl Into<String>) -> RunRefusal {
 /// Stdout only: xcodebuild writes notes such as "Writing error result
 /// bundle" to stderr, and may print a line before the JSON.
 async fn run_xcodebuild(runner: &dyn ToolRunner, args: Vec<String>) -> Result<Value, RunRefusal> {
-    let failed = |message: String| RunRefusal::ProjectToolFailed {
+    let failed = |message: Message| RunRefusal::ProjectToolFailed {
         tool: "xcodebuild",
         message,
     };
@@ -151,12 +152,16 @@ async fn run_xcodebuild(runner: &dyn ToolRunner, args: Vec<String>) -> Result<Va
     let output = runner
         .run(invocation)
         .await
-        .map_err(|failure| failed(failure.to_string()))?;
+        .map_err(|failure| failed(failure.message()))?;
     if !output.success() {
         return Err(failed(output.failure_message()));
     }
-    serde_json::from_str(json_start(&output.stdout))
-        .map_err(|error| failed(format!("its output was not the expected JSON: {error}")))
+    serde_json::from_str(json_start(&output.stdout)).map_err(|error| {
+        failed(tr_message!(
+            "its output was not the expected JSON: {error}",
+            error
+        ))
+    })
 }
 
 /// From the first line that opens the JSON: a bracket at the start of a line
@@ -245,14 +250,18 @@ async fn read_app_product(
         return Ok(products.swap_remove(index));
     }
     if products.is_empty() {
-        return Err(unsupported(format!("The scheme {scheme} builds no app.")));
+        return Err(unsupported(tr_message!(
+            "The scheme {scheme} builds no app.",
+            scheme
+        )));
     }
     let targets: Vec<&str> = products
         .iter()
         .map(|product| product.target.as_str())
         .collect();
-    Err(unsupported(format!(
-        "The scheme {scheme} builds several apps ({}), and none is named like the scheme.",
-        targets.join(", ")
+    Err(unsupported(tr_message!(
+        "The scheme {scheme} builds several apps ({targets}), and none is named like the scheme.",
+        scheme,
+        targets = targets.join(", ")
     )))
 }

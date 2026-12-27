@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, SharedString, Task, Window,
 };
+use i18n::t;
 use ui::TableInteractionState;
 use workspace::Workspace;
 
@@ -64,8 +65,8 @@ pub(crate) enum SharedProjectsNote {
 impl SharedProjectsNote {
     pub fn text(self) -> &'static str {
         match self {
-            Self::More => "More projects not listed",
-            Self::Unreadable => "Other projects could not be read",
+            Self::More => t("More projects not listed"),
+            Self::Unreadable => t("Other projects could not be read"),
         }
     }
 }

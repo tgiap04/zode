@@ -1,5 +1,6 @@
 use github::{Issue, IssueFilter, IssueState, IssueStateFilter, Milestone};
 use gpui::Hsla;
+use i18n::t;
 
 /// "Mine", as GitHub's own issue page offers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,9 +15,9 @@ impl MineFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Assigned => "Assigned to me",
-            Self::Created => "Created by me",
-            Self::Mentioned => "Mentioning me",
+            Self::Assigned => t("Assigned to me"),
+            Self::Created => t("Created by me"),
+            Self::Mentioned => t("Mentioning me"),
         }
     }
 }

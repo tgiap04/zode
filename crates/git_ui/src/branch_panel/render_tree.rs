@@ -4,6 +4,7 @@
 //! `tree::build_rows`. This module only turns a `TreeRow` into pixels.
 
 use gpui::{AnyElement, ClickEvent};
+use i18n::t;
 use ui::{Disclosure, Tab, Tooltip, prelude::*};
 
 use crate::branch_panel::panel::BranchPanel;
@@ -23,9 +24,9 @@ pub(super) fn bypass_mark(enabled: bool) -> Option<impl IntoElement> {
         div()
             .id("agent-permission-bypass")
             .child(ui::permission_bypass_icon())
-            .tooltip(Tooltip::text(
+            .tooltip(Tooltip::text(t(
                 "Agents run in this checkout without permission prompts",
-            ))
+            )))
     })
 }
 
@@ -93,7 +94,7 @@ impl BranchPanel {
         expanded: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tooltip = current_branch.unwrap_or_else(|| "detached HEAD".into());
+        let tooltip = current_branch.unwrap_or_else(|| t("detached HEAD").into());
         let group = SharedString::from(format!("repo-row-{ix}"));
         let menu_is_open = self.menu_is_open();
 

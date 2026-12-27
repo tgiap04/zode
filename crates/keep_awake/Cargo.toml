@@ -28,6 +28,7 @@ doctest = false
 agent_ui.workspace = true
 fs.workspace = true
 gpui.workspace = true
+i18n.workspace = true
 log.workspace = true
 settings.workspace = true
 # For `Terminal::pty_writes_within` -- the same output-rate question this crate

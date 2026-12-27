@@ -133,7 +133,7 @@ fn branch_deletion_is_hidden_for_default_protected_and_fork_heads() {
 }
 
 #[test]
-fn a_merge_queue_leaves_the_merge_to_github() {
+fn a_merge_queue_is_joined_rather_than_merged_past() {
     let mut queued = details(7);
     queued.is_merge_queue_enabled = true;
     assert_eq!(merge_availability(&queued), MergeAvailability::MergeQueue);
@@ -323,6 +323,7 @@ impl CheckoutGit for FakeGit {
         &self,
         name: String,
         base: String,
+        track_base: bool,
         _cx: &mut App,
     ) -> LocalBoxFuture<'static, Result<()>> {
         let start = if self.ignores_base { "HEAD" } else { &base };
@@ -333,7 +334,8 @@ impl CheckoutGit for FakeGit {
                 .insert(format!("refs/heads/{name}"), commit);
         }
         *self.current.borrow_mut() = Some(name.clone());
-        self.run(format!("create {name} {base}"))
+        let track = if track_base { " tracking" } else { "" };
+        self.run(format!("create {name}{track} {base}"))
     }
 
     fn change_branch(&self, name: String, _cx: &mut App) -> LocalBoxFuture<'static, Result<()>> {
@@ -431,7 +433,7 @@ async fn checkout_fetches_the_matching_remote_then_branches_from_it(cx: &mut Tes
         *git.commands.borrow(),
         vec![
             "fetch upstream",
-            "create pr-7-fix refs/remotes/upstream/fix",
+            "create pr-7-fix tracking refs/remotes/upstream/fix",
             "switch pr-7-fix"
         ]
     );
@@ -465,7 +467,10 @@ async fn a_fork_is_fetched_from_the_base_repository_pull_ref(cx: &mut TestAppCon
 async fn a_branch_not_at_the_fetched_head_is_deleted_and_the_user_put_back(
     cx: &mut TestAppContext,
 ) {
-    for request in [request("pr-7-fix", false), fork_request("pr-7-fix")] {
+    for (request, track) in [
+        (request("pr-7-fix", false), " tracking"),
+        (fork_request("pr-7-fix"), ""),
+    ] {
         let git = Rc::new(FakeGit {
             ignores_base: true,
             ..FakeGit::default()
@@ -484,7 +489,7 @@ async fn a_branch_not_at_the_fetched_head_is_deleted_and_the_user_put_back(
             ["switch main", "force-delete pr-7-fix"],
             "{commands:?}"
         );
-        assert!(commands.contains(&format!("create pr-7-fix {base}")));
+        assert!(commands.contains(&format!("create pr-7-fix{track} {base}")));
         assert!(!git.has_ref("refs/heads/pr-7-fix"));
         assert_eq!(git.current().as_deref(), Some("main"));
     }
@@ -1040,18 +1045,6 @@ async fn the_tab_names_the_account_and_the_repository_it_writes_to(cx: &mut Test
 }
 
 #[gpui::test]
-async fn a_merge_queue_opens_no_dialog(cx: &mut TestAppContext) {
-    init(cx);
-    let (workspace, cx) = workspace_window(cx).await;
-    let mut queued = details(7);
-    queued.is_merge_queue_enabled = true;
-    let fake = Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), queued));
-    let view = open(&workspace, fake.clone(), 7, cx);
-    assert!(ask_to_merge(&view, &workspace, cx).is_none());
-    assert_eq!(fake.writes(), Vec::new());
-}
-
-#[gpui::test]
 async fn a_collab_guest_tab_offers_no_checkout(cx: &mut TestAppContext) {
     init(cx);
     let (workspace, cx) = workspace_window(cx).await;
@@ -1343,7 +1336,7 @@ async fn a_second_click_before_the_reload_lands_sends_no_second_write(cx: &mut T
         vec![FakeWrite::ClosePullRequest("PR_7".to_string())]
     );
     assert_eq!(shown_state(&view, cx), PullRequestState::Open);
-    assert!(view.read_with(cx, |view, _| view.changing_state));
+    assert!(view.read_with(cx, |view, _| view.is_changing()));
 
     view.update(cx, |view, cx| view.close_pull_request(cx));
     cx.run_until_parked();
@@ -1356,7 +1349,7 @@ async fn a_second_click_before_the_reload_lands_sends_no_second_write(cx: &mut T
     release.send(()).ok();
     cx.run_until_parked();
     assert_eq!(shown_state(&view, cx), PullRequestState::Closed);
-    assert!(!view.read_with(cx, |view, _| view.changing_state));
+    assert!(!view.read_with(cx, |view, _| view.is_changing()));
 }
 
 #[gpui::test]

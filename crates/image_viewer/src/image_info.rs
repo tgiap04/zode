@@ -1,4 +1,5 @@
 use gpui::{Context, Entity, IntoElement, ParentElement, Render, Subscription, div};
+use i18n::{t, tr};
 use project::image_store::{ImageFormat, ImageMetadata};
 use settings::Settings;
 use ui::prelude::*;
@@ -55,10 +56,10 @@ impl Render for ImageInfo {
         components.push(format_image_size(metadata.file_size, settings.unit));
 
         if let Some(colors) = metadata.colors {
-            components.push(format!(
-                "{} channels, {} bits per pixel",
-                colors.channels,
-                colors.bits_per_pixel()
+            components.push(tr!(
+                "{channels} channels, {bits_per_pixel} bits per pixel",
+                channels = colors.channels,
+                bits_per_pixel = colors.bits_per_pixel()
             ));
         }
 
@@ -72,7 +73,7 @@ impl Render for ImageInfo {
                 ImageFormat::Bmp => "BMP",
                 ImageFormat::Ico => "ICO",
                 ImageFormat::Avif => "Avif",
-                _ => "Unknown",
+                _ => t("Unknown"),
             }
             .to_string(),
         );

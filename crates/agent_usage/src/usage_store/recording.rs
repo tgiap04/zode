@@ -230,7 +230,8 @@ fn named(kept: BTreeMap<String, Series>, cache: &UsageCache) -> Vec<ReadingSerie
                 Some((order, label)) if host == THIS_MACHINE => (*order, Some(label.clone())),
                 _ => (
                     usize::MAX,
-                    (has_accounts && host == THIS_MACHINE).then(|| "Another sign-in".into()),
+                    (has_accounts && host == THIS_MACHINE)
+                        .then(|| i18n::t("Another sign-in").into()),
                 ),
             };
             let shown = ReadingSeries {
@@ -238,7 +239,8 @@ fn named(kept: BTreeMap<String, Series>, cache: &UsageCache) -> Vec<ReadingSerie
                 host: series.host.map(Into::into),
                 account: label,
                 account_key: format!("{host}|{account}").into(),
-                window: series.tag.into(),
+                window: i18n::translated(&series.tag)
+                    .map_or_else(|| series.tag.clone().into(), Into::into),
                 points: series.points,
             };
             Some(((shown.host.clone(), position, order), shown))

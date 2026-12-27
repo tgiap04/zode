@@ -8,14 +8,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use anyhow::Result;
 use git::repository::{Branch, UpstreamTracking, Worktree as GitWorktree};
-use gpui::{Context, Window};
-use project::git_store::RepositoryId;
+use gpui::{AsyncWindowContext, Context, Entity, PromptButton, WeakEntity, Window};
+use i18n::{t, tr, tr_plural};
+use project::git_store::{Repository, RepositoryId};
 
 use super::{
     BranchPanel,
     tree::{AgentEntry, RepoData, worktree_label},
 };
+use crate::branch_service::process_branches;
+use crate::worktree_size::FolderSize;
 
 /// How long a checkout may go untouched, by commit or by its own git
 /// directory, before it counts as left behind.
@@ -94,18 +98,27 @@ fn stale_reason(branch: &Branch, active: Option<i64>, now: i64) -> Option<StaleR
 }
 
 fn describe(stale: &[StaleWorktree]) -> String {
+    describe_with_sizes(stale, &[])
+}
+
+/// `sizes` is in the order of `stale`, or empty when they were not asked for.
+fn describe_with_sizes(stale: &[StaleWorktree], sizes: &[FolderSize]) -> String {
     let mut detail = String::new();
-    for worktree in stale {
+    for (index, worktree) in stale.iter().enumerate() {
         let why = match worktree.reason {
-            StaleReason::UpstreamGone => "its remote branch is gone".to_string(),
-            StaleReason::Idle { days } => format!("untouched for {days} days"),
+            StaleReason::UpstreamGone => t("its remote branch is gone").to_string(),
+            StaleReason::Idle { days } => tr!("untouched for {days} days", days),
         };
-        detail.push_str(&format!("• {} — {why}\n", worktree.label));
+        detail.push_str(&format!("• {} — {why}", worktree.label));
+        if let Some(size) = sizes.get(index) {
+            detail.push_str(&tr!(", takes {size}", size = size.label()));
+        }
+        detail.push('\n');
     }
-    detail.push_str(
+    detail.push_str(t(
         "\nTheir branches are kept. A worktree with uncommitted changes is refused \
          by git and stays.",
-    );
+    ));
     detail
 }
 
@@ -126,6 +139,9 @@ impl BranchPanel {
             return;
         };
         let fs = workspace.read(cx).project().read(cx).fs().clone();
+        let weak_workspace = self.workspace.clone();
+        // A checkout on another machine is not on the disk that would be read.
+        let can_measure = workspace.read(cx).project().read(cx).is_local();
         let checkouts: Vec<PathBuf> = self
             .repos
             .iter()
@@ -144,9 +160,7 @@ impl BranchPanel {
                     last_activity.insert(checkout, active);
                 }
             }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs() as i64);
+            let now = now();
             let Ok(prompt) = panel.update_in(cx, |panel, window, cx| {
                 let stale = panel
                     .repos
@@ -159,41 +173,105 @@ impl BranchPanel {
                         workspace.show_toast(
                             workspace::Toast::new(
                                 workspace::notifications::NotificationId::unique::<StaleWorktree>(),
-                                "No worktrees to clean up: none has a gone remote branch or has \
-                                 gone a month untouched",
+                                t("No worktrees to clean up: none has a gone remote branch or has \
+                                 gone a month untouched"),
                             ),
                             cx,
                         );
                     });
                     return None;
                 }
-                let remove_label = format!(
-                    "Remove {} Worktree{}",
+                let remove_label = tr_plural!(
                     stale.len(),
-                    if stale.len() == 1 { "" } else { "s" }
+                    "Remove {count} Worktree",
+                    "Remove {count} Worktrees"
                 );
+                let mut answers = vec![PromptButton::new(remove_label.clone())];
+                answers.extend(can_measure.then(|| PromptButton::new(t("Show Sizes"))));
+                answers.push(PromptButton::cancel(t("Cancel")));
                 let answer = window.prompt(
                     gpui::PromptLevel::Warning,
-                    "Clean up worktrees?",
+                    t("Clean up worktrees?"),
                     Some(&describe(&stale)),
-                    &[remove_label.as_str(), "Cancel"],
+                    &answers,
                     cx,
                 );
-                Some((answer, stale))
+                Some((answer, stale, remove_label))
             }) else {
                 return;
             };
-            let Some((answer, stale)) = prompt else {
+            let Some((answer, stale, remove_label)) = prompt else {
                 return;
             };
-            if answer.await.ok() != Some(0) {
-                return;
+            match answer.await.ok() {
+                Some(0) => {}
+                Some(1) if can_measure => {
+                    let folders = stale.iter().map(|worktree| worktree.path.clone()).collect();
+                    let Some(sizes) = crate::worktree_size::measure(
+                        &weak_workspace,
+                        fs.clone(),
+                        folders,
+                        t("the worktrees").into(),
+                        cx,
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let Ok(answer) = cx.update(|window, cx| {
+                        window.prompt(
+                            gpui::PromptLevel::Warning,
+                            t("Clean up worktrees?"),
+                            Some(&describe_with_sizes(&stale, &sizes)),
+                            &[
+                                PromptButton::new(remove_label),
+                                gpui::PromptButton::cancel(t("Cancel")),
+                            ],
+                            cx,
+                        )
+                    }) else {
+                        return;
+                    };
+                    if answer.await.ok() != Some(0) {
+                        return;
+                    }
+                }
+                _ => return,
             }
+            let mut kept = Vec::new();
             for worktree in stale {
-                let receiver = repo.update(cx, |repo, _| {
-                    repo.remove_worktree(worktree.path.clone(), false)
-                });
-                let Ok(result) = receiver.await else { return };
+                // The list may have stood in the question for hours, and the
+                // tasks of the worktrees before this one take their time.
+                let still_stale =
+                    still_stale(&panel, &repo, fs.as_ref(), id, &worktree.path, cx).await;
+                let result = match still_stale {
+                    Ok(None) => {
+                        kept.push(worktree.label);
+                        continue;
+                    }
+                    Ok(Some(worktrees)) => {
+                        match crate::delete_hook::before_removal(
+                            &weak_workspace,
+                            &repo,
+                            &worktree.path,
+                            &worktrees,
+                            cx,
+                        )
+                        .await
+                        {
+                            Ok(None) => continue,
+                            Ok(Some(_removal)) => {
+                                let receiver = repo.update(cx, |repo, _| {
+                                    repo.remove_worktree(worktree.path.clone(), false)
+                                });
+                                let Ok(result) = receiver.await else { return };
+                                result
+                            }
+                            Err(refusal) => Err(refusal),
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
                 panel
                     .update_in(cx, |panel, window, cx| {
                         if result.is_ok() {
@@ -208,10 +286,67 @@ impl BranchPanel {
                     })
                     .ok();
             }
+            if !kept.is_empty() {
+                weak_workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.show_toast(
+                            workspace::Toast::new(
+                                workspace::notifications::NotificationId::unique::<StaleWorktree>(),
+                                tr!(
+                                    "Kept, as they are in use again: {names}",
+                                    names = kept.join(", ")
+                                ),
+                            ),
+                            cx,
+                        );
+                    })
+                    .ok();
+            }
             panel.update(cx, |panel, cx| panel.mark_stale(cx)).ok();
         })
         .detach();
     }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}
+
+/// The worktrees of the repository as Git lists them now, when the one at
+/// `path` still looks finished.
+async fn still_stale(
+    panel: &WeakEntity<BranchPanel>,
+    repository: &Entity<Repository>,
+    fs: &dyn fs::Fs,
+    id: RepositoryId,
+    path: &Path,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<Vec<GitWorktree>>> {
+    let worktrees = repository
+        .update(cx, |repository, _| repository.worktrees())
+        .await??;
+    let branches = repository
+        .update(cx, |repository, _| repository.branches())
+        .await??;
+    let last_activity: HashMap<PathBuf, i64> = last_activity_of(fs, path)
+        .await
+        .map(|active| (path.to_path_buf(), active))
+        .into_iter()
+        .collect();
+    let is_stale = panel.read_with(cx, |panel, cx| {
+        let repos = panel.collect_repos(cx);
+        let Some(mut repo) = repos.into_iter().find(|repo| repo.id == id) else {
+            return false;
+        };
+        repo.branches = process_branches(&branches.into());
+        repo.worktrees = worktrees.clone().into();
+        stale_worktrees(&repo, now(), &last_activity)
+            .iter()
+            .any(|worktree| worktree.path == path)
+    })?;
+    Ok(is_stale.then_some(worktrees))
 }
 
 /// When the checkout at `checkout` was last worked in, in Unix seconds: the

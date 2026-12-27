@@ -6,6 +6,7 @@
 use git::repository::ref_name_problem;
 
 use crate::untrusted_text::is_hidden_character;
+use i18n::tr;
 
 /// Why a name was refused, worded for the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,9 +31,9 @@ pub fn validate_branch_name(name: &str) -> Result<(), BranchNameError> {
         .chars()
         .find(|character| character.is_control() || is_hidden_character(*character))
     {
-        return Err(BranchNameError(format!(
-            "The name holds a hidden or control character (U+{:04X}).",
-            u32::from(character)
+        return Err(BranchNameError(tr!(
+            "The name holds a hidden or control character (U+{character}).",
+            character = format!("{:04X}", u32::from(character))
         )));
     }
     match ref_name_problem(name) {

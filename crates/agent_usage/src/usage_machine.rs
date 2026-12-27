@@ -1,6 +1,7 @@
 //! What a reader of a saved key is handed: the machine it may look at, the
 //! secrets saved for its agent and the options in force.
 
+use i18n::{Message, tr_message};
 use std::{path::PathBuf, sync::Arc};
 
 use zeroize::Zeroizing;
@@ -134,7 +135,10 @@ impl Handed {
         let saved = self.saved.get(name).map_err(|()| {
             Failure::new(
                 FailureKind::KeychainUnavailable,
-                format!("{called} could not be decrypted"),
+                tr_message!(
+                    "{called} could not be decrypted",
+                    called = Message::from(called)
+                ),
             )
         })?;
         let Some(value) = saved else {
@@ -149,7 +153,10 @@ impl Handed {
         usable.map(Some).ok_or_else(|| {
             Failure::new(
                 FailureKind::Parse,
-                format!("The saved {called} is unusable"),
+                tr_message!(
+                    "The saved {called} is unusable",
+                    called = Message::from(called)
+                ),
             )
         })
     }

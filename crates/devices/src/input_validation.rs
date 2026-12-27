@@ -1,6 +1,7 @@
 //! Checks for every value that becomes a tool argument here or, later, in a
 //! shell command line for Run app.
 
+use i18n::{Message, mark, tr_message};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
@@ -8,14 +9,14 @@ use std::net::{IpAddr, SocketAddr};
 pub struct InvalidInput {
     pub what: &'static str,
     pub value: String,
-    pub reason: String,
+    pub reason: Message,
 }
 
 /// What an error repeats of a value.
 const MAX_SHOWN_VALUE_CHARS: usize = 200;
 
 impl InvalidInput {
-    fn new(what: &'static str, value: &str, reason: impl Into<String>) -> Self {
+    fn new(what: &'static str, value: &str, reason: impl Into<Message>) -> Self {
         // The value is untrusted and the error reaches the screen.
         let shown: String = value.chars().take(MAX_SHOWN_VALUE_CHARS).collect();
         Self {
@@ -26,17 +27,26 @@ impl InvalidInput {
     }
 }
 
-impl fmt::Display for InvalidInput {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl InvalidInput {
+    pub fn message(&self) -> Message {
+        let what = Message::from(self.what);
+        let reason = &self.reason;
         if self.value.is_empty() {
-            write!(formatter, "{} is not accepted: {}", self.what, self.reason)
+            tr_message!("{what} is not accepted: {reason}", what, reason)
         } else {
-            write!(
-                formatter,
-                "{} \"{}\" is not accepted: {}",
-                self.what, self.value, self.reason
+            tr_message!(
+                "{what} \"{value}\" is not accepted: {reason}",
+                what,
+                value = self.value,
+                reason
             )
         }
+    }
+}
+
+impl fmt::Display for InvalidInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.message().fmt(formatter)
     }
 }
 
@@ -46,13 +56,13 @@ impl std::error::Error for InvalidInput {}
 /// shells rewrite `$` and `%` before the tool sees them.
 pub fn validate_argument(what: &'static str, value: &str) -> Result<(), InvalidInput> {
     if value.is_empty() {
-        return Err(InvalidInput::new(what, value, "it is empty"));
+        return Err(InvalidInput::new(what, value, mark("it is empty")));
     }
     if value.starts_with('-') {
         return Err(InvalidInput::new(
             what,
             value,
-            "it starts with \"-\" and would be read as an option",
+            mark("it starts with \"-\" and would be read as an option"),
         ));
     }
     if let Some(character) = value
@@ -62,7 +72,10 @@ pub fn validate_argument(what: &'static str, value: &str) -> Result<(), InvalidI
         return Err(InvalidInput::new(
             what,
             value,
-            format!("it contains \"{character}\", which a shell would expand"),
+            tr_message!(
+                "it contains \"{character}\", which a shell would expand",
+                character = character
+            ),
         ));
     }
     if let Some(character) = value
@@ -72,7 +85,10 @@ pub fn validate_argument(what: &'static str, value: &str) -> Result<(), InvalidI
         return Err(InvalidInput::new(
             what,
             value,
-            format!("it contains the character {character:?}"),
+            tr_message!(
+                "it contains the character {character}",
+                character = format_args!("{character:?}")
+            ),
         ));
     }
     if let Some(character) = value
@@ -82,7 +98,10 @@ pub fn validate_argument(what: &'static str, value: &str) -> Result<(), InvalidI
         return Err(InvalidInput::new(
             what,
             value,
-            format!("it contains \"{character}\", which a shell would interpret"),
+            tr_message!(
+                "it contains \"{character}\", which a shell would interpret",
+                character = character
+            ),
         ));
     }
     Ok(())
@@ -104,7 +123,7 @@ fn validate_shape(
         Err(InvalidInput::new(
             what,
             value,
-            format!("expected {expected}"),
+            tr_message!("expected {expected}", expected = Message::from(expected)),
         ))
     }
 }
@@ -115,7 +134,7 @@ pub fn validate_udid(value: &str) -> Result<(), InvalidInput> {
         value,
         |character| character.is_ascii_hexdigit(),
         |character| character.is_ascii_hexdigit() || character == '-',
-        "25 to 40 hexadecimal digits and dashes",
+        mark("25 to 40 hexadecimal digits and dashes"),
     )?;
     if (25..=40).contains(&value.len()) {
         Ok(())
@@ -123,18 +142,18 @@ pub fn validate_udid(value: &str) -> Result<(), InvalidInput> {
         Err(InvalidInput::new(
             "UDID",
             value,
-            "expected 25 to 40 hexadecimal digits and dashes",
+            mark("expected 25 to 40 hexadecimal digits and dashes"),
         ))
     }
 }
 
 pub fn validate_serial(value: &str) -> Result<(), InvalidInput> {
     validate_shape(
-        "serial",
+        mark("serial"),
         value,
         |character| character.is_ascii_alphanumeric(),
         |character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | ':' | '-'),
-        "letters, digits, \".\", \"_\", \":\" and \"-\", starting with a letter or digit",
+        mark("letters, digits, \".\", \"_\", \":\" and \"-\", starting with a letter or digit"),
     )
 }
 
@@ -144,17 +163,20 @@ const MAX_AVD_NAME_CHARS: usize = 100;
 pub fn validate_avd_name(value: &str) -> Result<(), InvalidInput> {
     if value.chars().count() > MAX_AVD_NAME_CHARS {
         return Err(InvalidInput::new(
-            "AVD name",
+            mark("AVD name"),
             value,
-            format!("it is longer than {MAX_AVD_NAME_CHARS} characters"),
+            tr_message!(
+                "it is longer than {count} characters",
+                count = MAX_AVD_NAME_CHARS
+            ),
         ));
     }
     validate_shape(
-        "AVD name",
+        mark("AVD name"),
         value,
         |character| character.is_ascii_alphanumeric(),
         |character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-'),
-        "letters, digits, \".\", \"_\" and \"-\", starting with a letter or digit",
+        mark("letters, digits, \".\", \"_\" and \"-\", starting with a letter or digit"),
     )
 }
 
@@ -165,7 +187,7 @@ pub fn validate_identifier(what: &'static str, value: &str) -> Result<(), Invali
         value,
         |character| character.is_ascii_alphanumeric(),
         |character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-'),
-        "letters, digits, \".\", \"_\" and \"-\", starting with a letter or digit",
+        mark("letters, digits, \".\", \"_\" and \"-\", starting with a letter or digit"),
     )
 }
 
@@ -173,13 +195,13 @@ pub fn validate_identifier(what: &'static str, value: &str) -> Result<(), Invali
 /// spaces; the spawner quotes them.
 pub fn validate_xcode_name(what: &'static str, value: &str) -> Result<(), InvalidInput> {
     if value.is_empty() {
-        return Err(InvalidInput::new(what, value, "it is empty"));
+        return Err(InvalidInput::new(what, value, mark("it is empty")));
     }
     if value.starts_with('-') {
         return Err(InvalidInput::new(
             what,
             value,
-            "it starts with \"-\" and would be read as an option",
+            mark("it starts with \"-\" and would be read as an option"),
         ));
     }
     match value.chars().find(|character| {
@@ -188,9 +210,10 @@ pub fn validate_xcode_name(what: &'static str, value: &str) -> Result<(), Invali
         Some(character) => Err(InvalidInput::new(
             what,
             value,
-            format!(
-                "it contains {character:?}; only letters, digits, spaces, \".\", \"_\", \"-\" \
-                 and \"+\" are accepted"
+            tr_message!(
+                "it contains {character}; only letters, digits, spaces, \".\", \"_\", \"-\" \
+                 and \"+\" are accepted",
+                character = format_args!("{character:?}")
             ),
         )),
         None => Ok(()),
@@ -202,7 +225,11 @@ pub fn validate_xcode_name(what: &'static str, value: &str) -> Result<(), Invali
 pub fn validate_app_path(value: &str) -> Result<(), InvalidInput> {
     const WHAT: &str = "app path";
     if !value.starts_with('/') {
-        return Err(InvalidInput::new(WHAT, value, "it is not an absolute path"));
+        return Err(InvalidInput::new(
+            WHAT,
+            value,
+            mark("it is not an absolute path"),
+        ));
     }
     match value.chars().find(|character| {
         matches!(character, '$' | '%' | '`' | '\'' | '"' | '\\') || character.is_control()
@@ -210,7 +237,10 @@ pub fn validate_app_path(value: &str) -> Result<(), InvalidInput> {
         Some(character) => Err(InvalidInput::new(
             WHAT,
             value,
-            format!("it contains {character:?}, which a shell would interpret"),
+            tr_message!(
+                "it contains {character}, which a shell would interpret",
+                character = format_args!("{character:?}")
+            ),
         )),
         None => Ok(()),
     }
@@ -228,20 +258,20 @@ impl fmt::Display for WirelessAddress {
 }
 
 pub fn parse_wireless_address(value: &str) -> Result<WirelessAddress, InvalidInput> {
-    const WHAT: &str = "address";
+    const WHAT: &str = mark("address");
     validate_argument(WHAT, value)?;
     let address: SocketAddr = value.parse().map_err(|_| {
         InvalidInput::new(
             WHAT,
             value,
-            "expected an IP address and port, such as 192.168.1.5:37099",
+            mark("expected an IP address and port, such as 192.168.1.5:37099"),
         )
     })?;
     if address.port() == 0 {
         return Err(InvalidInput::new(
             WHAT,
             value,
-            "the port must be 1 to 65535",
+            mark("the port must be 1 to 65535"),
         ));
     }
     let is_local_network = match address.ip() {
@@ -255,7 +285,9 @@ pub fn parse_wireless_address(value: &str) -> Result<WirelessAddress, InvalidInp
         return Err(InvalidInput::new(
             WHAT,
             value,
-            "only private (192.168.x.x, 10.x.x.x, 172.16-31.x.x) and link-local addresses are allowed",
+            mark(
+                "only private (192.168.x.x, 10.x.x.x, 172.16-31.x.x) and link-local addresses are allowed",
+            ),
         ));
     }
     Ok(WirelessAddress(address))
@@ -283,9 +315,9 @@ pub fn parse_pairing_code(value: &str) -> Result<PairingCode, InvalidInput> {
         Ok(PairingCode(value.to_string()))
     } else {
         Err(InvalidInput::new(
-            "pairing code",
+            mark("pairing code"),
             "",
-            "expected exactly 6 digits",
+            mark("expected exactly 6 digits"),
         ))
     }
 }

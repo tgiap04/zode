@@ -1,4 +1,5 @@
 use gpui::{Focusable as _, IntoElement, Render, Window};
+use i18n::{t, tr, translate};
 use ui::{ButtonLike, Callout, Modal, ModalFooter, ModalHeader, Section, prelude::*};
 
 use crate::avatar::render_avatar;
@@ -20,7 +21,7 @@ impl CreateProjectDialog {
         if choices.is_empty() {
             let text = match &self.owners {
                 OwnersLoad::Failed(error) => error.clone(),
-                _ => "Reading who may own the project…".into(),
+                _ => t("Reading who may own the project…").into(),
             };
             let color = match &self.owners {
                 OwnersLoad::Failed(_) => Color::Warning,
@@ -36,7 +37,7 @@ impl CreateProjectDialog {
         v_flex()
             .gap_0p5()
             .child(
-                Label::new("Owner")
+                Label::new(t("Owner"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -100,7 +101,7 @@ impl CreateProjectDialog {
         v_flex()
             .gap_0p5()
             .child(
-                Label::new("Title")
+                Label::new(t("Title"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -143,30 +144,30 @@ impl CreateProjectDialog {
             .child(
                 Callout::new()
                     .severity(Severity::Info)
-                    .title("Creating a project needs another permission")
-                    .description(WRITE_SCOPE_GUIDANCE),
+                    .title(t("Creating a project needs another permission"))
+                    .description(translate(WRITE_SCOPE_GUIDANCE)),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .when(can_sign_in, |row| {
                         row.child(
-                            Button::new("github-create-project-sign-in", "Sign in with GitHub")
+                            Button::new("github-create-project-sign-in", t("Sign in with GitHub"))
                                 .style(ButtonStyle::Filled)
                                 .on_click(sign_in),
                         )
                     })
                     .child(
-                        Button::new("github-create-project-check-again", "Check again")
+                        Button::new("github-create-project-check-again", t("Check again"))
                             .on_click(check_again),
                     ),
             )
     }
 
     fn render_form(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let helper = format!(
-            "Linked to {}. GitHub adds a Status field (Todo, In progress, Done).",
-            self.context.repository
+        let helper = tr!(
+            "Linked to {repository}. GitHub adds a Status field (Todo, In progress, Done).",
+            repository = self.context.repository
         );
         v_flex()
             .gap_2()
@@ -202,7 +203,7 @@ impl Render for CreateProjectDialog {
             self.render_form(window, cx).into_any_element()
         };
         let create = (!missing_scope).then(|| {
-            Button::new("github-create-project-submit", "Create project")
+            Button::new("github-create-project-submit", t("Create project"))
                 .style(ButtonStyle::Filled)
                 .tab_index(CREATE_TAB_INDEX)
                 .disabled(!can_create)
@@ -219,7 +220,7 @@ impl Render for CreateProjectDialog {
                     .header(
                         ModalHeader::new()
                             .icon(Icon::new(IconName::Github).size(IconSize::Small))
-                            .headline("New project")
+                            .headline(t("New project"))
                             .description(self.target_line()),
                     )
                     .section(Section::new().child(body))
@@ -228,7 +229,7 @@ impl Render for CreateProjectDialog {
                             h_flex()
                                 .gap_1()
                                 .child(
-                                    Button::new("github-create-project-cancel", "Cancel")
+                                    Button::new("github-create-project-cancel", t("Cancel"))
                                         .tab_index(CANCEL_TAB_INDEX)
                                         .on_click(
                                             cx.listener(|this, _, _window, cx| this.cancel(cx)),

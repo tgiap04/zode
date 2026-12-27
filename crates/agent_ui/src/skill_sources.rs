@@ -10,6 +10,7 @@ use agent_toolkit::skills::{self, Candidate};
 use anyhow::{Result, bail, ensure};
 use futures::AsyncReadExt as _;
 use gpui::BackgroundExecutor;
+use i18n::{mark, tr_message};
 use util::ResultExt as _;
 
 /// What fetching a stranger's repository may take.
@@ -49,7 +50,10 @@ pub(crate) async fn fetch(source: String, executor: BackgroundExecutor) -> Resul
     let source = source.trim().to_string();
     if Path::new(&source).is_absolute() {
         let root = PathBuf::from(&source);
-        ensure!(root.is_dir(), "{source} is not a folder");
+        ensure!(
+            root.is_dir(),
+            tr_message!("{source} is not a folder", source)
+        );
         return found(source, root, None);
     }
     let url = skills::clone_url(&source)?;
@@ -66,7 +70,10 @@ pub(crate) async fn fetch(source: String, executor: BackgroundExecutor) -> Resul
 
 fn found(source: String, root: PathBuf, checkout: Option<tempfile::TempDir>) -> Result<Fetched> {
     let candidates = skills::find(&root);
-    ensure!(!candidates.is_empty(), "There are no skills in {source}");
+    ensure!(
+        !candidates.is_empty(),
+        tr_message!("There are no skills in {source}", source)
+    );
     Ok(Fetched {
         source,
         candidates,
@@ -119,10 +126,13 @@ async fn run_within(
         loop {
             executor.timer(LOOK_EVERY).await;
             if skills::size_of(directory) > limits.bytes {
-                return format!("over {} MB", limits.bytes / (1024 * 1024));
+                return tr_message!(
+                    "over {megabytes} MB",
+                    megabytes = limits.bytes / (1024 * 1024)
+                );
             }
             if executor.now().duration_since(started) > limits.time {
-                return format!("over {} seconds", limits.time.as_secs());
+                return tr_message!("over {seconds} seconds", seconds = limits.time.as_secs());
             }
         }
     };
@@ -134,19 +144,21 @@ async fn run_within(
         Ok((status, said)) => {
             ensure!(
                 status.success(),
-                "git: {}",
-                String::from_utf8_lossy(&said).trim()
+                tr_message!("git: {said}", said = String::from_utf8_lossy(&said).trim())
             );
             // It can have ended between two looks.
             ensure!(
                 skills::size_of(directory) <= limits.bytes,
-                "The repository is too large to look for skills in"
+                mark("The repository is too large to look for skills in")
             );
             Ok(())
         }
         Err(why) => {
             crate::automations::end_tree(&mut git).await.log_err();
-            bail!("Fetching the repository was stopped: it took {why}")
+            bail!(tr_message!(
+                "Fetching the repository was stopped: it took {why}",
+                why
+            ))
         }
     }
 }

@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Font, IntoElement, Render, SharedString, Task, Window,
 };
+use i18n::{tr, tr_plural};
 use language::{Buffer, Capability, HighlightedText, OffsetRangeExt};
 use multi_buffer::PathKey;
 use project::Project;
@@ -239,12 +240,8 @@ impl MultiDiffView {
     }
 
     fn title(&self) -> SharedString {
-        let suffix = if self.file_count == 1 {
-            "1 file".to_string()
-        } else {
-            format!("{} files", self.file_count)
-        };
-        format!("Diff ({suffix})").into()
+        let suffix = tr_plural!(self.file_count, "{count} file", "{count} files");
+        tr!("Diff ({suffix})", suffix).into()
     }
 }
 

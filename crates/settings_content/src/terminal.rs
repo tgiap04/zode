@@ -63,6 +63,14 @@ pub struct ProjectTerminalSettingsContent {
     ///
     /// Default: 1
     pub path_hyperlink_timeout_ms: Option<u64>,
+    /// Commands offered from the terminal panel's quick commands menu, which
+    /// types the chosen one into the terminal in front.
+    ///
+    /// Those of a project's settings file are offered only once the project is
+    /// trusted, are marked as the project's, and are typed without Enter.
+    ///
+    /// Default: []
+    pub quick_commands: Option<Vec<QuickCommand>>,
 }
 
 /// One entry of the terminal's quick commands menu.
@@ -74,12 +82,20 @@ pub struct QuickCommand {
     pub command: String,
     /// Whether to press Enter after it. Off leaves the command at the prompt
     /// to finish or edit.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub submit: bool,
+    /// Whether `command` is a prompt for an agent: it is put at the input of
+    /// the project's running agent and never sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_prompt: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[with_fallible_options]
@@ -87,12 +103,6 @@ fn default_true() -> bool {
 pub struct TerminalSettingsContent {
     #[serde(flatten)]
     pub project: ProjectTerminalSettingsContent,
-    /// Commands offered from the terminal panel's quick commands menu, which
-    /// types the chosen one into the terminal in front. Read from user
-    /// settings only: a project's settings file cannot add to it.
-    ///
-    /// Default: []
-    pub quick_commands: Option<Vec<QuickCommand>>,
     /// Sets the terminal's font size.
     ///
     /// If this option is not included,
@@ -233,6 +243,14 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: true
     pub inline_images: Option<bool>,
+    /// Experimental. Keep ordinary terminals running when Zode is quit, and
+    /// show them again, with their scrollback and whatever runs in them, when it
+    /// is next opened. Closing a terminal's tab still ends it. Projects on this
+    /// machine; terminals of remote projects end as before. Applies to terminals
+    /// opened afterwards.
+    ///
+    /// Default: false
+    pub keep_running: Option<bool>,
 }
 
 /// Which terminal colour scheme is used for each appearance.
@@ -655,21 +673,34 @@ mod test {
     use crate::{ProjectSettingsContent, SettingsContent, Shell};
 
     #[test]
-    fn quick_commands_press_enter_unless_told_not_to_and_only_users_set_them() {
+    fn quick_commands_press_enter_unless_told_not_to_and_are_typed_unless_prompts() {
         let terminal = json!({"terminal": {"quick_commands": [
             {"label": "Test", "command": "cargo test"},
-            {"label": "Log", "command": "git log", "submit": false}
+            {"label": "Log", "command": "git log", "submit": false},
+            {"label": "Review", "command": "Review the diff", "agent_prompt": true}
         ]}});
         let user_settings = serde_json::from_value::<SettingsContent>(terminal.clone()).unwrap();
-        let commands = user_settings.terminal.unwrap().quick_commands.unwrap();
-        assert_eq!(commands.len(), 2);
+        let commands = user_settings
+            .terminal
+            .unwrap()
+            .project
+            .quick_commands
+            .unwrap();
+        assert_eq!(commands.len(), 3);
         assert!(commands[0].submit);
+        assert!(!commands[0].agent_prompt);
         assert!(!commands[1].submit);
         assert_eq!(commands[1].command, "git log");
+        assert!(commands[2].agent_prompt);
 
         let project_settings = serde_json::from_value::<ProjectSettingsContent>(terminal).unwrap();
-        let project_terminal = serde_json::to_value(project_settings.terminal.unwrap()).unwrap();
-        assert!(project_terminal.get("quick_commands").is_none());
+        let project_commands = project_settings.terminal.unwrap().quick_commands.unwrap();
+        assert_eq!(project_commands, commands);
+        assert_eq!(
+            serde_json::to_value(&commands[0]).unwrap(),
+            json!({"label": "Test", "command": "cargo test"}),
+            "a command written back says nothing it does not need to"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use collections::HashMap;
+use i18n::{mark, t, tr_message};
 use parking_lot::Mutex;
 use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
 use semver::Version as SemanticVersion;
@@ -182,7 +183,7 @@ impl DockerExecConnection {
     ) -> Result<Arc<RelPath>> {
         let remote_platform = self
             .remote_platform
-            .context("No remote platform defined; cannot proceed.")?;
+            .context(mark("No remote platform defined; cannot proceed."))?;
 
         let version_str = match release_channel {
             ReleaseChannel::Nightly => {
@@ -246,10 +247,7 @@ impl DockerExecConnection {
         let wanted_version = cx.update(|cx| match release_channel {
             ReleaseChannel::Nightly => Ok(None),
             ReleaseChannel::Dev => {
-                anyhow::bail!(
-                    "ZODE_BUILD_REMOTE_SERVER is not set and no remote server exists at ({:?})",
-                    dst_path
-                )
+                anyhow::bail!(tr_message!("ZODE_BUILD_REMOTE_SERVER is not set and no remote server exists at ({dst_path})", dst_path = format_args!("{:?}", dst_path)))
             }
             _ => Ok(Some(AppVersion::global(cx))),
         })?;
@@ -280,7 +278,7 @@ impl DockerExecConnection {
                         cx,
                     )
                     .await
-                    .context("extracting server binary")?;
+                    .context(mark("extracting server binary"))?;
                     return Ok(dst_path);
                 }
                 Err(e) => {
@@ -294,7 +292,7 @@ impl DockerExecConnection {
         let src_path = delegate
             .download_server_binary_locally(remote_platform, release_channel, wanted_version, cx)
             .await
-            .context("downloading server binary locally")?;
+            .context(mark("downloading server binary locally"))?;
         self.upload_local_server_binary(
             &src_path,
             &tmp_path_gz,
@@ -303,7 +301,7 @@ impl DockerExecConnection {
             cx,
         )
         .await
-        .context("uploading server binary")?;
+        .context(mark("uploading server binary"))?;
         self.extract_server_binary(
             &dst_path,
             &tmp_path_gz,
@@ -312,7 +310,7 @@ impl DockerExecConnection {
             cx,
         )
         .await
-        .context("extracting server binary")?;
+        .context(mark("extracting server binary"))?;
         Ok(dst_path)
     }
 
@@ -335,7 +333,7 @@ impl DockerExecConnection {
         delegate: &Arc<dyn RemoteClientDelegate>,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        delegate.set_status(Some("Extracting remote development server"), cx);
+        delegate.set_status(Some(t("Extracting remote development server")), cx);
         let server_mode = 0o755;
 
         let shell_kind = ShellKind::Posix;
@@ -394,7 +392,7 @@ impl DockerExecConnection {
         let size = src_stat.len();
 
         let t0 = Instant::now();
-        delegate.set_status(Some("Uploading remote development server"), cx);
+        delegate.set_status(Some(t("Uploading remote development server")), cx);
         log::info!(
             "uploading remote development server to {:?} ({}kb)",
             tmp_path_gz,
@@ -402,7 +400,7 @@ impl DockerExecConnection {
         );
         self.upload_file(src_path, tmp_path_gz, remote_dir_for_server)
             .await
-            .context("failed to upload server binary")?;
+            .context(mark("failed to upload server binary"))?;
         log::info!("uploaded remote development server in {:?}", t0.elapsed());
         Ok(())
     }
@@ -424,12 +422,12 @@ impl DockerExecConnection {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             log::debug!("failed to upload via docker cp {src_path} -> {dst_path}: {stderr}",);
-            anyhow::bail!(
-                "failed to upload via docker cp {} -> {}: {}",
+            anyhow::bail!(tr_message!(
+                "failed to upload via docker cp {src_path} -> {dst_path}: {stderr}",
                 src_path,
                 dst_path,
-                stderr,
-            );
+                stderr
+            ));
         }
 
         let mut chown_command = util::command::new_command(&docker_cli);
@@ -450,10 +448,10 @@ impl DockerExecConnection {
 
         let stderr = String::from_utf8_lossy(&output.stderr);
         log::debug!("failed to change ownership for via chown: {stderr}",);
-        anyhow::bail!(
-            "failed to change ownership for zed_remote_server via chown: {}",
-            stderr,
-        );
+        anyhow::bail!(tr_message!(
+            "failed to change ownership of the remote server via chown: {stderr}",
+            stderr
+        ));
     }
 
     async fn upload_file(
@@ -491,8 +489,11 @@ impl DockerExecConnection {
         log::debug!("{:?}: {:?}", command, output);
         anyhow::ensure!(
             output.status.success(),
-            "failed to run command {command:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
+            tr_message!(
+                "failed to run command {command}: {stderr}",
+                command = format_args!("{:?}", command),
+                stderr = String::from_utf8_lossy(&output.stderr)
+            )
         );
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
@@ -549,7 +550,7 @@ impl DockerExecConnection {
             .await?;
         }
 
-        delegate.set_status(Some("Downloading remote development server on host"), cx);
+        delegate.set_status(Some(t("Downloading remote development server on host")), cx);
 
         match self
             .run_docker_exec(
@@ -595,7 +596,7 @@ impl DockerExecConnection {
                         {
                             return Err(e);
                         } else {
-                            anyhow::bail!("Neither curl nor wget is available");
+                            anyhow::bail!(mark("Neither curl nor wget is available"));
                         }
                     }
                 }
@@ -612,7 +613,7 @@ impl DockerExecConnection {
             {
                 Ok(())
             } else {
-                Err(anyhow::anyhow!("Failed to kill process"))
+                Err(anyhow::anyhow!(mark("Failed to kill process")))
             }
         } else {
             Ok(())
@@ -642,10 +643,10 @@ impl RemoteConnection for DockerExecConnection {
             };
         }
 
-        delegate.set_status(Some("Starting proxy"), cx);
+        delegate.set_status(Some(t("Starting proxy")), cx);
 
         let Some(remote_binary_relpath) = self.remote_binary_relpath.clone() else {
-            return Task::ready(Err(anyhow!("Remote binary path not set")));
+            return Task::ready(Err(anyhow!(mark("Remote binary path not set"))));
         };
 
         let mut docker_args = vec!["exec".to_string()];
@@ -689,9 +690,9 @@ impl RemoteConnection for DockerExecConnection {
             .args(docker_args);
 
         let Ok(child) = command.spawn() else {
-            return Task::ready(Err(anyhow::anyhow!(
+            return Task::ready(Err(anyhow::anyhow!(mark(
                 "Failed to start remote server process"
-            )));
+            ))));
         };
 
         let mut proxy_process = self.proxy_process.lock();
@@ -708,7 +709,10 @@ impl RemoteConnection for DockerExecConnection {
             .await
             .and_then(|status| {
                 if status != 0 {
-                    anyhow::bail!("Remote server exited with status {status}");
+                    anyhow::bail!(tr_message!(
+                        "Remote server exited with status {status}",
+                        status
+                    ));
                 }
                 Ok(0)
             })

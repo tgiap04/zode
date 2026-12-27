@@ -58,6 +58,13 @@ fn compiled_documents() -> Vec<&'static str> {
         documents::MERGE_PULL_REQUEST,
         documents::CLOSE_PULL_REQUEST,
         documents::REOPEN_PULL_REQUEST,
+        documents::MARK_PULL_REQUEST_READY,
+        documents::CONVERT_PULL_REQUEST_TO_DRAFT,
+        documents::ENABLE_AUTO_MERGE,
+        documents::DISABLE_AUTO_MERGE,
+        documents::ENQUEUE_PULL_REQUEST,
+        documents::DEQUEUE_PULL_REQUEST,
+        documents::PULL_REQUEST_STACK,
         documents::DELETE_BRANCH_AT,
         documents::PULL_REQUEST_REVIEW_THREADS,
         documents::REPLY_TO_REVIEW_THREAD,
@@ -66,6 +73,8 @@ fn compiled_documents() -> Vec<&'static str> {
         documents::SUBJECT_REACTIONS,
         documents::ADD_REACTION,
         documents::REMOVE_REACTION,
+        documents::MARK_FILE_AS_VIEWED,
+        documents::UNMARK_FILE_AS_VIEWED,
         documents::REPOSITORY_ASSIGNABLE_USERS,
     ]
 }

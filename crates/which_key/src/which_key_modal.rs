@@ -5,6 +5,7 @@ use gpui::{
     App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, FontWeight, Keystroke,
     ScrollHandle, Subscription, WeakEntity, Window,
 };
+use i18n::tr;
 use settings::Settings;
 use std::collections::HashMap;
 use theme_settings::ThemeSettings;
@@ -297,7 +298,7 @@ fn group_bindings(
             // This is a group - create a single entry with just the first keystroke
             let first_keystroke = vec![first_key];
             let count = group_bindings.len();
-            result.push((first_keystroke, format!("+{} keybinds", count).into()));
+            result.push((first_keystroke, tr!("+{count} keybinds", count).into()));
         } else {
             // Not a group or empty keystrokes - add all bindings as-is
             result.append(&mut group_bindings);

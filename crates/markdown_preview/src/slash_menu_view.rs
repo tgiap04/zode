@@ -37,7 +37,7 @@ impl MarkdownPreviewView {
                     row.bg(cx.theme().colors().element_selected)
                 })
                 .hover(|row| row.bg(cx.theme().colors().element_hover))
-                .child(Label::new(label).size(LabelSize::Small))
+                .child(Label::new(i18n::translate(label)).size(LabelSize::Small))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.run_slash_command(command, window, cx)
                 }))

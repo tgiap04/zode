@@ -1,6 +1,66 @@
 //! Review threads of a pull request, and the emoji reactions its text and
 //! comments carry.
 
+use i18n::t;
+
+/// Which version of a file a line belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffSide {
+    /// The file before the change: removed and unchanged lines.
+    Left,
+    /// The file after the change: added and unchanged lines.
+    Right,
+}
+
+impl DiffSide {
+    pub fn rest_name(self) -> &'static str {
+        match self {
+            Self::Left => "LEFT",
+            Self::Right => "RIGHT",
+        }
+    }
+}
+
+/// A comment on a line, or a range of lines, of one side of a file's diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewLineComment {
+    pub path: String,
+    pub side: DiffSide,
+    /// The line commented on; the last one of a range.
+    pub line: u64,
+    /// The first line of a range, on the same side.
+    pub start_line: Option<u64>,
+    pub body: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewEvent {
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+impl ReviewEvent {
+    pub fn rest_name(self) -> &'static str {
+        match self {
+            Self::Comment => "COMMENT",
+            Self::Approve => "APPROVE",
+            Self::RequestChanges => "REQUEST_CHANGES",
+        }
+    }
+}
+
+/// A review to submit in one request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewReview {
+    /// The commit whose diff was read. Never empty: GitHub would then take
+    /// the latest one, which may be code nobody looked at.
+    pub commit_id: String,
+    pub event: ReviewEvent,
+    pub body: String,
+    pub comments: Vec<ReviewLineComment>,
+}
+
 /// The eight reactions GitHub knows, in the order it shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReactionContent {
@@ -54,14 +114,14 @@ impl ReactionContent {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ThumbsUp => "Thumbs up",
-            Self::ThumbsDown => "Thumbs down",
-            Self::Laugh => "Laugh",
-            Self::Hooray => "Hooray",
-            Self::Confused => "Confused",
-            Self::Heart => "Heart",
-            Self::Rocket => "Rocket",
-            Self::Eyes => "Eyes",
+            Self::ThumbsUp => t("Thumbs up"),
+            Self::ThumbsDown => t("Thumbs down"),
+            Self::Laugh => t("Laugh"),
+            Self::Hooray => t("Hooray"),
+            Self::Confused => t("Confused"),
+            Self::Heart => t("Heart"),
+            Self::Rocket => t("Rocket"),
+            Self::Eyes => t("Eyes"),
         }
     }
 }

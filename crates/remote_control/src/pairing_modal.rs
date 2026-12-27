@@ -2,10 +2,12 @@
 //! be trusted: here are six digits, are they the same over there?
 
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window};
+use i18n::{t, tr};
 use ui::design_metrics::dialog;
 use ui::{Modal, ModalFooter, ModalHeader, Section, code_boxes, prelude::*};
 use workspace::ModalView;
 
+use crate::hosting::shown_device_name;
 use crate::{pairing_flow::PendingDecision, remote_host::RemoteHost};
 
 pub struct PairingModal {
@@ -106,18 +108,22 @@ impl Render for PairingModal {
         let via_qr = self.via_qr;
         let (title, trust_label, reject_label) = if via_qr {
             (
-                format!(
-                    "Replace the key for {}?",
-                    self.replaces.as_deref().unwrap_or(&self.device_name)
+                tr!(
+                    "Replace the key for {device}?",
+                    device =
+                        shown_device_name(self.replaces.as_deref().unwrap_or(&self.device_name))
                 ),
-                "Trust It",
-                "Don't Trust",
+                t("Trust It"),
+                t("Don't Trust"),
             )
         } else {
             (
-                format!("{} wants to control this Zode", self.device_name),
-                "The Digits Match: Trust It",
-                "Reject",
+                tr!(
+                    "{device} wants to control this Zode",
+                    device = shown_device_name(&self.device_name)
+                ),
+                t("The Digits Match: Trust It"),
+                t("Reject"),
             )
         };
         div()
@@ -141,13 +147,10 @@ impl Render for PairingModal {
                                     div()
                                         .debug_selector(|| "remote-pairing-replace-question".into())
                                         .child(
-                                            Label::new(format!(
-                                                "{} was re-paired with a QR code and is now using \
+                                            Label::new(tr!("{device} was re-paired with a QR code and is now using \
                                                  a different key. Trusting it replaces what is \
                                                  saved for it and ends any connection made with \
-                                                 the old key.",
-                                                self.device_name
-                                            ))
+                                                 the old key.", device = shown_device_name(&self.device_name)))
                                             .size(LabelSize::Small),
                                         ),
                                 )
@@ -156,21 +159,17 @@ impl Render for PairingModal {
                                 section
                                     .when_some(self.replaces.clone(), |section, existing| {
                                         section.child(
-                                            Label::new(format!(
-                                                "{existing} is already trusted. Trusting this \
+                                            Label::new(tr!("{device} is already trusted. Trusting this \
                                                  request replaces what is saved for it and ends \
-                                                 any connection made with the old key."
-                                            ))
+                                                 any connection made with the old key.", device = shown_device_name(&existing)))
                                             .size(LabelSize::Small)
                                             .color(Color::Warning),
                                         )
                                     })
                                     .child(
-                                        Label::new(
-                                            "Look at the other device. If it shows the same six \
+                                        Label::new(t("Look at the other device. If it shows the same six \
                                              digits, it is the one you meant. Trusting it lets it \
-                                             watch your agents and terminals and type into them.",
-                                        )
+                                             watch your agents and terminals and type into them."))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                     )

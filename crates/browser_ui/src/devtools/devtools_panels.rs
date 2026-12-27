@@ -1,4 +1,5 @@
 use gpui::{Pixels, Point, Size, point, px, size};
+use i18n::t;
 use std::collections::HashMap;
 
 pub(crate) const MIN_PANEL_SIZE: Size<Pixels> = Size {
@@ -38,11 +39,11 @@ impl PanelKind {
 
     pub(crate) fn title(self) -> &'static str {
         match self {
-            PanelKind::Console => "Console",
-            PanelKind::Network => "Network",
-            PanelKind::Storage => "Storage",
-            PanelKind::Performance => "Performance",
-            PanelKind::Notes => "Design Notes",
+            PanelKind::Console => t("Console"),
+            PanelKind::Network => t("Network"),
+            PanelKind::Storage => t("Storage"),
+            PanelKind::Performance => t("Performance"),
+            PanelKind::Notes => t("Design Notes"),
         }
     }
 

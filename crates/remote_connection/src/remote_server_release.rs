@@ -17,6 +17,7 @@ use anyhow::{Context as _, Result};
 use futures::AsyncReadExt as _;
 use gpui::AsyncApp;
 use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request};
+use i18n::t;
 use release_channel::{RELEASE_REPO, ReleaseChannel};
 use semver::Version;
 use serde::Deserialize;
@@ -250,7 +251,7 @@ pub async fn download_remote_server_release(
     set_status: impl Fn(&str, &mut AsyncApp) + Send + 'static,
     cx: &mut AsyncApp,
 ) -> Result<PathBuf> {
-    set_status("Fetching remote server release", cx);
+    set_status(t("Fetching remote server release"), cx);
     let manifest = fetch_manifest(&client, version.as_ref()).await?;
     let asset = find_asset(&manifest, os, arch)?;
 
@@ -265,7 +266,7 @@ pub async fn download_remote_server_release(
             "downloading zode-remote-server {os} {arch} version {}",
             manifest.version
         );
-        set_status("Downloading remote server", cx);
+        set_status(t("Downloading remote server"), cx);
         download_verified(&version_path, asset, &client).await?;
     }
 

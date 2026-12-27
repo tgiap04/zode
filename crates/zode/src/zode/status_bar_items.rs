@@ -41,8 +41,11 @@ use editor::EditorSettings;
 use encoding_selector::ActiveBufferEncoding;
 use go_to_line::cursor_position::CursorPosition;
 use gpui::{App, AppContext as _, Context, Entity, Window};
+use i18n::{mark, translate};
 use image_viewer::ImageInfo;
-use keep_awake::{KeepAwake, KeepDisplayAwakeAlwaysSetting, KeepDisplayAwakeSetting};
+use keep_awake::{
+    KeepAwake, KeepDisplayAwakeAlwaysSetting, KeepDisplayAwakeSetting, KeepSystemAwakeSetting,
+};
 use language_selector::ActiveBufferLanguage;
 use language_tools::lsp_button::{self, LspButton};
 use line_ending_selector::LineEndingIndicator;
@@ -77,7 +80,7 @@ impl ItemDescriptor {
     fn spec(self, rank: usize, build: StatusBarItemBuilder) -> StatusBarItemSpec {
         StatusBarItemSpec {
             id: self.id,
-            label: self.label,
+            label: translate(self.label),
             side: self.side,
             rank,
             is_shown: self.is_shown,
@@ -89,7 +92,7 @@ impl ItemDescriptor {
 
 const SEARCH_BUTTON: ItemDescriptor = ItemDescriptor {
     id: "search_button",
-    label: "Search",
+    label: mark("Search"),
     side: StatusBarSide::Left,
     is_shown: |cx| EditorSettings::get_global(cx).search.button,
     set_shown: |content, on| content.editor.search.get_or_insert_default().button = Some(on),
@@ -97,7 +100,7 @@ const SEARCH_BUTTON: ItemDescriptor = ItemDescriptor {
 
 const LSP_BUTTON: ItemDescriptor = ItemDescriptor {
     id: "lsp_button",
-    label: "Language Servers",
+    label: mark("Language Servers"),
     side: StatusBarSide::Left,
     is_shown: |cx| ProjectSettings::get_global(cx).global_lsp_settings.button,
     set_shown: |content, on| content.global_lsp_settings.get_or_insert_default().button = Some(on),
@@ -105,7 +108,7 @@ const LSP_BUTTON: ItemDescriptor = ItemDescriptor {
 
 const DIAGNOSTIC_SUMMARY: ItemDescriptor = ItemDescriptor {
     id: "diagnostic_summary",
-    label: "Diagnostics",
+    label: mark("Diagnostics"),
     side: StatusBarSide::Left,
     is_shown: |cx| ProjectSettings::get_global(cx).diagnostics.button,
     set_shown: |content, on| content.diagnostics.get_or_insert_default().button = Some(on),
@@ -113,7 +116,7 @@ const DIAGNOSTIC_SUMMARY: ItemDescriptor = ItemDescriptor {
 
 const ACTIVE_FILE_NAME: ItemDescriptor = ItemDescriptor {
     id: "active_file_name",
-    label: "Active File Name",
+    label: mark("Active File Name"),
     side: StatusBarSide::Left,
     is_shown: |cx| StatusBarSettings::get_global(cx).show_active_file,
     set_shown: |content, on| content.status_bar.get_or_insert_default().show_active_file = Some(on),
@@ -121,7 +124,7 @@ const ACTIVE_FILE_NAME: ItemDescriptor = ItemDescriptor {
 
 const ACTIVITY_INDICATOR: ItemDescriptor = ItemDescriptor {
     id: "activity_indicator",
-    label: "Activity Indicator",
+    label: mark("Activity Indicator"),
     side: StatusBarSide::Left,
     is_shown: |cx| StatusBarSettings::get_global(cx).activity_indicator,
     set_shown: |content, on| {
@@ -134,7 +137,7 @@ const ACTIVITY_INDICATOR: ItemDescriptor = ItemDescriptor {
 
 const AGENT_USAGE: ItemDescriptor = ItemDescriptor {
     id: "agent_usage",
-    label: "Agent Usage",
+    label: mark("Agent Usage"),
     side: StatusBarSide::Left,
     is_shown: |cx| agent_usage::any_usage_shown(StatusBarSettings::get_global(cx)),
     // Governed by one key per agent. Per-agent granularity stays where
@@ -150,13 +153,15 @@ const AGENT_USAGE: ItemDescriptor = ItemDescriptor {
 
 const KEEP_AWAKE: ItemDescriptor = ItemDescriptor {
     id: "keep_awake",
-    label: "Keep Display Awake",
+    label: mark("Keep Display Awake"),
     side: StatusBarSide::Left,
-    // Shown while either switch is on, and hiding it turns both off: an icon
-    // hidden over a display still being held is the one state nobody can see or
+    // Shown while any switch is on, and hiding it turns them all off: an icon
+    // hidden over a machine still being held is the one state nobody can see or
     // undo from the bar.
     is_shown: |cx| {
-        KeepDisplayAwakeSetting::get_global(cx).0 || KeepDisplayAwakeAlwaysSetting::get_global(cx).0
+        KeepDisplayAwakeSetting::get_global(cx).0
+            || KeepDisplayAwakeAlwaysSetting::get_global(cx).0
+            || KeepSystemAwakeSetting::get_global(cx).0
     },
     set_shown: |content, on| {
         content.keep_display_awake = Some(on);
@@ -165,12 +170,15 @@ const KEEP_AWAKE: ItemDescriptor = ItemDescriptor {
         if !on && content.keep_display_awake_always == Some(true) {
             content.keep_display_awake_always = Some(false);
         }
+        if !on && content.keep_system_awake == Some(true) {
+            content.keep_system_awake = Some(false);
+        }
     },
 };
 
 const PROJECT_FOOTPRINT: ItemDescriptor = ItemDescriptor {
     id: "project_footprint",
-    label: "Project Footprint",
+    label: mark("Project Footprint"),
     side: StatusBarSide::Right,
     is_shown: ProjectFootprintSetting::is_enabled,
     set_shown: |content, on| content.project_footprint_indicator = Some(on),
@@ -178,7 +186,7 @@ const PROJECT_FOOTPRINT: ItemDescriptor = ItemDescriptor {
 
 const ACTIVE_BUFFER_ENCODING: ItemDescriptor = ItemDescriptor {
     id: "active_buffer_encoding",
-    label: "Active File Encoding",
+    label: mark("Active File Encoding"),
     side: StatusBarSide::Right,
     is_shown: |cx| {
         StatusBarSettings::get_global(cx).active_encoding_button != EncodingDisplayOptions::Disabled
@@ -202,7 +210,7 @@ const ACTIVE_BUFFER_ENCODING: ItemDescriptor = ItemDescriptor {
 
 const ACTIVE_BUFFER_LANGUAGE: ItemDescriptor = ItemDescriptor {
     id: "active_buffer_language",
-    label: "Active Language",
+    label: mark("Active Language"),
     side: StatusBarSide::Right,
     is_shown: |cx| StatusBarSettings::get_global(cx).active_language_button,
     set_shown: |content, on| {
@@ -215,7 +223,7 @@ const ACTIVE_BUFFER_LANGUAGE: ItemDescriptor = ItemDescriptor {
 
 const ACTIVE_TOOLCHAIN_LANGUAGE: ItemDescriptor = ItemDescriptor {
     id: "active_toolchain_language",
-    label: "Active Toolchain",
+    label: mark("Active Toolchain"),
     side: StatusBarSide::Right,
     is_shown: |cx| StatusBarSettings::get_global(cx).active_toolchain_button,
     set_shown: |content, on| {
@@ -228,7 +236,7 @@ const ACTIVE_TOOLCHAIN_LANGUAGE: ItemDescriptor = ItemDescriptor {
 
 const LINE_ENDING_INDICATOR: ItemDescriptor = ItemDescriptor {
     id: "line_ending_indicator",
-    label: "Line Endings",
+    label: mark("Line Endings"),
     side: StatusBarSide::Right,
     is_shown: |cx| StatusBarSettings::get_global(cx).line_endings_button,
     set_shown: |content, on| {
@@ -241,7 +249,7 @@ const LINE_ENDING_INDICATOR: ItemDescriptor = ItemDescriptor {
 
 const VIM_MODE_INDICATOR: ItemDescriptor = ItemDescriptor {
     id: "vim_mode_indicator",
-    label: "Vim Mode",
+    label: mark("Vim Mode"),
     side: StatusBarSide::Right,
     is_shown: |cx| StatusBarSettings::get_global(cx).vim_mode_button,
     set_shown: |content, on| content.status_bar.get_or_insert_default().vim_mode_button = Some(on),
@@ -249,7 +257,7 @@ const VIM_MODE_INDICATOR: ItemDescriptor = ItemDescriptor {
 
 const CURSOR_POSITION: ItemDescriptor = ItemDescriptor {
     id: "cursor_position",
-    label: "Cursor Position",
+    label: mark("Cursor Position"),
     side: StatusBarSide::Right,
     is_shown: |cx| StatusBarSettings::get_global(cx).cursor_position_button,
     set_shown: |content, on| {
@@ -262,7 +270,7 @@ const CURSOR_POSITION: ItemDescriptor = ItemDescriptor {
 
 const IMAGE_INFO: ItemDescriptor = ItemDescriptor {
     id: "image_info",
-    label: "Image Info",
+    label: mark("Image Info"),
     side: StatusBarSide::Right,
     is_shown: |cx| StatusBarSettings::get_global(cx).image_info_button,
     set_shown: |content, on| {
@@ -272,7 +280,7 @@ const IMAGE_INFO: ItemDescriptor = ItemDescriptor {
 
 const APP_VERSION: ItemDescriptor = ItemDescriptor {
     id: "app_version",
-    label: "App Version",
+    label: mark("App Version"),
     side: StatusBarSide::Right,
     is_shown: |cx| StatusBarSettings::get_global(cx).app_version_button,
     set_shown: |content, on| {
@@ -755,6 +763,7 @@ mod tests {
             StatusBarSettings::register(cx);
             KeepDisplayAwakeSetting::register(cx);
             KeepDisplayAwakeAlwaysSetting::register(cx);
+            KeepSystemAwakeSetting::register(cx);
             ProjectFootprintSetting::register(cx);
 
             for item in ALL_DESCRIPTORS {
@@ -788,6 +797,7 @@ mod tests {
             cx.set_global(store);
             KeepDisplayAwakeSetting::register(cx);
             KeepDisplayAwakeAlwaysSetting::register(cx);
+            KeepSystemAwakeSetting::register(cx);
 
             cx.update_global::<SettingsStore, ()>(|store, cx| {
                 store.update_user_settings(cx, |content| {
@@ -805,6 +815,15 @@ mod tests {
             });
             assert!(!(KEEP_AWAKE.is_shown)(cx));
             assert!(!KeepDisplayAwakeAlwaysSetting::get_global(cx).0);
+
+            cx.update_global::<SettingsStore, ()>(|store, cx| {
+                store.update_user_settings(cx, |content| content.keep_system_awake = Some(true));
+            });
+            assert!((KEEP_AWAKE.is_shown)(cx));
+            cx.update_global::<SettingsStore, ()>(|store, cx| {
+                store.update_user_settings(cx, |content| (KEEP_AWAKE.set_shown)(content, false));
+            });
+            assert!(!(KEEP_AWAKE.is_shown)(cx));
         });
     }
 

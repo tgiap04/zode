@@ -2,6 +2,7 @@
 //! XML. Everything here errs on the side of counting too much.
 
 use anyhow::{Result, bail};
+use i18n::mark;
 
 /// A longer text is not parsed.
 pub(super) const MAX_LENGTH: usize = 8 * 1024 * 1024;
@@ -56,7 +57,7 @@ fn is_shallow(text: &str) -> Result<bool> {
                 // Entities are declared between brackets, and one can stand for
                 // many elements.
                 if tag.contains('[') {
-                    bail!("documents that declare entities are not drawn");
+                    bail!(mark("documents that declare entities are not drawn"));
                 }
             } else if !tag.ends_with('/') {
                 depth = depth.saturating_add(1);

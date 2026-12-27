@@ -16,6 +16,7 @@ use agent_toolkit::accounts::{self, Accounts, Provider};
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui::{SharedString, Task};
+use i18n::t;
 use project::AgentId;
 
 use crate::{
@@ -118,7 +119,7 @@ impl Listing {
         let who = |home: &Path| usage_sign_in::identity(provider, home, moved.as_deref());
         let mut listed = vec![Listed {
             id: None,
-            label: "System default".into(),
+            label: t("System default").into(),
             identity: accounts::signed_in_as(provider, own_home),
             who: who(own_home),
             home: own_home.to_path_buf(),

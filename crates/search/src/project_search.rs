@@ -23,6 +23,7 @@ use gpui::{
     Global, Hsla, InteractiveElement, IntoElement, KeyContext, ParentElement, Point, Render,
     SharedString, Styled, Subscription, Task, UpdateGlobal, WeakEntity, Window, actions, div,
 };
+use i18n::{mark, t};
 use itertools::Itertools;
 use language::{Buffer, Language};
 use menu::Confirm;
@@ -522,11 +523,11 @@ impl Render for ProjectSearchView {
             let is_search_underway = model.pending_search.is_some();
 
             let heading_text = if is_search_underway {
-                "Searching…"
+                t("Searching…")
             } else if has_no_results {
-                "No Results"
+                t("No Results")
             } else {
-                "Search All Files"
+                t("Search All Files")
             };
 
             let heading_text = div().justify_center().child(
@@ -538,7 +539,7 @@ impl Render for ProjectSearchView {
             let page_content: Option<AnyElement> = if let Some(no_results) = model.no_results {
                 if model.pending_search.is_none() && no_results {
                     Some(
-                        Label::new("No results found in this project for the provided query")
+                        Label::new(t("No results found in this project for the provided query"))
                             .size(LabelSize::Small)
                             .into_any_element(),
                     )
@@ -629,7 +630,7 @@ impl Item for ProjectSearchView {
 
         last_query
             .filter(|query| !query.is_empty())
-            .unwrap_or_else(|| "Project Search".into())
+            .unwrap_or_else(|| t("Project Search").into())
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {
@@ -943,7 +944,7 @@ impl ProjectSearchView {
 
         let query_editor = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 4, window, cx);
-            editor.set_placeholder_text("Search all files…", window, cx);
+            editor.set_translated_placeholder_text(mark("Search all files…"), window, cx);
             editor.set_use_autoclose(false);
             editor.set_use_selection_highlight(false);
             editor.set_text(query_text, window, cx);
@@ -968,7 +969,7 @@ impl ProjectSearchView {
         );
         let replacement_editor = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 4, window, cx);
-            editor.set_placeholder_text("Replace in project…", window, cx);
+            editor.set_translated_placeholder_text(mark("Replace in project…"), window, cx);
             if let Some(text) = replacement_text {
                 editor.set_text(text, window, cx);
             }
@@ -998,7 +999,7 @@ impl ProjectSearchView {
 
         let included_files_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Include: crates/**/*.toml", window, cx);
+            editor.set_translated_placeholder_text(mark("Include: crates/**/*.toml"), window, cx);
 
             editor
         });
@@ -1011,7 +1012,7 @@ impl ProjectSearchView {
 
         let excluded_files_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Exclude: vendor/*, *.lock", window, cx);
+            editor.set_translated_placeholder_text(mark("Exclude: vendor/*, *.lock"), window, cx);
 
             editor
         });
@@ -1287,11 +1288,15 @@ impl ProjectSearchView {
             let should_prompt_to_save = !skip_save_on_close && !will_autosave && is_dirty;
 
             let should_search = if should_prompt_to_save {
-                let options = &["Save", "Don't Save", "Cancel"];
+                let options = &[
+                    gpui::PromptButton::new(t("Save")),
+                    gpui::PromptButton::new(t("Don't Save")),
+                    gpui::PromptButton::cancel(t("Cancel")),
+                ];
                 let result_channel = this.update_in(cx, |_, window, cx| {
                     window.prompt(
                         gpui::PromptLevel::Warning,
-                        "Project search buffer contains unsaved edits. Do you want to save it?",
+                        t("Project search buffer contains unsaved edits. Do you want to save it?"),
                         None,
                         options,
                         cx,
@@ -1730,7 +1735,7 @@ impl ProjectSearchView {
         v_flex()
             .gap(px(metrics::LANDING_GAP))
             .child(
-                Label::new("Hit enter to search. For more options:")
+                Label::new(t("Hit enter to search. For more options:"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -1741,35 +1746,35 @@ impl ProjectSearchView {
                     .gap(px(metrics::LANDING_OPTION_GAP))
                     .child(option(
                         "filter-paths",
-                        "Include/exclude specific paths",
+                        t("Include/exclude specific paths"),
                         IconName::Filter,
                         &ToggleFilters,
                         |window, cx| window.dispatch_action(ToggleFilters.boxed_clone(), cx),
                     ))
                     .child(option(
                         "find-replace",
-                        "Find and replace",
+                        t("Find and replace"),
                         IconName::Replace,
                         &ToggleReplace,
                         |window, cx| window.dispatch_action(ToggleReplace.boxed_clone(), cx),
                     ))
                     .child(option(
                         "regex",
-                        "Match with regex",
+                        t("Match with regex"),
                         IconName::Regex,
                         &ToggleRegex,
                         |window, cx| window.dispatch_action(ToggleRegex.boxed_clone(), cx),
                     ))
                     .child(option(
                         "match-case",
-                        "Match case",
+                        t("Match case"),
                         IconName::CaseSensitive,
                         &ToggleCaseSensitive,
                         |window, cx| window.dispatch_action(ToggleCaseSensitive.boxed_clone(), cx),
                     ))
                     .child(option(
                         "match-whole-words",
-                        "Match whole words",
+                        t("Match whole words"),
                         IconName::WholeWord,
                         &ToggleWholeWord,
                         |window, cx| window.dispatch_action(ToggleWholeWord.boxed_clone(), cx),
@@ -2285,7 +2290,7 @@ impl Render for ProjectSearchBar {
                     .active_match_index
                     .is_none()
                     .then_some(ActionButtonState::Disabled),
-                "Select Previous Match",
+                t("Select Previous Match"),
                 &SelectPreviousMatch,
                 query_focus.clone(),
             ))
@@ -2296,7 +2301,7 @@ impl Render for ProjectSearchBar {
                     .active_match_index
                     .is_none()
                     .then_some(ActionButtonState::Disabled),
-                "Select Next Match",
+                t("Select Next Match"),
                 &SelectNextMatch,
                 query_focus.clone(),
             ))
@@ -2326,9 +2331,9 @@ impl Render for ProjectSearchBar {
                             }),
                     )
                     .when(limit_reached, |this| {
-                        this.tooltip(Tooltip::text(
+                        this.tooltip(Tooltip::text(t(
                             "Search Limits Reached\nTry narrowing your search",
-                        ))
+                        )))
                     }),
             );
 
@@ -2339,7 +2344,7 @@ impl Render for ProjectSearchBar {
                 IconButton::new("project-search-filter-button", IconName::Filter)
                     .shape(IconButtonShape::Square)
                     .tooltip(|_window, cx| {
-                        Tooltip::for_action("Toggle Filters", &ToggleFilters, cx)
+                        Tooltip::for_action(t("Toggle Filters"), &ToggleFilters, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_filters(window, cx);
@@ -2354,7 +2359,7 @@ impl Render for ProjectSearchBar {
                         let focus_handle = focus_handle.clone();
                         move |_window, cx| {
                             Tooltip::for_action_in(
-                                "Toggle Filters",
+                                t("Toggle Filters"),
                                 &ToggleFilters,
                                 &focus_handle,
                                 cx,
@@ -2369,7 +2374,7 @@ impl Render for ProjectSearchBar {
                     .as_ref()
                     .map(|search| search.read(cx).replace_enabled)
                     .and_then(|enabled| enabled.then_some(ActionButtonState::Toggled)),
-                "Toggle Replace",
+                t("Toggle Replace"),
                 &ToggleReplace,
                 focus_handle.clone(),
             ))
@@ -2378,9 +2383,9 @@ impl Render for ProjectSearchBar {
         let is_collapsed = search.results_editor.read(cx).has_any_buffer_folded(cx);
 
         let (icon, tooltip_label) = if is_collapsed {
-            (IconName::ChevronUpDown, "Expand All Search Results")
+            (IconName::ChevronUpDown, t("Expand All Search Results"))
         } else {
-            (IconName::ChevronDownUp, "Collapse All Search Results")
+            (IconName::ChevronDownUp, t("Collapse All Search Results"))
         };
 
         let expand_button = IconButton::new("project-search-collapse-expand", icon)
@@ -2426,7 +2431,7 @@ impl Render for ProjectSearchBar {
                     "project-search-replace-button",
                     IconName::ReplaceNext,
                     is_search_underway.then_some(ActionButtonState::Disabled),
-                    "Replace Next Match",
+                    t("Replace Next Match"),
                     &ReplaceNext,
                     focus_handle.clone(),
                 ))
@@ -2434,7 +2439,7 @@ impl Render for ProjectSearchBar {
                     "project-search-replace-button",
                     IconName::ReplaceAll,
                     Default::default(),
-                    "Replace All Matches",
+                    t("Replace All Matches"),
                     &ReplaceAll,
                     focus_handle,
                 ));
@@ -2471,7 +2476,7 @@ impl Render for ProjectSearchBar {
                     IconButton::new("project-search-opened-only", IconName::FolderSearch)
                         .shape(IconButtonShape::Square)
                         .toggle_state(self.is_opened_only_enabled(cx))
-                        .tooltip(Tooltip::text("Only Search Open Files"))
+                        .tooltip(Tooltip::text(t("Only Search Open Files")))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_opened_only(window, cx);
                         })),

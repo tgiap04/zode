@@ -5,6 +5,7 @@
 //! how paths translate, so that a file path the other machine prints opens the
 //! file here.
 
+use i18n::mark;
 use std::{collections::HashMap, path::PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -44,7 +45,7 @@ pub fn spawn_task_on_host(
         let session = session.await?;
         cx.update(|cx| session.update(cx, |session, cx| session.ensure_synced(cx)))
             .await
-            .context("copying the project's files")?;
+            .context(mark("copying the project's files"))?;
         let (hidden_project, mappings, shell, is_windows) = cx.update(|cx| {
             let session = session.read(cx);
             let path_style = session.path_style(cx);
@@ -86,7 +87,7 @@ pub fn open_shell_on_host(
         let session = session.await?;
         cx.update(|cx| session.update(cx, |session, cx| session.ensure_synced(cx)))
             .await
-            .context("copying the project's files")?;
+            .context(mark("copying the project's files"))?;
         let (hidden_project, mappings) = cx.update(|cx| {
             let session = session.read(cx);
             (session.project().clone(), mappings(session, cx))
@@ -214,14 +215,14 @@ fn connect(
     cx: &mut App,
 ) -> Task<Result<Entity<ExecutionSession>>> {
     let Some(hosts) = ExecutionHosts::try_global(cx) else {
-        return Task::ready(Err(anyhow::anyhow!(
+        return Task::ready(Err(anyhow::anyhow!(mark(
             "running on another machine is not available"
-        )));
+        ))));
     };
     if !local_project.read(cx).is_local() {
-        return Task::ready(Err(anyhow::anyhow!(
+        return Task::ready(Err(anyhow::anyhow!(mark(
             "only a project on this machine can run things on another one"
-        )));
+        ))));
     }
     let session = hosts.update(cx, |hosts, cx| hosts.session(local_project, host, cx));
     cx.background_spawn(async move { session.await.map_err(anyhow::Error::from) })
@@ -255,7 +256,7 @@ fn translate_task(task: SpawnInTerminal, mappings: &[PathMapping]) -> Result<Spa
         None => mappings
             .first()
             .map(|mapping| mapping.remote_root.clone())
-            .context("the project has no folder to copy")?,
+            .context(mark("the project has no folder to copy"))?,
     };
     Ok(SpawnInTerminal {
         cwd: Some(PathBuf::from(cwd)),

@@ -6,6 +6,7 @@
 //! differ the mapping accepts both -- `Entrypoint` as an array or a string,
 //! `Name` with or without a leading slash, a network object in snake_case.
 
+use i18n::{t, t_context, tr};
 use serde_json::Value;
 
 use crate::inspect::{
@@ -30,77 +31,86 @@ pub(crate) fn inspection(kind: ResourceKind, root: &Value) -> Inspection {
 fn container(root: &Value, sections: &mut SectionList) {
     let state = root.get("State");
     let mut rows = RowList::default();
-    rows.add("Status", state.and_then(|state| text(state.get("Status"))));
     rows.add(
-        "Started",
+        t("Status"),
+        state.and_then(|state| text(state.get("Status"))),
+    );
+    rows.add(
+        t("Started"),
         state.and_then(|state| timestamp_of(state.get("StartedAt"))),
     );
     rows.add(
-        "Finished",
+        t("Finished"),
         state.and_then(|state| timestamp_of(state.get("FinishedAt"))),
     );
     rows.add(
-        "Exit code",
+        t("Exit code"),
         state.and_then(|state| text(state.get("ExitCode"))),
     );
     if state.and_then(|state| flag(state.get("OOMKilled"))) == Some(true) {
-        rows.add("OOM killed", Some(yes_no(true)));
+        rows.add(t("OOM killed"), Some(yes_no(true)));
     }
-    rows.add("Error", state.and_then(|state| text(state.get("Error"))));
+    rows.add(t("Error"), state.and_then(|state| text(state.get("Error"))));
     // Podman has printed this under both names across versions.
     rows.add(
-        "Health",
+        t("Health"),
         state
             .and_then(|state| field(state, &["Health", "Healthcheck"]))
             .and_then(|health| text(health.get("Status"))),
     );
-    rows.add("Restart count", text(root.get("RestartCount")));
-    sections.push("State", rows.0);
+    rows.add(t("Restart count"), text(root.get("RestartCount")));
+    sections.push(t("State"), rows.0);
 
     let config = root.get("Config");
     let mut rows = RowList::default();
     rows.add(
-        "Name",
+        t("Name"),
         text(root.get("Name")).map(|name| name.trim_start_matches('/').to_string()),
     );
-    rows.add("Image", config.and_then(|config| text(config.get("Image"))));
-    rows.add("Image ID", text(root.get("Image")));
+    rows.add(
+        t_context("container", "Image"),
+        config.and_then(|config| text(config.get("Image"))),
+    );
+    rows.add(t("Image ID"), text(root.get("Image")));
     rows.add_command(
-        "Command",
+        t("Command"),
         config.and_then(|config| words(config.get("Cmd"))),
     );
     rows.add_command(
-        "Entrypoint",
+        t("Entrypoint"),
         config.and_then(|config| words(config.get("Entrypoint"))),
     );
     rows.add(
-        "Working dir",
+        t("Working dir"),
         config.and_then(|config| text(config.get("WorkingDir"))),
     );
-    rows.add("User", config.and_then(|config| text(config.get("User"))));
     rows.add(
-        "Hostname",
+        t("User"),
+        config.and_then(|config| text(config.get("User"))),
+    );
+    rows.add(
+        t("Hostname"),
         config.and_then(|config| text(config.get("Hostname"))),
     );
-    rows.add("Created", timestamp_of(root.get("Created")));
-    sections.push("Config", rows.0);
+    rows.add(t("Created"), timestamp_of(root.get("Created")));
+    sections.push(t("Config"), rows.0);
 
     sections.push(
-        "Environment",
+        t("Environment"),
         env_rows(config.and_then(|config| config.get("Env"))),
     );
-    sections.push("Ports", port_rows(root));
-    sections.push("Mounts", mount_rows(root.get("Mounts")));
+    sections.push(t("Ports"), port_rows(root));
+    sections.push(t("Mounts"), mount_rows(root.get("Mounts")));
     sections.push(
-        "Networks",
+        t("Networks"),
         network_rows(dig(root, &["NetworkSettings", "Networks"])),
     );
     sections.push(
-        "Labels",
+        t("Labels"),
         label_rows(config.and_then(|config| config.get("Labels"))),
     );
-    sections.push("Restart policy", restart_policy_rows(root));
-    sections.push("Resources", resource_rows(root.get("HostConfig")));
+    sections.push(t("Restart policy"), restart_policy_rows(root));
+    sections.push(t("Resources"), resource_rows(root.get("HostConfig")));
 }
 
 /// Published ports. A running container's `NetworkSettings.Ports` is the truth;
@@ -132,7 +142,7 @@ fn port_rows(root: &Value) -> Vec<InspectRow> {
                 })
                 .collect();
             let value = if published.is_empty() {
-                "not published".to_string()
+                t("not published").to_string()
             } else {
                 published.join(", ")
             };
@@ -171,10 +181,10 @@ fn network_rows(networks: Option<&Value>) -> Vec<InspectRow> {
         .map(|(name, endpoint)| {
             let mut parts = Vec::new();
             if let Some(address) = text(endpoint.get("IPAddress")) {
-                parts.push(format!("IP {address}"));
+                parts.push(tr!("IP {address}", address));
             }
             if let Some(gateway) = text(endpoint.get("Gateway")) {
-                parts.push(format!("gateway {gateway}"));
+                parts.push(tr!("gateway {gateway}", gateway));
             }
             let aliases: Vec<&str> = endpoint
                 .get("Aliases")
@@ -184,10 +194,10 @@ fn network_rows(networks: Option<&Value>) -> Vec<InspectRow> {
                 .filter_map(Value::as_str)
                 .collect();
             if !aliases.is_empty() {
-                parts.push(format!("aliases {}", aliases.join(", ")));
+                parts.push(tr!("aliases {names}", names = aliases.join(", ")));
             }
             let value = if parts.is_empty() {
-                "connected".to_string()
+                t("connected").to_string()
             } else {
                 parts.join(" · ")
             };
@@ -201,9 +211,9 @@ fn restart_policy_rows(root: &Value) -> Vec<InspectRow> {
         return Vec::new();
     };
     let name = text(policy.get("Name")).unwrap_or_else(|| "no".to_string());
-    let mut rows = vec![InspectRow::new("Policy", name)];
+    let mut rows = vec![InspectRow::new(t("Policy"), name)];
     if let Some(retries) = number(policy.get("MaximumRetryCount")).filter(|retries| *retries > 0) {
-        rows.push(InspectRow::new("Maximum retries", retries.to_string()));
+        rows.push(InspectRow::new(t("Maximum retries"), retries.to_string()));
     }
     rows
 }
@@ -214,7 +224,7 @@ fn resource_rows(host_config: Option<&Value>) -> Vec<InspectRow> {
     };
     let memory = match number(host_config.get("Memory")).filter(|bytes| *bytes > 0) {
         Some(bytes) => format_bytes(bytes),
-        None => "unlimited".to_string(),
+        None => t("unlimited").to_string(),
     };
     let nano_cpus = number(host_config.get("NanoCpus")).filter(|cpus| *cpus > 0);
     let quota = number(host_config.get("CpuQuota")).filter(|quota| *quota > 0);
@@ -222,14 +232,14 @@ fn resource_rows(host_config: Option<&Value>) -> Vec<InspectRow> {
     let cpus = match (nano_cpus, quota, period) {
         (Some(nano), _, _) => trim_decimal(nano as f64 / 1e9),
         (None, Some(quota), Some(period)) => trim_decimal(quota as f64 / period as f64),
-        _ => "unlimited".to_string(),
+        _ => t("unlimited").to_string(),
     };
     let mut rows = vec![
-        InspectRow::new("Memory limit", memory),
-        InspectRow::new("CPU limit", cpus),
+        InspectRow::new(t("Memory limit"), memory),
+        InspectRow::new(t("CPU limit"), cpus),
     ];
     if let Some(limit) = number(host_config.get("PidsLimit")).filter(|limit| *limit > 0) {
-        rows.push(InspectRow::new("PIDs limit", limit.to_string()));
+        rows.push(InspectRow::new(t("PIDs limit"), limit.to_string()));
     }
     rows
 }
@@ -237,41 +247,44 @@ fn resource_rows(host_config: Option<&Value>) -> Vec<InspectRow> {
 fn image(root: &Value, sections: &mut SectionList) {
     let config = root.get("Config");
     let mut rows = RowList::default();
-    rows.add("ID", text(root.get("Id")));
-    rows.add("Tags", joined_strings(root.get("RepoTags")));
-    rows.add("Digests", joined_strings(root.get("RepoDigests")));
-    rows.add("Created", timestamp_of(root.get("Created")));
-    rows.add("Size", number(root.get("Size")).map(format_bytes));
-    rows.add("Architecture", text(root.get("Architecture")));
-    rows.add("OS", text(root.get("Os")));
+    rows.add(t("ID"), text(root.get("Id")));
+    rows.add(t("Tags"), joined_strings(root.get("RepoTags")));
+    rows.add(t("Digests"), joined_strings(root.get("RepoDigests")));
+    rows.add(t("Created"), timestamp_of(root.get("Created")));
+    rows.add(t("Size"), number(root.get("Size")).map(format_bytes));
+    rows.add(t("Architecture"), text(root.get("Architecture")));
+    rows.add(t("OS"), text(root.get("Os")));
     rows.add_command(
-        "Entrypoint",
+        t("Entrypoint"),
         config.and_then(|config| words(config.get("Entrypoint"))),
     );
     rows.add_command(
-        "Command",
+        t("Command"),
         config.and_then(|config| words(config.get("Cmd"))),
     );
     rows.add(
-        "Working dir",
+        t("Working dir"),
         config.and_then(|config| text(config.get("WorkingDir"))),
     );
-    rows.add("User", config.and_then(|config| text(config.get("User"))));
+    rows.add(
+        t("User"),
+        config.and_then(|config| text(config.get("User"))),
+    );
     let exposed: Vec<&str> = sorted_entries(config.and_then(|config| config.get("ExposedPorts")))
         .into_iter()
         .map(|(port, _)| port.as_str())
         .collect();
     rows.add(
-        "Exposed ports",
+        t("Exposed ports"),
         (!exposed.is_empty()).then(|| exposed.join(", ")),
     );
     rows.add(
-        "Layers",
+        t("Layers"),
         list_len(dig(root, &["RootFS", "Layers"])).map(|count| count.to_string()),
     );
-    sections.push("Image", rows.0);
+    sections.push(t_context("container", "Image"), rows.0);
     sections.push(
-        "Environment",
+        t("Environment"),
         env_rows(config.and_then(|config| config.get("Env"))),
     );
     // Docker keeps image labels under Config; Podman also prints them at the
@@ -280,7 +293,7 @@ fn image(root: &Value, sections: &mut SectionList) {
         .and_then(|config| config.get("Labels"))
         .filter(|labels| labels.as_object().is_some_and(|map| !map.is_empty()))
         .or_else(|| root.get("Labels"));
-    sections.push("Labels", label_rows(labels));
+    sections.push(t("Labels"), label_rows(labels));
 }
 
 fn joined_strings(value: Option<&Value>) -> Option<String> {
@@ -295,41 +308,41 @@ fn joined_strings(value: Option<&Value>) -> Option<String> {
 
 fn volume(root: &Value, sections: &mut SectionList) {
     let mut rows = RowList::default();
-    rows.add("Name", text(root.get("Name")));
-    rows.add("Driver", text(root.get("Driver")));
-    rows.add("Mountpoint", text(root.get("Mountpoint")));
-    rows.add("Scope", text(root.get("Scope")));
-    rows.add("Created", timestamp_of(root.get("CreatedAt")));
-    rows.add("Mount count", text(root.get("MountCount")));
-    sections.push("Volume", rows.0);
-    sections.push("Options", option_rows(root.get("Options")));
-    sections.push("Labels", label_rows(root.get("Labels")));
+    rows.add(t("Name"), text(root.get("Name")));
+    rows.add(t("Driver"), text(root.get("Driver")));
+    rows.add(t("Mountpoint"), text(root.get("Mountpoint")));
+    rows.add(t("Scope"), text(root.get("Scope")));
+    rows.add(t("Created"), timestamp_of(root.get("CreatedAt")));
+    rows.add(t("Mount count"), text(root.get("MountCount")));
+    sections.push(t("Volume"), rows.0);
+    sections.push(t("Options"), option_rows(root.get("Options")));
+    sections.push(t("Labels"), label_rows(root.get("Labels")));
 }
 
 /// Docker's network object is PascalCase and Podman's snake_case; each key is
 /// looked up under both.
 fn network(root: &Value, sections: &mut SectionList) {
     let mut rows = RowList::default();
-    rows.add("Name", text(field(root, &["Name", "name"])));
-    rows.add("ID", text(field(root, &["Id", "id"])));
-    rows.add("Driver", text(field(root, &["Driver", "driver"])));
-    rows.add("Scope", text(root.get("Scope")));
-    rows.add("Interface", text(root.get("network_interface")));
+    rows.add(t("Name"), text(field(root, &["Name", "name"])));
+    rows.add(t("ID"), text(field(root, &["Id", "id"])));
+    rows.add(t("Driver"), text(field(root, &["Driver", "driver"])));
+    rows.add(t("Scope"), text(root.get("Scope")));
+    rows.add(t("Interface"), text(root.get("network_interface")));
     rows.add(
-        "Internal",
+        t("Internal"),
         flag(field(root, &["Internal", "internal"])).map(yes_no),
     );
-    rows.add("Attachable", flag(root.get("Attachable")).map(yes_no));
+    rows.add(t("Attachable"), flag(root.get("Attachable")).map(yes_no));
     rows.add(
-        "IPv6",
+        t("IPv6"),
         flag(field(root, &["EnableIPv6", "ipv6_enabled"])).map(yes_no),
     );
-    rows.add("DNS", flag(root.get("dns_enabled")).map(yes_no));
+    rows.add(t("DNS"), flag(root.get("dns_enabled")).map(yes_no));
     rows.add(
-        "Created",
+        t("Created"),
         timestamp_of(field(root, &["Created", "created"])),
     );
-    sections.push("Network", rows.0);
+    sections.push(t("Network"), rows.0);
 
     let configs = dig(root, &["IPAM", "Config"]).or_else(|| root.get("subnets"));
     let ipam: Vec<InspectRow> = configs
@@ -338,13 +351,13 @@ fn network(root: &Value, sections: &mut SectionList) {
         .flatten()
         .flat_map(|config| {
             let subnet = text(field(config, &["Subnet", "subnet"]))
-                .map(|subnet| InspectRow::new("Subnet", subnet));
+                .map(|subnet| InspectRow::new(t("Subnet"), subnet));
             let gateway = text(field(config, &["Gateway", "gateway"]))
-                .map(|gateway| InspectRow::new("Gateway", gateway));
+                .map(|gateway| InspectRow::new(t("Gateway"), gateway));
             subnet.into_iter().chain(gateway)
         })
         .collect();
-    sections.push("IPAM", ipam);
+    sections.push(t("IPAM"), ipam);
 
     let attached: Vec<InspectRow> = sorted_entries(root.get("Containers"))
         .into_iter()
@@ -356,8 +369,11 @@ fn network(root: &Value, sections: &mut SectionList) {
             InspectRow::new(name, addresses.join(", "))
         })
         .collect();
-    sections.push("Containers", attached);
+    sections.push(t("Containers"), attached);
 
-    sections.push("Options", option_rows(field(root, &["Options", "options"])));
-    sections.push("Labels", label_rows(field(root, &["Labels", "labels"])));
+    sections.push(
+        t("Options"),
+        option_rows(field(root, &["Options", "options"])),
+    );
+    sections.push(t("Labels"), label_rows(field(root, &["Labels", "labels"])));
 }

@@ -1,4 +1,5 @@
 #![allow(unused, dead_code)]
+use i18n::{Message, mark, t, tr, tr_message};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::ops::Range;
@@ -116,22 +117,28 @@ pub(crate) const GUTTER_WIDTH: f32 = 19.0;
 pub(crate) const CODE_BLOCK_INSET: f32 = MEDIUM_SPACING_SIZE;
 pub(crate) const CONTROL_SIZE: f32 = 20.0;
 
-const CHANGED_WHILE_SAVING: &str = "The notebook's file was changed somewhere else while it was \
-     being saved. Save again to choose which version to keep.";
+const CHANGED_WHILE_SAVING: &str = mark(
+    "The notebook's file was changed somewhere else while it was \
+     being saved. Save again to choose which version to keep.",
+);
 
 const OTHER_TAB_HAS_CHANGES: &str =
-    "Another tab has unsaved changes to this file. Save or undo them first.";
+    mark("Another tab has unsaved changes to this file. Save or undo them first.");
 
 const OVERWRITE_OTHER_TAB: ConflictPrompt = ConflictPrompt {
-    message: "Another tab has unsaved changes to this file. Do you want to write this notebook over them?",
-    overwrite: "Overwrite Them",
-    discard: "Discard Mine",
+    message: mark(
+        "Another tab has unsaved changes to this file. Do you want to write this notebook over them?",
+    ),
+    overwrite: mark("Overwrite Them"),
+    discard: mark("Discard Mine"),
 };
 
 const OVERWRITE_DISK_AND_OTHER_TAB: ConflictPrompt = ConflictPrompt {
-    message: "This file has changed on disk, and another tab has unsaved changes to it. Do you want to write this notebook over both?",
-    overwrite: "Overwrite Both",
-    discard: "Discard Mine",
+    message: mark(
+        "This file has changed on disk, and another tab has unsaved changes to it. Do you want to write this notebook over both?",
+    ),
+    overwrite: mark("Overwrite Both"),
+    discard: mark("Discard Mine"),
 };
 
 /// How long after its time an automatic save still counts as waiting. Past that
@@ -567,7 +574,7 @@ fn serialize_notebook(
     let cells = value
         .get("cells")
         .and_then(|cells| cells.as_array())
-        .context("a notebook has cells")?
+        .context(mark("a notebook has cells"))?
         .iter()
         .zip(originals)
         .map(|(cell, original)| {
@@ -631,7 +638,7 @@ pub struct NotebookEditor {
     /// Reads the file's newer contents.
     follow_task: Task<()>,
     /// Why the file's newer contents could not be shown.
-    load_error: Option<SharedString>,
+    load_error: Option<Message>,
     cell_map: HashMap<CellId, Cell>,
     /// Images attached to cells that are not Markdown at the moment. Only a
     /// Markdown cell can write them to the file.
@@ -1076,9 +1083,10 @@ impl NotebookEditor {
     }
 
     fn report_unreadable(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
-        self.load_error = Some(
-            format!("The file changed and can no longer be read as a notebook: {error:#}").into(),
-        );
+        self.load_error = Some(tr_message!(
+            "The file changed and can no longer be read as a notebook: {error}",
+            error = Message::of(&error)
+        ));
         cx.emit(ItemEvent::UpdateTab);
         cx.notify();
     }
@@ -1257,7 +1265,7 @@ impl NotebookEditor {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         if save_as.is_none() && !self.can_edit(cx) {
-            return Task::ready(Err(anyhow::anyhow!("This notebook is read-only")));
+            return Task::ready(Err(anyhow::anyhow!(mark("This notebook is read-only"))));
         }
         let buffer = self.notebook_item.read(cx).buffer.clone();
         let is_copy = save_as.is_some();
@@ -1279,8 +1287,8 @@ impl NotebookEditor {
         }
         if shows_older_text {
             let reason = match &self.load_error {
-                Some(load_error) => load_error.to_string(),
-                None => CHANGED_WHILE_SAVING.to_string(),
+                Some(load_error) => load_error.clone(),
+                None => CHANGED_WHILE_SAVING.into(),
             };
             return Task::ready(Err(anyhow::anyhow!(reason)));
         }
@@ -1334,7 +1342,7 @@ impl NotebookEditor {
                 let (notebook, originals, json) = cx
                     .background_spawn(async move {
                         let json = serialize_notebook(&notebook, &originals, &layout)
-                            .context("Failed to serialize notebook")?;
+                            .context(mark("Failed to serialize notebook"))?;
                         anyhow::Ok((notebook, originals, json))
                     })
                     .await?;
@@ -1355,7 +1363,7 @@ impl NotebookEditor {
                 Some(path) if !is_copy => fs
                     .metadata(path)
                     .await
-                    .context("Failed to look at the notebook's file before saving")?
+                    .context(mark("Failed to look at the notebook's file before saving"))?
                     .map(|metadata| metadata.mtime),
                 _ => None,
             };
@@ -1596,18 +1604,18 @@ impl NotebookEditor {
         self.kernel_specification
             .as_ref()
             .map(|spec| spec.name().to_string())
-            .unwrap_or_else(|| "Select Kernel".to_string())
+            .unwrap_or_else(|| t("Select Kernel").to_string())
     }
 
     fn kernel_tooltip(&self) -> String {
-        let mut tooltip = format!(
-            "Kernel: {} ({}). Click to change.",
-            self.kernel_name(),
-            self.kernel.status().to_string()
+        let mut tooltip = tr!(
+            "Kernel: {kernel} ({status}). Click to change.",
+            kernel = self.kernel_name(),
+            status = self.kernel.status().shown()
         );
         if let Kernel::ErroredLaunch(error) = &self.kernel {
             tooltip.push('\n');
-            tooltip.push_str(error);
+            tooltip.push_str(error.shown());
         }
         tooltip
     }
@@ -1667,7 +1675,7 @@ impl NotebookEditor {
         self.kernel_picker_handle.show(window, cx);
         if !self.kernel_picker_handle.is_deployed() {
             self.notify_user(
-                "No kernel matches this notebook. Choose one to run it.".to_string(),
+                t("No kernel matches this notebook. Choose one to run it.").to_string(),
                 cx,
             );
         }
@@ -1733,7 +1741,7 @@ impl NotebookEditor {
                     Err(err) => {
                         log::error!("Kernel failed to start: {:?}", err);
                         this.update(cx, |editor, cx| {
-                            editor.kernel_errored(format!("{err:#}"), cx);
+                            editor.kernel_errored(Message::of(&err), cx);
                         })
                         .log_err();
                     }
@@ -2473,7 +2481,7 @@ impl NotebookEditor {
                                     cx,
                                 )
                                 .tooltip(move |window, cx| {
-                                    Tooltip::for_action("Execute all cells", &RunAll, cx)
+                                    Tooltip::for_action(t("Execute all cells"), &RunAll, cx)
                                 })
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.run_cells(window, cx)),
@@ -2488,7 +2496,7 @@ impl NotebookEditor {
                                 )
                                 .disabled(!can_edit || !has_outputs)
                                 .tooltip(move |window, cx| {
-                                    Tooltip::for_action("Clear all outputs", &ClearOutputs, cx)
+                                    Tooltip::for_action(t("Clear all outputs"), &ClearOutputs, cx)
                                 })
                                 .on_click(
                                     cx.listener(|this, _, window, cx| {
@@ -2508,7 +2516,7 @@ impl NotebookEditor {
                                 )
                                 .disabled(!can_edit || self.selected_cell_index == 0)
                                 .tooltip(move |window, cx| {
-                                    Tooltip::for_action("Move cell up", &MoveCellUp, cx)
+                                    Tooltip::for_action(t("Move cell up"), &MoveCellUp, cx)
                                 })
                                 .on_click(
                                     cx.listener(|this, _, window, cx| {
@@ -2528,7 +2536,7 @@ impl NotebookEditor {
                                         || self.selected_cell_index + 1 >= self.cell_order.len(),
                                 )
                                 .tooltip(move |window, cx| {
-                                    Tooltip::for_action("Move cell down", &MoveCellDown, cx)
+                                    Tooltip::for_action(t("Move cell down"), &MoveCellDown, cx)
                                 })
                                 .on_click(cx.listener(
                                     |this, _, window, cx| this.move_cell_down(window, cx),
@@ -2547,7 +2555,11 @@ impl NotebookEditor {
                                 )
                                 .disabled(!can_edit)
                                 .tooltip(move |window, cx| {
-                                    Tooltip::for_action("Add markdown block", &AddMarkdownBlock, cx)
+                                    Tooltip::for_action(
+                                        t("Add markdown block"),
+                                        &AddMarkdownBlock,
+                                        cx,
+                                    )
                                 })
                                 .on_click(cx.listener(
                                     |this, _, window, cx| this.add_markdown_block(window, cx),
@@ -2562,7 +2574,7 @@ impl NotebookEditor {
                                 )
                                 .disabled(!can_edit)
                                 .tooltip(move |window, cx| {
-                                    Tooltip::for_action("Add code block", &AddCodeBlock, cx)
+                                    Tooltip::for_action(t("Add code block"), &AddCodeBlock, cx)
                                 })
                                 .on_click(cx.listener(
                                     |this, _, window, cx| this.add_code_block(window, cx),
@@ -2576,7 +2588,9 @@ impl NotebookEditor {
                     .items_center()
                     .child(
                         Self::render_notebook_control("more-menu", IconName::Ellipsis, window, cx)
-                            .tooltip(move |window, cx| (Tooltip::text("More options"))(window, cx)),
+                            .tooltip(move |window, cx| {
+                                (Tooltip::text(t("More options")))(window, cx)
+                            }),
                     )
                     .child(Self::button_group(window, cx).child({
                         let kernel_status = self.kernel.status();
@@ -2593,14 +2607,14 @@ impl NotebookEditor {
                             .kernel_specification
                             .as_ref()
                             .map(|spec| spec.name().to_string())
-                            .unwrap_or_else(|| "Select Kernel".to_string());
+                            .unwrap_or_else(|| t("Select Kernel").to_string());
                         IconButton::new("repl", icon)
                             .icon_color(icon_color)
                             .tooltip(move |window, cx| {
-                                Tooltip::text(format!(
-                                    "{} ({}). Click to change kernel.",
-                                    kernel_name,
-                                    kernel_status.to_string()
+                                Tooltip::text(tr!(
+                                    "{kernel} ({status}). Click to change kernel.",
+                                    kernel = kernel_name,
+                                    status = kernel_status.shown()
                                 ))(window, cx)
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2628,28 +2642,29 @@ impl NotebookEditor {
             cx,
         )
         .disabled(!can_change);
-        let convert = if selected_is_markdown {
-            convert
-                .tooltip(|_window, cx| Tooltip::for_action("Convert to code", &ConvertToCode, cx))
-                .on_click(
-                    cx.listener(|this, _, window, cx| {
+        let convert =
+            if selected_is_markdown {
+                convert
+                    .tooltip(|_window, cx| {
+                        Tooltip::for_action(t("Convert to code"), &ConvertToCode, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.convert_cell(CellType::Code, window, cx)
-                    }),
-                )
-        } else {
-            convert
-                .tooltip(|_window, cx| {
-                    Tooltip::for_action("Convert to Markdown", &ConvertToMarkdown, cx)
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.convert_cell(CellType::Markdown, window, cx)
-                }))
-        };
+                    }))
+            } else {
+                convert
+                    .tooltip(|_window, cx| {
+                        Tooltip::for_action(t("Convert to Markdown"), &ConvertToMarkdown, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.convert_cell(CellType::Markdown, window, cx)
+                    }))
+            };
 
         Self::button_group(window, cx).child(convert).child(
             Self::render_notebook_control("delete-cell", IconName::Trash, window, cx)
                 .disabled(!can_change)
-                .tooltip(|_window, cx| Tooltip::for_action("Delete cell", &DeleteCell, cx))
+                .tooltip(|_window, cx| Tooltip::for_action(t("Delete cell"), &DeleteCell, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.delete_cell(window, cx))),
         )
     }
@@ -2741,7 +2756,7 @@ impl NotebookEditor {
                         IconButton::new("restart-kernel", IconName::RotateCw)
                             .icon_size(IconSize::Small)
                             .tooltip(|window, cx| {
-                                Tooltip::for_action("Restart Kernel", &RestartKernel, cx)
+                                Tooltip::for_action(t("Restart Kernel"), &RestartKernel, cx)
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.restart_kernel(&RestartKernel, window, cx);
@@ -2752,7 +2767,7 @@ impl NotebookEditor {
                             .icon_size(IconSize::Small)
                             .disabled(!matches!(kernel_status, KernelStatus::Busy))
                             .tooltip(|window, cx| {
-                                Tooltip::for_action("Interrupt Kernel", &InterruptKernel, cx)
+                                Tooltip::for_action(t("Interrupt Kernel"), &InterruptKernel, cx)
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.interrupt_kernel(&InterruptKernel, window, cx);
@@ -3021,7 +3036,7 @@ impl Render for NotebookEditor {
                         .w_full()
                         .px_2()
                         .py_1()
-                        .child(Label::new(error).color(Color::Error)),
+                        .child(Label::new(error.shown().to_string()).color(Color::Error)),
                 )
             })
             .child(
@@ -3164,7 +3179,7 @@ impl project::ProjectItem for NotebookItem {
                     .update(cx, |project, cx| {
                         project.entry_for_path(&path, cx).map(|entry| entry.id)
                     })
-                    .context("Entry not found")?;
+                    .context(mark("Entry not found"))?;
 
                 let save_turn = cx.update(|cx| save_turn_of(buffer.entity_id(), cx));
                 Ok(cx.new(|_| NotebookItem {
@@ -3472,8 +3487,10 @@ impl Item for NotebookEditor {
             this.update_in(cx, |this, window, cx| {
                 anyhow::ensure!(
                     this.text_versions(cx) == given_up,
-                    "The notebook was edited while its changes were being discarded. \
+                    mark(
+                        "The notebook was edited while its changes were being discarded. \
                      The changes were kept."
+                    )
                 );
                 match parsed {
                     Ok(parsed) => this.show_notebook(parsed, baseline, window, cx),
@@ -3588,7 +3605,7 @@ impl KernelSession for KernelRelay {
         self.forward(cx, |editor, cx| editor.route(message, window, cx));
     }
 
-    fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
+    fn kernel_errored(&mut self, error_message: Message, cx: &mut Context<Self>) {
         self.forward(cx, |editor, cx| editor.kernel_errored(error_message, cx));
     }
 }
@@ -3663,10 +3680,10 @@ impl KernelSession for NotebookEditor {
         }
     }
 
-    fn kernel_errored(&mut self, error_message: String, cx: &mut Context<Self>) {
+    fn kernel_errored(&mut self, error_message: Message, cx: &mut Context<Self>) {
         // What a dead kernel's sockets report next would hide why it died.
         self.kernel_relay = None;
-        self.notify_user(format!("Kernel error: {error_message}"), cx);
+        self.notify_user(tr!("Kernel error: {error}", error = error_message), cx);
         self.kernel = Kernel::ErroredLaunch(error_message);
         self.abandon_runs(cx);
         cx.notify();

@@ -2,13 +2,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod reliability;
+mod serve;
 mod zode;
 
+use agent_toolkit::mcp_servers::{SignedInServer, Started};
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use cli::FORCE_CLI_MODE_ENV_VAR_NAME;
 use client::{Client, ProxySettings, UserStore, parse_zode_link};
 use collections::HashMap;
+use context_server::{
+    remote_server::{self, RemoteServer},
+    shared_sign_in::SharedSignIns,
+};
 use db::kvp::{GlobalKeyValueStore, KeyValueStore};
 use editor::Editor;
 use extension::ExtensionHostProxy;
@@ -18,6 +24,7 @@ use git::GitHostingProviderRegistry;
 use git_ui::clone::clone_and_open;
 use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, UpdateGlobal as _};
 use gpui_platform;
+use i18n::tr_plural;
 
 use gpui_tokio::Tokio;
 use language::LanguageRegistry;
@@ -50,11 +57,12 @@ use uuid::Uuid;
 use workspace::{
     AppState, MultiWorkspace, SerializedWorkspaceLocation, SessionWorkspace, Toast,
     WorkspaceSettings, WorkspaceStore, notifications::NotificationId, restore_multiworkspace,
+    ui_language::ActiveUiLanguage,
 };
 use zode::{
-    OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
-    derive_paths_with_position, handle_cli_connection, handle_keymap_file_changes,
-    initialize_workspace, open_paths_with_positions,
+    OpenListener, OpenRequest, RawOpenRequest, build_window_options, derive_paths_with_position,
+    handle_cli_connection, handle_keymap_file_changes, initialize_workspace,
+    open_paths_with_positions, set_app_menus,
 };
 
 use crate::zode::OpenRequestKind;
@@ -222,7 +230,8 @@ fn main() {
     // description must not be on a command line.
     if let Some(file) = &args.run_mcp {
         match agent_toolkit::mcp_servers::run(file) {
-            Ok(code) => process::exit(code),
+            Ok(Started::Ended(code)) => process::exit(code),
+            Ok(Started::Forward(server)) => return forward_to_signed_in_server(server),
             Err(error) => {
                 eprintln!("Error: {error:#}");
                 process::exit(1);
@@ -292,13 +301,19 @@ fn main() {
 
     let file_errors = init_paths();
     if !file_errors.is_empty() {
+        if args.serve {
+            serve::refuse(&anyhow::anyhow!(
+                "these folders could not be made: {file_errors:?}"
+            ));
+        }
         files_not_created_on_launch(file_errors);
         return;
     }
 
     zlog::init();
 
-    if stdout_is_a_pty() {
+    // The terminal of `--serve` is for talking to the person at it.
+    if stdout_is_a_pty() && !args.serve {
         zlog::init_output_stdout();
     } else {
         let result = zlog::init_output_file(paths::log_file(), Some(paths::old_log_file()));
@@ -361,8 +376,16 @@ fn main() {
     #[cfg(windows)]
     check_for_conpty_dll();
 
-    let app =
-        Application::with_platform(gpui_platform::current_platform(false)).with_assets(Assets);
+    let mut serving = args.serve.then(|| {
+        serve::Serving::begin(paths::data_dir()).unwrap_or_else(|error| serve::refuse(&error))
+    });
+    let app = if serving.is_some() {
+        Application::with_platform(gpui_platform::windowless_platform())
+            .with_quit_mode(QuitMode::Explicit)
+    } else {
+        Application::with_platform(gpui_platform::current_platform(false))
+    }
+    .with_assets(Assets);
 
     let app_db = db::AppDatabase::new();
     let system_id = app.background_executor().spawn(system_id());
@@ -402,6 +425,9 @@ fn main() {
         }
     };
     if failed_single_instance_check {
+        if serving.is_some() {
+            serve::refuse(&serve::already_running(paths::data_dir()));
+        }
         println!("Zode is already running");
         return;
     }
@@ -580,6 +606,11 @@ fn main() {
         Client::set_global(client.clone(), cx);
 
         zode::init(cx);
+        if let Some(serving) = serving.as_mut()
+            && let Err(error) = serving.choose_credentials(cx)
+        {
+            serve::refuse(&error);
+        }
         // Optional sign-in. Reads the keychain and, only if it finds a saved
         // session, the account service — a machine that has never signed in
         // issues no request from here. See `zode_account`'s crate docs.
@@ -668,20 +699,29 @@ fn main() {
         audio::init(cx);
         // After `release_channel::init`: `AutoUpdater::new` reads the global app version,
         // and a zero version would make every release look newer than what is installed.
-        auto_update::init(cx.http_client(), cx);
-        auto_update_ui::init(cx);
-        // After the UI is listening, so a release found at launch reaches it as an offer.
-        auto_update::check_on_launch(cx);
+        // Not while serving: an update is offered in a window and ends in a restart.
+        if serving.is_none() {
+            auto_update::init(cx.http_client(), cx);
+            auto_update_ui::init(cx);
+            // After the UI is listening, so a release found at launch reaches it as an offer.
+            auto_update::check_on_launch(cx);
+        }
         workspace::init(app_state.clone(), cx);
+        workspace::ui_language::follow_setting(cx);
         // Used to be reached via `collab_ui::init`; that crate is gone, so the
         // title bar has to be initialized directly or no workspace ever gets
         // one (`Workspace::titlebar_item` stays `None` and renders nothing).
         title_bar::init(cx);
-        ui_prompt::init(cx);
+        // The questions it draws in a window would wait for an answer for ever; the platform
+        // refuses its own.
+        if serving.is_none() {
+            ui_prompt::init(cx);
+        }
 
         go_to_line::init(cx);
         file_finder::init(cx);
         tab_switcher::init(cx);
+        jump_palette::init(cx);
         outline::init(cx);
         project_symbols::init(cx);
         project_panel::init(cx);
@@ -717,9 +757,12 @@ fn main() {
         container_ui::init(cx);
         devices_ui::init(cx);
         github_ui::init(cx);
+        issue_trackers_ui::init(cx);
+        code_hosts_ui::init(cx);
         translate::init(cx);
         translate_settings::init(cx);
         translate_ui::init(cx);
+        dictation::init(cx);
         floating_pane::init(cx);
         feedback::init(cx);
         markdown_preview::init(cx);
@@ -729,6 +772,7 @@ fn main() {
         settings_ui::init(cx);
         keymap_editor::init(cx);
         extensions_ui::init(cx);
+        extension_panels::init(cx);
         inspector_ui::init(app_state.clone(), cx);
         json_schema_store::init(cx);
         miniprofiler_ui::init(*STARTUP_TIME.get().unwrap(), cx);
@@ -786,8 +830,15 @@ fn main() {
         #[cfg(debug_assertions)]
         watch_languages(app_state.fs.clone(), app_state.languages.clone(), cx);
 
-        let menus = app_menus(cx);
-        cx.set_menus(menus);
+        set_app_menus(cx);
+        cx.observe_global::<ActiveUiLanguage>(set_app_menus)
+            .detach();
+        if let Some(serving) = serving {
+            serving.prepare(cx);
+            initialize_workspace(app_state.clone(), cx);
+            serve::run(args.paths_or_urls, open_rx, app_state, cx);
+            return;
+        }
         initialize_workspace(app_state.clone(), cx);
 
         cx.activate(true);
@@ -1227,14 +1278,11 @@ pub(crate) async fn restore_or_create_workspace(
         }
 
         if error_count > 0 {
-            let message = if error_count == 1 {
-                "Failed to restore 1 workspace. Check logs for details.".to_string()
-            } else {
-                format!(
-                    "Failed to restore {} workspaces. Check logs for details.",
-                    error_count
-                )
-            };
+            let message = tr_plural!(
+                error_count,
+                "Failed to restore 1 workspace. Check logs for details.",
+                "Failed to restore {count} workspaces. Check logs for details."
+            );
 
             // Try to find an active workspace to show the toast
             let toast_shown = cx.update(|cx| {
@@ -1410,6 +1458,95 @@ fn stdout_is_a_pty() -> bool {
     !*FORCE_CLI_MODE && io::stdout().is_terminal()
 }
 
+/// Speaks to `server` for the agent at the other end of the standard streams,
+/// until the agent closes them. The token is added here and is on none of them.
+fn forward_to_signed_in_server(server: SignedInServer) {
+    if let Some(directory) = server.user_data_dir.as_ref().and_then(|dir| dir.to_str()) {
+        paths::set_custom_data_dir(directory);
+    }
+    // For the credential store, which GPUI reaches. It opens no window.
+    Application::with_platform(gpui_platform::current_platform(true)).run(move |cx| {
+        let version = AppVersion::load(
+            option_env!("ZODE_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+            option_env!("ZODE_BUILD_ID"),
+            None,
+        );
+        release_channel::init(version, cx);
+        gpui_tokio::init(cx);
+        settings::init(cx);
+        // Where the Zode that started the agent keeps the sign-in.
+        if serve::is_serving(paths::data_dir()) {
+            serve::use_saved_file(cx);
+        }
+        cx.spawn(async move |cx| {
+            let code = match forward_until_closed(server, cx).await {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("Error: {error:#}");
+                    1
+                }
+            };
+            process::exit(code)
+        })
+        .detach();
+    });
+}
+
+async fn forward_until_closed(server: SignedInServer, cx: &mut AsyncApp) -> Result<()> {
+    let address = url::Url::parse(&server.url)
+        .ok()
+        .context("The server's address is not a URL")?;
+    // For the proxy. Without a file, or with a broken one, the defaults hold.
+    if let Ok(contents) = std::fs::read_to_string(paths::settings_file()) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.set_user_settings(&contents, cx).result()
+            })
+        })
+        .log_err();
+    }
+    let (server, executor) = cx.update(|cx| {
+        let user_agent = format!("Zode/{}", AppVersion::global(cx));
+        let http_client = {
+            let _guard = Tokio::handle(cx).enter();
+            Arc::new(ReqwestClient::proxy_and_user_agent(
+                ProxySettings::get_global(cx).proxy_url(),
+                &user_agent,
+            )?)
+        };
+        let access = SharedSignIns::new(
+            zode_credentials_provider::global(cx),
+            http_client.clone(),
+            agent_toolkit::mcp_servers::sign_in_locks(),
+        )
+        .access(&address, &cx.to_async());
+        let server = RemoteServer::new(http_client, address, &server.headers, Some(access))?;
+        anyhow::Ok((server, cx.background_executor().clone()))
+    })?;
+
+    // Reading blocks, and may never end.
+    let (line_sender, lines) = futures::channel::mpsc::unbounded();
+    std::thread::Builder::new()
+        .name("mcp-input".into())
+        .spawn(move || {
+            for line in std::io::stdin().lines() {
+                let is_wanted = line.is_ok_and(|line| line_sender.unbounded_send(line).is_ok());
+                if !is_wanted {
+                    return;
+                }
+            }
+        })?;
+    let forwarded = remote_server::forward(&server, lines, |line| {
+        use std::io::Write as _;
+        let mut output = std::io::stdout().lock();
+        writeln!(output, "{line}")?;
+        output.flush()
+    })
+    .await;
+    server.finish(&executor).await;
+    forwarded.context("The agent stopped listening")
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "zode", disable_version_flag = true, max_term_width = 100)]
 struct Args {
@@ -1458,6 +1595,13 @@ struct Args {
     /// Instructs zed to run as a dev server on this machine. (not implemented)
     #[arg(long)]
     dev_server_token: Option<String>,
+
+    /// Runs Zode without a window, to be controlled from your paired devices.
+    ///
+    /// Needs no display, so it runs on a server or over SSH. The projects of
+    /// last time are opened, and the folders given. It runs until Ctrl-C.
+    #[arg(long, conflicts_with_all = ["diff", "dev_container", "system_specs"])]
+    serve: bool,
 
     /// Prints system specs.
     ///

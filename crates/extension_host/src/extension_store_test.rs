@@ -5,10 +5,13 @@ use crate::{
 };
 use async_compression::futures::bufread::GzipEncoder;
 use collections::{BTreeMap, HashSet};
-use extension::ExtensionHostProxy;
+use extension::{
+    ExtensionHostProxy, ExtensionPanelProxy, PanelEvent, PanelExtension, PanelPart, PanelTree,
+    ProjectStorageDelegate, TextStyle,
+};
 use fs::{FakeFs, Fs, RealFs};
 use futures::{AsyncReadExt, FutureExt, StreamExt, io::BufReader};
-use gpui::{AppContext as _, BackgroundExecutor, TestAppContext};
+use gpui::{App, AppContext as _, BackgroundExecutor, TestAppContext};
 use http_client::{FakeHttpClient, Response};
 use language::{BinaryStatus, LanguageMatcher, LanguageName, LanguageRegistry};
 use language_extension::LspAccess;
@@ -169,6 +172,8 @@ async fn test_extension_store(cx: &mut TestAppContext) {
                         debug_locators: Default::default(),
                         database_drivers: Default::default(),
                         language_model_providers: BTreeMap::default(),
+                        panels: BTreeMap::default(),
+                        file_views: BTreeMap::default(),
                     }),
                     dev: false,
                 },
@@ -201,6 +206,8 @@ async fn test_extension_store(cx: &mut TestAppContext) {
                         debug_locators: Default::default(),
                         database_drivers: Default::default(),
                         language_model_providers: BTreeMap::default(),
+                        panels: BTreeMap::default(),
+                        file_views: BTreeMap::default(),
                     }),
                     dev: false,
                 },
@@ -379,6 +386,8 @@ async fn test_extension_store(cx: &mut TestAppContext) {
                 debug_locators: Default::default(),
                 database_drivers: Default::default(),
                 language_model_providers: BTreeMap::default(),
+                panels: BTreeMap::default(),
+                file_views: BTreeMap::default(),
             }),
             dev: false,
         },
@@ -1036,4 +1045,180 @@ fn init_test(cx: &mut TestAppContext) {
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         gpui_tokio::init(cx);
     });
+}
+
+#[derive(Default)]
+struct PanelRecorder {
+    extensions: Mutex<Vec<Arc<dyn PanelExtension>>>,
+    unregistered: Mutex<Vec<Arc<str>>>,
+}
+
+struct RecordingPanelProxy(Arc<PanelRecorder>);
+
+impl ExtensionPanelProxy for RecordingPanelProxy {
+    fn register_panels(&self, extension: Arc<dyn PanelExtension>, _: &mut App) {
+        self.0.extensions.lock().push(extension);
+    }
+
+    fn unregister_panels(&self, extension_id: Arc<str>, _: &mut App) {
+        self.0.unregistered.lock().push(extension_id);
+    }
+
+    fn request_redraw(&self, _: Arc<str>, _: Arc<str>, _: std::time::Duration) {}
+}
+
+#[derive(Default)]
+struct StorageInMemory(Mutex<BTreeMap<String, String>>);
+
+impl ProjectStorageDelegate for StorageInMemory {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.lock().get(key).cloned()
+    }
+
+    fn set(&self, key: String, value: String) -> anyhow::Result<()> {
+        self.0.lock().insert(key, value);
+        Ok(())
+    }
+
+    fn remove(&self, key: &str) {
+        self.0.lock().remove(key);
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.0.lock().keys().cloned().collect()
+    }
+}
+
+// The name matches the longer time limit given to the test above, since this
+// one compiles an extension too.
+#[gpui::test]
+async fn test_extension_store_with_test_extension_that_has_panels(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+
+    let root_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let sample_dir = root_dir.join("extensions/panels-example");
+    let extensions_tree = TempTree::new(json!({ "installed": {}, "work": {} }));
+    let recorder = Arc::new(PanelRecorder::default());
+    let proxy = Arc::new(ExtensionHostProxy::new());
+    proxy.register_panel_proxy(RecordingPanelProxy(recorder.clone()));
+
+    let fs = Arc::new(RealFs::new(None, cx.executor()));
+    let store = cx.new(|cx| {
+        ExtensionStore::new(
+            extensions_tree.path().canonicalize().unwrap(),
+            Some(root_dir.join("target")),
+            proxy,
+            fs,
+            FakeHttpClient::with_404_response(),
+            FakeHttpClient::with_404_response(),
+            None,
+            NodeRuntime::unavailable(),
+            cx,
+        )
+    });
+    let mut events = cx.events(&store);
+    let executor = cx.executor();
+    let _task = cx.executor().spawn(async move {
+        while let Some(event) = events.next().await {
+            if let Event::StartedReloading = event {
+                executor.advance_clock(RELOAD_DEBOUNCE_DURATION);
+            }
+        }
+    });
+
+    store
+        .update(cx, |store, cx| store.install_dev_extension(sample_dir, cx))
+        .await
+        .unwrap();
+    let extension = recorder
+        .extensions
+        .lock()
+        .last()
+        .cloned()
+        .expect("the panels should be registered");
+    assert!(extension.manifest().panels.contains_key("todo"));
+
+    let storage = Arc::new(StorageInMemory::default());
+    let draw =
+        |event: Option<PanelEvent>| extension.draw_panel("todo".into(), event, storage.clone());
+    let parts = |tree: &PanelTree| {
+        tree.root()
+            .children
+            .iter()
+            .map(|child| child.part.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let tree = draw(None).await.unwrap();
+    assert!(parts(&tree).contains(&PanelPart::Text {
+        content: "Nothing to do.".into(),
+        style: TextStyle::Muted,
+    }));
+    draw(Some(PanelEvent::Changed {
+        id: "title".into(),
+        value: "Wash ü".into(),
+    }))
+    .await
+    .unwrap();
+    draw(Some(PanelEvent::Pressed { id: "add".into() }))
+        .await
+        .unwrap();
+    let tree = draw(Some(PanelEvent::Toggled {
+        id: "task-0".into(),
+        checked: true,
+    }))
+    .await
+    .unwrap();
+    assert!(parts(&tree).contains(&PanelPart::Checkbox {
+        id: "task-0".into(),
+        label: "Wash ü".into(),
+        checked: true,
+        disabled: false,
+    }));
+    assert!(parts(&tree).contains(&PanelPart::Progress {
+        label: Some("1 of 1 done".into()),
+        value: Some(1.),
+    }));
+    assert_eq!(storage.keys(), ["draft", "tasks"]);
+
+    let tree = extension
+        .draw_file_view(
+            "tally".into(),
+            "apples: 3\n\npears: 4\n".into(),
+            None,
+            storage.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(parts(&tree).contains(&PanelPart::Table {
+        columns: vec!["Name".into(), "Count".into()],
+        rows: vec![
+            vec!["apples".into(), "3".into()],
+            vec!["pears".into(), "4".into()],
+        ],
+    }));
+
+    // Its own error, after which it goes on.
+    let error = extension
+        .draw_file_view("tally".into(), "apples".into(), None, storage.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "line 1 has no colon");
+    draw(Some(PanelEvent::Refresh)).await.unwrap();
+
+    recorder.unregistered.lock().clear();
+    store
+        .update(cx, |store, cx| {
+            store.uninstall_extension("panels-example".into(), cx)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        *recorder.unregistered.lock(),
+        [Arc::<str>::from("panels-example")]
+    );
 }

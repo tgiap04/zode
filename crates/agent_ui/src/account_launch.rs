@@ -9,8 +9,11 @@ use agent_toolkit::accounts::{self, Account, Accounts, Provider};
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 use gpui::{App, Global};
+use i18n::{mark, tr};
 use project::agent_server_store::{AgentId, CLAUDE_CODE_AGENT_ID, CODEX_AGENT_ID};
 use task::{Shell, SpawnInTerminal, TaskId};
+
+pub(crate) mod separate;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AccountLaunch {
@@ -18,6 +21,8 @@ pub(crate) struct AccountLaunch {
     pub(crate) env: Vec<(String, String)>,
 }
 
+/// `None` for an agent with no accounts, and for one whose accounts have no
+/// usage or limits to follow: those are [`separate`].
 pub(crate) fn provider(agent: &AgentId) -> Option<Provider> {
     match agent.as_ref() {
         CLAUDE_CODE_AGENT_ID => Some(Provider::Claude),
@@ -26,8 +31,62 @@ pub(crate) fn provider(agent: &AgentId) -> Option<Provider> {
     }
 }
 
+/// Whether an agent of this kind may run under another account than its CLI's
+/// own.
+pub(crate) fn has_accounts(agent: &AgentId) -> bool {
+    provider(agent).is_some() || separate::cli(agent).is_some()
+}
+
+/// What an agent about to start runs under. `chosen` is the account of its last
+/// launch when it is to stay there, and `resumes` the session it carries on or
+/// branches off, which some CLIs find under one account only. Blocking.
+pub(crate) fn prepare_launch(
+    agent: &AgentId,
+    chosen: Option<Option<PathBuf>>,
+    resumes: Option<&str>,
+) -> Result<Option<AccountLaunch>> {
+    match account_for(agent, chosen, resumes) {
+        AccountFor::NewSession => prepare(agent),
+        AccountFor::Home(home) => prepare_home(agent, home),
+        AccountFor::Session(session) => account_of_session(agent, session),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AccountFor<'a> {
+    /// The one in use.
+    NewSession,
+    Home(Option<PathBuf>),
+    /// The one that holds it.
+    Session(&'a str),
+}
+
+fn account_for<'a>(
+    agent: &AgentId,
+    chosen: Option<Option<PathBuf>>,
+    resumes: Option<&'a str>,
+) -> AccountFor<'a> {
+    match (separate::cli(agent), resumes, chosen) {
+        (Some(_), Some(session), _) => AccountFor::Session(session),
+        (_, _, Some(home)) => AccountFor::Home(home),
+        (_, _, None) => AccountFor::NewSession,
+    }
+}
+
+/// The account to run a command about the session `id` under, `None` when that
+/// is the CLI's own. Blocking.
+pub(crate) fn account_of_session(agent: &AgentId, id: &str) -> Result<Option<AccountLaunch>> {
+    let Some(cli) = separate::cli(agent) else {
+        return Ok(None);
+    };
+    prepare_home(agent, separate::home_holding(cli, id)?)
+}
+
 /// `None` when the agent runs under its CLI's own sign-in. Blocking.
-pub(crate) fn prepare(agent: &AgentId) -> Result<Option<AccountLaunch>> {
+fn prepare(agent: &AgentId) -> Result<Option<AccountLaunch>> {
+    if let Some(cli) = separate::cli(agent) {
+        return separate::prepare(cli);
+    }
     let Some(provider) = provider(agent) else {
         return Ok(None);
     };
@@ -69,7 +128,13 @@ pub(crate) fn prepare_home(
     agent: &AgentId,
     home: Option<std::path::PathBuf>,
 ) -> Result<Option<AccountLaunch>> {
-    let (Some(provider), Some(home)) = (provider(agent), home) else {
+    let Some(home) = home else {
+        return Ok(None);
+    };
+    if let Some(cli) = separate::cli(agent) {
+        return separate::prepare_home(cli, &home).map(Some);
+    }
+    let Some(provider) = provider(agent) else {
         return Ok(None);
     };
     let accounts: Accounts = agent_toolkit::store::load(&accounts::file())?;
@@ -79,7 +144,7 @@ pub(crate) fn prepare_home(
         .iter()
         .filter(|account| account.provider == provider)
         .find(|account| accounts::home(&root, account).is_ok_and(|other| other == home))
-        .context("That account was removed")?;
+        .context(mark("That account was removed"))?;
     prepare_account(account).map(Some)
 }
 
@@ -143,12 +208,13 @@ fn launch_under(
 /// command line itself, after any profile. The shell is a plain one whatever
 /// the user's is, so that what is quoted here is quoted for the right one.
 pub(crate) fn sign_in_task(
-    account: &Account,
+    id: &str,
+    label: &str,
     program: &Path,
+    args: &[&str],
     launch: AccountLaunch,
 ) -> SpawnInTerminal {
-    let label = format!("Sign in: {}", account.label);
-    let args = account.provider.sign_in_args();
+    let label = tr!("Sign in: {label}", label);
     let (shell, command) = if cfg!(windows) {
         let shell = Shell::WithArguments {
             program: "powershell.exe".into(),
@@ -161,7 +227,7 @@ pub(crate) fn sign_in_task(
         (shell, posix_line(program, args, &launch.env))
     };
     SpawnInTerminal {
-        id: TaskId(format!("agent-sign-in:{}", account.id)),
+        id: TaskId(format!("agent-sign-in:{id}")),
         full_label: label.clone(),
         command_label: label.clone(),
         label,
@@ -207,16 +273,23 @@ fn powershell_line(program: &Path, args: &[&str], env: &[(String, String)]) -> S
     line
 }
 
-fn posix_line(program: &Path, args: &[&str], env: &[(String, String)]) -> String {
-    let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
-    let mut line: String = env
-        .iter()
+fn posix_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// What to put before a command for it alone to have these set.
+fn posix_variables(env: &[(String, String)]) -> String {
+    env.iter()
         .filter(|(name, _)| is_variable_name(name))
-        .map(|(name, value)| format!("{name}={} ", quote(value)))
-        .collect();
-    line.push_str(&quote(&program.to_string_lossy()));
+        .map(|(name, value)| format!("{name}={} ", posix_quote(value)))
+        .collect()
+}
+
+fn posix_line(program: &Path, args: &[&str], env: &[(String, String)]) -> String {
+    let mut line = posix_variables(env);
+    line.push_str(&posix_quote(&program.to_string_lossy()));
     for arg in args {
-        line.push_str(&format!(" {}", quote(arg)));
+        line.push_str(&format!(" {}", posix_quote(arg)));
     }
     line
 }
@@ -228,37 +301,37 @@ struct SignIns(HashMap<String, Weak<()>>);
 
 impl Global for SignIns {}
 
-pub(crate) fn signing_in(account: &Account, cx: &mut App) -> Rc<()> {
+pub(crate) fn signing_in(id: &str, cx: &mut App) -> Rc<()> {
     let sign_ins = &mut cx.default_global::<SignIns>().0;
     sign_ins.retain(|_, sign_in| sign_in.strong_count() > 0);
-    if let Some(sign_in) = sign_ins.get(&account.id).and_then(Weak::upgrade) {
+    if let Some(sign_in) = sign_ins.get(id).and_then(Weak::upgrade) {
         return sign_in;
     }
     let sign_in = Rc::new(());
-    sign_ins.insert(account.id.clone(), Rc::downgrade(&sign_in));
+    sign_ins.insert(id.to_string(), Rc::downgrade(&sign_in));
     sign_in
 }
 
 /// Why the account cannot be taken away now, as far as this Zode's tabs and
 /// terminals go.
-pub(crate) fn in_use(account: &Account, home: &Path, cx: &App) -> Option<String> {
+pub(crate) fn in_use(id: &str, label: &str, home: &Path, cx: &App) -> Option<String> {
     let signing_in = cx
         .try_global::<SignIns>()
-        .and_then(|sign_ins| sign_ins.0.get(&account.id))
+        .and_then(|sign_ins| sign_ins.0.get(id))
         .is_some_and(|sign_in| sign_in.strong_count() > 0);
     if signing_in {
-        return Some(format!(
-            "A terminal is signing in to {}. Finish or close it first.",
-            account.label
+        return Some(tr!(
+            "A terminal is signing in to {label}. Finish or close it first.",
+            label
         ));
     }
     crate::all_agent_tabs(cx)
         .iter()
         .any(|tab| tab.read(cx).runs_under(home, cx))
         .then(|| {
-            format!(
-                "An open agent is running under {}. Close it first.",
-                account.label
+            tr!(
+                "An open agent is running under {label}. Close it first.",
+                label
             )
         })
 }
@@ -315,6 +388,38 @@ mod tests {
         }
     }
 
+    /// Claude Code's and Codex's accounts share their sessions, so there the
+    /// account in use may take one over. The others' hold their own.
+    #[test]
+    fn a_resumed_session_goes_to_the_account_that_holds_it() {
+        let work = Some(PathBuf::from("/accounts/work"));
+        let opencode = AgentId::new(project::OPENCODE_AGENT_ID);
+        let claude = AgentId::new(CLAUDE_CODE_AGENT_ID);
+        for chosen in [None, Some(None), Some(work.clone())] {
+            assert_eq!(
+                account_for(&opencode, chosen, Some("ses_1")),
+                AccountFor::Session("ses_1")
+            );
+        }
+        assert_eq!(
+            account_for(&opencode, None, None),
+            AccountFor::NewSession,
+            "a new one is under the account in use"
+        );
+        assert_eq!(
+            account_for(&opencode, Some(work.clone()), None),
+            AccountFor::Home(work.clone())
+        );
+        assert_eq!(
+            account_for(&claude, None, Some("0b1c")),
+            AccountFor::NewSession
+        );
+        assert_eq!(
+            account_for(&claude, Some(work.clone()), Some("0b1c")),
+            AccountFor::Home(work)
+        );
+    }
+
     #[gpui::test]
     fn an_account_is_in_use_while_a_terminal_signs_in_to_it(cx: &mut gpui::TestAppContext) {
         let mut accounts = Accounts::default();
@@ -322,14 +427,16 @@ mod tests {
         let other = accounts.add(Provider::Claude, "Home");
         let home = Path::new("/nowhere");
         cx.update(|cx| {
-            assert_eq!(in_use(&account, home, cx), None);
-            let first = signing_in(&account, cx);
-            let second = signing_in(&account, cx);
+            let in_use =
+                |account: &Account, cx: &App| in_use(&account.id, &account.label, home, cx);
+            assert_eq!(in_use(&account, cx), None);
+            let first = signing_in(&account.id, cx);
+            let second = signing_in(&account.id, cx);
             drop(first);
-            assert!(in_use(&account, home, cx).is_some_and(|why| why.contains("Work")));
-            assert_eq!(in_use(&other, home, cx), None);
+            assert!(in_use(&account, cx).is_some_and(|why| why.contains("Work")));
+            assert_eq!(in_use(&other, cx), None);
             drop(second);
-            assert_eq!(in_use(&account, home, cx), None);
+            assert_eq!(in_use(&account, cx), None);
         });
     }
 
@@ -368,7 +475,8 @@ mod tests {
                 ("CLAUDE_CONFIG_DIR".into(), "the account's".into()),
             ],
         };
-        let task = sign_in_task(&account, &program, launch);
+        let args = account.provider.sign_in_args();
+        let task = sign_in_task(&account.id, &account.label, &program, args, launch);
         let prepared = terminal_view::terminal_panel::prepare_task_for_spawn(
             &task,
             &task.shell,

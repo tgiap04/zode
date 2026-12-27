@@ -7,6 +7,7 @@ mod status_item;
 mod tray;
 
 use gpui::{App, Entity, Global, Notification, SharedString, Subscription};
+use i18n::{t, tr};
 use reminders::{FocusPhase, ReminderEvent, ReminderKind, Reminders, RemindersSettings};
 use settings::Settings as _;
 
@@ -107,14 +108,14 @@ pub(crate) fn surface_border(cx: &App) -> gpui::Hsla {
 /// Title and body for a reminder that came due.
 pub fn reminder_text(kind: ReminderKind) -> (&'static str, &'static str) {
     match kind {
-        ReminderKind::Water => ("Time for some water", "Drink a glass of water."),
+        ReminderKind::Water => (t("Time for some water"), t("Drink a glass of water.")),
         ReminderKind::EyeBreak => (
-            "Rest your eyes",
-            "Look at something 6 m (20 ft) away for 20 seconds.",
+            t("Rest your eyes"),
+            t("Look at something 6 m (20 ft) away for 20 seconds."),
         ),
         ReminderKind::StandUp => (
-            "Time to stand up",
-            "Stand up, stretch and move for a minute.",
+            t("Time to stand up"),
+            t("Stand up, stretch and move for a minute."),
         ),
     }
 }
@@ -124,21 +125,24 @@ pub fn focus_text(phase: FocusPhase, settings: &RemindersSettings) -> (String, S
     let minutes = |duration: std::time::Duration| duration.as_secs() / 60;
     match phase {
         FocusPhase::Focus => (
-            "Back to focus".into(),
-            format!("Focus for {} minutes.", minutes(settings.focus.focus)),
+            t("Back to focus").into(),
+            tr!(
+                "Focus for {minutes} minutes.",
+                minutes = minutes(settings.focus.focus)
+            ),
         ),
         FocusPhase::ShortBreak => (
-            "Take a short break".into(),
-            format!(
-                "{} minutes. Step away from the screen.",
-                minutes(settings.focus.short_break)
+            t("Take a short break").into(),
+            tr!(
+                "{minutes} minutes. Step away from the screen.",
+                minutes = minutes(settings.focus.short_break)
             ),
         ),
         FocusPhase::LongBreak => (
-            "Take a long break".into(),
-            format!(
-                "{} minutes. You have earned it.",
-                minutes(settings.focus.long_break)
+            t("Take a long break").into(),
+            tr!(
+                "{minutes} minutes. You have earned it.",
+                minutes = minutes(settings.focus.long_break)
             ),
         ),
     }

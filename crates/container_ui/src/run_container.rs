@@ -17,6 +17,7 @@ use gpui::{
     App, ClickEvent, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, ScrollHandle,
     Task, WeakEntity, Window,
 };
+use i18n::{mark, t, tr, translate};
 use ui::{
     Checkbox, ContextMenu, KeyBinding, Modal, ModalFooter, ModalHeader, PopoverMenu, Section,
     ToggleState, prelude::*,
@@ -92,7 +93,8 @@ impl Focusable for RunContainer {
 
 /// Says what the field does with what is typed: quotes keep a space inside a
 /// word, and a backslash is just a backslash -- `a\ b` is two words, not one.
-const COMMAND_PLACEHOLDER: &str = "replaces the image's own; quotes group words, no \\ escapes";
+const COMMAND_PLACEHOLDER: &str =
+    mark("replaces the image's own; quotes group words, no \\ escapes");
 
 fn blank(rule: Rule, placeholder: &str, window: &mut Window, cx: &mut App) -> Field {
     Field::new("", placeholder, "", rule, window, cx)
@@ -126,7 +128,7 @@ impl PortRow {
                 container,
                 protocol: self.protocol,
             })),
-            _ => Err("A port is a number from 1 to 65535".to_string()),
+            _ => Err(t("A port is a number from 1 to 65535").to_string()),
         }
     }
 }
@@ -135,7 +137,7 @@ impl EnvRow {
     fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             key: blank(Rule::optional(check_env_key), "KEY", window, cx),
-            value: blank(Rule::optional(any_text), "value", window, cx),
+            value: blank(Rule::optional(any_text), t("value"), window, cx),
         }
     }
 
@@ -147,7 +149,7 @@ impl EnvRow {
             return Ok(None);
         }
         if key.is_empty() {
-            return Err("A variable needs a name".to_string());
+            return Err(t("A variable needs a name").to_string());
         }
         check_env_key(&key)?;
         Ok(Some((key, value)))
@@ -159,7 +161,7 @@ impl MountRow {
         Self {
             source: blank(
                 Rule::optional(check_mount_path),
-                "volume or /host/path",
+                t("volume or /host/path"),
                 window,
                 cx,
             ),
@@ -179,7 +181,7 @@ impl MountRow {
             return Ok(None);
         }
         if source.is_empty() || target.is_empty() {
-            return Err("A mount needs both a source and a target".to_string());
+            return Err(t("A mount needs both a source and a target").to_string());
         }
         check_mount_path(&source)?;
         check_mount_path(&target)?;
@@ -204,7 +206,7 @@ impl RunContainer {
             backend,
             panel,
             name: Field::new(
-                "Name (optional)",
+                t("Name (optional)"),
                 "my-container",
                 "",
                 Rule::optional(check_name),
@@ -215,8 +217,8 @@ impl RunContainer {
             env: Vec::new(),
             mounts: Vec::new(),
             command: Field::new(
-                "Command (optional)",
-                COMMAND_PLACEHOLDER,
+                t("Command (optional)"),
+                translate(COMMAND_PLACEHOLDER),
                 "",
                 Rule::optional(|text| split_command(text).map(|_| ())),
                 window,
@@ -378,8 +380,10 @@ impl RunContainer {
                 Ok((program, args)) => {
                     Preview::Command(mask_secrets_in_text(&command_line(&program, &args)))
                 }
-                Err(ContainerError::Invalid { detail }) => Preview::Refused(detail),
-                Err(error) => Preview::Refused(error.to_string()),
+                Err(ContainerError::Invalid { detail }) => {
+                    Preview::Refused(detail.shown().to_string())
+                }
+                Err(error) => Preview::Refused(error.shown()),
             },
         };
         self.previewed = Some((wanted, preview.clone()));
@@ -398,7 +402,7 @@ impl RunContainer {
         let (program, args) = match self.backend.run_command(&spec) {
             Ok(command) => command,
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.error = Some(error.shown());
                 cx.notify();
                 return;
             }
@@ -529,7 +533,7 @@ fn section_header(
         .child(
             IconButton::new(id, IconName::Plus)
                 .icon_size(IconSize::XSmall)
-                .tooltip(move |_window, cx| ui::Tooltip::simple(format!("Add {title}"), cx))
+                .tooltip(move |_window, cx| ui::Tooltip::simple(tr!("Add {title}", title), cx))
                 .on_click(on_add),
         )
 }
@@ -580,7 +584,7 @@ impl Render for RunContainer {
                         .child(
                             IconButton::new(("container-run-port-remove", index), IconName::Close)
                                 .icon_size(IconSize::XSmall)
-                                .tooltip(|_window, cx| ui::Tooltip::simple("Remove", cx))
+                                .tooltip(|_window, cx| ui::Tooltip::simple(t("Remove"), cx))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.remove_port(index, cx)
                                 })),
@@ -605,7 +609,7 @@ impl Render for RunContainer {
                                 IconName::Close,
                             )
                             .icon_size(IconSize::XSmall)
-                            .tooltip(|_window, cx| ui::Tooltip::simple("Remove", cx))
+                            .tooltip(|_window, cx| ui::Tooltip::simple(t("Remove"), cx))
                             .on_click(cx.listener(
                                 move |this, _, _window, cx| this.remove_variable(index, cx),
                             )),
@@ -650,7 +654,7 @@ impl Render for RunContainer {
                         .child(
                             IconButton::new(("container-run-mount-remove", index), IconName::Close)
                                 .icon_size(IconSize::XSmall)
-                                .tooltip(|_window, cx| ui::Tooltip::simple("Remove", cx))
+                                .tooltip(|_window, cx| ui::Tooltip::simple(t("Remove"), cx))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.remove_mount(index, cx)
                                 })),
@@ -662,7 +666,7 @@ impl Render for RunContainer {
         let chosen_network = self
             .network
             .clone()
-            .unwrap_or_else(|| "Default".to_string());
+            .unwrap_or_else(|| t("Default").to_string());
         let network_choices = self.networks.clone();
         let picker = {
             let this = this.clone();
@@ -681,7 +685,7 @@ impl Render for RunContainer {
                     let choices = network_choices.clone();
                     Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                         let none = this.clone();
-                        menu = menu.entry("Default", None, move |_window, cx| {
+                        menu = menu.entry(t("Default"), None, move |_window, cx| {
                             none.update(cx, |form, cx| form.choose_network(None, cx))
                                 .ok();
                         });
@@ -710,7 +714,7 @@ impl Render for RunContainer {
                     ToggleState::Unselected
                 },
             )
-            .label("Run in the background")
+            .label(t("Run in the background"))
             .label_size(LabelSize::Small)
             .on_click(move |state, _window, cx| {
                 let detach = *state == ToggleState::Selected;
@@ -727,7 +731,7 @@ impl Render for RunContainer {
                     ToggleState::Unselected
                 },
             )
-            .label("Remove when it exits")
+            .label(t("Remove when it exits"))
             .label_size(LabelSize::Small)
             .on_click(move |state, _window, cx| {
                 let remove = *state == ToggleState::Selected;
@@ -737,7 +741,7 @@ impl Render for RunContainer {
         };
 
         let preview_line = match &preview {
-            Preview::Incomplete => Label::new("Fix what is marked above to see the command.")
+            Preview::Incomplete => Label::new(t("Fix what is marked above to see the command."))
                 .size(LabelSize::Small)
                 .color(Color::Muted)
                 .into_any_element(),
@@ -761,9 +765,12 @@ impl Render for RunContainer {
             .max_h(rems(44.))
             .child(
                 Modal::new("container-run", Some(self.scroll.clone()))
-                    .header(ModalHeader::new().child(
-                        Headline::new(format!("Run {}", self.reference)).size(HeadlineSize::Small),
-                    ))
+                    .header(
+                        ModalHeader::new().child(
+                            Headline::new(tr!("Run {reference}", reference = self.reference))
+                                .size(HeadlineSize::Small),
+                        ),
+                    )
                     .section(
                         Section::new().child(
                             v_flex()
@@ -775,12 +782,12 @@ impl Render for RunContainer {
                                     cx,
                                     "container-run-name".to_string(),
                                 ))
-                                .child(section_header("Ports", "container-run-add-port", {
+                                .child(section_header(t("Ports"), "container-run-add-port", {
                                     cx.listener(|this, _, window, cx| this.add_port(window, cx))
                                 }))
                                 .children(ports)
                                 .child(section_header(
-                                    "Environment",
+                                    t("Environment"),
                                     "container-run-add-variable",
                                     cx.listener(|this, _, window, cx| {
                                         this.add_variable(window, cx)
@@ -788,7 +795,7 @@ impl Render for RunContainer {
                                 ))
                                 .children(variables)
                                 .child(section_header(
-                                    "Volumes",
+                                    t("Volumes"),
                                     "container-run-add-mount",
                                     cx.listener(|this, _, window, cx| this.add_mount(window, cx)),
                                 ))
@@ -797,7 +804,7 @@ impl Render for RunContainer {
                                     h_flex()
                                         .gap_2()
                                         .child(
-                                            Label::new("Network")
+                                            Label::new(t("Network"))
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted),
                                         )
@@ -814,7 +821,7 @@ impl Render for RunContainer {
                                     v_flex()
                                         .gap_1()
                                         .child(
-                                            Label::new("Will run")
+                                            Label::new(t("Will run"))
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted),
                                         )
@@ -838,7 +845,7 @@ impl Render for RunContainer {
                         ModalFooter::new().end_slot(
                             h_flex()
                                 .gap_1()
-                                .child(Button::new("container-run-cancel", "Cancel").on_click(
+                                .child(Button::new("container-run-cancel", t("Cancel")).on_click(
                                     cx.listener(|this, _: &ClickEvent, _window, cx| {
                                         this.cancel(cx)
                                     }),
@@ -847,7 +854,7 @@ impl Render for RunContainer {
                                     div()
                                         .debug_selector(|| "container-run-submit".into())
                                         .child(
-                                            Button::new("container-run-go", "Run")
+                                            Button::new("container-run-go", t("Run"))
                                                 .style(ButtonStyle::Filled)
                                                 .disabled(!can_run)
                                                 .key_binding(

@@ -1,6 +1,7 @@
 use gpui::{AnyElement, ClickEvent, prelude::*};
 
 use crate::{ButtonLike, CommonAnimationExt, Tooltip, prelude::*};
+use i18n::t;
 
 /// A button component displayed in the title bar to show auto-update status.
 #[derive(IntoElement, RegisterComponent)]
@@ -72,27 +73,27 @@ impl UpdateButton {
     }
 
     pub fn checking() -> Self {
-        Self::new(IconName::ArrowCircle, "Checking for Zode updates…").icon_animate(true)
+        Self::new(IconName::ArrowCircle, t("Checking for Zode updates…")).icon_animate(true)
     }
 
     pub fn downloading(version: impl Into<SharedString>) -> Self {
-        Self::new(IconName::Download, "Downloading Zode update…").tooltip(version)
+        Self::new(IconName::Download, t("Downloading Zode update…")).tooltip(version)
     }
 
     pub fn installing(version: impl Into<SharedString>) -> Self {
-        Self::new(IconName::ArrowCircle, "Installing Zode update…")
+        Self::new(IconName::ArrowCircle, t("Installing Zode update…"))
             .icon_animate(true)
             .tooltip(version)
     }
 
     pub fn updated(version: impl Into<SharedString>) -> Self {
-        Self::new(IconName::Download, "Restart to Update")
+        Self::new(IconName::Download, t("Restart to Update"))
             .tooltip(version)
             .with_dismiss()
     }
 
     pub fn errored(error: impl Into<SharedString>) -> Self {
-        Self::new(IconName::Warning, "Failed to update Zode")
+        Self::new(IconName::Warning, t("Failed to update Zode"))
             .icon_color(Color::Warning)
             .tooltip(error)
             .with_dismiss()
@@ -139,7 +140,7 @@ impl RenderOnce for UpdateButton {
                         IconButton::new("dismiss-update-button", IconName::Close)
                             .icon_size(IconSize::Indicator)
                             .when_some(self.on_dismiss, |this, handler| this.on_click(handler))
-                            .tooltip(Tooltip::text("Dismiss")),
+                            .tooltip(Tooltip::text(t("Dismiss"))),
                     ),
                 )
             })

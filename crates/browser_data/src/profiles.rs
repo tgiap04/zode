@@ -5,15 +5,16 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use i18n::{mark, tr_message};
 use ring::digest;
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_ID: &str = "default";
-const DEFAULT_NAME: &str = "Default";
+const DEFAULT_NAME: &str = mark("Default");
 const MAX_NAME_LENGTH: usize = 40;
-const SAVE_FAILED: &str = "Could not save the browser profiles.";
-const DAMAGED: &str = "The list of browser profiles is damaged.";
-const MISSING: &str = "That browser profile no longer exists.";
+const SAVE_FAILED: &str = mark("Could not save the browser profiles.");
+const DAMAGED: &str = mark("The list of browser profiles is damaged.");
+const MISSING: &str = mark("That browser profile no longer exists.");
 
 /// Names a folder on disk, so only `default` or sixteen hex digits exist.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -105,7 +106,7 @@ impl Profiles {
                 return Ok(Self::default());
             }
             Err(error) => {
-                return Err(error).context("Could not read the list of browser profiles.");
+                return Err(error).context(mark("Could not read the list of browser profiles."));
             }
         };
         let mut loaded: Self = serde_json::from_slice(&contents).context(DAMAGED)?;
@@ -174,7 +175,7 @@ impl Profiles {
 
     pub fn rename(&mut self, id: &ProfileId, name: &str) -> Result<()> {
         if id.is_default() {
-            bail!("The Default profile cannot be renamed.");
+            bail!(mark("The Default profile cannot be renamed."));
         }
         let name = self.checked_name(name, Some(id))?;
         let profile = self
@@ -188,7 +189,7 @@ impl Profiles {
 
     pub fn remove(&mut self, id: &ProfileId) -> Result<()> {
         if id.is_default() {
-            bail!("The Default profile cannot be removed.");
+            bail!(mark("The Default profile cannot be removed."));
         }
         self.require(id)?;
         self.profiles.retain(|profile| profile.id != *id);
@@ -225,7 +226,9 @@ impl Profiles {
 
     pub fn set_for_project(&mut self, project: &Path, id: Option<&ProfileId>) -> Result<()> {
         let key = project.to_str().ok_or_else(|| {
-            anyhow!("A profile cannot be remembered for a folder whose name is not valid text.")
+            anyhow!(mark(
+                "A profile cannot be remembered for a folder whose name is not valid text."
+            ))
         })?;
         match id {
             Some(id) => {
@@ -255,7 +258,10 @@ impl Profiles {
     fn checked_name(&self, name: &str, renaming: Option<&ProfileId>) -> Result<String> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > MAX_NAME_LENGTH {
-            bail!("A profile name needs 1 to {MAX_NAME_LENGTH} characters.");
+            bail!(tr_message!(
+                "A profile name needs 1 to {max_name_length} characters.",
+                max_name_length = MAX_NAME_LENGTH
+            ));
         }
         let lowercase = name.to_lowercase();
         let taken = lowercase == DEFAULT_NAME.to_lowercase()
@@ -263,7 +269,10 @@ impl Profiles {
                 Some(&profile.id) != renaming && profile.name.to_lowercase() == lowercase
             });
         if taken {
-            bail!("There is already a profile called {name}.");
+            bail!(tr_message!(
+                "There is already a profile called {name}.",
+                name
+            ));
         }
         Ok(name.to_string())
     }

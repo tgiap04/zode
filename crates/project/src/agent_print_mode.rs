@@ -17,6 +17,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
 use futures::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, FutureExt as _};
 use gpui::BackgroundExecutor;
+use i18n::{Message, mark, tr_message};
 use parking_lot::Mutex;
 use util::ResultExt as _;
 
@@ -103,7 +104,10 @@ impl PrintMode {
         let mut args: Vec<String> = self.args.iter().map(|arg| arg.to_string()).collect();
         if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
             if model.starts_with('-') {
-                bail!("the commit message model `{model}` is not a model name: it starts with `-`");
+                bail!(tr_message!(
+                    "the commit message model `{model}` is not a model name: it starts with `-`",
+                    model
+                ));
             }
             args.push(self.model_flag.to_string());
             args.push(model.to_string());
@@ -289,11 +293,11 @@ pub async fn run_print(
     executor: &BackgroundExecutor,
 ) -> Result<String> {
     if cfg!(windows) && invocation.stdin.is_none() && is_batch_file(binary) {
-        bail!(
-            "{} is installed as a batch file, which cannot be given a prompt this long; \
+        bail!(tr_message!(
+            "{binary} is installed as a batch file, which cannot be given a prompt this long; \
              choose another agent for commit messages",
-            binary.display()
-        );
+            binary = binary.display()
+        ));
     }
     let output = run_captured(
         binary,
@@ -302,20 +306,20 @@ pub async fn run_print(
         working_directory,
         invocation.stdin,
         ANSWER_LIMIT,
-        "answer",
+        mark("answer"),
         executor,
     )
     .await?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
-        bail!(
-            "the agent CLI exited with {}: {}",
-            output.status,
-            stderr_tail(&stderr)
-        );
+        bail!(tr_message!(
+            "the agent CLI exited with {status}: {stderr}",
+            status = output.status,
+            stderr = stderr_tail(&stderr)
+        ));
     }
     if let Some(written) = output.prompt_written {
-        written.context("could not send the prompt to the agent CLI")?;
+        written.context(mark("could not send the prompt to the agent CLI"))?;
     }
 
     let answer = match &invocation.output_file {
@@ -324,10 +328,10 @@ pub async fn run_print(
     };
     let answer = answer.trim();
     if answer.is_empty() {
-        return Err(anyhow!(
-            "the agent CLI printed no answer: {}",
-            stderr_tail(&stderr)
-        ));
+        return Err(anyhow!(tr_message!(
+            "the agent CLI printed no answer: {stderr}",
+            stderr = stderr_tail(&stderr)
+        )));
     }
     Ok(answer.to_string())
 }
@@ -335,16 +339,16 @@ pub async fn run_print(
 async fn read_answer_file(file: &Path) -> Result<String> {
     let reader = smol::fs::File::open(file)
         .await
-        .context("the agent CLI wrote no answer file")?;
+        .context(mark("the agent CLI wrote no answer file"))?;
     let mut answer = Vec::new();
     let within_limit = read_up_to(reader, &mut answer, ANSWER_LIMIT)
         .await
-        .context("could not read the agent CLI's answer file")?;
+        .context(mark("could not read the agent CLI's answer file"))?;
     if !within_limit {
-        bail!(
-            "the agent CLI's answer is too long: more than {} KB",
-            ANSWER_LIMIT / 1024
-        );
+        bail!(tr_message!(
+            "the agent CLI's answer is too long: more than {answer_limit} KB",
+            answer_limit = ANSWER_LIMIT / 1024
+        ));
     }
     Ok(String::from_utf8_lossy(&answer).into_owned())
 }
@@ -390,24 +394,24 @@ async fn run_captured(
         .kill_on_drop(true);
     let mut child = command
         .spawn()
-        .with_context(|| format!("could not start {}", binary.display()))?;
+        .with_context(|| tr_message!("could not start {binary}", binary = binary.display()))?;
     let _group = ProcessGroup::new(child.id());
     // Without the job only the CLI itself is killed, so a failure is logged
     // rather than refusing to run.
     #[cfg(windows)]
     let _job = JobObject::holding(&child)
-        .context("could not put the agent CLI in a job object")
+        .context(mark("could not put the agent CLI in a job object"))
         .log_err();
 
     let stdin = child.stdin.take();
     let stdout = child
         .stdout
         .take()
-        .context("the agent CLI has no stdout to read")?;
+        .context(mark("the agent CLI has no stdout to read"))?;
     let stderr = child
         .stderr
         .take()
-        .context("the agent CLI has no stderr to read")?;
+        .context(mark("the agent CLI has no stderr to read"))?;
     let mut stdout_bytes = Vec::new();
     let mut stderr_bytes = Vec::new();
     let mut prompt_written = None;
@@ -437,20 +441,18 @@ async fn run_captured(
             futures::select! {
                 written = write_prompt => prompt_written = Some(written),
                 within_limit = read_stdout => {
-                    if !within_limit.context("could not read the agent CLI's output")? {
+                    if !within_limit.context(mark("could not read the agent CLI's output"))? {
                         bail!(
-                            "the agent CLI's {output_name} is too long: more than {} KB",
-                            stdout_limit / 1024
-                        );
+                            tr_message!("the agent CLI's {output_name} is too long: more than {stdout_limit} KB", output_name = Message::from(output_name), stdout_limit = stdout_limit / 1024));
                     }
                     stdout_done = true;
                 }
                 read = read_stderr => {
-                    read.context("could not read the agent CLI's stderr").log_err();
+                    read.context(mark("could not read the agent CLI's stderr")).log_err();
                     stderr_done = true;
                 }
                 exit = exited => {
-                    status = Some(exit.context("the agent CLI did not finish")?);
+                    status = Some(exit.context(mark("the agent CLI did not finish"))?);
                     grace.set(executor.timer(EXIT_GRACE).fuse());
                 }
                 _ = grace => break,
@@ -460,7 +462,7 @@ async fn run_captured(
                 break;
             }
         }
-        status.context("the agent CLI did not finish")
+        status.context(mark("the agent CLI did not finish"))
     })
     .await?;
     let keep_from = stderr_bytes.len().saturating_sub(STDERR_KEPT);
@@ -634,21 +636,24 @@ pub async fn list_models(
         working_directory,
         None,
         LISTING_LIMIT,
-        "model list",
+        mark("model list"),
         executor,
     )
     .await?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
-        bail!(
-            "the agent CLI exited with {}: {}",
-            output.status,
-            stderr_tail(&stderr)
-        );
+        bail!(tr_message!(
+            "the agent CLI exited with {status}: {stderr}",
+            status = output.status,
+            stderr = stderr_tail(&stderr)
+        ));
     }
     let models = dedup_models((listing.parse)(&String::from_utf8_lossy(&output.stdout)));
     if models.is_empty() {
-        bail!("the agent CLI listed no models: {}", stderr_tail(&stderr));
+        bail!(tr_message!(
+            "the agent CLI listed no models: {stderr}",
+            stderr = stderr_tail(&stderr)
+        ));
     }
     Ok(models)
 }

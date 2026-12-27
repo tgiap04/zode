@@ -2,6 +2,7 @@
 //! cookie of its console. Ported from Orca's `minimax-fetcher.ts` and
 //! `minimax-request-context.ts` (MIT).
 
+use i18n::mark;
 use std::time::Duration;
 
 use futures::{FutureExt as _, future::BoxFuture};
@@ -59,13 +60,13 @@ async fn read(reach: &Reach, handed: &Handed) -> Outcome {
         };
         outcome.of_account(account_key(&[secret, site, options.group_id.trim()]))
     };
-    match handed.secret(API_KEY, "MiniMax API key") {
+    match handed.secret(API_KEY, mark("MiniMax API key")) {
         Ok(Some(key)) => return answered(with_key(reach, handed, &key).await, &key),
         Ok(None) => {}
         // What was read before may be of another secret.
         Err(failure) => return Outcome::Clear(failure),
     }
-    match handed.secret(COOKIE, "MiniMax session cookie") {
+    match handed.secret(COOKIE, mark("MiniMax session cookie")) {
         Ok(Some(cookie)) => answered(
             with_cookie(reach, handed, &Cookie::parse(&cookie)).await,
             &cookie,
@@ -108,7 +109,7 @@ async fn with_cookie(
     if cookie.value("_token").is_none() {
         return Err(Failure::new(
             FailureKind::MissingCredentials,
-            "MiniMax auth cookie not found — paste a Cookie header with _token",
+            mark("MiniMax auth cookie not found — paste a Cookie header with _token"),
         ));
     }
     let options = &handed.options.minimax;
@@ -190,7 +191,7 @@ fn cookie_headers(
 }
 
 fn unsent() -> Failure {
-    Failure::new(FailureKind::Network, "MiniMax usage fetch failed")
+    Failure::new(FailureKind::Network, mark("MiniMax usage fetch failed"))
 }
 
 async fn get(

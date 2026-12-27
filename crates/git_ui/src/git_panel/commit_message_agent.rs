@@ -4,6 +4,7 @@
 use agent_ui::{agent_color, agent_icon};
 use git::repository::RepoPath;
 use gpui::{BorrowAppContext as _, ClipboardItem, Pixels, Point};
+use i18n::{mark, t, tr};
 use notifications::status_toast::StatusToast;
 use project::agent_server_store::{AgentBinary, AgentId, builtin_agent};
 use project::commit_message_generation::{
@@ -77,16 +78,20 @@ impl GitPanel {
         let busy = self.is_generating_commit_message();
         let enabled = busy || self.can_generate_commit_message();
         let (tooltip, notice): (SharedString, Option<&'static str>) = if busy {
-            ("Stop Generating".into(), None)
+            (t("Stop Generating").into(), None)
         } else if !enabled {
-            ("No changes to describe".into(), None)
+            (t("No changes to describe").into(), None)
         } else {
             match Self::commit_message_agent_name(cx) {
                 Some((agent, locked_down)) => (
-                    format!("Generate Commit Message with {agent} (right-click to change)").into(),
+                    tr!(
+                        "Generate Commit Message with {agent} (right-click to change)",
+                        agent
+                    )
+                    .into(),
                     (!locked_down).then_some(NOT_LOCKED_DOWN),
                 ),
-                None => ("Generate Commit Message".into(), None),
+                None => (t("Generate Commit Message").into(), None),
             }
         };
         let button = IconButton::new(
@@ -215,17 +220,17 @@ impl GitPanel {
                 if installed.is_empty() {
                     this.show_error_toast(
                         ACTION,
-                        anyhow::anyhow!(
+                        anyhow::anyhow!(mark(
                             "No agent CLI is installed. Install Claude Code, Codex, Copilot, \
                              opencode or Antigravity, then try again."
-                        ),
+                        )),
                         cx,
                     );
                     return;
                 }
                 let panel = cx.weak_entity();
                 let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    menu = menu.header("Write commit messages with");
+                    menu = menu.header(t("Write commit messages with"));
                     for (setting, agent) in installed {
                         let panel = panel.clone();
                         let name = builtin_agent(agent).map_or(agent, |agent| agent.display_name);
@@ -365,7 +370,7 @@ impl GitPanel {
         let panel = cx.weak_entity();
         workspace.update(cx, |workspace, cx| {
             let toast = StatusToast::new(
-                "Commit message copied: your edits were kept",
+                t("Commit message copied: your edits were kept"),
                 cx,
                 |toast, _cx| {
                     toast
@@ -374,7 +379,7 @@ impl GitPanel {
                                 .size(IconSize::Small)
                                 .color(Color::Muted),
                         )
-                        .action("Use It", move |window, cx| {
+                        .action(t("Use It"), move |window, cx| {
                             panel
                                 .update(cx, |panel, cx| {
                                     panel.commit_editor.update(cx, |editor, cx| {

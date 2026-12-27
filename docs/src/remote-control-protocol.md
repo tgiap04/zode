@@ -266,7 +266,8 @@ workspace, since only then is its folder known.
 `capabilities` in `hello_ack` lists what the host serves: `terminal` always,
 then `files`, `ide` and `sessions` in that order, each only when it is served,
 then `upload` when it is served, then `open` when it is served (with
-`sessions`), and `push` last, always. A
+`sessions`), then `workspace` when it is served (with `files`), and `push` last,
+always. A
 request whose capability is missing is answered with `error` code
 `unsupported`.
 
@@ -396,7 +397,8 @@ not use this.
 
 ### Files
 
-Read-only browsing of the folders open on the host. Nothing here writes, and no
+Read-only browsing of the folders open on the host. Nothing here writes (a device
+that changes files does so over the [workspace channel](#workspace-channel)), and no
 program is run to produce a diff.
 
 - **Capability.** The host lists `files` in `hello_ack` `capabilities` only when
@@ -765,6 +767,107 @@ without a `worktree_id`.
 | `internal`     | The terminal could not be started, or it took longer than 30 seconds.                                                                                |
 
 A device that sends `terminal_opened` or `agent_opened` gets `malformed`.
+
+### Workspace channel
+
+```
+→ {"t":"terminal_attach","terminal_id":"zode:workspace","stream_id":9}
+← {"t":"terminal_attached","terminal_id":"zode:workspace","stream_id":9,"columns":0,"rows":0}
+```
+
+What a device asks about the work in an open folder, and changes in it, does not
+travel as control messages: a peer that does not know a control message fails on
+it. It travels on a stream of its own, opened by attaching to the reserved id
+`zode:workspace`, which no terminal has.
+
+- **Capability.** The host lists `workspace` in `hello_ack` `capabilities` when it
+  lists `files`. A device attaches to `zode:workspace` only on a host that lists
+  it; an older host answers `not_found`, as for any terminal it does not have.
+- **Framing.** Both ways the stream carries messages one after the other: 4 bytes
+  of length, big-endian, then that many bytes of UTF-8 JSON, at most 2 MiB. A
+  message may be cut across data frames anywhere. A session has one channel; a
+  second attach takes the place of the first. A length over the limit, or a
+  message without an `id`, closes the channel with `terminal_closed`, and the
+  session goes on.
+- **Ids.** Every request has an `id` the device chooses, and every reply repeats
+  it. Replies to different requests may come in any order.
+- **Unknown requests.** A request, or a kind of change, the host does not know is
+  answered with an `error` of code `unsupported`, and the channel goes on. A
+  reader ignores a field it does not know.
+
+| Request `t`         | Fields                        | Answered with                       |
+| ------------------- | ----------------------------- | ----------------------------------- |
+| `changes`           | `root`                        | `changes`                           |
+| `change_diff`       | `root`, `path`                | `part`s, then `change_diff`         |
+| `file`              | `root`, `path`                | `part`s, then `file`                |
+| `pull_request`      | `root`                        | `pull_request`                      |
+| `pull_request_diff` | `root`, `number`, `path`      | `part`s, then `pull_request_diff`   |
+| `usage`             | none                          | `usage`                             |
+| `write`             | `operation`, `root`, `change` | `done`                              |
+| `outcome`           | `operation`                   | what the write of that name came to |
+| `cancel`            | `operation`                   | the same, once it has been stopped  |
+
+`root` is the id `files_list` gives an open folder, and `path` is relative to it
+with `/`. Any of them may be answered with `error`: `code` and `message`.
+
+```
+→ {"id":1,"t":"file","root":"3","path":"src/main.rs"}
+← {"id":1,"t":"part","index":0,"text":"fn main() {}\n"}
+← {"id":1,"t":"file","parts":1,"version":"9f2c…","can_change":true}
+→ {"id":2,"t":"write","operation":"5b1e…","root":"3","change":{"kind":"save_file","path":"src/main.rs","version":"9f2c…","text":"fn main() { run() }\n"}}
+← {"id":2,"t":"done","version":"c07a…"}
+```
+
+- **Parts.** A file or a diff comes as `part`s of at most 32 KiB of text, `index`
+  counting from 0, and the reply that ends them says how many there were. A
+  reader that counts otherwise drops the answer. A file over 1 MiB is `too_large`;
+  the diff of one file is cut at a line boundary past 512 KiB, with `truncated`.
+- **Changes.** `change.kind` is `stage` or `unstage` (with `paths`), `discard`
+  (`files`, each a `path` and a `version`), `commit` (`message`,
+  `staged_version`), `push` (`to`), `save_file` (`path`, `version`, `text`, at
+  most 256 KiB), `comment` (`number`, `body`), `review` (`number`, `head`,
+  `verdict` of `approve` or `request_changes`, `body`), or `merge` (`number`,
+  `head`, `method` of `merge`, `squash` or `rebase`). One change names at most 500
+  files.
+- **What was read.** A change repeats what the device was shown. For `save_file`,
+  `version` is the one `file` gave; for `discard`, the one `changes` gave with each
+  file. `staged_version` and `push_to`, sent as `to`, are from `changes` too, and
+  `head` is the commit `pull_request` gave. If any of them is another by now, or a
+  file to discard has unsaved edits on the host, the answer is `changed` and
+  nothing is done.
+- **Where a push goes.** `push_to` is the remote and the branch, such as
+  `origin/feature`: the branch's own name, unless the Git configuration says
+  otherwise (`push.default` of `upstream`, `remote.<name>.push`,
+  `branch.<name>.pushRemote` or `remote.pushDefault`). It is left out when the host
+  would refuse the push; a `push` without `to` is then answered with why.
+- **Once only.** `operation` names a write for good, in at most 64 bytes. The host
+  keeps the last 64 writes of each device in memory with what they came to, across
+  its sessions. A `write` that arrives again is answered with that and not carried
+  out again; the same name with another change is `malformed`. A write goes on
+  when its session ends. A device that lost an answer sends `outcome`, never the
+  `write` again; `not_found` then means the host cannot tell.
+- **Stopping.** `cancel` stops a write that is still running, with the git and the
+  hooks it started. A write is also stopped after 10 minutes, and when its device
+  is forgotten. One that was stopped is `unconfirmed`: part of it may be done.
+- **Rights.** The host decides. In a folder in Restricted Mode, or not yet judged
+  trusted, every `write` is `restricted` and the rest is answered; `can_change` in
+  a reply only lets a device hide what would be refused. A path that is private,
+  excluded, a symlink or outside the folder is `not_found`.
+- **Limits.** One write at a time per device and repository, across its sessions;
+  another is `busy`. The requests a session may have waiting are counted with those of
+  [Files](#files), and past that the answer is `rate_limited`.
+
+| Code             | When                                                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `restricted`     | The folder may only be looked at.                                                                                               |
+| `changed`        | The file, what is staged, where a push goes, or the pull request is not what the device was shown any more.                     |
+| `needs_computer` | Git asks for a passphrase or a sign-in, there is no GitHub sign-in, or a remote has to be chosen: that is done on the computer. |
+| `refused`        | Git, a hook or GitHub refused. `message` holds its own words.                                                                   |
+| `unconfirmed`    | GitHub's answer did not arrive, or the write was cut off or stopped. It may have been done.                                     |
+| `busy`           | Another write of the device in the same repository is still being carried out.                                                  |
+| `unsupported`    | The host does not know the request, or cannot serve it for this folder.                                                         |
+
+The codes of [Errors](#errors) are used as well.
 
 ### Push
 

@@ -3,8 +3,9 @@
 use git_ui::branch_panel::create_worktree_for_issue;
 use github::{Issue, check_log_tail::clean_text};
 use gpui::{App, Window};
+use i18n::tr;
 use workspace::{Toast, Workspace, notifications::NotificationId};
-use zode_actions::WorktreeIssue;
+use zode_actions::{IssueReference, WorktreeIssue};
 
 use crate::github_markdown::issue_page;
 use crate::github_view::DetailKey;
@@ -12,8 +13,10 @@ use crate::pull_requests::find_checkout_target;
 
 pub(crate) fn worktree_issue(key: &DetailKey, issue: &Issue) -> WorktreeIssue {
     WorktreeIssue {
-        repository: key.repository.to_string(),
-        number: key.number,
+        reference: IssueReference::GitHub {
+            repository: key.repository.to_string(),
+            number: key.number,
+        },
         title: clean_text(&issue.title),
         url: issue_page(key),
         body: issue.body.clone().unwrap_or_default(),
@@ -39,9 +42,10 @@ pub(crate) fn create_worktree(key: &DetailKey, issue: &Issue, window: &mut Windo
                 workspace.show_toast(
                     Toast::new(
                         NotificationId::unique::<NoCheckout>(),
-                        format!(
+                        tr!(
                             "This project has no folder of {repository}. Open one to make a \
-                             worktree for the issue."
+                             worktree for the issue.",
+                            repository
                         ),
                     ),
                     cx,
@@ -78,7 +82,7 @@ mod tests {
         let mut issue = fake_issue(12, "Login\u{202e} fails\u{1b}[31m");
         issue.body = Some("Steps".to_string());
         let issue = worktree_issue(&key(), &issue);
-        assert_eq!(issue.repository, "octo/repo");
+        assert_eq!(issue.reference.place(), "octo/repo");
         assert_eq!(issue.url, "https://github.com/octo/repo/issues/12");
         assert_eq!(issue.body, "Steps");
         assert!(issue.title.starts_with("Login") && !issue.title.contains('\u{1b}'));

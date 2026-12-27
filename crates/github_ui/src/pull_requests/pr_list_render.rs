@@ -1,5 +1,6 @@
 use github::PullRequest;
 use gpui::{Context, IntoElement, Render, Window, px};
+use i18n::t;
 use time::OffsetDateTime;
 use ui::{Chip, brand_text_secondary, design_metrics::github as metrics, prelude::*};
 
@@ -105,7 +106,9 @@ impl PullRequestList {
                                 .truncate(),
                             ),
                     )
-                    .when(pull_request.is_draft, |row| row.child(Chip::new("Draft"))),
+                    .when(pull_request.is_draft, |row| {
+                        row.child(Chip::new(t("Draft")))
+                    }),
             )
             .when(show_branches, |row| {
                 row.child(
@@ -187,16 +190,16 @@ impl Render for PullRequestList {
             .map(|pull_request| self.render_row(pull_request, now, cx))
             .collect::<Vec<_>>();
         let status = match self.load_state() {
-            ListLoad::Loading => Some(small("Loading pull requests…", Color::Muted)),
-            ListLoad::Failed(error) => Some(small(error.to_string(), Color::Warning)),
+            ListLoad::Loading => Some(small(t("Loading pull requests…"), Color::Muted)),
+            ListLoad::Failed(error) => Some(small(format!("{error:#}"), Color::Warning)),
             ListLoad::Idle | ListLoad::LoadingMore => None,
         };
         let empty = (*self.load_state() == ListLoad::Idle && rows.is_empty() && !self.has_more())
             .then(|| {
                 empty_state(
                     IconName::PullRequest,
-                    "No pull requests here".to_string(),
-                    "Change the filters to see more.",
+                    t("No pull requests here").to_string(),
+                    t("Change the filters to see more."),
                     None,
                 )
             });
@@ -206,7 +209,7 @@ impl Render for PullRequestList {
             .gap_2()
             .when(self.mine().is_some(), |column| {
                 column.child(small(
-                    "“Mine” narrows the pull requests loaded so far.",
+                    t("“Mine” narrows the pull requests loaded so far."),
                     Color::Muted,
                 ))
             })
@@ -224,9 +227,9 @@ impl Render for PullRequestList {
                             Button::new(
                                 "github-prs-load-more",
                                 if loading_more {
-                                    "Loading…"
+                                    t("Loading…")
                                 } else {
-                                    "Load more"
+                                    t("Load more")
                                 },
                             )
                             .disabled(loading_more)

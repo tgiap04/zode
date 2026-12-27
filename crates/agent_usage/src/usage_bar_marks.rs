@@ -2,6 +2,7 @@
 //! What they say is decided in [`crate::usage_chips`].
 
 use gpui::{Div, FontWeight, Stateful};
+use i18n::t;
 use settings::AgentUsagePercent;
 use ui::{Tooltip, prelude::*};
 
@@ -150,8 +151,8 @@ pub(crate) fn render_chip(
 /// The word said once before the chips, so that no number needs it.
 pub(crate) fn render_unit_word(percent: AgentUsagePercent) -> Div {
     let (word, selector) = match percent {
-        AgentUsagePercent::Used => ("Used", "agent-usage-unit-used"),
-        AgentUsagePercent::Remaining => ("Remaining", "agent-usage-unit-remaining"),
+        AgentUsagePercent::Used => (t("Used"), "agent-usage-unit-used"),
+        AgentUsagePercent::Remaining => (t("Remaining"), "agent-usage-unit-remaining"),
     };
     div()
         .debug_selector(|| "agent-usage-unit".to_string())

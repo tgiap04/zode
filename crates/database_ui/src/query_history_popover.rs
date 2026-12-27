@@ -12,6 +12,7 @@ use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, SharedString, Subscription, Task, WeakEntity,
     Window,
 };
+use i18n::{t, tr, tr_plural};
 use picker::{Picker, PickerDelegate};
 use std::sync::Arc;
 use ui::design_metrics::database as metrics;
@@ -314,11 +315,11 @@ impl PickerDelegate for HistoryDelegate {
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
         Some(
             if self.loading {
-                "Loading what was run…"
+                t("Loading what was run…")
             } else if self.entries.is_empty() {
-                "Nothing has been run on this connection yet"
+                t("Nothing has been run on this connection yet")
             } else {
-                "No statement matches"
+                t("No statement matches")
             }
             .into(),
         )
@@ -383,14 +384,18 @@ impl PickerDelegate for HistoryDelegate {
         let entry = self.entries.get(*self.matches.get(ix)?)?;
         let (summary, colour) = match &entry.outcome {
             Outcome::Rows { count } => (
-                format!(
-                    "{count} {} · {} ms",
-                    if *count == 1 { "row" } else { "rows" },
-                    entry.elapsed_ms
+                tr_plural!(
+                    *count,
+                    "1 row · {elapsed} ms",
+                    "{count} rows · {elapsed} ms",
+                    elapsed = entry.elapsed_ms
                 ),
                 Color::Muted,
             ),
-            Outcome::Failed { .. } => (format!("failed · {} ms", entry.elapsed_ms), Color::Error),
+            Outcome::Failed { .. } => (
+                tr!("failed · {elapsed} ms", elapsed = entry.elapsed_ms),
+                Color::Error,
+            ),
         };
         Some(
             ListItem::new(ix)
@@ -435,14 +440,14 @@ impl PickerDelegate for HistoryDelegate {
                 .border_t_1()
                 .border_color(cx.theme().colors().border)
                 .child(
-                    Label::new(
+                    Label::new(t(
                         "Kept on this machine only. Enter inserts; with the secondary key it runs.",
-                    )
+                    ))
                     .size(LabelSize::XSmall)
                     .color(Color::Muted),
                 )
                 .child(
-                    Button::new("database-history-clear", "Clear History")
+                    Button::new("database-history-clear", t("Clear History"))
                         .style(ButtonStyle::Outlined)
                         .size(ButtonSize::Compact)
                         .color(Color::Error)
@@ -476,10 +481,10 @@ fn first_line(sql: &str) -> SharedString {
 fn age_label(now_ms: i64, then_ms: i64) -> String {
     let seconds = (now_ms - then_ms).max(0) / 1000;
     match seconds {
-        0..=59 => "just now".to_string(),
-        60..=3599 => format!("{} min ago", seconds / 60),
-        3600..=86_399 => format!("{} h ago", seconds / 3600),
-        _ => format!("{} d ago", seconds / 86_400),
+        0..=59 => t("just now").to_string(),
+        60..=3599 => tr!("{count} min ago", count = seconds / 60),
+        3600..=86_399 => tr!("{count} h ago", count = seconds / 3600),
+        _ => tr!("{count} d ago", count = seconds / 86_400),
     }
 }
 

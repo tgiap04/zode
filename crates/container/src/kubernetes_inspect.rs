@@ -3,6 +3,7 @@
 //! Written from the documented `v1.Pod` schema, like `kubernetes_types.rs`:
 //! there is no cluster on the machine this was built on.
 
+use i18n::{t, tr};
 use serde_json::Value;
 
 use crate::inspect::{
@@ -19,39 +20,42 @@ pub(crate) fn inspection(root: &Value) -> Inspection {
         .collect();
 
     let mut rows = RowList::default();
-    rows.add("Name", text(dig(root, &["metadata", "name"])));
-    rows.add("Namespace", text(dig(root, &["metadata", "namespace"])));
-    rows.add("Phase", text(dig(root, &["status", "phase"])));
-    rows.add("Reason", text(dig(root, &["status", "reason"])));
-    rows.add("Node", text(dig(root, &["spec", "nodeName"])));
-    rows.add("Pod IP", text(dig(root, &["status", "podIP"])));
-    rows.add("Host IP", text(dig(root, &["status", "hostIP"])));
-    rows.add("Started", timestamp_of(dig(root, &["status", "startTime"])));
+    rows.add(t("Name"), text(dig(root, &["metadata", "name"])));
+    rows.add(t("Namespace"), text(dig(root, &["metadata", "namespace"])));
+    rows.add(t("Phase"), text(dig(root, &["status", "phase"])));
+    rows.add(t("Reason"), text(dig(root, &["status", "reason"])));
+    rows.add(t("Node"), text(dig(root, &["spec", "nodeName"])));
+    rows.add(t("Pod IP"), text(dig(root, &["status", "podIP"])));
+    rows.add(t("Host IP"), text(dig(root, &["status", "hostIP"])));
     rows.add(
-        "Created",
+        t("Started"),
+        timestamp_of(dig(root, &["status", "startTime"])),
+    );
+    rows.add(
+        t("Created"),
         timestamp_of(dig(root, &["metadata", "creationTimestamp"])),
     );
-    rows.add("QoS class", text(dig(root, &["status", "qosClass"])));
+    rows.add(t("QoS class"), text(dig(root, &["status", "qosClass"])));
     rows.add(
-        "Service account",
+        t("Service account"),
         text(dig(root, &["spec", "serviceAccountName"])),
     );
     rows.add(
-        "Restart policy",
+        t("Restart policy"),
         text(dig(root, &["spec", "restartPolicy"])),
     );
-    rows.add("Controller", controller(root));
-    sections.push("Pod", rows.0);
+    rows.add(t("Controller"), controller(root));
+    sections.push(t("Pod"), rows.0);
 
     sections.push(
-        "Containers",
+        t("Containers"),
         containers
             .iter()
             .map(|container| container_row(root, container))
             .collect(),
     );
     sections.push(
-        "Ports",
+        t("Ports"),
         containers
             .iter()
             .filter_map(|container| port_row(container))
@@ -60,19 +64,19 @@ pub(crate) fn inspection(root: &Value) -> Inspection {
     for container in &containers {
         let name = text(container.get("name")).unwrap_or_default();
         sections.push(
-            format!("Environment ({name})"),
+            tr!("Environment ({name})", name),
             env_rows(container.get("env")),
         );
     }
     sections.push(
-        "Resources",
+        t("Resources"),
         containers
             .iter()
             .flat_map(|container| resource_rows(container))
             .collect(),
     );
-    sections.push("Conditions", condition_rows(root));
-    sections.push("Labels", label_rows(dig(root, &["metadata", "labels"])));
+    sections.push(t("Conditions"), condition_rows(root));
+    sections.push(t("Labels"), label_rows(dig(root, &["metadata", "labels"])));
     finish(root, sections.0)
 }
 
@@ -107,21 +111,21 @@ fn container_row(root: &Value, container: &Value) -> InspectRow {
     match status {
         Some(status) => {
             parts.push(state_text(status.get("state")));
-            parts.push(format!(
-                "restarts {}",
-                number(status.get("restartCount")).unwrap_or(0)
+            parts.push(tr!(
+                "restarts {count}",
+                count = number(status.get("restartCount")).unwrap_or(0)
             ));
             if status.get("ready").and_then(Value::as_bool) == Some(true) {
-                parts.push("ready".to_string());
+                parts.push(t("ready").to_string());
             }
             if let Some(last) = status
                 .get("lastState")
                 .filter(|last| last.as_object().is_some_and(|map| !map.is_empty()))
             {
-                parts.push(format!("last: {}", state_text(Some(last))));
+                parts.push(tr!("last: {state}", state = state_text(Some(last))));
             }
         }
-        None => parts.push("no status yet".to_string()),
+        None => parts.push(t("no status yet").to_string()),
     }
     InspectRow::new(name, parts.join(" · "))
 }
@@ -130,28 +134,28 @@ fn container_row(root: &Value, container: &Value) -> InspectRow {
 /// `terminated`.
 fn state_text(state: Option<&Value>) -> String {
     let Some(state) = state else {
-        return "unknown".to_string();
+        return t("unknown").to_string();
     };
     if state.get("running").is_some() {
-        return "running".to_string();
+        return t("running").to_string();
     }
     if let Some(waiting) = state.get("waiting") {
         return match text(waiting.get("reason")) {
-            Some(reason) => format!("waiting ({reason})"),
-            None => "waiting".to_string(),
+            Some(reason) => tr!("waiting ({reason})", reason),
+            None => t("waiting").to_string(),
         };
     }
     if let Some(terminated) = state.get("terminated") {
         let mut details = Vec::new();
         details.extend(text(terminated.get("reason")));
-        details.extend(text(terminated.get("exitCode")).map(|code| format!("exit {code}")));
+        details.extend(text(terminated.get("exitCode")).map(|code| tr!("exit {code}", code)));
         return if details.is_empty() {
-            "terminated".to_string()
+            t("terminated").to_string()
         } else {
-            format!("terminated ({})", details.join(", "))
+            tr!("terminated ({details})", details = details.join(", "))
         };
     }
-    "unknown".to_string()
+    t("unknown").to_string()
 }
 
 fn port_row(container: &Value) -> Option<InspectRow> {
@@ -194,25 +198,26 @@ fn env_rows(env: Option<&Value>) -> Vec<InspectRow> {
 }
 
 fn reference_text(reference: &Value) -> String {
-    let keyed = |key: &str, noun: &str| {
+    let keyed = |key: &str| {
         let source = reference.get(key)?;
         Some(format!(
-            "from {noun} {}/{}",
+            "{}/{}",
             text(source.get("name")).unwrap_or_default(),
             text(source.get("key")).unwrap_or_default()
         ))
     };
-    keyed("secretKeyRef", "secret")
-        .or_else(|| keyed("configMapKeyRef", "config map"))
+    keyed("secretKeyRef")
+        .map(|key| tr!("from secret {key}", key))
+        .or_else(|| keyed("configMapKeyRef").map(|key| tr!("from config map {key}", key)))
         .or_else(|| {
             let path = text(dig(reference, &["fieldRef", "fieldPath"]))?;
-            Some(format!("from field {path}"))
+            Some(tr!("from field {path}", path))
         })
         .or_else(|| {
             let resource = text(dig(reference, &["resourceFieldRef", "resource"]))?;
-            Some(format!("from resource {resource}"))
+            Some(tr!("from resource {resource}", resource))
         })
-        .unwrap_or_else(|| "from a reference".to_string())
+        .unwrap_or_else(|| t("from a reference").to_string())
 }
 
 fn resource_rows(container: &Value) -> Vec<InspectRow> {

@@ -1,3 +1,4 @@
+use i18n::{mark, t, translate};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -165,7 +166,7 @@ fn convert_output(
             if limits.is_from_file() && is_unreadable_output(&display_data.data) =>
         {
             limits.take_drawn(COST_OF_OUTPUT)?;
-            Ok(Output::Message(UNREADABLE.to_string()))
+            Ok(Output::Message(translate(UNREADABLE).to_string()))
         }
         nbformat::v4::Output::Stream { text, .. } => Output::stream(&text.0, limits, window, cx),
         nbformat::v4::Output::DisplayData(display_data) => {
@@ -188,7 +189,7 @@ fn convert_output(
 /// Shows an output that a kernel sent while it runs.
 fn live_output(output: &nbformat::v4::Output, window: &mut Window, cx: &mut App) -> Output {
     convert_output(output, &mut OutputLimits::live_in_notebook(), window, cx)
-        .unwrap_or_else(|_| Output::Message("This output is too large to show.".to_string()))
+        .unwrap_or_else(|_| Output::Message(t("This output is too large to show.").to_string()))
 }
 
 /// The text of an output as the file keeps it.
@@ -585,13 +586,15 @@ pub trait RunnableCell: RenderableCell {
 }
 
 const TOO_LARGE_FOR_MARKDOWN: &str =
-    "This cell is too large to show as Markdown. Its text is kept in the file.";
+    mark("This cell is too large to show as Markdown. Its text is kept in the file.");
 
-const ONLY_BEGINNING_SHOWN: &str = "This cell is too large to show as Markdown, and only its \
-    beginning is shown. Its text is kept in the file.";
+const ONLY_BEGINNING_SHOWN: &str = mark(
+    "This cell is too large to show as Markdown, and only its \
+    beginning is shown. Its text is kept in the file.",
+);
 
 const NOT_SHOWN_AS_MARKDOWN: &str =
-    "This cell cannot be shown as Markdown. Its text is kept in the file.";
+    mark("This cell cannot be shown as Markdown. Its text is kept in the file.");
 
 pub struct MarkdownCell {
     id: CellId,
@@ -918,7 +921,9 @@ impl Render for MarkdownCell {
                                 Some(markdown) => this.child(MarkdownElement::new(markdown, style)),
                                 None => this
                                     .children(self.note.map(|note| {
-                                        div().text_color(cx.theme().colors().text_muted).child(note)
+                                        div()
+                                            .text_color(cx.theme().colors().text_muted)
+                                            .child(translate(note))
                                     }))
                                     .child(self.as_written.clone()),
                             }),
@@ -1600,7 +1605,7 @@ impl Render for CodeCell {
                                                                 .text_color(
                                                                     cx.theme().colors().text_muted,
                                                                 )
-                                                                .child("Running..."),
+                                                                .child(t("Running...")),
                                                         )
                                                         .into_any_element()
                                                 } else if let Some(duration_text) =

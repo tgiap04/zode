@@ -27,7 +27,11 @@ const ASKED_TO_POSE: &str =
 
 #[test]
 fn a_failure_holds_one_short_plain_line() {
-    let said = |text: &str| Failure::new(FailureKind::Server, text.to_string()).message;
+    let said = |text: &str| {
+        Failure::new(FailureKind::Server, text.to_string())
+            .message
+            .to_string()
+    };
 
     assert_eq!(said(ASKED_TO_POSE), "Pro[31m plan");
     assert_eq!(said("a\tb\u{2028}c"), "a b");

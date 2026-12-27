@@ -209,6 +209,20 @@ Các cổng này cũng mặc định dùng giao diện `localhost` trên host t�
 }
 ```
 
+### Danh sách cổng {#ports-list}
+
+Dự án trên host SSH hoặc trong container có nút **Ports** ở thanh trạng thái (hoặc chạy {#action execution_host::ShowPorts}). Danh sách liệt kê các cổng TCP mà chương trình của user bạn đang lắng nghe ở đó, kèm tiến trình, thư mục nó đang chạy (nếu đọc được) và cổng trên máy này khi đã chuyển tiếp.
+
+- **Forward** cho phép truy cập cổng đó qua `localhost`, chỉ trên máy này. Số cổng giữ nguyên nếu máy này còn trống, không thì dùng số khác và danh sách ghi rõ. **Stop** để ngừng.
+- **Open in Browser** mở địa chỉ đã chuyển tiếp trong trình duyệt của Zode hoặc của hệ thống, theo [`browser.open_links_in`](./browser.md).
+- Cổng mà một chương trình bắt đầu lắng nghe sau khi bạn kết nối sẽ được đề nghị một lần, qua thông báo có nút **Forward**. Đặt `offer_port_forwarding` thành `"never"` để tắt, cho tất cả hoặc cho riêng một mục của `ssh_connections`. Zode không bao giờ tự chuyển tiếp.
+- Không đề nghị các cổng dưới 1024, cổng của chương trình do chính Zode khởi động ở đó và cổng đã có trong `port_forwards`. Danh sách không hiện SSH daemon và server từ xa của Zode.
+- Các cổng đang chuyển tiếp dừng khi mất kết nối, bật lại khi kết nối trở lại, và kết thúc khi dự án cuối cùng trên host đó đóng. Hai cửa sổ cùng một host dùng chung một danh sách.
+
+Zode đọc cổng vài giây một lần khi có cửa sổ của host đó đang được dùng: host Linux đọc `/proc/net/tcp`, host macOS dùng `lsof`. Host nào báo là không liệt kê được thì chỉ hỏi một lần và danh sách ghi lý do. Nếu các lần trước đọc được mà một lần bị lỗi hoặc không thấy trả lời, Zode giữ nguyên danh sách cũ rồi thử lại, mỗi lần chờ lâu hơn; hỏng năm lần liền thì danh sách ghi lý do, và mở lại danh sách là thử lại từ đầu. Host Windows chưa được hỗ trợ; WSL không cần tính năng này vì dùng chung `localhost` với máy bạn.
+
+Link `localhost` bấm trong terminal của dự án được chuyển tiếp theo một đường riêng, mô tả ở mục [Trình duyệt](./browser.md), và không hiện trong danh sách này.
+
 ## Cài đặt Zode
 
 Khi mở một dự án từ xa có ba nơi chứa cài đặt liên quan:

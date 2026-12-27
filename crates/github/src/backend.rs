@@ -10,8 +10,11 @@ use crate::model::{
     Viewer,
 };
 use crate::projects::{ProjectDetails, ProjectFieldInput, ProjectOwners};
-use crate::pull_requests::{MergeMethod, NewPullRequest, PullRequestDetails, PullRequestLink};
-use crate::reviews::{ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
+use crate::pull_requests::{
+    BranchPullRequest, MergeMethod, NewPullRequest, PullRequestDetails, PullRequestFile,
+    PullRequestLink, PullRequestStack,
+};
+use crate::reviews::{NewReview, ReactionContent, Reactions, ReviewThread, ReviewThreadComment};
 
 /// A future that owns everything it needs, so it can run on any executor.
 pub type GithubFuture<T> = BoxFuture<'static, GithubResult<T>>;
@@ -309,6 +312,35 @@ pub trait GithubBackend: Send + Sync {
         number: u64,
     ) -> GithubFuture<PullRequestDetails>;
 
+    /// The changed files with their diffs, as they are at the pull
+    /// request's head when asked. GitHub does not say which commit that is,
+    /// so a caller that cares reads the head again afterwards.
+    fn pull_request_files(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> GithubFuture<Page<PullRequestFile>>;
+
+    /// Submits one review with its line comments, for
+    /// [`NewReview::commit_id`]. It is sent once: after an error for which
+    /// [`crate::GithubError::may_have_been_applied`], sending it again can
+    /// leave two reviews.
+    fn submit_review(
+        &self,
+        repository: &RepositoryId,
+        number: u64,
+        review: NewReview,
+    ) -> GithubFuture<()>;
+
+    /// Marks a file as viewed by the signed-in account, or takes that back.
+    fn set_file_viewed(
+        &self,
+        pull_request_id: String,
+        path: String,
+        viewed: bool,
+    ) -> GithubFuture<()>;
+
     /// Merges only while the head is still `expected_head_oid`: GitHub
     /// refuses the merge when someone pushed since it was read.
     fn merge_pull_request(
@@ -325,6 +357,55 @@ pub trait GithubBackend: Send + Sync {
     /// Opens a closed pull request again. A merged one cannot be reopened:
     /// GitHub refuses.
     fn reopen_pull_request(&self, pull_request_id: String) -> GithubFuture<()>;
+
+    /// Marks a draft ready for review (`draft: false`), or turns an open
+    /// pull request back into a draft.
+    fn set_pull_request_draft(&self, pull_request_id: String, draft: bool) -> GithubFuture<()>;
+
+    /// Asks GitHub to merge the pull request once its requirements are met.
+    /// Refused when the head is no longer `expected_head_oid`. On a base
+    /// with a merge queue, GitHub adds it to the queue instead.
+    fn enable_auto_merge(
+        &self,
+        pull_request_id: String,
+        method: MergeMethod,
+        expected_head_oid: String,
+    ) -> GithubFuture<()>;
+
+    fn disable_auto_merge(&self, pull_request_id: String) -> GithubFuture<()>;
+
+    /// Adds the pull request to its base branch's merge queue, only while
+    /// the head is still `expected_head_oid`.
+    fn enqueue_pull_request(
+        &self,
+        pull_request_id: String,
+        expected_head_oid: String,
+    ) -> GithubFuture<()>;
+
+    fn dequeue_pull_request(&self, pull_request_id: String) -> GithubFuture<()>;
+
+    /// The open pull requests of `repository`, from branches of its own,
+    /// whose head is `base_branch` and whose base is `head_branch`. One
+    /// query; [`PullRequestStack`] says when it left some out.
+    fn pull_request_stack(
+        &self,
+        repository: &RepositoryId,
+        head_branch: String,
+        base_branch: String,
+    ) -> GithubFuture<PullRequestStack>;
+
+    /// The pull request of each of up to
+    /// [`crate::MAX_BRANCHES_PER_LOOKUP`] branches of `head` (the repository
+    /// itself or a fork of it) in `repository`, by branch name, in one
+    /// request. A branch without an open or merged one is left out. The
+    /// newest few of each name are looked at, so one that many forks share
+    /// can be missed.
+    fn branch_pull_requests(
+        &self,
+        repository: &RepositoryId,
+        head: &RepositoryId,
+        branches: Vec<String>,
+    ) -> GithubFuture<HashMap<String, BranchPullRequest>>;
 
     /// The review threads of a pull request, in the order they were started.
     /// Each holds its oldest comments only; [`ReviewThread::comments_total`]

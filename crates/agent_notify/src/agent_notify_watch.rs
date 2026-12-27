@@ -3,17 +3,26 @@
 //! an edge or an exit is known lives in `agent_notify_signals`, which is also
 //! what `agent_notify_tests` drives directly.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use agent_ui::{AgentView, AgentViewEvent};
 use gpui::{
     AnyWindowHandle, Context, Entity, EntityId, EventEmitter, Subscription, Task, WeakEntity,
 };
 use project::AgentId;
+use settings::SettingsStore;
 use util::ResultExt as _;
 use workspace::Workspace;
 
-use crate::{AgentAttention, agent_notify_signals::needs_reread};
+use crate::{
+    AgentAttention,
+    agent_notify_settings::AgentFinishedNotificationSetting,
+    agent_notify_signals::needs_reread,
+    agent_notify_sound::{PlaySound, default_player},
+};
 
 /// What is kept alive per watched agent tab.
 ///
@@ -62,6 +71,9 @@ pub(crate) struct Watched {
     pub(crate) answer_raised: bool,
     /// Whether the pending approval has been raised as an event.
     pub(crate) approval_raised: bool,
+    /// Whether the tab waits for the user, which is what the Dock badge counts:
+    /// [`AgentView::needs_attention`].
+    waiting: bool,
     /// When the heuristic path last raised an answer, which a keystroke or a
     /// resize can otherwise make it do once a minute.
     pub(crate) heuristic_answer_raised_at: Option<std::time::Instant>,
@@ -76,6 +88,13 @@ pub struct AgentNotifier {
     /// Whether anybody listens for [`AgentAttention`] -- remote control while
     /// it runs. Nothing is armed or raised for it otherwise.
     pub(crate) attention_wanted: bool,
+    pub(crate) play_sound: PlaySound,
+    /// The sound file last reported as unusable, so that it is reported once
+    /// and not at every notification.
+    failed_sound: Option<PathBuf>,
+    /// The count last put on the Dock icon.
+    dock_badge: usize,
+    _settings: Subscription,
     _observe_new: Subscription,
 }
 
@@ -106,7 +125,49 @@ impl AgentNotifier {
         Self {
             watched: HashMap::default(),
             attention_wanted: false,
+            play_sound: default_player(),
+            failed_sound: None,
+            dock_badge: 0,
+            _settings: cx.observe_global::<SettingsStore>(|this, cx| this.update_dock_badge(cx)),
             _observe_new: observe_new,
+        }
+    }
+
+    /// Records that `path` cannot be played. True the first time it is said
+    /// of this file.
+    pub(crate) fn note_sound_failure(&mut self, path: &Path) -> bool {
+        if self.failed_sound.as_deref() == Some(path) {
+            return false;
+        }
+        self.failed_sound = Some(path.to_path_buf());
+        true
+    }
+
+    /// Forgets the last failure, so that a file that breaks again is reported
+    /// again.
+    pub(crate) fn clear_sound_failure(&mut self) {
+        self.failed_sound = None;
+    }
+
+    fn set_waiting(&mut self, id: EntityId, waiting: bool, cx: &mut Context<Self>) {
+        if let Some(watched) = self.watched.get_mut(&id) {
+            watched.waiting = waiting;
+        }
+        self.update_dock_badge(cx);
+    }
+
+    fn update_dock_badge(&mut self, cx: &mut Context<Self>) {
+        let count = if AgentFinishedNotificationSetting::wants_dock_badge(cx) {
+            self.watched
+                .values()
+                .filter(|watched| watched.waiting)
+                .count()
+        } else {
+            0
+        };
+        if count != self.dock_badge {
+            self.dock_badge = count;
+            cx.set_dock_badge(count);
         }
     }
 
@@ -137,13 +198,18 @@ impl AgentNotifier {
                 let title = agent_view.tab_label();
                 this.on_turn(id, *turn, transcript_turns, title, cx);
             }
+            AgentViewEvent::Attention => {
+                let waiting = view.read(cx).needs_attention();
+                this.set_waiting(id, waiting, cx);
+            }
             _ => {}
         });
         let identity = cx.observe(&view, |this, view, cx| this.reread(view, cx));
         // `observe`/`subscribe` stop delivering once the entity is gone, but
         // neither prunes `watched` for it -- this is the only path that does.
-        let release = cx.observe_release(&view, move |this, _view, _cx| {
+        let release = cx.observe_release(&view, move |this, _view, cx| {
             this.watched.remove(&id);
+            this.update_dock_badge(cx);
         });
 
         self.watched.insert(
@@ -161,6 +227,7 @@ impl AgentNotifier {
                 attention_quiet: None,
                 answer_raised: false,
                 approval_raised: false,
+                waiting: false,
                 heuristic_answer_raised_at: None,
                 _activity: activity,
                 _identity: identity,

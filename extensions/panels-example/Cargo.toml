@@ -1,0 +1,17 @@
+[package]
+name = "zed_panels_example"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/panels_example.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1.0"
+zed_extension_api = { path = "../../crates/extension_api" }

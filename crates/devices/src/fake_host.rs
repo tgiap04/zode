@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use async_trait::async_trait;
 use futures::channel::oneshot;
@@ -29,6 +29,8 @@ struct FakeState {
     home: Option<PathBuf>,
     files: HashMap<PathBuf, String>,
     symlinks: HashSet<PathBuf>,
+    symlink_targets: HashMap<PathBuf, PathBuf>,
+    binary_files: HashMap<PathBuf, Vec<u8>>,
     scripts: HashMap<ScriptKey, VecDeque<Result<ToolOutput, ToolFailure>>>,
     invocations: Vec<ToolInvocation>,
     detached: Vec<(ToolInvocation, PathBuf)>,
@@ -51,6 +53,8 @@ impl FakeHost {
                 home: Some(PathBuf::from("/home/tester")),
                 files: HashMap::new(),
                 symlinks: HashSet::new(),
+                symlink_targets: HashMap::new(),
+                binary_files: HashMap::new(),
                 scripts: HashMap::new(),
                 invocations: Vec::new(),
                 detached: Vec::new(),
@@ -91,8 +95,25 @@ impl FakeHost {
         self.state.lock().symlinks.insert(path.into());
     }
 
+    /// A file that is not text, such as the picture a tool wrote.
+    pub fn add_binary_file(&self, path: impl Into<PathBuf>, contents: impl Into<Vec<u8>>) {
+        self.state
+            .lock()
+            .binary_files
+            .insert(path.into(), contents.into());
+    }
+
+    /// Makes `link` a symbolic link that [`HostSystem::canonicalize`] follows.
+    pub fn add_symlink_to(&self, link: impl Into<PathBuf>, target: impl Into<PathBuf>) {
+        let link = link.into();
+        let mut state = self.state.lock();
+        state.symlinks.insert(link.clone());
+        state.symlink_targets.insert(link, target.into());
+    }
+
     pub fn has_file(&self, path: &Path) -> bool {
-        self.state.lock().files.contains_key(path)
+        let state = self.state.lock();
+        state.files.contains_key(path) || state.binary_files.contains_key(path)
     }
 
     pub fn set_available_memory(&self, bytes: Option<u64>) {
@@ -271,6 +292,50 @@ impl HostSystem for FakeHost {
         Ok(contents)
     }
 
+    fn read_at_most(&self, path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+        let mut state = self.state.lock();
+        state.reads.push(path.to_path_buf());
+        let contents = state
+            .binary_files
+            .get(path)
+            .cloned()
+            .or_else(|| state.files.get(path).map(|text| text.as_bytes().to_vec()))
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        if contents.len() as u64 > max_bytes {
+            return Err(crate::local_host::too_large(max_bytes));
+        }
+        Ok(contents)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        let state = self.state.lock();
+        let mut resolved = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                component => {
+                    resolved.push(component);
+                    if let Some(target) = state.symlink_targets.get(&resolved) {
+                        resolved = target.clone();
+                    }
+                }
+            }
+        }
+        let exists = state
+            .files
+            .keys()
+            .chain(state.binary_files.keys())
+            .any(|file| file.starts_with(&resolved));
+        if exists {
+            Ok(resolved)
+        } else {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        }
+    }
+
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
         let mut state = self.state.lock();
         state.reads.push(path.to_path_buf());
@@ -333,9 +398,10 @@ impl HostSystem for FakeHost {
 
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         let mut state = self.state.lock();
-        let before = state.files.len();
+        let before = state.files.len() + state.binary_files.len();
         state.files.retain(|file, _| !file.starts_with(path));
-        if state.files.len() == before {
+        state.binary_files.retain(|file, _| !file.starts_with(path));
+        if state.files.len() + state.binary_files.len() == before {
             return Err(io::Error::from(io::ErrorKind::NotFound));
         }
         Ok(())

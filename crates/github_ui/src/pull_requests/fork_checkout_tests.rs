@@ -185,6 +185,59 @@ async fn an_accepted_warning_checks_the_fork_out_from_the_base_repository(cx: &m
         .expect("the fake repository exists");
     assert_eq!(branch_head.as_deref(), Some(FORK_HEAD));
     assert_eq!(current.as_deref(), Some("pr-7-main"));
+    let upstream = fs
+        .with_git_state(dot_git(), false, |state| {
+            state.upstreams.get("pr-7-main").cloned()
+        })
+        .expect("the fake repository exists");
+    assert_eq!(upstream, None, "the fork's branch is on no remote here");
+}
+
+#[gpui::test]
+async fn a_branch_of_the_repository_is_tracked_once_checked_out(cx: &mut TestAppContext) {
+    init(cx);
+    let (fs, workspace, cx) = project_window(cx).await;
+    fs.with_git_state(dot_git(), false, |state| {
+        state
+            .refs
+            .insert("refs/remotes/upstream/fix".to_string(), "f1x00000".into());
+    })
+    .expect("the fake repository exists");
+    let mut pull_request = fake_pull_request(7, "Fix the thing");
+    pull_request.head_ref_name = "fix".to_string();
+    pull_request.head_ref_oid = "f1x00000".to_string();
+    let backend = Arc::new(
+        FakeGithubBackend::new()
+            .with_pull_request_details(&repository(), fake_pull_request_details(pull_request)),
+    );
+    let key = DetailKey {
+        repository: repository(),
+        number: 7,
+    };
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        open_pull_request_detail(workspace, backend, test_session(), key, window, cx)
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| view.start_checkout(window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        view.branch_editor(window, cx);
+        view.confirm_checkout(false, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |view, _| view.checkout_state().clone()),
+        CheckoutState::Finished("Checked out pr-7-fix.".to_string())
+    );
+    let upstream = fs
+        .with_git_state(dot_git(), false, |state| {
+            state
+                .upstreams
+                .get("pr-7-fix")
+                .map(|(name, _)| name.clone())
+        })
+        .expect("the fake repository exists");
+    assert_eq!(upstream.as_deref(), Some("refs/remotes/upstream/fix"));
 }
 
 /// The warning was accepted for the head that was shown; a head pushed

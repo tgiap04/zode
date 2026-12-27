@@ -266,6 +266,127 @@ mod test {
 
     use super::*;
 
+    /// The bytes a program is sent for a key when it has not asked for any
+    /// keyboard protocol, as they have been.
+    #[test]
+    fn keys_send_the_bytes_they_always_have() {
+        const PRIMARY: TermMode = TermMode::NONE;
+        const APPLICATION: TermMode = TermMode::APP_CURSOR;
+        const ALTERNATE: TermMode = TermMode::ALT_SCREEN;
+        let meta = !cfg!(target_os = "macos");
+        let alt_x = meta.then_some("\x1bx");
+
+        let table: &[(&str, TermMode, bool, Option<&str>)] = &[
+            ("tab", PRIMARY, false, Some("\t")),
+            ("shift-tab", PRIMARY, false, Some("\x1b[Z")),
+            ("ctrl-tab", PRIMARY, false, None),
+            ("escape", PRIMARY, false, Some("\x1b")),
+            ("shift-escape", PRIMARY, false, None),
+            ("enter", PRIMARY, false, Some("\r")),
+            ("shift-enter", PRIMARY, false, Some("\n")),
+            ("alt-enter", PRIMARY, false, Some("\x1b\r")),
+            ("ctrl-enter", PRIMARY, false, None),
+            ("backspace", PRIMARY, false, Some("\x7f")),
+            ("shift-backspace", PRIMARY, false, Some("\x7f")),
+            ("ctrl-backspace", PRIMARY, false, Some("\x08")),
+            ("alt-backspace", PRIMARY, false, Some("\x1b\x7f")),
+            ("back", PRIMARY, false, Some("\x7f")),
+            ("space", PRIMARY, false, None),
+            ("shift-space", PRIMARY, false, None),
+            ("ctrl-space", PRIMARY, false, Some("\0")),
+            ("alt-space", PRIMARY, true, Some("\x1bspace")),
+            ("a", PRIMARY, false, None),
+            ("shift-a", PRIMARY, false, None),
+            ("1", PRIMARY, false, None),
+            ("!", PRIMARY, false, None),
+            ("ctrl-1", PRIMARY, false, None),
+            ("ctrl-a", PRIMARY, false, Some("\x01")),
+            ("ctrl-c", PRIMARY, false, Some("\x03")),
+            ("ctrl-z", PRIMARY, false, Some("\x1a")),
+            ("ctrl-@", PRIMARY, false, Some("\0")),
+            ("ctrl-[", PRIMARY, false, Some("\x1b")),
+            ("ctrl-\\", PRIMARY, false, Some("\x1c")),
+            ("ctrl-]", PRIMARY, false, Some("\x1d")),
+            ("ctrl-^", PRIMARY, false, Some("\x1e")),
+            ("ctrl-_", PRIMARY, false, Some("\x1f")),
+            ("ctrl-?", PRIMARY, false, Some("\x7f")),
+            ("alt-x", PRIMARY, false, alt_x),
+            ("alt-x", PRIMARY, true, Some("\x1bx")),
+            ("alt-shift-x", PRIMARY, true, Some("\x1bX")),
+            ("ctrl-alt-x", PRIMARY, true, None),
+            ("up", PRIMARY, false, Some("\x1b[A")),
+            ("down", PRIMARY, false, Some("\x1b[B")),
+            ("right", PRIMARY, false, Some("\x1b[C")),
+            ("left", PRIMARY, false, Some("\x1b[D")),
+            ("home", PRIMARY, false, Some("\x1b[H")),
+            ("end", PRIMARY, false, Some("\x1b[F")),
+            ("up", APPLICATION, false, Some("\x1bOA")),
+            ("down", APPLICATION, false, Some("\x1bOB")),
+            ("right", APPLICATION, false, Some("\x1bOC")),
+            ("left", APPLICATION, false, Some("\x1bOD")),
+            ("home", APPLICATION, false, Some("\x1bOH")),
+            ("end", APPLICATION, false, Some("\x1bOF")),
+            ("shift-up", APPLICATION, false, Some("\x1b[1;2A")),
+            ("alt-left", PRIMARY, false, Some("\x1b[1;3D")),
+            ("ctrl-right", PRIMARY, false, Some("\x1b[1;5C")),
+            ("ctrl-alt-shift-down", PRIMARY, false, Some("\x1b[1;8B")),
+            ("cmd-up", PRIMARY, false, Some("\x1b[1;1A")),
+            ("shift-home", PRIMARY, false, None),
+            ("shift-end", PRIMARY, false, None),
+            ("shift-pageup", PRIMARY, false, None),
+            ("shift-pagedown", PRIMARY, false, None),
+            ("shift-home", ALTERNATE, false, Some("\x1b[1;2H")),
+            ("shift-end", ALTERNATE, false, Some("\x1b[1;2F")),
+            ("shift-pageup", ALTERNATE, false, Some("\x1b[5;2~")),
+            ("shift-pagedown", ALTERNATE, false, Some("\x1b[6;2~")),
+            ("ctrl-home", PRIMARY, false, Some("\x1b[1;5H")),
+            ("ctrl-end", PRIMARY, false, Some("\x1b[1;5F")),
+            ("insert", PRIMARY, false, Some("\x1b[2~")),
+            ("shift-insert", PRIMARY, false, None),
+            ("ctrl-insert", PRIMARY, false, Some("\x1b[2;5~")),
+            ("delete", PRIMARY, false, Some("\x1b[3~")),
+            ("ctrl-delete", PRIMARY, false, None),
+            ("pageup", PRIMARY, false, Some("\x1b[5~")),
+            ("ctrl-pageup", PRIMARY, false, Some("\x1b[5;5~")),
+            ("pagedown", PRIMARY, false, Some("\x1b[6~")),
+            ("ctrl-pagedown", PRIMARY, false, Some("\x1b[6;5~")),
+            ("f1", PRIMARY, false, Some("\x1bOP")),
+            ("f2", PRIMARY, false, Some("\x1bOQ")),
+            ("f3", PRIMARY, false, Some("\x1bOR")),
+            ("f4", PRIMARY, false, Some("\x1bOS")),
+            ("f5", PRIMARY, false, Some("\x1b[15~")),
+            ("f6", PRIMARY, false, Some("\x1b[17~")),
+            ("f7", PRIMARY, false, Some("\x1b[18~")),
+            ("f8", PRIMARY, false, Some("\x1b[19~")),
+            ("f9", PRIMARY, false, Some("\x1b[20~")),
+            ("f10", PRIMARY, false, Some("\x1b[21~")),
+            ("f11", PRIMARY, false, Some("\x1b[23~")),
+            ("f12", PRIMARY, false, Some("\x1b[24~")),
+            ("f13", PRIMARY, false, Some("\x1b[25~")),
+            ("f14", PRIMARY, false, Some("\x1b[26~")),
+            ("f15", PRIMARY, false, Some("\x1b[28~")),
+            ("f16", PRIMARY, false, Some("\x1b[29~")),
+            ("f17", PRIMARY, false, Some("\x1b[31~")),
+            ("f18", PRIMARY, false, Some("\x1b[32~")),
+            ("f19", PRIMARY, false, Some("\x1b[33~")),
+            ("f20", PRIMARY, false, Some("\x1b[34~")),
+            ("shift-f1", PRIMARY, false, Some("\x1b[1;2P")),
+            ("alt-f4", PRIMARY, false, Some("\x1b[1;3S")),
+            ("shift-f5", PRIMARY, false, None),
+            ("ctrl-f6", PRIMARY, false, Some("\x1b[17;5~")),
+            ("shift-f12", PRIMARY, false, Some("\x1b[24;2~")),
+        ];
+
+        for (keys, mode, option_as_meta, expected) in table {
+            let keystroke = Keystroke::parse(keys).unwrap();
+            assert_eq!(
+                to_esc_str(&keystroke, mode, *option_as_meta).as_deref(),
+                *expected,
+                "{keys} in {mode:?}, option as meta: {option_as_meta}"
+            );
+        }
+    }
+
     #[test]
     fn test_scroll_keys() {
         //These keys should be handled by the scrolling element directly

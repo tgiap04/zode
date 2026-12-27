@@ -2,6 +2,7 @@
 //! and the notes go to an agent as one prompt, with a picture of each element.
 
 pub(crate) mod picked_element;
+pub(crate) mod picture_drawing;
 
 #[cfg(test)]
 mod design_mode_tests;
@@ -15,8 +16,9 @@ use fs::Fs;
 use futures::future::{Either, select};
 use gpui::{
     App, ClipboardItem, Context, Entity, Focusable as _, Image, ImageFormat, Render, RenderImage,
-    SvgRenderer, WeakEntity, Window, img,
+    SvgRenderer, Task, WeakEntity, Window, img,
 };
+use i18n::{error_text, mark, t, tr};
 use ui::{Disableable as _, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -24,7 +26,10 @@ use zode_actions::browser::ToggleDesignMode;
 
 use crate::{
     browser_view::BrowserView,
-    design_mode::picked_element::{NoteForPrompt, PickedElement, design_prompt, plain_address},
+    design_mode::{
+        picked_element::{NoteForPrompt, PickedElement, design_prompt, plain_address},
+        picture_drawing::{PictureDrawing, Shape, draw_on},
+    },
     devtools::{
         devtools_panels::PanelKind,
         devtools_protocol,
@@ -45,10 +50,18 @@ struct DesignNote {
     element: PickedElement,
     text: Entity<Editor>,
     picture: Option<NotePicture>,
+    drawing: Option<Drawing>,
     /// Its picture is on the way.
     is_pictured: bool,
     /// Someone else was told where its picture is.
     is_given: bool,
+}
+
+/// What the user drew on a note's picture, kept so it can be taken back.
+struct Drawing {
+    /// The picture as the page gave it.
+    original: Arc<Vec<u8>>,
+    shapes: Vec<Shape>,
 }
 
 struct NotePicture {
@@ -181,13 +194,15 @@ impl BrowserView {
         cx.spawn(async move |this, cx| {
             let picture = match select(picture, late).await {
                 Either::Left((picture, _)) => picture,
-                Either::Right(_) => Err(anyhow::anyhow!("The element was not pictured in time")),
+                Either::Right(_) => Err(anyhow::anyhow!(mark(
+                    "The element was not pictured in time"
+                ))),
             };
             this.update(cx, |this, cx| this.show_picked(cx))?;
             let picture = cx
                 .background_spawn(async move { keep_picture(fs, picture?, renderer).await })
                 .await
-                .context("keeping a note's picture")
+                .context(mark("keeping a note's picture"))
                 .log_err();
             let notes = this.read_with(cx, |this, _| this.design_notes.clone());
             cx.update(|cx| {
@@ -294,6 +309,175 @@ impl DesignNotes {
         }
     }
 
+    /// Opens the dialog the picture of note `id` is drawn on in.
+    pub(crate) fn draw(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = Workspace::for_window(window, cx) else {
+            return;
+        };
+        if self.sending {
+            return;
+        }
+        let Some(note) = self.notes.iter().find(|note| note.element.id == id) else {
+            return;
+        };
+        let Some(picture) = note.picture.as_ref().filter(|_| !note.is_pictured) else {
+            return;
+        };
+        // Drawn on again, the lines go on the page's picture, not on themselves.
+        let (original, shapes) = match &note.drawing {
+            Some(drawing) => (
+                Task::ready(Ok(drawing.original.clone())),
+                drawing.shapes.clone(),
+            ),
+            None => {
+                let fs = <dyn Fs>::global(cx);
+                let path = picture.path.clone();
+                let read =
+                    cx.background_spawn(async move { fs.load_bytes(&path).await.map(Arc::new) });
+                (read, Vec::new())
+            }
+        };
+        let renderer = cx.svg_renderer();
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = async {
+                let original = original.await?;
+                let image = cx
+                    .background_spawn({
+                        let original = original.clone();
+                        async move {
+                            Image::from_bytes(ImageFormat::Png, original.to_vec())
+                                .to_image_data(renderer)
+                        }
+                    })
+                    .await?;
+                anyhow::Ok((original, image))
+            }
+            .await
+            .context(mark("opening the note's picture"));
+            let (original, image) = match opened {
+                Ok(opened) => opened,
+                Err(error) => {
+                    this.update(cx, |this, cx| this.tell_tab(&error, cx))?;
+                    return Err(error);
+                }
+            };
+            let notes = this.clone();
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.toggle_modal(window, cx, |_, cx| {
+                    PictureDrawing::new(
+                        image,
+                        shapes,
+                        move |shapes, cx| {
+                            notes
+                                .update(cx, |notes, cx| {
+                                    notes.keep_drawing(id, original, shapes, cx)
+                                })
+                                .log_err();
+                        },
+                        cx,
+                    )
+                });
+            })?;
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Makes the picture of note `id` the page's with `shapes` on it.
+    fn keep_drawing(
+        &mut self,
+        id: u32,
+        original: Arc<Vec<u8>>,
+        shapes: Vec<Shape>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(note) = self.notes.iter_mut().find(|note| note.element.id == id) else {
+            return;
+        };
+        let before = note
+            .drawing
+            .as_ref()
+            .map_or(&[][..], |drawing| &drawing.shapes);
+        if before == shapes.as_slice() {
+            return;
+        }
+        // A note sent now would go without what was drawn.
+        note.is_pictured = true;
+        cx.notify();
+        let fs = <dyn Fs>::global(cx);
+        let renderer = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let kept = cx
+                .background_spawn({
+                    let (original, shapes) = (original.clone(), shapes.clone());
+                    async move { keep_picture(fs, draw_on(&original, &shapes)?, renderer).await }
+                })
+                .await
+                .context(mark("keeping the drawing"));
+            let notes = this.clone();
+            cx.update(|cx| {
+                let drawing = Drawing { original, shapes };
+                match notes.update(cx, |notes, cx| notes.set_drawn(id, drawing, kept, cx)) {
+                    Ok(Some(left)) => left.discard(cx),
+                    Ok(None) => {}
+                    // The tab went, and with it every note.
+                    Err(error) => log::debug!("a drawing came too late: {error:#}"),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Answers with a picture that no note wants any more.
+    fn set_drawn(
+        &mut self,
+        id: u32,
+        drawing: Drawing,
+        kept: Result<NotePicture>,
+        cx: &mut Context<Self>,
+    ) -> Option<NotePicture> {
+        let Some(note) = self.notes.iter_mut().find(|note| note.element.id == id) else {
+            return kept.log_err();
+        };
+        note.is_pictured = false;
+        cx.notify();
+        match kept {
+            Ok(picture) => {
+                note.drawing = Some(drawing);
+                let replaced = note.picture.replace(picture);
+                // One an agent was told of stays on disk for it to look at.
+                if std::mem::take(&mut note.is_given) {
+                    if let Some(replaced) = replaced {
+                        replaced.hide(cx);
+                    }
+                    return None;
+                }
+                replaced
+            }
+            Err(error) => {
+                self.tell_tab(&error, cx);
+                None
+            }
+        }
+    }
+
+    fn tell_tab(&self, error: &anyhow::Error, cx: &mut Context<Self>) {
+        log::error!("{error:#}");
+        let message: SharedString = tr!(
+            "The drawing did not work: {error}",
+            error = error_text(error)
+        )
+        .into();
+        let tab = self.tab.clone();
+        cx.defer(move |cx| {
+            tab.update(cx, |tab, cx| {
+                tab.notice = Some(message);
+                cx.notify();
+            })
+            .log_err();
+        });
+    }
+
     pub(crate) fn count(&self) -> usize {
         self.notes.len()
     }
@@ -324,7 +508,7 @@ impl DesignNotes {
         }
         let text = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 8, window, cx);
-            editor.set_placeholder_text("What should change here?", window, cx);
+            editor.set_translated_placeholder_text(mark("What should change here?"), window, cx);
             editor
         });
         if write_now {
@@ -334,6 +518,7 @@ impl DesignNotes {
             element,
             text,
             picture: None,
+            drawing: None,
             is_pictured,
             is_given: false,
         });
@@ -463,7 +648,13 @@ impl DesignNotes {
         .detach_and_log_err(cx);
     }
 
-    fn render_note(&self, index: usize, note: &DesignNote, cx: &mut Context<Self>) -> AnyElement {
+    fn render_note(
+        &self,
+        index: usize,
+        note: &DesignNote,
+        has_workspace: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = cx.theme().colors();
         let id = note.element.id;
         let location = note.element.location();
@@ -497,11 +688,23 @@ impl DesignNotes {
                                 .truncate(),
                         ),
                     )
+                    .when(has_workspace && note.picture.is_some(), |this| {
+                        this.child(
+                            IconButton::new(("browser-note-draw", index), IconName::Pencil)
+                                .icon_size(IconSize::XSmall)
+                                .icon_color(Color::Muted)
+                                .disabled(self.sending || note.is_pictured)
+                                .tooltip(Tooltip::text(t("Draw on the Picture")))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.draw(id, window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         IconButton::new(("browser-note-remove", index), IconName::Trash)
                             .icon_size(IconSize::XSmall)
                             .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text("Remove Note"))
+                            .tooltip(Tooltip::text(t("Remove Note")))
                             .on_click(
                                 cx.listener(move |this, _, _window, cx| this.forget(&[id], cx)),
                             ),
@@ -555,11 +758,11 @@ impl Render for DesignNotes {
         let none = self.notes.is_empty();
         let full = self.notes.len() >= MAX_NOTES;
         let hint = if full {
-            "Send or remove some notes first"
+            t("Send or remove some notes first")
         } else if self.picking {
-            "Click an element on the page"
+            t("Click an element on the page")
         } else {
-            "Picking is off"
+            t("Picking is off")
         };
         v_flex()
             .size_full()
@@ -570,7 +773,7 @@ impl Render for DesignNotes {
                             .icon_size(IconSize::Small)
                             .toggle_state(self.picking)
                             .tooltip(|_window, cx| {
-                                Tooltip::for_action("Pick Elements", &ToggleDesignMode, cx)
+                                Tooltip::for_action(t("Pick Elements"), &ToggleDesignMode, cx)
                             })
                             .on_click({
                                 let tab = self.tab.clone();
@@ -592,14 +795,14 @@ impl Render for DesignNotes {
                         IconButton::new("browser-notes-copy", IconName::Copy)
                             .icon_size(IconSize::Small)
                             .disabled(none)
-                            .tooltip(Tooltip::text("Copy Notes"))
+                            .tooltip(Tooltip::text(t("Copy Notes")))
                             .on_click(cx.listener(|this, _, _window, cx| this.copy(cx))),
                     )
                     .child(
                         IconButton::new("browser-notes-clear", IconName::Trash)
                             .icon_size(IconSize::Small)
                             .disabled(none || self.sending)
-                            .tooltip(Tooltip::text("Remove All Notes"))
+                            .tooltip(Tooltip::text(t("Remove All Notes")))
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 let ids = this.ids();
                                 this.forget(&ids, cx)
@@ -609,11 +812,11 @@ impl Render for DesignNotes {
             .child(if none {
                 empty_state(
                     IconName::Crosshair,
-                    "No notes yet",
+                    t("No notes yet"),
                     Some(if has_workspace {
-                        "Pick an element, say what should change, and send it to an agent."
+                        t("Pick an element, say what should change, and send it to an agent.")
                     } else {
-                        "Pick an element, say what should change, and copy the notes for an agent."
+                        t("Pick an element, say what should change, and copy the notes for an agent.")
                     }),
                 )
                 .into_any_element()
@@ -627,7 +830,7 @@ impl Render for DesignNotes {
                         self.notes
                             .iter()
                             .enumerate()
-                            .map(|(index, note)| self.render_note(index, note, cx))
+                            .map(|(index, note)| self.render_note(index, note, has_workspace, cx))
                             .collect::<Vec<_>>(),
                     )
                     .into_any_element()
@@ -641,13 +844,13 @@ impl Render for DesignNotes {
                         .border_t_1()
                         .border_color(cx.theme().colors().border_variant)
                         .child(
-                            Button::new("browser-notes-send", "Send to Agent")
+                            Button::new("browser-notes-send", t("Send to Agent"))
                                 .style(ButtonStyle::Filled)
                                 .label_size(LabelSize::Small)
                                 .start_icon(Icon::new(IconName::Send).size(IconSize::XSmall))
                                 .disabled(self.sending || self.awaits_picture())
                                 .tooltip(Tooltip::text(
-                                    "Put the notes at the agent's input, for you to read over and send",
+                                    t("Put the notes at the agent's input, for you to read over and send"),
                                 ))
                                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                         ),

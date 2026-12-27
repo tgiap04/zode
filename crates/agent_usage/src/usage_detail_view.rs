@@ -5,6 +5,7 @@
 use agent_toolkit::accounts::Provider;
 use chrono::{DateTime, Utc};
 use gpui::{AnyElement, FontWeight};
+use i18n::{t, tr};
 use project::{AgentId, CLAUDE_CODE_AGENT_ID as CLAUDE, CODEX_AGENT_ID as CODEX};
 use settings::AgentUsagePercent;
 use ui::{Tooltip, design_metrics::overlay, prelude::*};
@@ -258,7 +259,7 @@ pub(crate) fn body(card: &Card, cx: &App) -> Div {
         CardBody::Failed { label, message } => body
             .child(title(label.clone()))
             .child(note(message.clone())),
-        CardBody::NoData => body.child(note("No data available")),
+        CardBody::NoData => body.child(note(t("No data available"))),
         CardBody::Numbers {
             windows,
             extra: more,
@@ -320,7 +321,7 @@ impl UsagePanel {
                 .icon_size(IconSize::XSmall)
                 .icon_color(Color::Muted)
                 .loading(detail.reading)
-                .tooltip(Tooltip::text(format!("Refresh {} usage", card.name)))
+                .tooltip(Tooltip::text(tr!("Refresh {name} usage", name = card.name)))
                 .on_click(cx.listener(move |this, _, _, cx| this.refresh_row(&agent, cx)))
         });
         let refresh =
@@ -358,11 +359,13 @@ impl UsagePanel {
         let setting = StatusBarSettings::get_global(cx).agent_usage_percent;
         let (words, other, action) = match setting {
             AgentUsagePercent::Used => (
-                "Used ⇅",
+                t("Used ⇅"),
                 AgentUsagePercent::Remaining,
-                "Show remaining usage",
+                t("Show remaining usage"),
             ),
-            AgentUsagePercent::Remaining => ("Left ⇅", AgentUsagePercent::Used, "Show used usage"),
+            AgentUsagePercent::Remaining => {
+                (t("Left ⇅"), AgentUsagePercent::Used, t("Show used usage"))
+            }
         };
         let label = detail
             .accounts

@@ -228,6 +228,16 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
         deliver_notification(
             &self.notifications,
             notification,
+            false,
+            self.background_executor(),
+        );
+    }
+
+    fn post_silent_notification(&self, notification: Notification) {
+        deliver_notification(
+            &self.notifications,
+            notification,
+            true,
             self.background_executor(),
         );
     }

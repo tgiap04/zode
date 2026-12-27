@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use gpui::{Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div};
+use i18n::t;
 use reminders::{FocusPhase, FocusState, ReminderEvent, Reminders};
 use ui::{Icon, IconName, IconSize, Tooltip, prelude::*};
 use workspace::{ItemHandle, StatusItemView, status_bar_button};
@@ -69,13 +70,13 @@ impl RemindersStatusItem {
         let timer = reminders.schedule().focus()?;
         let now = cx.background_executor().now();
         let phase = match timer.phase {
-            FocusPhase::Focus => "Focus",
-            FocusPhase::ShortBreak | FocusPhase::LongBreak => "Break",
+            FocusPhase::Focus => t("Focus"),
+            FocusPhase::ShortBreak | FocusPhase::LongBreak => t("Break"),
         };
         let paused = matches!(timer.state, FocusState::Paused { .. });
         let mut label = format!("{phase} {}", countdown(timer.remaining(now)));
         if paused {
-            label.push_str(" (paused)");
+            label.push_str(t(" (paused)"));
         }
         Some(label.into())
     }
@@ -111,7 +112,7 @@ impl Render for RemindersStatusItem {
             )
             .on_click(|_, _, cx| crate::toggle_panel(cx.tray_icon_anchor(), cx));
         div()
-            .child(button.tooltip(Tooltip::text("Reminders")))
+            .child(button.tooltip(Tooltip::text(t("Reminders"))))
             .into_any_element()
     }
 }

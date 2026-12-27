@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use container::{ComposeOp, ContainerError, Op, Resource, ResourceKind, RunState};
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use i18n::{error_text, t, tr, tr_message};
 use workspace::OpenOptions;
 
 use crate::compose_actions::{
@@ -101,7 +102,9 @@ impl ContainerPanel {
         // The menus and buttons already draw a blocked entry as unavailable;
         // this is the same answer for a caller that did not look.
         if let Some(reason) = self.compose_context(&row, Some(cx)).blocker(command) {
-            self.last_error = Some(ContainerError::Invalid { detail: reason });
+            self.last_error = Some(ContainerError::Invalid {
+                detail: reason.into(),
+            });
             cx.notify();
             return;
         }
@@ -172,9 +175,10 @@ impl ContainerPanel {
             // this panel has shipped before.
             None => {
                 self.last_error = Some(ContainerError::Invalid {
-                    detail: format!(
+                    detail: tr_message!(
                         "compose could not be run for {name}: check the project's name, \
-                         files and directory"
+                         files and directory",
+                        name
                     ),
                 });
                 cx.notify();
@@ -220,7 +224,10 @@ impl ContainerPanel {
                 }
                 Ok(None) => {
                     this.last_error = Some(ContainerError::Invalid {
-                        detail: format!("{} has nothing to take down", target.project),
+                        detail: tr_message!(
+                            "{project} has nothing to take down",
+                            project = target.project
+                        ),
                     });
                     cx.notify();
                 }
@@ -292,8 +299,12 @@ impl ContainerPanel {
                 };
                 let reported = this.update(cx, |this, cx| {
                     this.last_error = Some(ContainerError::CommandFailed {
-                        program: "Open Compose File".into(),
-                        stderr: format!("could not open {file}: {error:#}"),
+                        program: t("Open Compose File").into(),
+                        stderr: tr!(
+                            "could not open {file}: {error}",
+                            file,
+                            error = error_text(&error)
+                        ),
                     });
                     cx.notify();
                 });

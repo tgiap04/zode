@@ -12,7 +12,8 @@ described below, followed by the behaviours that are switched on in settings.
 ## Accounts
 
 Keep several Claude Code and Codex accounts, and choose which one agents run
-under. **Add** asks for a name and opens a terminal in which the CLI signs in;
+under. [OpenCode, Devin and Kimi Code](#opencode-devin-and-kimi-code) can have
+several too, with differences described below. **Add** asks for a name and opens a terminal in which the CLI signs in;
 Zode does not see what you type there.
 
 Each account has a config folder of its own inside Zode's data folder, which is
@@ -37,6 +38,46 @@ behind. Your own sign-in is never changed.
 
 Check that your plan's terms allow using several accounts this way.
 
+### OpenCode, Devin and Kimi Code
+
+These can have several accounts too, added from the same page. They differ from
+the two above because the CLI keeps its sessions beside its sign-in:
+
+- **Each account has its own sessions.** One account does not see another's, and
+  they are not shared with your own sign-in.
+- **Resuming goes back to the account a session ran under**, whichever is in use
+  now. If that account was removed, Zode says so and does not resume.
+- **Removing an account deletes its sign-in and its sessions.** Zode asks first,
+  and this cannot be undone. Zode only deletes the folder it made for the
+  account, and refuses if that folder has been replaced by a link.
+- **There is no usage indicator per account and no automatic switching.** Those
+  are for Claude Code and Codex.
+
+Zode passes the account's folder to the agent it starts, and to nothing else:
+your own shells keep your own sign-in.
+
+| CLI       | Set for the agent                                | Still shared with your own sign-in |
+| --------- | ------------------------------------------------ | ---------------------------------- |
+| OpenCode  | `XDG_DATA_HOME`, `XDG_STATE_HOME`, `OPENCODE_DB` | Settings, plugins and skills       |
+| Devin     | `XDG_DATA_HOME`, `XDG_STATE_HOME`, `DEVIN_HOME`  | Settings                           |
+| Kimi Code | `KIMI_CODE_HOME`                                 | Nothing: settings start out empty  |
+
+Commands the agent runs get these variables as well, so a tool that follows
+`XDG_DATA_HOME` keeps its data in the account's folder while an agent runs it.
+
+A variable that would win over the account, such as `OPENCODE_API_KEY`,
+`OPENCODE_AUTH_CONTENT` or `KIMI_CODE_BASE_URL`, is emptied for that agent. Keys
+for a model provider, such as `ANTHROPIC_API_KEY`, are left alone: OpenCode
+offers that provider in every account.
+
+Accounts are for local projects. In a remote project these agents use the
+sign-in of the remote host. Devin accounts are not offered on Windows, where its
+CLI does not go by these variables.
+
+Antigravity, Copilot and Gemini CLI have no accounts here. Their sign-in is kept,
+or may be kept, in the system's keychain, where a folder of its own does not
+separate one account from another.
+
 ## Agents
 
 Every agent Zode can open. The common ones are always in the menus; the others,
@@ -45,12 +86,19 @@ on your `PATH`. **Install…** types the vendor's command into a terminal withou
 running it. The commands come from the vendors' documentation, and Zode has not
 tried each of these CLIs.
 
+**Check Versions** asks each installed CLI for its version and, for Claude
+Code, Codex, Copilot, OpenCode, Gemini CLI, Qwen Code and Pi, asks the npm
+registry for the newest one. Nothing is checked or sent until you press it.
+**Update…** types the CLI's own update command into a terminal without running
+it; it is offered when a newer version exists, or when Zode cannot tell.
+
 ## MCP servers
 
 One list, given to every agent that takes MCP servers for a session: Claude
 Code, Codex, GitHub Copilot and OpenCode, in local and WSL projects. Paste a
 URL, a command, an `mcpServers` block, or the `claude mcp add` line from a
-README. A server can be switched off as a whole or for single agents.
+README, or add one of the **Well-known servers** with one click. A server can be
+switched off as a whole or for single agents.
 
 Servers in an agent's own settings are left alone and keep working. Changes
 apply to agents started afterwards. The list, with any keys in it, is stored as
@@ -71,6 +119,51 @@ Zode cannot tell a key in the path of an address, as in
 Codex's command line, where other programs on the computer can read it.
 
 Codex does not support SSE servers.
+
+### Signing in to a server
+
+A remote server that asks for a sign-in gets a **Sign In** button. It opens your
+browser, and one sign-in serves every agent. **Sign Out** deletes the sign-in
+from this computer, and so does removing the server. Agents that are already
+running lose their access with their next request. The server itself is not told,
+so end the session on its website if you want it gone there too.
+
+- The tokens are kept in the system's credential store: the Keychain on macOS,
+  the Credential Manager on Windows, the Secret Service on Linux. They are never
+  written to `agent_mcp_servers.json`. A development build of Zode keeps them in
+  a plain file instead.
+- Agents are not given the tokens. They are given a command of Zode's that
+  passes messages on to the server and adds the token itself, only for the
+  address you added.
+- Every agent Zode starts on this computer can use the server as you, unless you
+  switch the server off for it.
+- A sign-in does not reach into WSL or SSH projects. In WSL the server is left
+  out and Zode says so. Agents in SSH projects get no servers from this list.
+
+Some servers only take a key, or only let in programs their maker has approved.
+Zode says when it cannot sign in. Give such a server a key as a header, if its
+maker offers one.
+
+### Checking a server
+
+**Check** starts the server, or connects to it, counts its tools and lets go of
+it again. It gives up after 15 seconds and shows what went wrong. Zode checks a
+remote server by itself when you add it or sign in, but runs a command only when
+you press the button or start an agent. Servers of the older SSE kind cannot be
+checked or signed in to.
+
+### Copying servers from your agents
+
+**Look for Servers** lists the servers in the settings of Claude Code, Codex,
+GitHub Copilot and OpenCode, and those Claude Code has for the open project,
+including its `.mcp.json`. Each is shown with the file it is from. Tick the ones
+to copy; nothing is ticked beforehand, and the agents' files are only read.
+
+Values in your own files that look like keys are shown as `••••`, but are copied
+with the server. Somebody else may have written the servers in a project's files,
+so those are shown in full, keys included: read what each one runs before you
+tick it. A server in your list is never replaced: a copy with the same name gets
+a number after it.
 
 ## Skills
 
@@ -100,7 +193,7 @@ the cost.
 ## Team Work
 
 The tasks agents gave each other, with what each waits for and how it ended,
-and the questions they have for you. See
+the model and effort it was given, and the questions they have for you. See
 [Agents that start agents](#agents-that-start-agents).
 
 ## Automations
@@ -116,6 +209,18 @@ Starts an agent on a prompt:
 An optional command runs in the project first, and the run is skipped if it
 fails. The agent opens in a tab of the project; a project that is not open is
 opened behind your current window.
+
+**Model** and **Effort** launch the agent's CLI with a model or an effort other
+than the one you have set for it. They are checked when you save: Claude Code,
+Codex and Copilot CLI take both, OpenCode 1 takes a model only, and other agents
+take neither.
+
+With **A worktree for each run** on, every agent works on a new branch, named
+after the automation, in a folder of its own, made as for an
+[agent started by another](#agents-that-start-agents). The branch starts from
+the project's current commit, or from the **Base branch** you give, which is
+looked for when the run starts. The command to run first still runs in the
+project. Zode never removes these worktrees: delete the ones you are done with.
 
 Automations run only while Zode does. A scheduled run missed by up to an hour
 still starts when Zode opens, once however many were missed; after that it is
@@ -133,11 +238,37 @@ skip the prompts and after a restart, until you turn the prompts off in that
 tab. So one can stop and wait for you. For the GitHub triggers,
 remember that anyone who can open an issue decides what the agent reads.
 
+Under each automation is how its last run went. **History** lists its runs, the
+newest first, 20 at a time: when each was, what started it, how it ended, how
+long it took and its branch. A run has finished once its agent ends a turn.
+An agent that does not tell Zode when its turns end reads as running until its
+CLI ends or you close its tab. A run that was open when Zode quit reads as ended
+with Zode. Zode keeps the last 200 runs of all automations together.
+
+**Open** shows the run's tab, or opens its session again where Zode knows which
+one it is. **Run Again**, on a run that failed or was skipped, starts an agent
+for the same issue or pull request, with the prompt as it is saved now.
+
+A Zode older than these settings that shares the list does not know the model,
+the effort or the worktree, and drops them when it saves the list. When it is
+the one that runs the automations, their agents work in the project itself.
+
 ## Background
 
 Lists the agents kept running by `keep_running` (below), including any whose tab
 was never reopened. **Stop** asks first: it ends the agent at once, whatever it is
 doing.
+
+Below them are the [terminals that keep running](./terminal.md#terminals-that-keep-running),
+each with its folder and what runs in it. **Open** shows one in its project.
+
+## Activity
+
+What agents did in every window since Zode started, newest first: a turn that
+started or finished, a question about permission, an agent that failed or ended.
+**Open Tab** goes to the tab. The list is kept in memory only, holds the last 500
+entries, and **Clear** empties it. A turn you broke off yourself is not listed
+as finished.
 
 ## Agents that start agents
 
@@ -167,6 +298,31 @@ succeeded and gives it their reports. If one of them fails, is stopped or ends
 without a report, the tasks that depend on it are skipped, and the agent that
 planned them is told.
 
+**Model and effort.** An agent can say which model, and how much reasoning
+effort, the one it starts runs with. Zode passes them to that agent's CLI as
+launch flags, and they stay with the tab while Zode is open. A task that waits
+gets them when it starts.
+
+| Agent          | Model     | Effort                                                                  |
+| -------------- | --------- | ----------------------------------------------------------------------- |
+| Claude Code    | `--model` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max`                     |
+| Codex          | `--model` | `-c model_reasoning_effort=`: `minimal` to `max`, `ultra`, `persistent` |
+| GitHub Copilot | `--model` | `--effort`: `none`, `minimal`, and Claude Code's                        |
+| OpenCode 1     | `--model` | none                                                                    |
+| OpenCode 2     | none      | none                                                                    |
+
+Asking for what a CLI has no flag for is refused, and nothing is started. A
+model name is passed on as written, so a name the CLI or your account does not
+have shows up as that CLI's own error in the tab. Which efforts a model takes is
+also the CLI's to say.
+
+**Trying again.** An agent can retry a task of its own that failed, ended
+without a report, was stopped or was skipped, with a note on what to do
+differently. The new try is a new task with the same agent, instructions,
+folder, worktree, model and effort, and it counts against the same limits. Tasks
+that waited for the old one were skipped and stay skipped until they are retried
+too; they then wait for the new try. The earlier agent's tab is left open.
+
 **Decisions.** An agent can put a question to you, and hold a task back until
 you give a certain answer. The question appears above the agent's terminal and
 on the **Team Work** page; only you can answer it. Closing the agent's tab drops
@@ -187,6 +343,14 @@ worktree has in the **Branches** panel, so you see how far it is. See
 
 Every agent started this way uses tokens of its own, and always asks for
 permission. For Claude Code, Codex, GitHub Copilot and OpenCode.
+
+## Agents that use simulators
+
+With `devices.agent_tools` on, an agent in a local project can picture a running
+simulator or emulator, install your app on it and read its log; on an Android
+emulator it can also tap, swipe and type. Zode asks before an agent uses a device
+your project did not start, and the Devices panel takes it away. See
+[Devices](./devices.md).
 
 ## Usage limits
 
@@ -228,6 +392,27 @@ holding something you typed and have not sent. One that kept running while Zode
 was closed is left alone until it has finished a turn. Zode cannot see commands the agent left running in the background,
 such as a development server: those end with it.
 
+### Codex and OpenCode (experimental)
+
+`agents.hibernate_idle_codex` and `agents.hibernate_idle_opencode` do the same
+for those two, each switched on by itself, after the same number of minutes. A
+tab sleeps only when all of this holds:
+
+- it was opened on an existing session, so Zode knows which one to start again;
+- a turn has run and ended since its CLI was started, and the session's store
+  shows it, with no subagent still at work;
+- no permission dialog is up, nothing has been typed since that turn began, and
+  the tab is out of sight;
+- nothing started since that first turn is still running under the CLI. A
+  command the agent left behind keeps it awake, and so does a server the CLI
+  only starts once it needs it.
+
+Whenever one of these cannot be told, the agent stays awake. A tab you opened
+fresh never sleeps. Codex hooks do not run on Windows, so Codex does not sleep
+there, and an OpenCode store from before version 2 cannot say what is at work.
+Copilot is never put to sleep: nothing says whether one of its subagents is
+running.
+
 ## Agents that keep running
 
 With `agents.keep_running` on, agents in local projects are run by a second,
@@ -237,8 +422,9 @@ the process ends when it has no agent left.
 
 After a restart, an agent that kept running:
 
-- no longer has the browser tools and the tools for starting agents, which
-  belonged to the Zode that was quit. Restart the agent to get them back.
+- no longer has the browser tools, the device tools and the tools for starting
+  agents, which belonged to the Zode that was quit. Restart the agent to get
+  them back.
 - shows its state from its screen instead of its hooks.
 - may lose its MCP servers when it starts a new conversation, until it is
   restarted.
@@ -262,6 +448,8 @@ In the Settings Editor these are on the **Agents** page, or in your settings fil
     "own_worktree": false,
     "continue_after_limit": true,
     "hibernate_idle": false,
+    "hibernate_idle_codex": false,
+    "hibernate_idle_opencode": false,
     "hibernate_after_minutes": 30,
     "keep_running": false
   }

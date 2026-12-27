@@ -8,6 +8,7 @@ use agent_toolkit::accounts::{Accounts, Provider};
 use chrono::{DateTime, Utc};
 use db::kvp::Dismissable;
 use gpui::{Action as _, FontWeight, Global};
+use i18n::t;
 use project::AgentId;
 use ui::{ButtonLike, prelude::*, tooltip_container};
 use workspace::StatusBarSettings;
@@ -160,7 +161,7 @@ pub(crate) fn render_empty_state() -> impl IntoElement {
                                 .color(Color::Muted),
                         )
                         .child(
-                            Label::new("Configure usage tracking")
+                            Label::new(t("Configure usage tracking"))
                                 .size(LabelSize::Caption)
                                 .color(Color::Muted),
                         ),
@@ -184,12 +185,12 @@ impl Render for EmptyStateCard {
             card.w(px(260.))
                 .gap_2()
                 .font_weight(FontWeight::NORMAL)
-                .child(Label::new("Agent usage limits").weight(FontWeight::SEMIBOLD))
+                .child(Label::new(t("Agent usage limits")).weight(FontWeight::SEMIBOLD))
                 .child(
-                    Label::new(
+                    Label::new(t(
                         "Connect your AI provider accounts to see their usage in real time \
                          and easily switch between accounts.",
-                    )
+                    ))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
                 )
@@ -197,7 +198,7 @@ impl Render for EmptyStateCard {
                     h_flex()
                         .gap_1p5()
                         .child(
-                            Label::new("Supports:")
+                            Label::new(t("Supports:"))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
@@ -206,7 +207,7 @@ impl Render for EmptyStateCard {
                         })),
                 )
                 .child(
-                    Button::new("agent-usage-connect", "Connect an account")
+                    Button::new("agent-usage-connect", t("Connect an account"))
                         .style(ButtonStyle::Filled)
                         .full_width()
                         .on_click(|_, window, cx| open_accounts(window, cx)),
@@ -215,7 +216,7 @@ impl Render for EmptyStateCard {
                     div()
                         .debug_selector(|| "agent-usage-hide".to_string())
                         .child(
-                            Button::new("agent-usage-hide", "Hide from status bar")
+                            Button::new("agent-usage-hide", t("Hide from status bar"))
                                 .style(ButtonStyle::Subtle)
                                 .full_width()
                                 .on_click(|_, _, cx| SetupOffer::dismiss(cx)),

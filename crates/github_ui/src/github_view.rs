@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use git_ui::pull_request_host::forget_pull_requests;
 use github::{
     DetectedRepository, GithubBackend, GithubError, GithubToken, OAuthScopes, RateLimits,
     RepositoryId, RepositoryVisibility, SignInStatus, TokenIdentity, TokenSource,
@@ -11,6 +12,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     SharedString, Subscription, Task,
 };
+use i18n::{mark, t, tr, translate};
 use project::Project;
 
 use crate::device_flow::{poll_for_token, request_device_code};
@@ -28,7 +30,7 @@ use crate::sign_in::{
 };
 
 const TOKEN_NOT_KEPT: &str =
-    "The token could not be saved, so you will be asked to sign in again next time.";
+    mark("The token could not be saved, so you will be asked to sign in again next time.");
 
 /// Whether this Zode owns the project's working tree. A collaborator's guest
 /// view must not change the host's files (checkout, branch switches).
@@ -64,9 +66,9 @@ impl GithubSection {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Issues => "Issues",
-            Self::PullRequests => "Pull requests",
-            Self::Projects => "Projects",
+            Self::Issues => t("Issues"),
+            Self::PullRequests => t("Pull requests"),
+            Self::Projects => t("Projects"),
         }
     }
 }
@@ -370,7 +372,10 @@ impl GithubView {
                     hold_session(holder, stamp, cx);
                 }
             }
-            AuthState::SignedOut { .. } | AuthState::Revoked { .. } => release_session(holder, cx),
+            AuthState::SignedOut { .. } | AuthState::Revoked { .. } => {
+                release_session(holder, cx);
+                forget_pull_requests(cx);
+            }
             // A check still running, or one that failed (offline, the
             // keychain locked), says nothing about the token held: what was
             // made under it stays usable.
@@ -424,9 +429,9 @@ impl GithubView {
             let viewer = match futures::future::select(backend.viewer(), Box::pin(timer)).await {
                 futures::future::Either::Left((viewer, _)) => viewer,
                 futures::future::Either::Right(_) => Err(GithubError::Network {
-                    message: format!(
-                        "GitHub did not answer within {} seconds",
-                        SIGN_IN_CHECK_TIMEOUT.as_secs()
+                    message: tr!(
+                        "GitHub did not answer within {seconds} seconds",
+                        seconds = SIGN_IN_CHECK_TIMEOUT.as_secs()
                     ),
                 }),
             };
@@ -471,8 +476,10 @@ impl GithubView {
             let code = match request_device_code(&http_client, &client_id, &executor).await {
                 Ok(code) => code,
                 Err(error) => {
-                    this.update(cx, |this, cx| this.signed_out_with(error.to_string(), cx))
-                        .ok();
+                    this.update(cx, |this, cx| {
+                        this.signed_out_with(format!("{error:#}"), cx)
+                    })
+                    .ok();
                     return;
                 }
             };
@@ -489,8 +496,10 @@ impl GithubView {
             let secret = match poll_for_token(&http_client, &client_id, &code, &executor).await {
                 Ok(secret) => secret,
                 Err(error) => {
-                    this.update(cx, |this, cx| this.signed_out_with(error.to_string(), cx))
-                        .ok();
+                    this.update(cx, |this, cx| {
+                        this.signed_out_with(format!("{error:#}"), cx)
+                    })
+                    .ok();
                     return;
                 }
             };
@@ -502,7 +511,7 @@ impl GithubView {
                 return;
             };
             let outcome = keep.await.unwrap_or_else(|_| KeepOutcome::Kept {
-                note: Some(TOKEN_NOT_KEPT.to_string()),
+                note: Some(translate(TOKEN_NOT_KEPT).to_string()),
             });
             this.update(cx, |this, cx| {
                 this.pending_keep = None;
@@ -513,7 +522,7 @@ impl GithubView {
                     }
                     KeepOutcome::Abandoned => {
                         this.signed_out_with(
-                            "Signed out: the GitHub account was disconnected while signing in."
+                            t("Signed out: the GitHub account was disconnected while signing in.")
                                 .to_string(),
                             cx,
                         );
@@ -559,7 +568,7 @@ impl GithubView {
             this.update(cx, |this, cx| match token {
                 Ok(token) => this.start_session(token, cx),
                 Err(GithubError::NotSignedIn) => this.signed_out_with(
-                    "The GitHub CLI is not signed in. Run `gh auth login`, then check again."
+                    t("The GitHub CLI is not signed in. Run `gh auth login`, then check again.")
                         .to_string(),
                     cx,
                 ),
@@ -580,14 +589,18 @@ impl GithubView {
         disconnect_everywhere(cx.entity_id(), self.scope, cx);
         self.forget_account();
         self.signed_out_with(
-            "Disconnected. Revoke Zode's access on GitHub to end the token for good.".to_string(),
+            t("Disconnected. Revoke Zode's access on GitHub to end the token for good.")
+                .to_string(),
             cx,
         );
         self.auth_task = Some(cx.spawn(async move |this, cx| {
             if let Err(error) = forget.await {
                 this.update(cx, |this, cx| {
                     this.signed_out_with(
-                        format!("Could not remove the token from the system keychain: {error}"),
+                        tr!(
+                            "Could not remove the token from the system keychain: {error}",
+                            error
+                        ),
                         cx,
                     )
                 })
@@ -612,7 +625,8 @@ impl GithubView {
             AuthState::SignedIn(_) => {
                 self.forget_account();
                 self.signed_out_with(
-                    "Disconnected in another window. Sign in again to use GitHub here.".to_string(),
+                    t("Disconnected in another window. Sign in again to use GitHub here.")
+                        .to_string(),
                     cx,
                 );
             }

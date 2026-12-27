@@ -3,6 +3,7 @@
 //! copies the declarations of those that match.
 
 use anyhow::{Result, bail};
+use i18n::mark;
 use roxmltree::Node;
 use simplecss::{AttributeOperator, PseudoClass, StyleSheet};
 
@@ -41,15 +42,15 @@ pub(super) fn read<'a>(root: Node<'a, '_>) -> Result<Option<StyleSheet<'a>>> {
         }
         // The parser skips them in some places and trips over them in others.
         if text.contains("/*") {
-            bail!("its style sheet has comments");
+            bail!(mark("its style sheet has comments"));
         }
         // A reference that a style sheet gives to elements is not seen on any of
         // them.
         if text.contains('[') || text.contains("url(") {
-            bail!("its style sheet refers to other elements");
+            bail!(mark("its style sheet refers to other elements"));
         }
         if text.contains("inherit") && text.contains("clip-path") {
-            bail!("its style sheet hands down a clip path");
+            bail!(mark("its style sheet hands down a clip path"));
         }
         sheets.push(text);
     }
@@ -74,7 +75,7 @@ pub(super) fn read<'a>(root: Node<'a, '_>) -> Result<Option<StyleSheet<'a>>> {
         // They look past everything that stands between two elements.
         let selector = rule.selector.to_string();
         if selector.contains('+') || selector.contains(":first-child") {
-            bail!("its style sheet selects elements by their neighbours");
+            bail!(mark("its style sheet selects elements by their neighbours"));
         }
         let is_long = |value: &str| value.len() > MAX_VALUE_LENGTH;
         if rule.declarations.iter().any(|found| is_long(found.value)) {

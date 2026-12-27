@@ -2,11 +2,13 @@
 //! WebView2 on Windows) or, on Linux, on an installed Chromium. Nothing starts until a tab is shown: a restored or
 //! long-hidden tab holds only its URL.
 
+mod address_suggestions;
 mod agent_tools;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 mod browser_downloads;
 #[cfg(target_os = "windows")]
 mod browser_extensions_windows;
+mod browser_history;
 mod browser_item;
 mod browser_manager;
 mod browser_passwords;
@@ -48,6 +50,7 @@ use browser_data::profiles::ProfileId;
 use browser_view::BLANK_URL;
 use gpui::{App, AppContext as _, Context, Window};
 use settings::{Settings as _, SettingsStore};
+use terminal_view::SendQuickPromptToAgent;
 use util::ResultExt as _;
 use workspace::{InIdeBrowser, Workspace};
 use zode_actions::browser::{NewBrowserTab, OpenInFloatingWindow, OpenUrlInBrowser, ToggleBrowser};
@@ -121,6 +124,16 @@ pub(crate) fn init_without_platform_factory(cx: &mut App) {
                 open_tab(workspace, BLANK_URL.to_string(), window, cx);
             }
         });
+        // A terminal's quick command that is a prompt. Handled here because
+        // `terminal_view` is under `agent_ui` and cannot reach an agent.
+        workspace.register_action(|_, action: &SendQuickPromptToAgent, window, cx| {
+            let workspace = cx.entity();
+            let prompt = action.prompt.clone();
+            // Sending updates this workspace, which is being updated here.
+            window.defer(cx, move |window, cx| {
+                agent_ui::prompt_to_agent::send_prompt_to_agent(&workspace, &prompt, window, cx);
+            });
+        });
         workspace.register_action(|workspace, _: &NewBrowserTab, window, cx| {
             open_tab(workspace, BLANK_URL.to_string(), window, cx);
         });
@@ -180,9 +193,10 @@ pub(crate) fn open_tab_in(
     url: String,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> gpui::Entity<BrowserView> {
     let view = cx.new(|cx| BrowserView::new(url, 1.0, window, cx).in_profile(profile));
-    workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+    workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
+    view
 }
 
 fn sync_link_routing(cx: &mut App) {

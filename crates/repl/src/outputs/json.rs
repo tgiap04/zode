@@ -4,6 +4,7 @@
 //! It supports collapsible/expandable tree views for objects and arrays, with syntax
 //! highlighting for different value types.
 
+use i18n::{tr, tr_plural};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -70,11 +71,11 @@ fn lines_of_entry(value: &Value) -> usize {
 
 /// The line under the entries that a tree from a file has no room for.
 pub(crate) fn entries_not_shown(count: usize) -> String {
-    if count == 1 {
-        "1 more entry is not shown. It is kept in the file.".to_string()
-    } else {
-        format!("{count} more entries are not shown. They are kept in the file.")
-    }
+    tr_plural!(
+        count,
+        "{count} more entry is not shown. It is kept in the file.",
+        "{count} more entries are not shown. They are kept in the file."
+    )
 }
 
 impl JsonView {
@@ -198,7 +199,7 @@ impl JsonView {
                 let preview = if is_expanded {
                     String::new()
                 } else {
-                    format!("{{ {} fields }}", map.len())
+                    format!("{{ {} }}", tr!("{count} fields", count = map.len()))
                 };
 
                 v_flex()
@@ -254,7 +255,7 @@ impl JsonView {
                 let preview = if is_expanded {
                     String::new()
                 } else {
-                    format!("[ {} items ]", arr.len())
+                    format!("[ {} ]", tr!("{count} items", count = arr.len()))
                 };
 
                 v_flex()

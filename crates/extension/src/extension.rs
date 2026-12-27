@@ -46,6 +46,40 @@ pub trait KeyValueStoreDelegate: Send + Sync + 'static {
     fn insert(&self, key: String, docs: String) -> Task<Result<()>>;
 }
 
+/// What an extension keeps for one project. Held in memory, so that a call can
+/// read back what it just wrote.
+pub trait ProjectStorageDelegate: Send + Sync + 'static {
+    fn get(&self, key: &str) -> Option<String>;
+    fn set(&self, key: String, value: String) -> Result<()>;
+    fn remove(&self, key: &str);
+    fn keys(&self) -> Vec<String>;
+}
+
+/// An extension that draws panels and file views.
+///
+/// Dropping the future of a call gives up on it: the extension stops working on
+/// it and answers later calls as if it had just been started.
+#[async_trait]
+pub trait PanelExtension: Send + Sync + 'static {
+    fn manifest(&self) -> Arc<ExtensionManifest>;
+
+    async fn draw_panel(
+        &self,
+        panel_id: Arc<str>,
+        event: Option<PanelEvent>,
+        storage: Arc<dyn ProjectStorageDelegate>,
+    ) -> Result<PanelTree>;
+
+    /// `text` is all the extension learns about the file.
+    async fn draw_file_view(
+        &self,
+        view_id: Arc<str>,
+        text: String,
+        event: Option<PanelEvent>,
+        storage: Arc<dyn ProjectStorageDelegate>,
+    ) -> Result<PanelTree>;
+}
+
 #[async_trait]
 pub trait Extension: Send + Sync + 'static {
     /// Returns the [`ExtensionManifest`] for this extension.

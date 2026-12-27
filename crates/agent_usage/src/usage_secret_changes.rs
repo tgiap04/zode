@@ -3,6 +3,7 @@
 
 use anyhow::{Context as _, Result, anyhow};
 use gpui::AsyncApp;
+use i18n::{Message, mark, tr_message};
 
 use crate::{
     usage_secret_entries as entries,
@@ -28,19 +29,19 @@ async fn sweep(stores: &Stores, id: Id, note: &mut Note, cx: &mut AsyncApp) -> R
 }
 
 pub(crate) async fn write_now(id: Id, value: &Secret, cx: &mut AsyncApp) -> Result<()> {
-    const UNSAVED: &str = "the value could not be saved to the system's credential store";
-    const UNNOTED: &str = "the value could not be noted as saved";
+    const UNSAVED: &str = mark("the value could not be saved to the system's credential store");
+    const UNNOTED: &str = mark("the value could not be noted as saved");
     let Some(stores) = cx.update(|cx| stores(cx)) else {
-        return Err(anyhow!("there is no credential store to save to"));
+        return Err(anyhow!(mark("there is no credential store to save to")));
     };
     // The note alone says where the value lies, so without it nothing is written.
     if !stores.notes_last {
-        return Err(anyhow!(
+        return Err(anyhow!(mark(
             "Zode has no database file to note it in, so nothing was saved"
-        ));
+        )));
     }
     if value.is_empty() || value.len() > entries::MAX_BYTES {
-        return Err(anyhow!("the value is empty or too long to save"));
+        return Err(anyhow!(mark("the value is empty or too long to save")));
     }
     // A person asked, so a refusal before holds no read back any more.
     cx.update(|cx| {
@@ -85,8 +86,9 @@ pub(crate) async fn delete_now(id: Id, cx: &mut AsyncApp) -> Result<()> {
     let Some(stores) = cx.update(|cx| stores(cx)) else {
         return Ok(());
     };
-    let mut note = note::read(&stores.notes, id)
-        .context("what was saved is unknown, so nothing could be deleted")?;
+    let mut note = note::read(&stores.notes, id).context(mark(
+        "what was saved is unknown, so nothing could be deleted",
+    ))?;
     hold(id, Held::Unread, cx);
     if note == Note::default() {
         return Ok(());
@@ -97,14 +99,15 @@ pub(crate) async fn delete_now(id: Id, cx: &mut AsyncApp) -> Result<()> {
     if let Err(error) = sweep(&stores, id, &mut note, cx).await {
         if let Err(unnoted) = disowned {
             hold(id, Held::Refused, cx);
-            return Err(error.context(format!(
-                "the secret could not be deleted and is still saved ({unnoted:#})"
+            return Err(error.context(tr_message!(
+                "the secret could not be deleted and is still saved ({error})",
+                error = Message::of(&unnoted)
             )));
         }
-        return Err(error.context(
+        return Err(error.context(mark(
             "the secret could not be deleted from the system's credential store; \
              Zode no longer uses it",
-        ));
+        )));
     }
     Ok(())
 }

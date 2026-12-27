@@ -2,6 +2,7 @@ use anyhow::anyhow;
 use commit_modal::CommitModal;
 use editor::{Editor, actions::DiffClipboardWithSelectionData};
 
+use i18n::{mark, t, tr};
 use project::ProjectPath;
 use ui::{
     Color, Headline, HeadlineSize, Icon, IconName, IconSize, IntoElement, ParentElement, Render,
@@ -32,6 +33,7 @@ use crate::{commit_view::CommitView, git_panel::GitPanel, text_diff_view::TextDi
 
 mod agent_dashboard;
 pub mod askpass_modal;
+mod branch_name_from_work;
 pub mod branch_panel;
 pub mod branch_picker;
 mod branch_service;
@@ -39,18 +41,22 @@ mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
 mod conflict_view;
+mod delete_hook;
 pub mod file_diff_view;
 pub mod file_history_view;
 pub mod git_panel;
 mod git_panel_settings;
 pub mod git_picker;
+mod image_diff_view;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
 pub mod pull_request_host;
+mod push_destination;
 pub(crate) mod remote_output;
 pub mod repository_selector;
 mod review_to_agent;
+mod worktree_size;
 pub use agent_ui::prompt_to_agent::{has_running_agent, send_prompt_to_agent};
 mod several_repositories_modal;
 pub mod stash_picker;
@@ -433,10 +439,10 @@ impl RenameBranchModal {
             {
                 Ok(Ok(_)) => Ok(()),
                 Ok(Err(error)) => Err(error),
-                Err(_) => Err(anyhow!("Operation was canceled")),
+                Err(_) => Err(anyhow!(mark("Operation was canceled"))),
             }
         })
-        .detach_and_prompt_err("Failed to rename branch", window, cx, |_, _, _| None);
+        .detach_and_prompt_err(t("Failed to rename branch"), window, cx, |_, _, _| None);
         cx.emit(DismissEvent);
     }
 }
@@ -466,8 +472,11 @@ impl Render for RenameBranchModal {
                     .gap_1p5()
                     .child(Icon::new(IconName::GitBranch).size(IconSize::XSmall))
                     .child(
-                        Headline::new(format!("Rename Branch ({})", self.current_branch))
-                            .size(HeadlineSize::XSmall),
+                        Headline::new(tr!(
+                            "Rename Branch ({branch})",
+                            branch = self.current_branch
+                        ))
+                        .size(HeadlineSize::XSmall),
                     ),
             )
             .child(div().px_3().pb_3().w_full().child(self.editor.clone()))
@@ -520,7 +529,7 @@ impl RefPickerModal {
     ) -> Self {
         let editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Enter git ref...", window, cx);
+            editor.set_placeholder_text(t("Enter git ref..."), window, cx);
             editor
         });
 
@@ -622,7 +631,7 @@ impl RefPickerModal {
                     }
                     Ok(Err(_)) | Err(_) => {
                         workspace.update(cx, |workspace, cx| {
-                            let error = anyhow::anyhow!("View commit failed");
+                            let error = anyhow::anyhow!(mark("View commit failed"));
                             Self::show_git_error_toast(&git_ref_string, error, workspace, cx);
                         });
                     }
@@ -705,7 +714,7 @@ impl Render for RefPickerModal {
                     .w_full()
                     .gap_1p5()
                     .child(Icon::new(IconName::Hash).size(IconSize::XSmall))
-                    .child(Headline::new("View Commit").size(HeadlineSize::XSmall)),
+                    .child(Headline::new(t("View Commit")).size(HeadlineSize::XSmall)),
             )
             .child(div().px_3().w_full().child(self.editor.clone()))
             .when_some(commit_preview, |el, preview| {
@@ -773,6 +782,7 @@ fn render_remote_button(
 
 mod remote_button {
     use gpui::{Action, Anchor, AnyView, ClickEvent, FocusHandle, RenderOnce, px};
+    use i18n::t;
     use theme::ActiveTheme as _;
     use ui::{
         App, ButtonCommon, Clickable, Color, ContextMenu, ElementId, FluentBuilder, Icon, IconName,
@@ -786,7 +796,7 @@ mod remote_button {
     ) -> SplitButton {
         split_button(
             id,
-            "Fetch",
+            t("Fetch"),
             0,
             0,
             Some(IconName::ArrowCircle),
@@ -796,7 +806,7 @@ mod remote_button {
             },
             move |_window, cx| {
                 git_action_tooltip(
-                    "Fetch updates from remote",
+                    t("Fetch updates from remote"),
                     &git::Fetch,
                     "git fetch",
                     keybinding_target.clone(),
@@ -813,7 +823,7 @@ mod remote_button {
     ) -> SplitButton {
         split_button(
             id,
-            "Push",
+            t("Push"),
             ahead as usize,
             0,
             None,
@@ -823,7 +833,7 @@ mod remote_button {
             },
             move |_window, cx| {
                 git_action_tooltip(
-                    "Push committed changes to remote",
+                    t("Push committed changes to remote"),
                     &git::Push,
                     "git push",
                     keybinding_target.clone(),
@@ -841,7 +851,7 @@ mod remote_button {
     ) -> SplitButton {
         split_button(
             id,
-            "Pull",
+            t("Pull"),
             ahead as usize,
             behind as usize,
             None,
@@ -851,7 +861,7 @@ mod remote_button {
             },
             move |_window, cx| {
                 git_action_tooltip(
-                    "Pull",
+                    t("Pull"),
                     &git::Pull,
                     "git pull",
                     keybinding_target.clone(),
@@ -867,7 +877,7 @@ mod remote_button {
     ) -> SplitButton {
         split_button(
             id,
-            "Publish",
+            t("Publish"),
             0,
             0,
             Some(IconName::ExpandUp),
@@ -877,7 +887,7 @@ mod remote_button {
             },
             move |_window, cx| {
                 git_action_tooltip(
-                    "Publish branch to remote",
+                    t("Publish branch to remote"),
                     &git::Push,
                     "git push --set-upstream",
                     keybinding_target.clone(),
@@ -893,7 +903,7 @@ mod remote_button {
     ) -> SplitButton {
         split_button(
             id,
-            "Republish",
+            t("Republish"),
             0,
             0,
             Some(IconName::ExpandUp),
@@ -903,7 +913,7 @@ mod remote_button {
             },
             move |_window, cx| {
                 git_action_tooltip(
-                    "Re-publish branch to remote",
+                    t("Re-publish branch to remote"),
                     &git::Push,
                     "git push --set-upstream",
                     keybinding_target.clone(),
@@ -967,36 +977,36 @@ mod remote_button {
     fn sync_menu_entries(menu: ContextMenu) -> ContextMenu {
         menu.min_width(px(290.).into())
             .row_height(29.)
-            .action("Fetch", git::Fetch.boxed_clone())
+            .action(t("Fetch"), git::Fetch.boxed_clone())
             .entry_icon(IconName::RotateCw)
-            .action("Fetch From…", git::FetchFrom.boxed_clone())
+            .action(t("Fetch From…"), git::FetchFrom.boxed_clone())
             .entry_icon(IconName::RotateCw)
             .separator()
-            .action("Pull", git::Pull.boxed_clone())
+            .action(t("Pull"), git::Pull.boxed_clone())
             .entry_icon(IconName::ArrowDown)
-            .action("Pull (Rebase)", git::PullRebase.boxed_clone())
+            .action(t("Pull (Rebase)"), git::PullRebase.boxed_clone())
             .entry_icon(IconName::ArrowDown)
             .separator()
-            .action("Push", git::Push.boxed_clone())
+            .action(t("Push"), git::Push.boxed_clone())
             .entry_icon(IconName::ArrowUp)
-            .action("Push To…", git::PushTo.boxed_clone())
+            .action(t("Push To…"), git::PushTo.boxed_clone())
             .entry_icon(IconName::ArrowUp)
-            .action("Force Push", git::ForcePush.boxed_clone())
+            .action(t("Force Push"), git::ForcePush.boxed_clone())
             .entry_icon(IconName::Warning)
             .destructive_entry()
             .separator()
             .action(
-                "Create Pull Request…",
+                t("Create Pull Request…"),
                 zode_actions::git::CreatePullRequest.boxed_clone(),
             )
             .entry_icon(IconName::PullRequest)
             .action(
-                "Create Pull Request with Description",
+                t("Create Pull Request with Description"),
                 zode_actions::git::CreatePullRequestWithDescription.boxed_clone(),
             )
             .entry_icon(IconName::Sparkle)
             .action(
-                "Commit in Several Repositories…",
+                t("Commit in Several Repositories…"),
                 git::CommitSeveralRepositories.boxed_clone(),
             )
             .entry_icon(IconName::GitCommit)
@@ -1289,7 +1299,7 @@ impl GitCloneModal {
     pub fn show(panel: Entity<GitPanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let repo_input = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Enter repository URL…", window, cx);
+            editor.set_placeholder_text(t("Enter repository URL…"), window, cx);
             editor
         });
         let focus_handle = repo_input.focus_handle(cx);
@@ -1333,12 +1343,12 @@ impl Render for GitCloneModal {
                     .rounded_b_sm()
                     .bg(cx.theme().colors().editor_background)
                     .child(
-                        Label::new("Clone a repository from GitHub or other sources.")
+                        Label::new(t("Clone a repository from GitHub or other sources."))
                             .color(Color::Muted)
                             .size(LabelSize::Small),
                     )
                     .child(
-                        Button::new("learn-more", "Learn More")
+                        Button::new("learn-more", t("Learn More"))
                             .label_size(LabelSize::Small)
                             .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
                             .on_click(|_, _, cx| {

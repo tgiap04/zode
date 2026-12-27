@@ -1,10 +1,12 @@
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
 use anyhow::Result;
 use collections::HashSet;
-use gpui::{AppContext, AsyncWindowContext, Context, Entity, Task, WeakEntity};
+use gpui::{App, AppContext, AsyncWindowContext, Context, Entity, Task, WeakEntity};
+use i18n::tr;
 use language::Buffer;
-use project::{TaskSourceKind, WorktreeId};
+use project::{TaskSourceKind, WorktreeId, trusted_worktrees::TrustedWorktrees};
 use remote::ConnectionState;
 use task::{
     DebugScenario, ResolvedTask, SaveStrategy, SharedTaskContext, SpawnInTerminal, TaskContext,
@@ -102,7 +104,7 @@ impl Workspace {
                             log::error!("Task spawn failed: {e:#}");
                             _ = workspace.update(cx, |w, cx| {
                                 let id = NotificationId::unique::<ResolvedTask>();
-                                w.show_toast(Toast::new(id, format!("Task spawn failed: {e}")), cx);
+                                w.show_toast(Toast::new(id, tr!("Task spawn failed: {e}", e)), cx);
                             })
                         }
                         None => log::debug!("Task spawn got cancelled"),
@@ -171,6 +173,71 @@ impl Workspace {
         } else {
             Task::ready(None)
         }
+    }
+
+    /// The `delete_worktree` tasks for the worktree at `checkout`, ready to run
+    /// in it: the global ones, and those of the project folder open on it, or
+    /// else on the repository's main checkout or another of its worktrees.
+    /// None in a project that is not trusted, where nothing of it is run.
+    pub fn delete_worktree_tasks(
+        &self,
+        checkout: &Path,
+        main_checkout: Option<&Path>,
+        other_checkouts: &[PathBuf],
+        cx: &App,
+    ) -> Vec<SpawnInTerminal> {
+        let project = self.project().read(cx);
+        let worktree_store = project.worktree_store();
+        if TrustedWorktrees::try_get_global(cx).is_some_and(|trusted| {
+            trusted
+                .read(cx)
+                .has_restricted_worktrees(&worktree_store, cx)
+        }) {
+            return Vec::new();
+        }
+        let Some(inventory) = project.task_store().read(cx).task_inventory() else {
+            return Vec::new();
+        };
+
+        let open_folder = std::iter::once(checkout)
+            .chain(main_checkout)
+            .chain(other_checkouts.iter().map(|other| other.as_path()))
+            .find_map(|source| {
+                project
+                    .worktrees(cx)
+                    .find(|worktree| *worktree.read(cx).abs_path() == *source)
+            })
+            // No project folder has this id, which leaves the global tasks.
+            .map_or(WorktreeId::from_usize(usize::MAX), |worktree| {
+                worktree.read(cx).id()
+            });
+
+        let mut task_variables = TaskVariables::default();
+        task_variables.insert(
+            VariableName::WorktreeRoot,
+            checkout.to_string_lossy().into_owned(),
+        );
+        if let Some(main_checkout) = main_checkout {
+            task_variables.insert(
+                VariableName::MainGitWorktree,
+                main_checkout.to_string_lossy().into_owned(),
+            );
+        }
+        let task_context = TaskContext {
+            cwd: Some(checkout.to_path_buf()),
+            task_variables,
+            project_env: Default::default(),
+        };
+        // The path is part of the id, so that two worktrees do not share one.
+        let id_base = format!("worktree_removal_{}", checkout.to_string_lossy());
+
+        inventory
+            .read(cx)
+            .templates_with_hooks(&HashSet::from_iter([TaskHook::DeleteWorktree]), open_folder)
+            .into_iter()
+            .filter_map(|(_, template)| template.resolve_task(&id_base, &task_context))
+            .map(|task| task.resolved)
+            .collect()
     }
 
     pub fn run_create_worktree_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -293,6 +360,65 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use task::TaskTemplate;
+    use util::path;
+
+    #[gpui::test]
+    async fn the_delete_tasks_of_a_project_are_made_ready_to_run_in_the_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/main"),
+            json!({
+                ".zode": {
+                    "tasks.json": r#"[
+                        {"label": "down", "command": "stop", "args": ["$ZODE_WORKTREE_ROOT"],
+                         "hooks": ["delete_worktree"]},
+                        {"label": "alias", "command": "also", "hooks": ["delete_git_worktree"]},
+                        {"label": "up", "command": "start", "hooks": ["create_worktree"]}
+                    ]"#
+                }
+            }),
+        )
+        .await;
+        fs.insert_tree(path!("/elsewhere"), json!({})).await;
+        let project = Project::test(fs.clone(), [path!("/main").as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        cx.run_until_parked();
+
+        let checkout = Path::new(path!("/worktrees/fix"));
+        let tasks = |main: Option<&str>, cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.delete_worktree_tasks(checkout, main.map(Path::new), &[], cx)
+            })
+        };
+        let ready = tasks(Some(path!("/main")), cx);
+        assert_eq!(
+            ready
+                .iter()
+                .map(|task| task.label.as_str())
+                .collect::<Vec<_>>(),
+            ["down", "alias"],
+            "the main checkout's tasks stand in for a worktree that is not open"
+        );
+        let down = &ready[0];
+        assert_eq!(down.cwd.as_deref(), Some(checkout));
+        assert_eq!(down.args, [path!("/worktrees/fix")]);
+        assert_eq!(
+            down.env.get("ZODE_MAIN_GIT_WORKTREE").map(String::as_str),
+            Some(path!("/main"))
+        );
+        assert!(
+            tasks(Some(path!("/unrelated")), cx).is_empty(),
+            "another repository's tasks are not this one's"
+        );
+    }
 
     struct Fixture {
         workspace: Entity<Workspace>,

@@ -4,6 +4,7 @@ use gpui::{
     AbsoluteLength, Anchor, AnyElement, App, Context, Entity, MouseButton, MouseDownEvent,
     PathPromptOptions, Window,
 };
+use i18n::{mark, t, t_context, tr, translate};
 use ui::design_metrics::container as metrics;
 use ui::{
     Banner, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, Indicator, PopoverMenu,
@@ -93,7 +94,7 @@ impl ContainerPanel {
         // different machine there, and nothing else on the bar says which.
         if let Some(host) = self.host_name() {
             bar = bar.child(
-                Label::new(format!("on {host}"))
+                Label::new(tr!("on {host}", host))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             );
@@ -142,7 +143,7 @@ impl ContainerPanel {
                             .size(IconSize::Small)
                             .color(Color::Muted),
                     ),
-                ui::Tooltip::text("Choose an engine"),
+                ui::Tooltip::text(t("Choose an engine")),
             )
             .anchor(Anchor::TopLeft)
             .menu(move |window, cx| {
@@ -208,7 +209,7 @@ impl ContainerPanel {
                                 .size(IconSize::Small)
                                 .color(Color::Muted),
                         ),
-                    ui::Tooltip::text("Choose a kubeconfig"),
+                    ui::Tooltip::text(t("Choose a kubeconfig")),
                 )
                 .anchor(Anchor::TopLeft)
                 .menu(move |window, cx| {
@@ -219,8 +220,10 @@ impl ContainerPanel {
                     Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                         let file_handle = file_handle.clone();
                         if offers_file_picker {
-                            menu =
-                                menu.entry("Kubeconfig File\u{2026}", None, move |window, cx| {
+                            menu = menu.entry(
+                                t("Kubeconfig File\u{2026}"),
+                                None,
+                                move |window, cx| {
                                     let file_handle = file_handle.clone();
                                     let paths = cx.prompt_for_paths(PathPromptOptions {
                                         files: true,
@@ -229,7 +232,7 @@ impl ContainerPanel {
                                         // `~/.kube/config` sits in a dotdirectory, and a
                                         // picker that cannot see it cannot choose it.
                                         show_hidden: true,
-                                        prompt: Some("Choose a kubeconfig file".into()),
+                                        prompt: Some(t("Choose a kubeconfig file").into()),
                                     });
                                     window
                                         .spawn(cx, async move |cx| {
@@ -246,7 +249,8 @@ impl ContainerPanel {
                                                 .ok();
                                         })
                                         .detach();
-                                });
+                                },
+                            );
                         }
                         if !targets.is_empty() {
                             if offers_file_picker {
@@ -286,7 +290,7 @@ impl ContainerPanel {
             .copied()
             .map(|kind| Segment {
                 id: ("container-kind", kind as usize).into(),
-                label: kind.label().into(),
+                label: translate(kind.label()).into(),
                 selected: kind == self.active_kind,
                 disabled: false,
                 on_click: Box::new(
@@ -354,7 +358,7 @@ impl ContainerPanel {
                 IconButton::new("container-reload", IconName::RotateCw)
                     .icon_size(IconSize::Small)
                     .loading(self.reloading)
-                    .tooltip(|_window, cx| ui::Tooltip::simple("Refresh", cx))
+                    .tooltip(|_window, cx| ui::Tooltip::simple(t("Refresh"), cx))
                     .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
             )
             .when_some(self.creation(), |element, (_, label)| {
@@ -375,7 +379,7 @@ impl ContainerPanel {
                         .icon_size(IconSize::Small)
                         .icon_color(Color::Error)
                         .tooltip(|_window, cx| {
-                            ui::Tooltip::simple("Remove Everything Unused\u{2026}", cx)
+                            ui::Tooltip::simple(t("Remove Everything Unused\u{2026}"), cx)
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.start_prune(window, cx))),
                 )
@@ -390,7 +394,7 @@ impl ContainerPanel {
                     .icon_size(IconSize::Small)
                     .tooltip(|_window, cx| {
                         ui::Tooltip::for_action(
-                            "Open in a Floating Window",
+                            t("Open in a Floating Window"),
                             &zode_actions::container::OpenInFloatingWindow,
                             cx,
                         )
@@ -413,25 +417,25 @@ impl ContainerPanel {
             return self.render_detail(window, cx);
         }
         match &self.state {
-            ListState::Loading => note(None, "Asking the engine\u{2026}"),
+            ListState::Loading => note(None, t("Asking the engine\u{2026}")),
             ListState::Failed(error) => self.render_unusable(error, cx),
             // Empty is not a fault: the engine answered, and the answer was
             // none. Names the kind, because "nothing here" beside an Images tab
             // and beside a Containers tab mean different things.
             ListState::Ready(resources) if resources.is_empty() => note(
                 Some(kind_icon(self.active_kind)),
-                format!("No {}", self.active_kind.label().to_lowercase()),
+                no_resources(self.active_kind),
             ),
             ListState::Ready(resources) => {
                 let visible: Vec<Resource> =
                     self.visible(resources, cx).into_iter().cloned().collect();
                 if visible.is_empty() {
-                    let kind = self.active_kind.label().to_lowercase();
+                    let kind = translate(self.active_kind.label()).to_lowercase();
                     let query = self.query(cx);
                     let message = if query.is_empty() {
-                        format!("No {kind} match the filters")
+                        tr!("No {kind} match the filters", kind)
                     } else {
-                        format!("No {kind} match \"{query}\"")
+                        tr!("No {kind} match \"{query}\"", kind, query)
                     };
                     return note(Some(IconName::MagnifyingGlass), message);
                 }
@@ -450,42 +454,51 @@ impl ContainerPanel {
     fn render_unusable(&self, error: &ContainerError, cx: &mut Context<Self>) -> AnyElement {
         let (headline, detail) = match error {
             ContainerError::EngineMissing { program } => (
-                format!("{program} is not installed"),
-                "Install it, then refresh.".to_string(),
+                tr!("{program} is not installed", program),
+                t("Install it, then refresh.").to_string(),
             ),
             ContainerError::EngineNotRunning { program } => (
-                format!("{program} is not running"),
-                "Start it, then refresh.".to_string(),
+                tr!("{program} is not running", program),
+                t("Start it, then refresh.").to_string(),
             ),
             // Installed, reachable, and nothing chosen to look at. Its own
             // sentence because its cure is its own: with no kubeconfig context
             // `kubectl` reports a refused connection to localhost, and telling
             // somebody the cluster is down would send them after the wrong thing.
             ContainerError::NotConfigured { detail } => (
-                "Nothing selected".to_string(),
+                t("Nothing selected").to_string(),
                 if self.offers_config_picker() {
-                    format!("{detail}. Choose a context, then refresh.")
+                    tr!(
+                        "{detail}. Choose a context, then refresh.",
+                        detail = detail.shown()
+                    )
                 } else {
                     // Nothing to choose from here: the menu is not drawn.
-                    let place = self
-                        .host_name()
-                        .map(|host| format!(" on {host}"))
-                        .unwrap_or_default();
-                    format!("{detail}. Add a context to the kubeconfig{place}, then refresh.")
+                    match self.host_name() {
+                        Some(host) => tr!(
+                            "{detail}. Add a context to the kubeconfig on {host}, then refresh.",
+                            detail = detail.shown(),
+                            host
+                        ),
+                        None => tr!(
+                            "{detail}. Add a context to the kubeconfig, then refresh.",
+                            detail = detail.shown()
+                        ),
+                    }
                 },
             ),
             ContainerError::NotAuthorized { detail } => {
-                ("Not authorized".to_string(), detail.clone())
+                (t("Not authorized").to_string(), detail.shown().to_string())
             }
             // Never answered with this machine's engines instead: those would
             // be a true list of the wrong machine's containers.
             ContainerError::HostUnavailable { detail } => (
-                "The project's host cannot be reached".to_string(),
-                detail.clone(),
+                t("The project's host cannot be reached").to_string(),
+                detail.shown().to_string(),
             ),
             // The engine's own words. Shown so a person can act on them, never
             // interpreted -- this text comes from outside.
-            other => ("The engine could not answer".to_string(), other.to_string()),
+            other => (t("The engine could not answer").to_string(), other.shown()),
         };
 
         v_flex()
@@ -511,7 +524,7 @@ impl ContainerPanel {
             )
             .child(
                 div().pt_1().child(
-                    Button::new("container-refresh-after-error", "Refresh")
+                    Button::new("container-refresh-after-error", t("Refresh"))
                         .start_icon(Icon::new(IconName::RotateCw).size(IconSize::Small))
                         .loading(self.reloading)
                         .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
@@ -581,12 +594,36 @@ fn engine_icon(kind: BackendKind) -> IconName {
 /// field no column asks for is simply not shown.
 fn columns_for(kind: ResourceKind) -> &'static [&'static str] {
     match kind {
-        ResourceKind::Container => &["", "Name", "Image", "Status", "Ports"],
-        ResourceKind::Image => &["Name", "Size", "Created", "Dangling"],
-        ResourceKind::Volume => &["Name", "Driver", "Mountpoint"],
-        ResourceKind::Network => &["Name", "Driver", "Scope"],
-        ResourceKind::ComposeProject => &["", "Name", "Status", "Config"],
-        ResourceKind::Pod => &["", "Name", "Namespace", "Image", "Status", "Controller"],
+        ResourceKind::Container => {
+            const { &["", mark("Name"), "Image", mark("Status"), mark("Ports")] }
+        }
+        ResourceKind::Image => {
+            const {
+                &[
+                    mark("Name"),
+                    mark("Size"),
+                    mark("Created"),
+                    mark("Dangling"),
+                ]
+            }
+        }
+        ResourceKind::Volume => const { &[mark("Name"), mark("Driver"), mark("Mountpoint")] },
+        ResourceKind::Network => const { &[mark("Name"), mark("Driver"), mark("Scope")] },
+        ResourceKind::ComposeProject => {
+            const { &["", mark("Name"), mark("Status"), mark("Config")] }
+        }
+        ResourceKind::Pod => {
+            const {
+                &[
+                    "",
+                    mark("Name"),
+                    mark("Namespace"),
+                    "Image",
+                    mark("Status"),
+                    mark("Controller"),
+                ]
+            }
+        }
     }
 }
 
@@ -693,7 +730,13 @@ impl ContainerPanel {
         let column_count = columns.len() + usize::from(has_trailing);
         let mut header: Vec<SharedString> = columns
             .iter()
-            .map(|name| name.to_uppercase().into())
+            .map(|name| {
+                let name = match *name {
+                    "Image" => t_context("container", "Image"),
+                    name => translate(name),
+                };
+                name.to_uppercase().into()
+            })
             .collect();
         if has_trailing {
             header.push("".into());
@@ -871,18 +914,30 @@ fn error_banner(
             Banner::new()
                 .severity(Severity::Error)
                 .child(
-                    Label::new(error.to_string())
+                    Label::new(error.shown())
                         .size(LabelSize::Small)
                         .color(Color::Default),
                 )
                 .action_slot(
                     IconButton::new(id, IconName::Close)
                         .icon_size(IconSize::XSmall)
-                        .tooltip(|_window, cx| ui::Tooltip::simple("Dismiss", cx))
+                        .tooltip(|_window, cx| ui::Tooltip::simple(t("Dismiss"), cx))
                         .on_click(cx.listener(move |this, _, _window, cx| dismiss(this, cx))),
                 ),
         )
         .into_any_element()
+}
+
+/// Empty is not a fault, and an empty list names what it would have held.
+fn no_resources(kind: ResourceKind) -> &'static str {
+    match kind {
+        ResourceKind::Container => t("No containers"),
+        ResourceKind::Image => t("No images"),
+        ResourceKind::Volume => t("No volumes"),
+        ResourceKind::Network => t("No networks"),
+        ResourceKind::ComposeProject => t("No compose"),
+        ResourceKind::Pod => t("No pods"),
+    }
 }
 
 pub(crate) fn render_row(resource: &Resource, columns: &[&str], cx: &App) -> Vec<AnyElement> {
@@ -923,6 +978,16 @@ pub(crate) fn render_row(resource: &Resource, columns: &[&str], cx: &App) -> Vec
                 cx,
             ),
             "Status" => status_cell(cell_id(resource, column), detail(column), cx),
+            "Dangling" => truncated_text(
+                cell_id(resource, column),
+                match detail(column).as_str() {
+                    "yes" => t("yes").to_string(),
+                    "no" => t("no").to_string(),
+                    other => other.to_string(),
+                },
+                CellStyle::Plain,
+                cx,
+            ),
             other => truncated_text(
                 cell_id(resource, column),
                 detail(other),
@@ -1032,7 +1097,7 @@ pub(crate) fn count_label(
 ) -> String {
     match shown {
         Some(shown) => format!("{shown}/{total}"),
-        None if kind == ResourceKind::Container => format!("{running} running"),
+        None if kind == ResourceKind::Container => tr!("{running} running", running),
         None => total.to_string(),
     }
 }
@@ -1107,7 +1172,7 @@ pub(crate) fn render_trailing(
                     IconName::ListTree,
                 )
                 .icon_size(IconSize::Small)
-                .tooltip(|_window, cx| ui::Tooltip::simple("Follow logs in a terminal", cx))
+                .tooltip(|_window, cx| ui::Tooltip::simple(t("Follow logs in a terminal"), cx))
                 .on_click(move |_event, window, cx| {
                     handle
                         .update(cx, |panel, cx| {
@@ -1138,7 +1203,7 @@ pub(crate) fn render_trailing(
                         IconName::Terminal,
                     )
                     .icon_size(IconSize::Small)
-                    .tooltip(|_window, cx| ui::Tooltip::simple("Open a shell in a terminal", cx))
+                    .tooltip(|_window, cx| ui::Tooltip::simple(t("Open a shell in a terminal"), cx))
                     .on_click(move |_event, window, cx| {
                         handle
                             .update(cx, |panel, cx| {
@@ -1162,7 +1227,7 @@ pub(crate) fn render_trailing(
                 IconButton::new(SharedString::from(format!("remove-{key}")), IconName::Trash)
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Error)
-                    .tooltip(|_window, cx| ui::Tooltip::simple("Remove\u{2026}", cx))
+                    .tooltip(|_window, cx| ui::Tooltip::simple(t("Remove\u{2026}"), cx))
                     // Opens the confirmation and nothing else. The button cannot
                     // remove anything; only a plan that got past the dialog can.
                     .on_click(move |_event, window, cx| {
@@ -1236,7 +1301,7 @@ fn render_actions(
                     icon,
                 )
                 .icon_size(IconSize::Small)
-                .tooltip(move |_window, cx| ui::Tooltip::simple(action.label(), cx))
+                .tooltip(move |_window, cx| ui::Tooltip::simple(translate(action.label()), cx))
                 .on_click(move |_event, _window, cx| {
                     handle
                         .update(cx, |panel, cx| panel.act(action, id.clone(), cx))

@@ -164,6 +164,30 @@ Set default values to such variables to have such tasks always displayed:
 }
 ```
 
+## Worktree hooks
+
+A task can run by itself when Zode makes or removes a Git worktree. Name the moment in `hooks`:
+
+```json
+[
+  {
+    "label": "Install dependencies",
+    "command": "npm install",
+    "hooks": ["create_worktree"]
+  },
+  {
+    "label": "Stop the database",
+    "command": "docker compose down",
+    "hooks": ["delete_worktree"]
+  }
+]
+```
+
+- `create_worktree` runs in a new worktree.
+- `delete_worktree` runs in a worktree before it is removed, and not when Git would refuse to remove it. It has 60 seconds; when it fails or runs out of time, Zode asks whether to remove the worktree anyway.
+
+Both run only in a [trusted project](./worktree-trust.md). `$ZODE_WORKTREE_ROOT` is the worktree the task runs for, and `$ZODE_MAIN_GIT_WORKTREE` the repository's main checkout.
+
 ## Oneshot tasks
 
 The same task modal opened via `task: spawn` supports arbitrary bash-like command execution: type a command inside the modal text field, and use `opt-enter` to spawn it.

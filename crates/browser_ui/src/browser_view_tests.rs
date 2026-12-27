@@ -1644,3 +1644,21 @@ async fn a_page_that_is_not_shown_leaves_no_hole(cx: &mut TestAppContext) {
         "a released page's place shows its placeholder"
     );
 }
+
+/// A terminal's quick command that is a prompt for an agent is handled here:
+/// the terminal cannot reach agents itself. With none running, it says so.
+#[gpui::test]
+async fn a_quick_prompt_with_no_agent_to_take_it_says_so(cx: &mut TestAppContext) {
+    init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    add_tab(&workspace, "about:blank", cx);
+
+    cx.dispatch_action(terminal_view::SendQuickPromptToAgent {
+        prompt: "Review the diff".to_string(),
+    });
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.notification_ids().len(), 1);
+    });
+}

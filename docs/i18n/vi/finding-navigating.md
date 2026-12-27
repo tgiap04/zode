@@ -38,6 +38,16 @@ Bảng Outline ({#kb outline_panel::ToggleFocus}) hiển thị cây symbol của
 
 [Tìm hiểu thêm về bảng Outline →](./outline-panel.md)
 
+## Bảng nhảy nhanh (Jump Palette)
+
+Một ô tìm cho mọi thứ đang mở, gọi bằng {#kb jump_palette::Toggle}:
+
+- mọi tab của mọi cửa sổ và dự án: agent, terminal, tab trình duyệt và file;
+- mọi worktree của các dự án đang mở, dù worktree đó đã mở hay chưa;
+- các dự án gần đây.
+
+Mỗi dòng ghi rõ loại, dự án và nhánh; tab agent còn ghi đang chạy, đang chờ bạn hay đã xong. Agent đang chờ bạn đứng đầu, sau đó đến những thứ bạn vừa dùng. Gõ để tìm theo tiêu đề, dự án hoặc nhánh rồi nhấn Enter: cửa sổ tương ứng được đưa lên trước, worktree hay dự án chưa mở thì được mở.
+
 ## Chuyển tab
 
 Chuyển nhanh giữa các tab đang mở bằng {#kb tab_switcher::Toggle}. Tab được sắp theo lần dùng gần nhất. Giữ Ctrl và nhấn Tab để duyệt qua từng tab.
@@ -57,3 +67,4 @@ Chuyển nhanh giữa các tab đang mở bằng {#kb tab_switcher::Toggle}. Tab
 | Symbol trong dự án | {#kb project_symbols::Toggle}    |
 | Bảng Outline       | {#kb outline_panel::ToggleFocus} |
 | Chuyển tab         | {#kb tab_switcher::Toggle}       |
+| Bảng nhảy nhanh    | {#kb jump_palette::Toggle}       |

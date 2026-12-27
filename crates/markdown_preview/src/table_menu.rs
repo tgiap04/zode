@@ -2,6 +2,7 @@
 
 use editor::actions::{Copy, Cut, Paste};
 use gpui::{App, Context, Entity, FocusHandle, Focusable as _, WeakEntity, Window};
+use i18n::t;
 use ui::{ContextMenu, ContextMenuEntry};
 use util::ResultExt as _;
 
@@ -55,21 +56,21 @@ pub(crate) fn table_menu(
         let menu = match editor_focus {
             Some(focus) => menu
                 .context(focus)
-                .action("Cut", Box::new(Cut))
-                .action("Copy", Box::new(Copy))
-                .action("Paste", Box::new(Paste))
+                .action(t("Cut"), Box::new(Cut))
+                .action(t("Copy"), Box::new(Copy))
+                .action(t("Paste"), Box::new(Paste))
                 .separator(),
             None => menu,
         };
-        menu.item(entry("Insert Row Above", RowAbove, body))
-            .item(entry("Insert Row Below", RowBelow, true))
-            .item(entry("Delete Row", DeleteRow, body))
+        menu.item(entry(t("Insert Row Above"), RowAbove, body))
+            .item(entry(t("Insert Row Below"), RowBelow, true))
+            .item(entry(t("Delete Row"), DeleteRow, body))
             .separator()
-            .item(entry("Insert Column Left", ColumnLeft, true))
-            .item(entry("Insert Column Right", ColumnRight, true))
-            .item(entry("Delete Column", DeleteColumn, columns > 1))
+            .item(entry(t("Insert Column Left"), ColumnLeft, true))
+            .item(entry(t("Insert Column Right"), ColumnRight, true))
+            .item(entry(t("Delete Column"), DeleteColumn, columns > 1))
             .separator()
-            .item(entry("Delete Table", DeleteTable, true))
+            .item(entry(t("Delete Table"), DeleteTable, true))
     })
 }
 
@@ -85,7 +86,7 @@ impl MarkdownPreviewView {
         match anchor.and_then(|anchor| self.find_cell(anchor, cx)) {
             Some(cell) => self.change_table(change, cell, window, cx),
             None => self.refuse(
-                "The row this menu was opened on is gone or has moved, so nothing was changed.",
+                t("The row this menu was opened on is gone or has moved, so nothing was changed."),
                 cx,
             ),
         }
@@ -117,7 +118,7 @@ impl MarkdownPreviewView {
         };
         let Some(table) = table else {
             self.refuse(
-                "The table cannot take this change, so it was left as it is.",
+                t("The table cannot take this change, so it was left as it is."),
                 cx,
             );
             return;

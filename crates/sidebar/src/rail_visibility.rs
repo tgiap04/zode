@@ -2,6 +2,7 @@
 //! opens: every button it can draw, ticked while it is on the rail.
 
 use gpui::{App, Context, DismissEvent, Focusable as _, Pixels, Point, SharedString, Window};
+use i18n::{mark, t, translate};
 use settings::Settings as _;
 use ui::{ContextMenu, IconPosition};
 use workspace::WorkspaceSettings;
@@ -11,12 +12,12 @@ use crate::Sidebar;
 /// The names the settings file knows the fixed buttons by, with what the menu
 /// calls them. Panels and agents come and go, so they are listed as they are.
 pub(crate) const TOOL_BUTTONS: [(&str, &str); 3] = [
-    ("browser", "Browser"),
-    ("database", "Database"),
-    ("containers", "Containers"),
+    ("browser", mark("Browser")),
+    ("database", mark("Database")),
+    ("containers", mark("Containers")),
 ];
 pub(crate) const FOOTER_BUTTONS: [(&str, &str); 2] =
-    [("settings", "Settings"), ("account", "Account")];
+    [("settings", mark("Settings")), ("account", mark("Account"))];
 
 pub(crate) fn rail_button_shown(name: &str, cx: &App) -> bool {
     !WorkspaceSettings::get_global(cx)
@@ -43,10 +44,16 @@ impl Sidebar {
         choices.extend(
             TOOL_BUTTONS
                 .iter()
-                .map(|(name, label)| (name.to_string(), SharedString::from(*label))),
+                .map(|(name, label)| (name.to_string(), SharedString::from(translate(label)))),
         );
         if Self::shows_github_button(cx) {
             choices.push(("github".to_string(), "GitHub".into()));
+        }
+        if self.shows_issues_button(cx) {
+            choices.push(("issues".to_string(), t("Jira and Linear").into()));
+        }
+        if self.shows_reviews_button(cx) {
+            choices.push(("reviews".to_string(), t("Reviews").into()));
         }
         choices.extend(
             agent_ui::agent_marks()
@@ -55,7 +62,7 @@ impl Sidebar {
         choices.extend(
             FOOTER_BUTTONS
                 .iter()
-                .map(|(name, label)| (name.to_string(), SharedString::from(*label))),
+                .map(|(name, label)| (name.to_string(), SharedString::from(translate(label)))),
         );
         choices
     }
@@ -83,9 +90,9 @@ impl Sidebar {
             let menu = menu
                 .entry(
                     if panel_open {
-                        "Hide Project List"
+                        t("Hide Project List")
                     } else {
-                        "Show Project List"
+                        t("Show Project List")
                     },
                     Some(Box::new(workspace::ToggleWorkspaceSidebar)),
                     |window, cx| {
@@ -93,7 +100,7 @@ impl Sidebar {
                     },
                 )
                 .entry(
-                    "Open Project",
+                    t("Open Project"),
                     Some(Box::new(workspace::Open::DEFAULT)),
                     |window, cx| {
                         window.dispatch_action(Box::new(workspace::Open::DEFAULT), cx);
@@ -102,7 +109,7 @@ impl Sidebar {
                 .separator();
             choices
                 .into_iter()
-                .fold(menu.header("Show on the Rail"), |menu, (name, label)| {
+                .fold(menu.header(t("Show on the Rail")), |menu, (name, label)| {
                     let shown = rail_button_shown(&name, cx);
                     let fs = fs.clone();
                     menu.toggleable_entry(label, shown, IconPosition::Start, None, move |_, cx| {

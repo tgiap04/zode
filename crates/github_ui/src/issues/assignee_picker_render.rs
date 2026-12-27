@@ -1,5 +1,6 @@
 use github::GithubUser;
 use gpui::{AnyElement, Focusable as _, IntoElement, MouseButton, Render, Window, px};
+use i18n::{t, tr};
 use ui::prelude::*;
 
 use crate::avatar::render_avatar;
@@ -120,22 +121,22 @@ impl AssigneePicker {
         let rows = match &self.results() {
             AssigneeResults::Idle | AssigneeResults::Searching => vec![message_row(
                 IconName::LoadCircle,
-                "Searching…".to_string(),
+                t("Searching…").to_string(),
                 Color::Muted,
             )],
             AssigneeResults::Failed(error) => vec![message_row(
                 IconName::Warning,
-                format!("Could not search people: {error}"),
+                tr!("Could not search people: {error}", error),
                 Color::Error,
             )],
             AssigneeResults::Found(users) if users.is_empty() => vec![message_row(
                 IconName::Person,
                 if self.query().trim().is_empty() {
-                    "Nobody can be assigned in this repository".to_string()
+                    t("Nobody can be assigned in this repository").to_string()
                 } else {
-                    format!(
-                        "No users match “{}”",
-                        reveal_hidden_characters(self.query().trim())
+                    tr!(
+                        "No users match “{query}”",
+                        query = reveal_hidden_characters(self.query().trim())
                     )
                 },
                 Color::Muted,

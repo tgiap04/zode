@@ -3,7 +3,7 @@ use buffer_diff::BufferDiff;
 use collections::HashSet;
 use futures::StreamExt;
 use git::{
-    repository::RepoPath,
+    repository::{FileVersion, RepoPath},
     status::{DiffTreeType, FileStatus, StatusCode, TrackedStatus, TreeDiff, TreeDiffStatus},
 };
 use gpui::{
@@ -112,6 +112,16 @@ impl BranchDiff {
 
     pub fn set_repo(&mut self, repo: Option<Entity<Repository>>, cx: &mut Context<Self>) {
         self.repo = repo;
+        self.reload(cx);
+    }
+
+    /// Takes the diff against `base_ref` instead.
+    pub fn set_base(&mut self, base_ref: SharedString, cx: &mut Context<Self>) {
+        self.diff_base = DiffBase::Merge { base_ref };
+        self.reload(cx);
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
         self.tree_diff = None;
         self.base_commit = None;
         self.head_commit = None;
@@ -280,6 +290,46 @@ impl BranchDiff {
         self.repo.as_ref()
     }
 
+    /// The files [`Self::load_buffers`] covers, each with where its version
+    /// from before the changes is, without opening any of them.
+    pub fn changed_files(&self, cx: &App) -> Vec<ChangedFile> {
+        let Some(repo) = self.repo.as_ref() else {
+            return Vec::new();
+        };
+        let head = || Some(FileVersion::Revision("HEAD".to_string()));
+        let before = |status: &TreeDiffStatus| match status {
+            TreeDiffStatus::Added => None,
+            TreeDiffStatus::Modified { old, .. } | TreeDiffStatus::Deleted { old } => {
+                Some(FileVersion::Object(*old))
+            }
+        };
+        let tree_diff = self.tree_diff.as_ref();
+        let mut seen = HashSet::default();
+        let mut files = Vec::new();
+        for item in repo.read(cx).cached_status() {
+            seen.insert(item.repo_path.clone());
+            let branch_diff = tree_diff.and_then(|diff| diff.entries.get(&item.repo_path));
+            let changed = self
+                .merge_statuses(Some(item.status), branch_diff)
+                .is_some_and(|status| status.has_changes());
+            if changed {
+                files.push(ChangedFile {
+                    repo_path: item.repo_path.clone(),
+                    old: branch_diff.map_or_else(head, before),
+                });
+            }
+        }
+        for (path, status) in tree_diff.into_iter().flat_map(|diff| diff.entries.iter()) {
+            if !seen.contains(path) {
+                files.push(ChangedFile {
+                    repo_path: path.clone(),
+                    old: before(status),
+                });
+            }
+        }
+        files
+    }
+
     #[instrument(skip_all)]
     pub fn load_buffers(&mut self, cx: &mut Context<Self>) -> Vec<DiffBuffer> {
         let mut output = Vec::default();
@@ -399,6 +449,13 @@ fn diff_status_to_file_status(branch_diff: &git::status::TreeDiffStatus) -> File
         }),
     };
     file_status
+}
+
+#[derive(Debug)]
+pub struct ChangedFile {
+    pub repo_path: RepoPath,
+    /// `None` for a file that was not there before.
+    pub old: Option<FileVersion>,
 }
 
 #[derive(Debug)]

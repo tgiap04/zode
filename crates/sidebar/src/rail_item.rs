@@ -10,6 +10,7 @@ use crate::project_list::ListEntry;
 use crate::project_menu::build_project_menu;
 use crate::rail::{MARKER_WIDTH, RAIL_INNER_WIDTH, edge_marker};
 use gpui::{AnyElement, Context, FontWeight, Hsla, SharedString};
+use i18n::{tr, tr_plural};
 use ui::{Indicator, Tooltip, prelude::*, right_click_menu};
 use workspace::DraggedProject;
 
@@ -80,19 +81,18 @@ fn rail_tooltip(entry: &ListEntry) -> SharedString {
 /// The exact count, never the badge's "99+": the tooltip is where a person goes
 /// to find out how many.
 fn tooltip_text(label: &str, is_reindexing: bool, is_hibernated: bool, waiting: usize) -> String {
-    let mut text = if is_reindexing {
-        format!("{label} — re-indexing after waking")
+    let text = if is_reindexing {
+        tr!("{label} — re-indexing after waking", label)
     } else if is_hibernated {
-        format!("{label} — hibernated")
+        tr!("{label} — hibernated", label)
     } else {
         label.to_string()
     };
-    match waiting {
-        0 => {}
-        1 => text.push_str(" · 1 agent waiting"),
-        count => text.push_str(&format!(" · {count} agents waiting")),
+    if waiting == 0 {
+        return text;
     }
-    text
+    let waiting = tr_plural!(waiting, "1 agent waiting", "{count} agents waiting");
+    format!("{text} · {waiting}")
 }
 
 impl Sidebar {

@@ -16,12 +16,17 @@ doctest = false
 agent_notify.workspace = true
 agent_sessions.workspace = true
 agent_ui.workspace = true
+agent_usage.workspace = true
 anyhow.workspace = true
 fs.workspace = true
 futures.workspace = true
 git.workspace = true
+git_ui.workspace = true
+github.workspace = true
+github_ui.workspace = true
 gpui.workspace = true
 http_client.workspace = true
+i18n.workspace = true
 keep_awake.workspace = true
 log.workspace = true
 menu.workspace = true
@@ -41,6 +46,7 @@ sysinfo.workspace = true
 task.workspace = true
 terminal.workspace = true
 terminal_view.workspace = true
+text.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true
@@ -56,14 +62,19 @@ base64.workspace = true
 collections.workspace = true
 db = { workspace = true, features = ["test-support"] }
 dunce.workspace = true
+i18n = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 agent_ui = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
+github = { workspace = true, features = ["test-support"] }
+github_ui = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 remote = { workspace = true, features = ["test-support"] }
+# git_ui links it; project's test-support turns on the mock connection it must match.
+remote_connection = { workspace = true, features = ["test-support"] }
 remote_relay_client = { workspace = true, features = ["test-support"] }
 ui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }

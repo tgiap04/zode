@@ -4,6 +4,7 @@ use gpui::{
     App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PathPromptOptions,
     PromptLevel, Subscription, WeakEntity, Window,
 };
+use i18n::{t, tr, tr_plural};
 use ui::design_metrics::dialog;
 use ui::{
     CommonAnimationExt, ListItem, ListSeparator, Modal, ModalFooter, ModalHeader, Section,
@@ -320,7 +321,7 @@ impl VaultModal {
             directories: true,
             multiple: false,
             show_hidden: true,
-            prompt: Some("Put the file here".into()),
+            prompt: Some(t("Put the file here").into()),
         });
 
         cx.spawn_in(window, async move |this, cx| {
@@ -361,12 +362,9 @@ impl VaultModal {
 
         let answer = window.prompt(
             PromptLevel::Warning,
-            "A file is already there",
-            Some(&format!(
-                "{} exists on this machine. Replacing it copies the current one aside first, outside this project, and you still see what changes before anything is written.",
-                local_path.display()
-            )),
-            &["Replace", "Cancel"],
+            t("A file is already there"),
+            Some(&tr!("{path} exists on this machine. Replacing it copies the current one aside first, outside this project, and you still see what changes before anything is written.", path = local_path.display())),
+            &[gpui::PromptButton::new(t("Replace")), gpui::PromptButton::cancel(t("Cancel"))],
             cx,
         );
 
@@ -487,7 +485,7 @@ impl VaultModal {
             // choose: every name it is looking for starts with a dot, and
             // macOS hides those by default.
             show_hidden: true,
-            prompt: Some("Add environment file".into()),
+            prompt: Some(t("Add environment file").into()),
         });
         let session = self.session.clone();
 
@@ -528,21 +526,19 @@ impl VaultModal {
     fn status_line(&self, cx: &App) -> Option<(SharedString, Color)> {
         match self.session.read(cx).status() {
             EnvStatus::Idle => None,
-            EnvStatus::Working => Some(("working…".into(), Color::Muted)),
+            EnvStatus::Working => Some((t("working…").into(), Color::Muted)),
             EnvStatus::Done(message) => Some((message.clone(), Color::Muted)),
             EnvStatus::NeedsRecoveryKey => Some((
-                "Enter your recovery key first — Account → Enter Recovery Key…".into(),
+                t("Enter your recovery key first — Account → Enter Recovery Key…").into(),
                 Color::Warning,
             )),
             EnvStatus::KeyMismatch => Some((
-                "These files were encrypted with a different key, probably rotated elsewhere."
+                t("These files were encrypted with a different key, probably rotated elsewhere.")
                     .into(),
                 Color::Error,
             )),
             EnvStatus::Rollback { seen, got } => Some((
-                format!(
-                    "The server offered version {got} of a file this machine already has at {seen}. Nothing was written."
-                )
+                tr!("The server offered version {got} of a file this machine already has at {seen}. Nothing was written.", got, seen)
                 .into(),
                 Color::Error,
             )),
@@ -555,19 +551,16 @@ impl VaultModal {
     fn heading(&self) -> (SharedString, SharedString) {
         match &self.purpose {
             Purpose::Browse => (
-                "Environment files".into(),
-                "Names and paths are decrypted here. The server holds ciphertext and opaque identifiers.".into(),
+                t("Environment files").into(),
+                t("Names and paths are decrypted here. The server holds ciphertext and opaque identifiers.").into(),
             ),
             Purpose::Bind { .. } => (
-                "Which project is this checkout?".into(),
-                "Recorded on this machine only — the answer is never sent.".into(),
+                t("Which project is this checkout?").into(),
+                t("Recorded on this machine only — the answer is never sent.").into(),
             ),
             Purpose::Send { file } => (
-                format!("Send {}", file.display_name()).into(),
-                format!(
-                    "Pick the project {} belongs to. You will see the exact bytes before anything leaves.",
-                    file.relative_label()
-                )
+                tr!("Send {file}", file = file.display_name()).into(),
+                tr!("Pick the project {file} belongs to. You will see the exact bytes before anything leaves.", file = file.relative_label())
                 .into(),
             ),
         }
@@ -623,9 +616,9 @@ impl Render for VaultModal {
                     .p_2()
                     .justify_between()
                     .child(
-                        Label::new(
+                        Label::new(t(
                             "Your files stay readable and removable here; Pro keeps them in sync.",
-                        )
+                        ))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                     )
@@ -643,13 +636,13 @@ impl Render for VaultModal {
                     .p_2()
                     .child(
                         Label::new(
-                            "Environment sync is not set up on this account yet. Setting it up creates a key, wrapped under the recovery key you already have — there is no second phrase to write down.",
+                            t("Environment sync is not set up on this account yet. Setting it up creates a key, wrapped under the recovery key you already have — there is no second phrase to write down."),
                         )
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                     )
                     .child(
-                        Button::new("env-vault-set-up", "Set Up Environment Sync")
+                        Button::new("env-vault-set-up", t("Set Up Environment Sync"))
                             .style(ButtonStyle::Filled)
                             .start_icon(Icon::new(IconName::LockOutlined).size(IconSize::Small))
                             .on_click(cx.listener(|this, _, _window, cx| {
@@ -669,16 +662,16 @@ impl Render for VaultModal {
                     .items_start()
                     .child(
                         Label::new(if picking {
-                            "No projects yet. Name one and this file goes straight into it."
+                            t("No projects yet. Name one and this file goes straight into it.")
                         } else {
-                            "No projects yet. Make one, then add the files that belong to it."
+                            t("No projects yet. Make one, then add the files that belong to it.")
                         })
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                     )
                     .when(!self.naming, |this| {
                         this.child(
-                            Button::new("env-vault-first-project", "New Project\u{2026}")
+                            Button::new("env-vault-first-project", t("New Project\u{2026}"))
                                 .style(ButtonStyle::Filled)
                                 .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -715,9 +708,8 @@ impl Render for VaultModal {
                     .child(Label::new(project.name.clone()))
                     .child(
                         Label::new(match file_count {
-                            0 => "no files".to_string(),
-                            1 => "1 file".to_string(),
-                            many => format!("{many} files"),
+                            0 => t("no files").to_string(),
+                            many => tr_plural!(many, "{count} file", "{count} files"),
                         })
                         .size(LabelSize::XSmall)
                         .color(Color::Muted),
@@ -739,9 +731,9 @@ impl Render for VaultModal {
                             .color(Color::Muted)
                     })
                     .tooltip(Tooltip::text(if bound_here {
-                        "Already this checkout's project"
+                        t("Already this checkout's project")
                     } else {
-                        "Use this project"
+                        t("Use this project")
                     }))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.choose(project_id, window, cx)),
@@ -750,12 +742,12 @@ impl Render for VaultModal {
                 header = header.end_slot(
                     Button::new(
                         SharedString::from(format!("env-vault-add-file-{}", project_id.as_hex())),
-                        "Add File\u{2026}",
+                        t("Add File\u{2026}"),
                     )
                     .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
-                    .tooltip(Tooltip::text(
+                    .tooltip(Tooltip::text(t(
                         "Pick a file on this machine, including dotfiles",
-                    ))
+                    )))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose_file(project_id, window, cx)
                     })),
@@ -799,7 +791,7 @@ impl Render for VaultModal {
                                         "env-vault-rename-save-{}",
                                         entry_id.as_hex()
                                     )),
-                                    "Save",
+                                    t("Save"),
                                 )
                                 .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -813,7 +805,7 @@ impl Render for VaultModal {
                             .when(missing, |this| {
                                 this.child(
                                     Label::new(
-                                        "deleted on another machine — the local file is untouched",
+                                        t("deleted on another machine — the local file is untouched"),
                                     )
                                     .size(LabelSize::XSmall)
                                     .color(Color::Warning),
@@ -835,7 +827,7 @@ impl Render for VaultModal {
                                     )
                                     .icon_size(IconSize::Small)
                                     .tooltip(Tooltip::text(
-                                        "Rename it. The name is also where a fetch writes the file, on every machine",
+                                        t("Rename it. The name is also where a fetch writes the file, on every machine"),
                                     ))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.start_rename(entry_id, window, cx)
@@ -852,7 +844,7 @@ impl Render for VaultModal {
                                 )
                                 .icon_size(IconSize::Small)
                                 .tooltip(Tooltip::text(
-                                    "Bring this file down. You see what changes before anything is written",
+                                    t("Bring this file down. You see what changes before anything is written"),
                                 ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.fetch_entry(entry_id, window, cx)
@@ -868,7 +860,7 @@ impl Render for VaultModal {
                                 )
                                 .icon_size(IconSize::Small)
                                 .tooltip(Tooltip::text(
-                                    "Removes it from your account. The file on this machine is left alone",
+                                    t("Removes it from your account. The file on this machine is left alone"),
                                 ))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.session.update(cx, |session, cx| {
@@ -965,7 +957,7 @@ impl Render for VaultModal {
                                             // an example name and vanishes the
                                             // moment anything is typed.
                                             .child(
-                                                Label::new("Project name")
+                                                Label::new(t("Project name"))
                                                     .size(LabelSize::Small)
                                                     .color(Color::Muted),
                                             )
@@ -980,7 +972,7 @@ impl Render for VaultModal {
                                                             .child(self.name_input.clone()),
                                                     )
                                                     .child(
-                                                        Button::new("env-vault-create", "Add")
+                                                        Button::new("env-vault-create", t("Add"))
                                                             .style(ButtonStyle::Filled)
                                                             .disabled(
                                                                 self.name_input.read(cx).is_empty(cx),
@@ -1033,10 +1025,10 @@ impl Render for VaultModal {
                                                 .child(
                                                     Button::new(
                                                         "env-vault-manage-plan",
-                                                        "Manage Plan\u{2026}",
+                                                        t("Manage Plan\u{2026}"),
                                                     )
                                                     .tooltip(Tooltip::text(
-                                                        "Opens your billing page in your browser",
+                                                        t("Opens your billing page in your browser"),
                                                     ))
                                                     .on_click(|_, _window, cx| {
                                                         cx.open_url(&zode_account::billing_url())
@@ -1066,12 +1058,12 @@ impl Render for VaultModal {
                                     unlocked && !manifest.projects.is_empty() && !showing_team,
                                     |this| {
                                     this.child(
-                                        Button::new("env-vault-new-project", "New Project\u{2026}")
+                                        Button::new("env-vault-new-project", t("New Project\u{2026}"))
                                             .start_icon(
                                                 Icon::new(IconName::Plus).size(IconSize::Small),
                                             )
                                             .tooltip(Tooltip::text(
-                                                "A project groups the environment files that belong together",
+                                                t("A project groups the environment files that belong together"),
                                             ))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.naming = !this.naming;
@@ -1086,7 +1078,7 @@ impl Render for VaultModal {
                             )
                             .end_slot(
                                 h_flex().gap_1().child(
-                                    Button::new("env-vault-close", "Close")
+                                    Button::new("env-vault-close", t("Close"))
                                         .style(ButtonStyle::Filled)
                                         .on_click(
                                         cx.listener(|_this, _, _window, cx| cx.emit(DismissEvent)),
@@ -1112,15 +1104,16 @@ fn grandfather_note(plan: Option<&PlanSummary>) -> Option<String> {
     let until = plan.grandfather_env_until.as_ref()?;
     // The server sends an ISO timestamp; the day is all a person needs.
     let day = until.get(..10).unwrap_or(until.as_ref());
-    Some(format!(
-        ".env sync stays included until {day}; after that it is part of Pro."
+    Some(tr!(
+        ".env sync stays included until {day}; after that it is part of Pro.",
+        day
     ))
 }
 
 fn upgrade_button(id: &'static str) -> Button {
-    Button::new(id, "Upgrade\u{2026}")
+    Button::new(id, t("Upgrade\u{2026}"))
         .style(ButtonStyle::Filled)
-        .tooltip(Tooltip::text("Opens the plans page in your browser"))
+        .tooltip(Tooltip::text(t("Opens the plans page in your browser")))
         .on_click(|_, _window, cx| cx.open_url(&zode_account::pricing_url()))
 }
 

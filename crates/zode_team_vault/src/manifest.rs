@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use i18n::{mark, tr_message};
 use serde::{Deserialize, Serialize};
 use zode_env_sync::EntryId;
 
@@ -67,7 +68,7 @@ impl TeamManifest {
     pub fn upsert(&mut self, entry: ManifestEntry) -> Result<(), TeamCryptoError> {
         if entry.entry_id == manifest_entry_id()? {
             return Err(TeamCryptoError::Malformed(
-                "the manifest cannot list its own slot".into(),
+                mark("the manifest cannot list its own slot").into(),
             ));
         }
         match self
@@ -92,27 +93,28 @@ impl TeamManifest {
             v: MANIFEST_VERSION,
             entries: self.entries.clone(),
         })
-        .map_err(|error| TeamCryptoError::Malformed(error.to_string()))
+        .map_err(|error| TeamCryptoError::Malformed(error.to_string().into()))
     }
 
     /// Strict: another version, the reserved id, or one id listed twice all
     /// mean this was not written by Zode, and are refused rather than repaired.
     pub fn from_json(bytes: &[u8]) -> Result<Self, TeamCryptoError> {
-        let wire: Wire = serde_json::from_slice(bytes)
-            .map_err(|error| TeamCryptoError::Malformed(format!("team manifest: {error}")))?;
+        let wire: Wire = serde_json::from_slice(bytes).map_err(|error| {
+            TeamCryptoError::Malformed(tr_message!("team manifest: {error}", error))
+        })?;
         if wire.v != MANIFEST_VERSION {
-            return Err(TeamCryptoError::Malformed(format!(
-                "team manifest version {} is not supported",
-                wire.v
+            return Err(TeamCryptoError::Malformed(tr_message!(
+                "team manifest version {version} is not supported",
+                version = wire.v
             )));
         }
         let reserved = manifest_entry_id()?;
         let mut seen = HashSet::with_capacity(wire.entries.len());
         for entry in &wire.entries {
             if entry.entry_id == reserved || !seen.insert(entry.entry_id) {
-                return Err(TeamCryptoError::Malformed(format!(
-                    "team manifest lists {} where it may not",
-                    entry.entry_id
+                return Err(TeamCryptoError::Malformed(tr_message!(
+                    "team manifest lists {entry_id} where it may not",
+                    entry_id = entry.entry_id
                 )));
             }
         }

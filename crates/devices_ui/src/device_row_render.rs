@@ -1,5 +1,6 @@
 use devices::{Device, DeviceKey, DeviceKind, DeviceState};
 use gpui::{AnyElement, Context};
+use i18n::{Message, t, tr};
 use ui::design_metrics::panel;
 use ui::{Indicator, Tooltip, brand_warning_chip_border, prelude::*};
 
@@ -36,11 +37,11 @@ impl DevicesPanel {
         };
         let connection = match device.kind {
             DeviceKind::AndroidUsb => Some("USB".to_string()),
-            DeviceKind::AndroidWireless => Some("Wireless".to_string()),
+            DeviceKind::AndroidWireless => Some(t("Wireless").to_string()),
             _ => None,
         };
         let unusable = match &device.state {
-            DeviceState::Unusable(reason) => Some(reason.clone()),
+            DeviceState::Unusable(reason) => Some(reason.shown().to_string()),
             _ => None,
         };
         let detail = [device.detail.clone(), connection, unusable]
@@ -62,7 +63,7 @@ impl DevicesPanel {
                         .border_1()
                         .border_color(tag_border)
                         .child(
-                            Label::new("Experimental")
+                            Label::new(t("Experimental"))
                                 .size(LabelSize::Custom(rems_from_px(10.)))
                                 .color(Color::Warning),
                         ),
@@ -156,7 +157,7 @@ impl DevicesPanel {
                                     line.child(
                                         Button::new(
                                             SharedString::from(format!("{id}-log")),
-                                            "Open log",
+                                            t("Open log"),
                                         )
                                         .label_size(LabelSize::Small)
                                         .on_click(
@@ -178,7 +179,7 @@ impl DevicesPanel {
                                             .child(
                                                 Button::new(
                                                     SharedString::from(element_id),
-                                                    "Stop emulator",
+                                                    t("Stop emulator"),
                                                 )
                                                 .label_size(LabelSize::Small)
                                                 .on_click(cx.listener(
@@ -222,13 +223,18 @@ impl DevicesPanel {
                     )
             };
         if offers(&OperationKind::Boot, device) {
-            actions = actions.child(button(OperationKind::Boot, IconName::Power, "Boot", "boot"));
+            actions = actions.child(button(
+                OperationKind::Boot,
+                IconName::Power,
+                t("Boot"),
+                "boot",
+            ));
         }
         if offers(&OperationKind::ShowWindow, device) {
             actions = actions.child(button(
                 OperationKind::ShowWindow,
                 IconName::Maximize,
-                "Show window",
+                t("Show window"),
                 "window",
             ));
         }
@@ -236,7 +242,7 @@ impl DevicesPanel {
             actions = actions.child(button(
                 OperationKind::Shutdown,
                 IconName::Stop,
-                "Shut down",
+                t("Shut down"),
                 "shutdown",
             ));
         }
@@ -255,7 +261,7 @@ impl DevicesPanel {
                     .child(
                         IconButton::new(SharedString::from(element_id), IconName::Trash)
                             .icon_size(IconSize::Small)
-                            .tooltip(Tooltip::text("Delete…"))
+                            .tooltip(Tooltip::text(t("Delete…")))
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.delete_device(&key, window, cx)
@@ -264,11 +270,11 @@ impl DevicesPanel {
             );
         }
         if deleting {
-            return actions.child(busy_label("Deleting…")).into_any_element();
+            return actions.child(busy_label(t("Deleting…"))).into_any_element();
         }
         match device.state {
-            DeviceState::Starting => actions.child(busy_label("Starting…")),
-            DeviceState::Stopping => actions.child(busy_label("Stopping…")),
+            DeviceState::Starting => actions.child(busy_label(t("Starting…"))),
+            DeviceState::Stopping => actions.child(busy_label(t("Stopping…"))),
             _ => actions,
         }
         .into_any_element()
@@ -283,8 +289,8 @@ fn busy_label(text: &'static str) -> impl IntoElement {
 /// anything, so there is no install button, only the docs.
 pub(crate) fn missing_tool(
     group: &'static str,
-    tool: &str,
-    hint: &str,
+    tool: &Message,
+    hint: &Message,
     cx: &mut Context<DevicesPanel>,
 ) -> AnyElement {
     v_flex()
@@ -292,16 +298,16 @@ pub(crate) fn missing_tool(
         .px(rems_from_px(panel::SECTION_PADDING_X))
         .pb_1()
         .gap_1()
-        .child(Label::new(format!("{tool} is not set up")).size(LabelSize::Small))
+        .child(Label::new(tr!("{tool} is not set up", tool)).size(LabelSize::Small))
         .child(
-            Label::new(hint.to_string())
+            Label::new(hint.shown().to_string())
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         )
         .child(
             Button::new(
                 SharedString::from(format!("devices-docs-{group}")),
-                "Open setup guide",
+                t("Open setup guide"),
             )
             .label_size(LabelSize::Small)
             .on_click(cx.listener(|_, _, _window, cx| cx.open_url(DOCS_URL))),

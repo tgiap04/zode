@@ -10,6 +10,10 @@ pub struct Menu {
 
     /// Whether this menu is disabled
     pub disabled: bool,
+
+    /// Whether macOS lists the open windows in this menu. The name does not tell:
+    /// it depends on the language.
+    pub is_window_menu: bool,
 }
 
 impl Menu {
@@ -19,6 +23,7 @@ impl Menu {
             name: name.into(),
             items: vec![],
             disabled: false,
+            is_window_menu: false,
         }
     }
 
@@ -412,6 +417,7 @@ mod tests {
             name: "Submenu".into(),
             items: vec![],
             disabled: true,
+            is_window_menu: false,
         });
         assert_eq!(
             match &submenu {

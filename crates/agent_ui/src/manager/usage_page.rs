@@ -3,6 +3,7 @@ use std::time::SystemTime;
 use agent_toolkit::token_stats::{self, Cache, Report, Spent};
 use chrono::{Local, Utc};
 use gpui::{AppContext as _, Context, Entity, Render, SharedString, Window};
+use i18n::{t, tr};
 use ui::{ProgressBar, prelude::*};
 use util::ResultExt as _;
 
@@ -79,21 +80,14 @@ fn short(count: u64) -> String {
 
 fn cost(spent: &Spent) -> String {
     if spent.cost == 0. && spent.unpriced > 0 {
-        return "price unknown".into();
+        return t("price unknown").into();
     }
     let more = if spent.unpriced > 0 { "+" } else { "" };
     format!("${:.2}{more}", spent.cost)
 }
 
 fn detail(spent: &Spent) -> SharedString {
-    format!(
-        "{} in · {} out · {} cache read · {} cache write · {} requests",
-        short(spent.tokens.input),
-        short(spent.tokens.output),
-        short(spent.tokens.cache_read),
-        short(spent.tokens.cache_write + spent.tokens.cache_write_1h),
-        spent.requests
-    )
+    tr!("{input} in · {output} out · {cache_read} cache read · {cache_write} cache write · {requests} requests", input = short(spent.tokens.input), output = short(spent.tokens.output), cache_read = short(spent.tokens.cache_read), cache_write = short(spent.tokens.cache_write + spent.tokens.cache_write_1h), requests = spent.requests)
     .into()
 }
 
@@ -110,15 +104,15 @@ fn by_cost(mut list: Vec<(String, Spent)>) -> Vec<(String, Spent)> {
 impl Render for UsagePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = page(
-            "Tokens & Cost",
-            "From the Claude and Codex transcripts on this machine. The cost is what the tokens \
-             would come to at API prices; a subscription is not billed this way.",
+            t("Tokens & Cost"),
+            t("From the Claude and Codex transcripts on this machine. The cost is what the tokens \
+             would come to at API prices; a subscription is not billed this way."),
             self.problem.as_ref(),
         )
         .action(h_flex().gap_1().children(RANGES.map(|days| {
             Button::new(
                 SharedString::from(format!("days-{days}")),
-                format!("{days} days"),
+                tr!("{days} days", days),
             )
             .toggle_state(self.days == days)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -136,7 +130,7 @@ impl UsagePage {
         let mut parts = Vec::new();
         let Some(report) = &self.report else {
             if self.problem.is_none() {
-                parts.push(muted("Reading transcripts…").into_any_element());
+                parts.push(muted(t("Reading transcripts…")).into_any_element());
             }
             return parts;
         };
@@ -144,8 +138,8 @@ impl UsagePage {
             parts.push(
                 empty(
                     IconName::HistoryRerun,
-                    "Nothing used in this time",
-                    "Choose a longer time, or come back after working with Claude Code or Codex",
+                    t("Nothing used in this time"),
+                    t("Choose a longer time, or come back after working with Claude Code or Codex"),
                     cx,
                 )
                 .into_any_element(),
@@ -157,21 +151,18 @@ impl UsagePage {
             h_flex()
                 .gap_3()
                 .children([
-                    tile("Cost", cost(total), cx),
-                    tile("Input", short(total.tokens.input), cx),
-                    tile("Output", short(total.tokens.output), cx),
-                    tile("Cache read", short(total.tokens.cache_read), cx),
-                    tile("Requests", short(total.requests), cx),
+                    tile(t("Cost"), cost(total), cx),
+                    tile(t("Input"), short(total.tokens.input), cx),
+                    tile(t("Output"), short(total.tokens.output), cx),
+                    tile(t("Cache read"), short(total.tokens.cache_read), cx),
+                    tile(t("Requests"), short(total.requests), cx),
                 ])
                 .into_any_element(),
         );
         if total.unpriced > 0 {
             parts.push(
-                muted(format!(
-                    "{} tokens are from models whose price Zode does not know, and are left out \
-                     of the cost.",
-                    short(total.unpriced)
-                ))
+                muted(tr!("{count} tokens are from models whose price Zode does not know, and are left out \
+                     of the cost.", count = short(total.unpriced)))
                 .into_any_element(),
             );
         }
@@ -196,9 +187,9 @@ impl UsagePage {
             .map(|(day, spent)| (day.format("%a %d %b %Y").to_string(), spent.clone()))
             .collect();
         for (title, list) in [
-            ("By model", models),
-            ("By project", projects.into_iter().take(20).collect()),
-            ("By day", days),
+            (t("By model"), models),
+            (t("By project"), projects.into_iter().take(20).collect()),
+            (t("By day"), days),
         ] {
             let rows = card(lines(title, list, cx), cx);
             parts.push(section(title).child(rows).into_any_element());

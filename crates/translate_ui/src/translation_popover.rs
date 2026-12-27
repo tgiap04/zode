@@ -3,6 +3,7 @@ use gpui::{
     Action as _, ClipboardItem, DismissEvent, Entity, EventEmitter, FocusHandle, KeystrokeEvent,
     Modifiers, Pixels, Point, Subscription, Task, anchored, deferred,
 };
+use i18n::{t, tr, translate};
 use settings::Settings as _;
 use translate::{
     TranslateError, TranslateRequest, TranslateSettings, language_name, provider_display_name,
@@ -66,15 +67,15 @@ impl ReplaceTarget {
 
     fn label(&self) -> &'static str {
         match self {
-            Self::Editor(_) => "Replace",
-            Self::TerminalInput(_) => "Replace Input",
+            Self::Editor(_) => t("Replace"),
+            Self::TerminalInput(_) => t("Replace Input"),
         }
     }
 
     fn tooltip(&self) -> &'static str {
         match self {
-            Self::Editor(_) => "Replace the selection with the translation",
-            Self::TerminalInput(_) => "Clear the agent's input and paste the translation",
+            Self::Editor(_) => t("Replace the selection with the translation"),
+            Self::TerminalInput(_) => t("Clear the agent's input and paste the translation"),
         }
     }
 }
@@ -455,8 +456,14 @@ impl TranslationPopover {
     }
 
     fn render_header(&self, cx: &App) -> impl IntoElement {
-        let provider = provider_display_name(TranslateSettings::get_global(cx).provider);
-        let language = |code: &str| language_name(code).unwrap_or(code).to_string();
+        let provider = translate(provider_display_name(
+            TranslateSettings::get_global(cx).provider,
+        ));
+        let language = |code: &str| {
+            language_name(code)
+                .map_or(code, |name| translate(name))
+                .to_string()
+        };
         Label::new(format!(
             "{provider} · {} → {}",
             language(&self.from),
@@ -468,7 +475,7 @@ impl TranslationPopover {
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.state {
-            PopoverState::Loading => Label::new("Translating…")
+            PopoverState::Loading => Label::new(t("Translating…"))
                 .color(Color::Muted)
                 .into_any_element(),
             PopoverState::Done(translation) => v_flex()
@@ -485,9 +492,9 @@ impl TranslationPopover {
                         div()
                             .debug_selector(|| "translate-hidden-characters-removed".into())
                             .child(
-                                Label::new(format!(
-                                    "Removed {} hidden or control characters from the answer.",
-                                    self.hidden_characters_removed
+                                Label::new(tr!(
+                                    "Removed {count} hidden or control characters from the answer.",
+                                    count = self.hidden_characters_removed
                                 ))
                                 .size(LabelSize::Small)
                                 .color(Color::Warning),
@@ -495,7 +502,7 @@ impl TranslationPopover {
                     )
                 })
                 .into_any_element(),
-            PopoverState::Failed(error) => Label::new(error.to_string())
+            PopoverState::Failed(error) => Label::new(format!("{error:#}"))
                 .color(Color::Error)
                 .into_any_element(),
             PopoverState::TooLong { length, limit } => Label::new(
@@ -511,7 +518,9 @@ impl TranslationPopover {
                 preview,
                 characters,
             } => {
-                let provider = provider_display_name(TranslateSettings::get_global(cx).provider);
+                let provider = translate(provider_display_name(
+                    TranslateSettings::get_global(cx).provider,
+                ));
                 v_flex()
                     .gap_1()
                     .child(
@@ -519,7 +528,7 @@ impl TranslationPopover {
                             .debug_selector(|| "translate-program-copy-notice".into())
                             .child(
                                 Label::new(
-                                    "The program in this terminal copied this text. You did not select it.",
+                                    t("The program in this terminal copied this text. You did not select it."),
                                 )
                                 .size(LabelSize::Small)
                                 .color(Color::Warning),
@@ -532,9 +541,7 @@ impl TranslationPopover {
                             .child(Label::new(preview.clone())),
                     )
                     .child(
-                        Label::new(format!(
-                            "{characters} characters. They are sent to {provider} only if you translate."
-                        ))
+                        Label::new(tr!("{characters} characters. They are sent to {provider} only if you translate.", characters, provider))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                     )
@@ -542,10 +549,10 @@ impl TranslationPopover {
                         div()
                             .debug_selector(|| "translate-confirm-program-copy".into())
                             .child(
-                                Button::new("translate-confirm-program-copy", "Translate")
+                                Button::new("translate-confirm-program-copy", t("Translate"))
                                     .style(ButtonStyle::Filled)
                                     .label_size(LabelSize::Small)
-                                    .tooltip(Tooltip::text("Send this text (Enter)"))
+                                    .tooltip(Tooltip::text(t("Send this text (Enter)")))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.confirm_program_copy(cx);
                                     })),
@@ -555,9 +562,9 @@ impl TranslationPopover {
             }
             PopoverState::NotConfigured(error) => v_flex()
                 .gap_1()
-                .child(Label::new(error.to_string()).color(Color::Warning))
+                .child(Label::new(format!("{error:#}")).color(Color::Warning))
                 .child(
-                    Button::new("translate-open-settings", "Open Translate settings")
+                    Button::new("translate-open-settings", t("Open Translate settings"))
                         .style(ButtonStyle::Filled)
                         .label_size(LabelSize::Small)
                         .on_click(
@@ -582,7 +589,9 @@ impl TranslationPopover {
                 .source
                 .replace_target
                 .as_ref()
-                .map_or(("Replace", ""), |target| (target.label(), target.tooltip()));
+                .map_or((t("Replace"), ""), |target| {
+                    (target.label(), target.tooltip())
+                });
             h_flex()
                 .gap_1()
                 .when_some(notice, |this, reason| {
@@ -618,7 +627,7 @@ impl TranslationPopover {
                             this.child(
                                 IconButton::new("translate-copy", IconName::Copy)
                                     .icon_size(IconSize::Small)
-                                    .tooltip(Tooltip::text("Copy translation"))
+                                    .tooltip(Tooltip::text(t("Copy translation")))
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.copy_translation(cx)),
                                     ),
@@ -627,7 +636,7 @@ impl TranslationPopover {
                         .child(
                             IconButton::new("translate-swap", IconName::ArrowRightLeft)
                                 .icon_size(IconSize::Small)
-                                .tooltip(Tooltip::text("Swap direction"))
+                                .tooltip(Tooltip::text(t("Swap direction")))
                                 .on_click(cx.listener(|this, _, _, cx| this.swap_direction(cx))),
                         ),
                 )

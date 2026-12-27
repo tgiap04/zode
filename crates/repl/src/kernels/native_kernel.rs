@@ -4,6 +4,7 @@ use futures::{
     channel::mpsc::{self},
 };
 use gpui::{App, AppContext as _, BackgroundExecutor, Entity, EntityId, Task, Window};
+use i18n::{mark, tr_message};
 use jupyter_protocol::{
     ExecutionState, JupyterKernelspec, JupyterMessage, KernelInfoReply,
     connection_info::{ConnectionInfo, Transport},
@@ -47,12 +48,20 @@ impl LocalKernelSpecification {
     fn command(&self, connection_path: &PathBuf) -> Result<std::process::Command> {
         let argv = &self.kernelspec.argv;
 
-        anyhow::ensure!(!argv.is_empty(), "Empty argv in kernelspec {}", self.name);
-        anyhow::ensure!(argv.len() >= 2, "Invalid argv in kernelspec {}", self.name);
+        anyhow::ensure!(
+            !argv.is_empty(),
+            tr_message!("Empty argv in kernelspec {name}", name = self.name)
+        );
+        anyhow::ensure!(
+            argv.len() >= 2,
+            tr_message!("Invalid argv in kernelspec {name}", name = self.name)
+        );
         anyhow::ensure!(
             argv.iter().any(|arg| arg == "{connection_file}"),
-            "Missing 'connection_file' in argv in kernelspec {}",
-            self.name
+            tr_message!(
+                "Missing 'connection_file' in argv in kernelspec {name}",
+                name = self.name
+            )
         );
 
         let mut cmd = util::command::new_std_command(&argv[0]);
@@ -230,7 +239,7 @@ impl NativeRunningKernel {
             let process_status_task = watch_kernel_exit(exit, session, cx);
             let process = process
                 .into_running()
-                .context("the kernel process is gone")?;
+                .context(mark("the kernel process is gone"))?;
 
             anyhow::Ok(Box::new(Self {
                 process,
@@ -312,11 +321,17 @@ async fn read_kernelspec_at(
     let kernel_name = if let Some(kernel_name) = path.file_name() {
         kernel_name.to_string_lossy().into_owned()
     } else {
-        anyhow::bail!("Invalid kernelspec directory: {path:?}");
+        anyhow::bail!(tr_message!(
+            "Invalid kernelspec directory: {path}",
+            path = format_args!("{:?}", path)
+        ));
     };
 
     if !fs.is_dir(path.as_path()).await {
-        anyhow::bail!("Not a directory: {path:?}");
+        anyhow::bail!(tr_message!(
+            "Not a directory: {path}",
+            path = format_args!("{:?}", path)
+        ));
     }
 
     let expected_kernel_json = path.join("kernel.json");

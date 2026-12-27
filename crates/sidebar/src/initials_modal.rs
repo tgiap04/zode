@@ -8,6 +8,7 @@
 
 use editor::{Editor, EditorEvent};
 use gpui::{DismissEvent, Entity, EventEmitter, Focusable, SharedString, Subscription, WeakEntity};
+use i18n::{t, tr};
 use project::ProjectGroupKey;
 use ui::design_metrics::dialog;
 use ui::{
@@ -62,7 +63,7 @@ impl InitialsModal {
                 editor.set_text(current.clone(), window, cx);
                 editor.select_all(&Default::default(), window, cx);
             }
-            editor.set_placeholder_text("Two letters", window, cx);
+            editor.set_placeholder_text(t("Two letters"), window, cx);
             editor
         });
 
@@ -140,9 +141,10 @@ impl Render for InitialsModal {
                                     .bg(brand_primary_gradient(cx))
                                     .text_color(brand_on_solid(cx)),
                             )
-                            .headline(format!("Initials for {}", self.label))
-                            .description(format!(
-                                "The avatar draws at most {MAX_INITIALS}; the rest is cut."
+                            .headline(tr!("Initials for {label}", label = self.label))
+                            .description(tr!(
+                                "The avatar draws at most {MAX_INITIALS}; the rest is cut.",
+                                MAX_INITIALS = MAX_INITIALS
                             )),
                     )
                     .section(
@@ -170,19 +172,19 @@ impl Render for InitialsModal {
                     .child(
                         ModalFooter::new()
                             .start_slot(
-                                Button::new("initials-use-default", "Use Default")
+                                Button::new("initials-use-default", t("Use Default"))
                                     .on_click(cx.listener(Self::clear)),
                             )
                             .end_slot(
                                 h_flex()
                                     .gap_1()
-                                    .child(Button::new("initials-cancel", "Cancel").on_click(
+                                    .child(Button::new("initials-cancel", t("Cancel")).on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.cancel(&menu::Cancel, window, cx)
                                         }),
                                     ))
                                     .child(
-                                        Button::new("initials-confirm", "Save")
+                                        Button::new("initials-confirm", t("Save"))
                                             .style(ButtonStyle::Brand)
                                             .key_binding(
                                                 KeyBinding::for_action(&menu::Confirm, cx)

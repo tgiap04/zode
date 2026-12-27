@@ -1,12 +1,15 @@
 use devices::Device;
 use gpui::{AnyElement, App, Context};
+use i18n::{mark, t, translate};
 use project::trusted_worktrees::TrustedWorktrees;
 use ui::{Tooltip, prelude::*};
 
 use crate::devices_panel::DevicesPanel;
 
-const RUN_TOOLTIP: &str = "Run the app on this device in a terminal. Stopping the task stops \
-                           the command line tool; the app may keep running on the device.";
+const RUN_TOOLTIP: &str = mark(
+    "Run the app on this device in a terminal. Stopping the task stops \
+                           the command line tool; the app may keep running on the device.",
+);
 
 impl DevicesPanel {
     /// Why Run is off for some folders. Only queries the trust store: asking
@@ -18,12 +21,14 @@ impl DevicesPanel {
             return None;
         }
         let Some(store) = TrustedWorktrees::try_get_global(cx) else {
-            return Some("Run app is off: folder trust cannot be checked.");
+            return Some(t("Run app is off: folder trust cannot be checked."));
         };
         store
             .read(cx)
             .has_restricted_worktrees(&project.worktree_store(), cx)
-            .then_some("Run app is off for folders you have not trusted. Trust them, then Reload.")
+            .then_some(t(
+                "Run app is off for folders you have not trusted. Trust them, then Reload.",
+            ))
     }
 
     pub(crate) fn render_run_note(&self, cx: &App) -> Option<AnyElement> {
@@ -61,7 +66,7 @@ impl DevicesPanel {
                     IconButton::new(SharedString::from(element_id), IconName::PlayFilled)
                         .icon_size(IconSize::Small)
                         .disabled(starting)
-                        .tooltip(Tooltip::text(RUN_TOOLTIP))
+                        .tooltip(Tooltip::text(translate(RUN_TOOLTIP)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.run_clicked(&key, window, cx)
                         })),
@@ -90,7 +95,7 @@ impl DevicesPanel {
             .w_full()
             .pl_6()
             .gap_0p5()
-            .child(Label::new("Run which app?").size(LabelSize::Small));
+            .child(Label::new(t("Run which app?")).size(LabelSize::Small));
         for (index, choice) in choice.choices.iter().enumerate() {
             let app = &choice.app;
             let label = match &choice.scheme {
@@ -107,7 +112,7 @@ impl DevicesPanel {
         }
         Some(
             list.child(
-                Button::new(SharedString::from(format!("{id}-apps-cancel")), "Cancel")
+                Button::new(SharedString::from(format!("{id}-apps-cancel")), t("Cancel"))
                     .label_size(LabelSize::Small)
                     .on_click(cx.listener(|this, _, _window, cx| this.cancel_app_choice(cx))),
             )

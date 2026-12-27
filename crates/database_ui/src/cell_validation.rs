@@ -12,6 +12,7 @@
 use crate::sql_dialect::{Dialect, TypeDiscipline};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use database::protocol::{Cell, ColumnDef};
+use i18n::{t, tr};
 use std::net::IpAddr;
 
 /// Why a cell cannot be edited at all, as opposed to why a value is wrong.
@@ -25,9 +26,9 @@ pub(crate) enum NotEditable {
 impl NotEditable {
     pub(crate) fn reason(self) -> &'static str {
         match self {
-            Self::PrimaryKey => "part of the primary key",
-            Self::Binary => "binary values cannot be edited here",
-            Self::NestedDocument => "nested documents cannot be edited here",
+            Self::PrimaryKey => t("part of the primary key"),
+            Self::Binary => t("binary values cannot be edited here"),
+            Self::NestedDocument => t("nested documents cannot be edited here"),
         }
     }
 }
@@ -68,7 +69,7 @@ pub(crate) fn validate(
         return if column.nullable {
             Ok(())
         } else {
-            Err("cannot be NULL".into())
+            Err(t("cannot be NULL").into())
         };
     };
     check(
@@ -334,7 +335,7 @@ fn check(family: &Family, text: &str, words: bool) -> Result<(), String> {
         Family::Integer { min, max } => check_integer(text, *min, *max),
         Family::Float => match text.trim().parse::<f64>() {
             Ok(number) if number.is_finite() || words => Ok(()),
-            _ => Err("number expected (for example 3.14 or 1e-3)".into()),
+            _ => Err(t("number expected (for example 3.14 or 1e-3)").into()),
         },
         Family::Decimal {
             integer_digits,
@@ -353,13 +354,15 @@ fn check(family: &Family, text: &str, words: bool) -> Result<(), String> {
                         word.as_str(),
                         "t" | "f" | "y" | "n" | "yes" | "no" | "on" | "off"
                     ));
-            verdict(known, "must be true or false")
+            verdict(known, t("must be true or false"))
         }
         Family::Text { max_chars } => {
             let length = text.chars().count();
             if length > *max_chars {
-                Err(format!(
-                    "longer than {max_chars} characters (this is {length})"
+                Err(tr!(
+                    "longer than {max_chars} characters (this is {length})",
+                    max_chars,
+                    length
                 ))
             } else {
                 Ok(())
@@ -367,28 +370,31 @@ fn check(family: &Family, text: &str, words: bool) -> Result<(), String> {
         }
         Family::Date => verdict(
             is_date(text.trim()) || (words && is_date_word(text)),
-            "not a valid date, use YYYY-MM-DD",
+            t("not a valid date, use YYYY-MM-DD"),
         ),
         Family::Time => verdict(
             is_time(text.trim()) || (words && is_time_word(text)),
-            "not a valid time, use HH:MM:SS",
+            t("not a valid time, use HH:MM:SS"),
         ),
         Family::Timestamp => verdict(
             is_timestamp(text.trim()) || (words && is_date_word(text)),
-            "not a valid date and time, use YYYY-MM-DD HH:MM:SS",
+            t("not a valid date and time, use YYYY-MM-DD HH:MM:SS"),
         ),
         Family::Uuid => verdict(
             is_uuid(text.trim()),
-            "not a valid UUID, use 8-4-4-4-12 hexadecimal digits",
+            t("not a valid UUID, use 8-4-4-4-12 hexadecimal digits"),
         ),
         Family::Json => serde_json::from_str::<serde_json::Value>(text)
             .map(|_| ())
-            .map_err(|error| format!("not valid JSON: {error}")),
+            .map_err(|error| tr!("not valid JSON: {error}", error)),
         Family::Inet => check_network(text.trim(), false),
         Family::Cidr => check_network(text.trim(), true),
         Family::Enumeration(values) => {
             let matches = values.iter().any(|value| value.eq_ignore_ascii_case(text));
-            verdict(matches, &format!("must be one of {}", quoted_list(values)))
+            verdict(
+                matches,
+                &tr!("must be one of {values}", values = quoted_list(values)),
+            )
         }
         Family::Set(values) => {
             let all_known = text.split(',').map(str::trim).all(|part| {
@@ -396,9 +402,9 @@ fn check(family: &Family, text: &str, words: bool) -> Result<(), String> {
             });
             verdict(
                 all_known,
-                &format!(
-                    "must be some of {}, separated by commas",
-                    quoted_list(values)
+                &tr!(
+                    "must be some of {values}, separated by commas",
+                    values = quoted_list(values)
                 ),
             )
         }
@@ -446,11 +452,11 @@ fn check_integer(text: &str, min: i128, max: i128) -> Result<(), String> {
     let text = text.trim();
     match text.parse::<i128>() {
         Ok(value) if (min..=max).contains(&value) => Ok(()),
-        Ok(_) => Err(format!("out of range (between {min} and {max})")),
+        Ok(_) => Err(tr!("out of range (between {min} and {max})", min, max)),
         Err(_) => {
             let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
             if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                Err(format!("out of range (between {min} and {max})"))
+                Err(tr!("out of range (between {min} and {max})", min, max))
             } else if let Some(whole) = whole_number_with_a_point(text)
                 && whole
                     .parse::<i128>()
@@ -458,11 +464,18 @@ fn check_integer(text: &str, min: i128, max: i128) -> Result<(), String> {
             {
                 // Some engines round `5.0` into an integer column; a value that
                 // changes on its way in is not the one that was typed.
-                Err(format!(
-                    "whole number expected (between {min} and {max}) — write {whole}"
+                Err(tr!(
+                    "whole number expected (between {min} and {max}) — write {whole}",
+                    min,
+                    max,
+                    whole
                 ))
             } else {
-                Err(format!("whole number expected (between {min} and {max})"))
+                Err(tr!(
+                    "whole number expected (between {min} and {max})",
+                    min,
+                    max
+                ))
             }
         }
     }
@@ -515,16 +528,17 @@ fn decimal_shape(text: &str) -> Option<(bool, usize, bool)> {
 fn check_decimal(text: &str, integer_digits: Option<usize>, unsigned: bool) -> Result<(), String> {
     let text = text.trim();
     let Some((negative, whole_digits, has_exponent)) = decimal_shape(text) else {
-        return Err("decimal number expected (for example 12.50)".into());
+        return Err(t("decimal number expected (for example 12.50)").into());
     };
     if unsigned && negative && text.bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
-        return Err("must not be negative".into());
+        return Err(t("must not be negative").into());
     }
     // Digits past the scale are rounded away by the server rather than
     // refused, so only the ones before the point can overflow.
     match integer_digits {
-        Some(allowed) if !has_exponent && whole_digits > allowed => Err(format!(
-            "too many digits before the decimal point (at most {allowed})"
+        Some(allowed) if !has_exponent && whole_digits > allowed => Err(tr!(
+            "too many digits before the decimal point (at most {allowed})",
+            allowed
         )),
         _ => Ok(()),
     }
@@ -596,7 +610,7 @@ fn check_network(text: &str, host_bits_must_be_zero: bool) -> Result<(), String>
         None => (text, None),
     };
     let Ok(ip) = address.parse::<IpAddr>() else {
-        return Err("not a valid IP address (for example 192.168.0.1 or 10.0.0.0/8)".into());
+        return Err(t("not a valid IP address (for example 192.168.0.1 or 10.0.0.0/8)").into());
     };
     let (value, width) = match ip {
         IpAddr::V4(address) => (u128::from(u32::from(address)), 32u32),
@@ -606,14 +620,17 @@ fn check_network(text: &str, host_bits_must_be_zero: bool) -> Result<(), String>
         return Ok(());
     };
     let Ok(prefix) = prefix.parse::<u32>() else {
-        return Err(format!("network prefix must be a number from 0 to {width}"));
+        return Err(tr!(
+            "network prefix must be a number from 0 to {width}",
+            width
+        ));
     };
     if prefix > width {
-        return Err(format!("network prefix must be from 0 to {width}"));
+        return Err(tr!("network prefix must be from 0 to {width}", width));
     }
     let host_bits = width - prefix;
     if host_bits_must_be_zero && host_bits > 0 && value & (u128::MAX >> (128 - host_bits)) != 0 {
-        return Err("has bits set to the right of the network prefix".into());
+        return Err(t("has bits set to the right of the network prefix").into());
     }
     Ok(())
 }

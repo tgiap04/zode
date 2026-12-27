@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, IntoElement, SharedString,
     Window,
 };
+use i18n::t;
 use ui::{Callout, ListItem, ListItemSpacing, Tooltip, prelude::*};
 
 /// One entry of the list of pages.
@@ -75,7 +76,7 @@ pub fn manager_window(
                 IconButton::new("close-manager", IconName::Close)
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted)
-                    .tooltip(Tooltip::text("Close"))
+                    .tooltip(Tooltip::text(t("Close")))
                     .on_click(on_close),
             ),
         )
@@ -119,7 +120,7 @@ pub trait Fallible: Sized + 'static {
 
     fn fail(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
         log::warn!("{error:#}");
-        *self.problem() = Some(format!("{error:#}").into());
+        *self.problem() = Some(i18n::error_text(&error).into());
         cx.notify();
     }
 }
@@ -202,7 +203,7 @@ impl RenderOnce for Page {
                                     Callout::new()
                                         .severity(Severity::Error)
                                         .icon(IconName::Warning)
-                                        .title("That did not work")
+                                        .title(t("That did not work"))
                                         .description(problem),
                                 )
                             })
@@ -301,7 +302,7 @@ pub fn remove_button(key: &str) -> IconButton {
     IconButton::new(SharedString::from(format!("remove-{key}")), IconName::Trash)
         .icon_size(IconSize::Small)
         .icon_color(Color::Muted)
-        .tooltip(Tooltip::text("Remove"))
+        .tooltip(Tooltip::text(t("Remove")))
 }
 
 /// Has a page drawn again as `field` is typed in, for a list it filters.

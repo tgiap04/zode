@@ -3,6 +3,7 @@
 
 use anyhow::{Result, bail};
 use gpui::SMOOTH_SVG_SCALE_FACTOR;
+use i18n::mark;
 use resvg::usvg::{
     self,
     tiny_skia_path::{Point, Transform},
@@ -94,7 +95,7 @@ impl Walk {
     ) -> Result<()> {
         // Their work and memory follow from numbers that nothing here bounds.
         if !group.filters().is_empty() || group.mask().is_some() {
-            bail!("filters and masks are not drawn");
+            bail!(mark("filters and masks are not drawn"));
         }
         let transform = transform.pre_concat(group.transform());
         if !group.should_isolate() {
@@ -192,7 +193,7 @@ impl Walk {
         held: f64,
     ) -> Result<()> {
         if matches!(image.kind(), usvg::ImageKind::SVG(_)) {
-            bail!("it draws another SVG inside itself");
+            bail!(mark("it draws another SVG inside itself"));
         }
         if !image.is_visible() {
             return Ok(());

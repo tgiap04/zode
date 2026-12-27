@@ -12,6 +12,7 @@ use futures::{channel::oneshot, future::LocalBoxFuture};
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Bounds, Pixels};
 #[cfg(target_os = "macos")]
 use gpui::{App, Task};
+use i18n::mark;
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use util::ResultExt as _;
 use wry::{
@@ -121,8 +122,8 @@ impl PageViewFactory for WryPageViewFactory {
         cx.background_spawn(async move {
             receiver
                 .await
-                .context("WebKit did not answer")?
-                .context("WebKit kept the profile's data")?;
+                .context(mark("WebKit did not answer"))?
+                .context(mark("WebKit kept the profile's data"))?;
             Ok(false)
         })
     }
@@ -263,7 +264,7 @@ impl WryPageViewFactory {
             use wry::WebViewBuilderExtDarwin as _;
             anyhow::ensure!(
                 has_data_stores(),
-                "Profiles other than the default one need macOS 14 or later"
+                mark("Profiles other than the default one need macOS 14 or later")
             );
             builder = builder.with_data_store_identifier(identifier);
         }
@@ -279,8 +280,8 @@ impl WryPageViewFactory {
             .update_window(window, |_, window, _| {
                 HasWindowHandle::window_handle(window).map(|handle| handle.as_raw())
             })
-            .context("the browser's window closed")?
-            .context("reading the browser window's native handle")?;
+            .context(mark("the browser's window closed"))?
+            .context(mark("reading the browser window's native handle"))?;
         // SAFETY: GPUI closes a native window from a later task, and none has
         // run since the handle was read, so it is still open. WebView2's
         // start-up loop runs tasks and may close it, but Windows checks the
@@ -288,7 +289,7 @@ impl WryPageViewFactory {
         let parent = unsafe { WindowHandle::borrow_raw(parent) };
         let webview = builder
             .build_as_child(&parent)
-            .context("creating the in-IDE browser's webview")?;
+            .context(mark("creating the in-IDE browser's webview"))?;
         if load_later {
             load(&webview, &url);
         }
@@ -743,7 +744,9 @@ impl PageView for WryPageView {
         _extensions: Vec<Extension>,
         _renewed: Option<String>,
     ) -> LocalBoxFuture<'_, Result<()>> {
-        Box::pin(async { anyhow::bail!("This system's webview has no support for extensions") })
+        Box::pin(async {
+            anyhow::bail!(mark("This system's webview has no support for extensions"))
+        })
     }
 }
 

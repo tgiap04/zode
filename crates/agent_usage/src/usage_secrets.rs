@@ -9,6 +9,7 @@
 //! What it gave is held until it is saved or deleted anew, or its agent is
 //! switched off.
 
+use i18n::mark;
 use std::sync::{Arc, atomic::Ordering};
 
 use anyhow::{Result, anyhow};
@@ -115,7 +116,9 @@ async fn read_now(id: Id, cx: &mut AsyncApp) -> Result<Option<Secret>> {
             Some(Ok(Some(value.clone())))
         }
         Held::Unread | Held::Value { .. } => None,
-        Held::Refused => Some(Err(anyhow!("the credential store did not give it before"))),
+        Held::Refused => Some(Err(anyhow!(mark(
+            "the credential store did not give it before"
+        )))),
     });
     if let Some(held) = held {
         return held;

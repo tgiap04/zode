@@ -7,6 +7,7 @@ use editor::Editor;
 use gpui::{App, Context, Entity, PromptLevel, Window};
 
 use crate::untrusted_text::reveal_hidden_characters;
+use i18n::{t, tr};
 
 use crate::issues::single_line_editor;
 use crate::pull_requests::branch_name::{default_branch_name, validate_branch_name};
@@ -44,10 +45,11 @@ pub enum CheckoutState {
 fn state_after(outcome: CheckoutOutcome) -> CheckoutState {
     match outcome {
         CheckoutOutcome::CheckedOut { branch } => {
-            CheckoutState::Finished(format!("Checked out {branch}."))
+            CheckoutState::Finished(tr!("Checked out {branch}.", branch))
         }
-        CheckoutOutcome::SwitchedToExisting { branch } => CheckoutState::Finished(format!(
-            "Switched to the existing {branch}; it was not updated."
+        CheckoutOutcome::SwitchedToExisting { branch } => CheckoutState::Finished(tr!(
+            "Switched to the existing {branch}; it was not updated.",
+            branch
         )),
         CheckoutOutcome::BranchExists { branch } => CheckoutState::BranchExists { branch },
         CheckoutOutcome::PullRequestChanged { fetched } => {
@@ -87,7 +89,7 @@ impl PullRequestDetailView {
                 )
             })
             .unwrap_or_default();
-        let editor = single_line_editor("Local branch name", &default, window, cx);
+        let editor = single_line_editor(t("Local branch name"), &default, window, cx);
         self.branch_editor = Some(editor.clone());
         editor
     }
@@ -119,7 +121,10 @@ impl PullRequestDetailView {
             PromptLevel::Warning,
             &warning.title(),
             Some(&warning.message()),
-            &["Check out anyway", "Cancel"],
+            &[
+                gpui::PromptButton::new(t("Check out anyway")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         self.checkout = CheckoutState::ForkWarning;

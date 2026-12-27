@@ -2,6 +2,7 @@
 //! app-server cannot answer. Ported from Orca's
 //! `codex-backend-usage-client.ts` (MIT).
 
+use i18n::{mark, tr_message};
 use std::{sync::Arc, time::Duration};
 
 use chrono::Utc;
@@ -35,7 +36,7 @@ pub(crate) const RESETS_URL: &str = "https://chatgpt.com/backend-api/wham/rate-l
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REPLY_BYTES: u64 = 1024 * 1024;
 
-const EXPIRED: &str = "Codex access token expired; usage updates the next time Codex runs";
+const EXPIRED: &str = mark("Codex access token expired; usage updates the next time Codex runs");
 const REFUSED: &str = "GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized";
 
 /// What asking the endpoint takes.
@@ -70,7 +71,7 @@ fn sensitive(value: &str) -> Result<HeaderValue, Failure> {
     let mut header = HeaderValue::from_str(value).map_err(|_| {
         failed(
             FailureKind::Unknown,
-            "the Codex sign-in is not a valid header",
+            mark("the Codex sign-in is not a valid header"),
         )
     })?;
     // Keeps it out of any header dump the HTTP layer logs.
@@ -117,9 +118,12 @@ fn request(tokens: &Tokens) -> Result<Request<AsyncBody>, Failure> {
     if let Some(account_id) = &tokens.account_id {
         builder = builder.header("ChatGPT-Account-Id", sensitive(account_id)?);
     }
-    builder
-        .body(AsyncBody::default())
-        .map_err(|_| failed(FailureKind::Unknown, "the usage request could not be built"))
+    builder.body(AsyncBody::default()).map_err(|_| {
+        failed(
+            FailureKind::Unknown,
+            mark("the usage request could not be built"),
+        )
+    })
 }
 
 /// The reply's numbers. One with no `plan_type` is not a usage reply.
@@ -132,7 +136,12 @@ pub(crate) fn parse(body: &str) -> Result<Answer, Failure> {
         credits: Option<Value>,
         rate_limit_reset_credits: Option<Value>,
     }
-    let unreadable = || failed(FailureKind::Parse, "the usage reply could not be read");
+    let unreadable = || {
+        failed(
+            FailureKind::Parse,
+            mark("the usage reply could not be read"),
+        )
+    };
     let reply: Reply = serde_json::from_str(body).map_err(|_| unreadable())?;
     if !reply.plan_type.as_ref().is_some_and(Value::is_string) {
         return Err(unreadable());
@@ -206,7 +215,7 @@ impl Backend {
             Err(_) => {
                 return Err(failed(
                     FailureKind::Unknown,
-                    "the Codex usage check is held after repeated refusals",
+                    mark("the Codex usage check is held after repeated refusals"),
                 ));
             }
         };
@@ -214,7 +223,7 @@ impl Backend {
             self.executor.timer(REQUEST_TIMEOUT).await;
             Err(failed(
                 FailureKind::Network,
-                "the usage endpoint did not answer in time",
+                mark("the usage endpoint did not answer in time"),
             ))
         };
         let answer = smol::future::or(self.send(tokens), deadline).await;
@@ -268,7 +277,7 @@ impl Backend {
             .http_client
             .send(request(tokens)?)
             .await
-            .map_err(|_| failed(FailureKind::Network, "Codex usage request failed"))?;
+            .map_err(|_| failed(FailureKind::Network, mark("Codex usage request failed")))?;
         let status = response.status().as_u16();
         let fingerprint = tokens.fingerprint();
         match status {
@@ -289,7 +298,7 @@ impl Backend {
                     .and_then(|value| retry_after::parse(value, now));
                 return Err(failed(
                     FailureKind::RateLimited,
-                    "Codex usage is temporarily rate limited.",
+                    mark("Codex usage is temporarily rate limited."),
                 )
                 .retry_after(wait, now));
             }
@@ -301,7 +310,7 @@ impl Backend {
                 };
                 return Err(Failure::new(
                     kind,
-                    format!("the usage endpoint answered {status}"),
+                    tr_message!("the usage endpoint answered {status}", status),
                 ));
             }
         }
@@ -311,9 +320,17 @@ impl Backend {
             .take(MAX_REPLY_BYTES + 1)
             .read_to_string(&mut body)
             .await
-            .map_err(|_| failed(FailureKind::Network, "the usage reply could not be read"))?;
+            .map_err(|_| {
+                failed(
+                    FailureKind::Network,
+                    mark("the usage reply could not be read"),
+                )
+            })?;
         if body.len() as u64 > MAX_REPLY_BYTES {
-            return Err(failed(FailureKind::Parse, "the usage reply is too large"));
+            return Err(failed(
+                FailureKind::Parse,
+                mark("the usage reply is too large"),
+            ));
         }
         parse(&body)
     }

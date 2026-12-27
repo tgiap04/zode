@@ -15,11 +15,13 @@ use gpui::{
     App, AppContext as _, Context, Entity, EntityId, Global, SharedString, Subscription, Task,
     WeakEntity,
 };
+use i18n::{mark, t, tr};
 use settings::{Settings as _, SettingsStore};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, MultiWorkspaceEvent, Workspace};
 
 use crate::DevicesPanelSettings;
+use crate::agent_access::AgentDeviceAccess;
 use crate::device_window_work::{HideStep, Outcome, ShowStep, Work, run_work};
 
 pub struct DeviceWindowCoordinator {
@@ -174,7 +176,7 @@ impl DeviceWindowCoordinator {
     /// whose project it waits for. The flag marks a problem.
     pub fn status(&self, device: &DeviceKey) -> Option<(String, bool)> {
         if let Some(error) = self.errors.get(device) {
-            return Some((error.to_string(), true));
+            return Some((error.message().shown().to_string(), true));
         }
         if !self.hidden.contains(device) {
             return None;
@@ -185,8 +187,8 @@ impl DeviceWindowCoordinator {
             .and_then(|owner| self.owners.get(&owner))
             .map(|owner| &owner.name);
         Some(match owner {
-            Some(name) => (format!("Hidden — belongs to {name}"), false),
-            None => ("Hidden".to_string(), false),
+            Some(name) => (tr!("Hidden — belongs to {name}", name), false),
+            None => (t("Hidden").to_string(), false),
         })
     }
 
@@ -393,7 +395,8 @@ impl DeviceWindowCoordinator {
                         (
                             key,
                             Some(WindowError::Failed(
-                                "the emulator could not be resumed and is still paused".to_string(),
+                                mark("the emulator could not be resumed and is still paused")
+                                    .into(),
                             )),
                         )
                     }
@@ -440,7 +443,7 @@ fn project_name(workspace: &Entity<Workspace>, cx: &App) -> SharedString {
         .visible_worktrees(cx)
         .next()
         .map(|worktree| SharedString::from(worktree.read(cx).root_name_str().to_string()))
-        .unwrap_or_else(|| SharedString::from("another project"))
+        .unwrap_or_else(|| SharedString::from(t("another project")))
 }
 
 impl crate::DevicesPanel {
@@ -486,14 +489,17 @@ impl crate::DevicesPanel {
     }
 
     pub(crate) fn forget_stopped_devices(&self, cx: &mut App) {
-        let Some(coordinator) = DeviceWindowCoordinator::global(cx) else {
-            return;
-        };
         let stopped: Vec<DeviceKey> = self
             .all_devices()
             .filter(|device| device.state == DeviceState::Shutdown)
             .map(|device| device.key.clone())
             .collect();
+        if let Some(access) = AgentDeviceAccess::global(cx) {
+            access.update(cx, |access, _| access.forget_boots(&stopped));
+        }
+        let Some(coordinator) = DeviceWindowCoordinator::global(cx) else {
+            return;
+        };
         coordinator.update(cx, |coordinator, cx| {
             for key in &stopped {
                 coordinator.forget(key, cx);

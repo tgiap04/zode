@@ -20,6 +20,7 @@ use gpui::{
     App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription,
     Task, WeakEntity, Window,
 };
+use i18n::{error_text, t, tr};
 use settings::Settings as _;
 use ui::prelude::*;
 use ui_input::{ErasedEditorEvent, InputField};
@@ -31,7 +32,7 @@ fn fallback_form() -> ConnectionForm {
         fields: vec![ConnectionField {
             key: "url".into(),
             label: "URL".into(),
-            group: Some("Connection".into()),
+            group: Some(t("Connection").into()),
             placeholder: Some("engine://user@host:5432/database".into()),
             ..Default::default()
         }],
@@ -73,9 +74,9 @@ fn sort_engines(mut engines: Vec<CatalogueEntry>) -> Vec<CatalogueEntry> {
 fn imported_entry() -> CatalogueEntry {
     CatalogueEntry {
         driver: SharedString::new_static(""),
-        name: SharedString::new_static("Connection"),
-        description: SharedString::new_static("From a URL"),
-        group: SharedString::new_static("Relational"),
+        name: SharedString::new_static(t("Connection")),
+        description: SharedString::new_static(t("From a URL")),
+        group: SharedString::new_static(t("Relational")),
         installed: true,
         downloaded: false,
         hand_placed: false,
@@ -158,10 +159,11 @@ impl ConnectionModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name_editor = cx.new(|cx| InputField::new(window, cx, "Connection name"));
-        let url_import = cx.new(|cx| InputField::new(window, cx, "Paste a connection URL"));
-        let search_editor = cx
-            .new(|cx| InputField::new(window, cx, "Search").start_icon(IconName::MagnifyingGlass));
+        let name_editor = cx.new(|cx| InputField::new(window, cx, t("Connection name")));
+        let url_import = cx.new(|cx| InputField::new(window, cx, t("Paste a connection URL")));
+        let search_editor = cx.new(|cx| {
+            InputField::new(window, cx, t("Search")).start_icon(IconName::MagnifyingGlass)
+        });
         // Redrawn on every keystroke so the list narrows as it is typed.
         let this = cx.weak_entity();
         let search_edited = search_editor.read(cx).editor().clone().subscribe(
@@ -182,7 +184,7 @@ impl ConnectionModal {
             let refreshed = refresh.await;
             this.update(cx, |this, cx| {
                 if let Err(error) = refreshed {
-                    this.error = Some(format!("{error:#}").into());
+                    this.error = Some(error_text(&error).into());
                 }
                 this.reload_engines(cx);
             })
@@ -302,11 +304,15 @@ impl ConnectionModal {
             // is no answer for a remote host.
             let message = match self.drivers.host_name() {
                 Some(host_name) => {
-                    format!("No driver for {} is available on {host_name}.", engine.name)
+                    tr!(
+                        "No driver for {name} is available on {host_name}.",
+                        name = engine.name,
+                        host_name
+                    )
                 }
-                None => format!(
-                    "No driver for {} is installed. An extension can provide one.",
-                    engine.name
+                None => tr!(
+                    "No driver for {name} is installed. An extension can provide one.",
+                    name = engine.name
                 ),
             };
             self.error = Some(message.into());
@@ -344,7 +350,11 @@ impl ConnectionModal {
     ) {
         let Some(descriptor) = self.descriptor_for(&engine, cx) else {
             self.step = Step::Unreachable {
-                message: format!("No driver called `{}` is registered.", engine.driver).into(),
+                message: tr!(
+                    "No driver called `{driver}` is registered.",
+                    driver = engine.driver
+                )
+                .into(),
                 engine,
             };
             cx.notify();
@@ -367,7 +377,7 @@ impl ConnectionModal {
                 Err(error) => {
                     this.step = Step::Unreachable {
                         engine,
-                        message: format!("{error:#}").into(),
+                        message: error_text(&error).into(),
                     };
                     cx.notify();
                 }
@@ -451,12 +461,12 @@ impl ConnectionModal {
             inputs,
         } = &self.step
         else {
-            return Err("Choose an engine first.".into());
+            return Err(t("Choose an engine first.").into());
         };
 
         let name = self.name_editor.read(cx).text(cx).trim().to_string();
         if name.is_empty() {
-            return Err("Give the connection a name.".into());
+            return Err(t("Give the connection a name.").into());
         }
 
         let mut values: Vec<(&ConnectionField, String)> = Vec::with_capacity(form.fields.len());
@@ -465,7 +475,7 @@ impl ConnectionModal {
             // A blank password is a server that wants none. A blank anything
             // else is an address with a hole in it.
             if value.is_empty() && !field.secret {
-                return Err(format!("{} is needed.", field.label).into());
+                return Err(tr!("{label} is needed.", label = field.label).into());
             }
             values.push((field, value));
         }
@@ -492,10 +502,8 @@ impl ConnectionModal {
         let driver = if engine.driver.is_empty() {
             driver_registry::driver_for_url(&url)
                 .ok_or_else(|| {
-                    SharedString::from(
-                        "That URL's scheme names no engine this build knows. \
-                         Pick the engine from the list instead.",
-                    )
+                    SharedString::from(t("That URL's scheme names no engine this build knows. \
+                         Pick the engine from the list instead."))
                 })?
                 .to_string()
         } else {
@@ -542,8 +550,13 @@ impl ConnectionModal {
             .get(&filled.driver)
             .cloned()
         else {
-            self.error =
-                Some(format!("No driver called `{}` is registered.", filled.driver).into());
+            self.error = Some(
+                tr!(
+                    "No driver called `{driver}` is registered.",
+                    driver = filled.driver
+                )
+                .into(),
+            );
             cx.notify();
             return;
         };
@@ -567,7 +580,7 @@ impl ConnectionModal {
                     // Dropped right here, which kills the driver: this was a
                     // question, not a session.
                     Ok(session) => TestState::Reached(session.driver_name.into()),
-                    Err(error) => TestState::Refused(format!("{error:#}").into()),
+                    Err(error) => TestState::Refused(error_text(&error).into()),
                 };
                 cx.notify();
             })
@@ -679,7 +692,7 @@ impl Filled {
             .update(cx, |workspace, cx| {
                 workspace.project().read(cx).fs().clone()
             })
-            .map_err(|_| SharedString::from("This window is closing."))?;
+            .map_err(|_| SharedString::from(t("This window is closing.")))?;
         settings::update_settings_file(fs, cx, move |content, _cx| {
             content
                 .database
@@ -735,7 +748,7 @@ pub(crate) fn name_clash(name: &str, cx: &App) -> Option<SharedString> {
         .connections
         .iter()
         .any(|connection| connection.name == name)
-        .then(|| format!("There is already a connection called \"{name}\".").into())
+        .then(|| tr!("There is already a connection called \"{name}\".", name).into())
 }
 
 impl ModalView for ConnectionModal {}

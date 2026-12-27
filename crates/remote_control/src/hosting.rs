@@ -7,6 +7,7 @@
 //! hanging off the mirrors -- which is why nothing here may be kept anywhere
 //! else.
 
+use i18n::{Message, mark, tr_message, translate};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
@@ -47,12 +48,17 @@ use crate::{
         route_control,
     },
     terminal_mirror::{AttachError, TerminalMirror},
+    workspace_writes::WriteLedger,
 };
 
 #[path = "hosting_open.rs"]
 pub(crate) mod open;
 #[path = "hosting_uploads.rs"]
 mod uploads;
+#[path = "hosting_workspace.rs"]
+mod workspace_channel;
+#[cfg(test)]
+pub(crate) use workspace_channel::WRITE_DEADLINE;
 
 /// How often waiting handshakes, abandoned pairings and quiet sessions are
 /// looked at.
@@ -114,7 +120,17 @@ const CONTROL_WEIGHT_FALLBACK: usize = 1024;
 /// messages, before it is judged to be ignoring what it is told and is ended.
 const REFUSAL_ALLOWANCE_BYTES: usize = 64 * 1024;
 
-const FALLBACK_DEVICE_NAME: &str = "A browser";
+/// Saved with a pin like any other name, so it is stored in English and
+/// translated by [`shown_device_name`].
+const FALLBACK_DEVICE_NAME: &str = mark("A browser");
+
+pub(crate) fn shown_device_name(name: &str) -> &str {
+    if name == FALLBACK_DEVICE_NAME {
+        translate(FALLBACK_DEVICE_NAME)
+    } else {
+        name
+    }
+}
 
 /// Messages the host pushed unasked -- an agent's status, the list of terminals
 /// -- that may wait for a device that is not reading. A newer push makes an older
@@ -175,6 +191,9 @@ pub(crate) struct ActiveSession {
     /// Dropping it drops only the answer: the opening runs on, and holds its
     /// device's slot, until it is done.
     opening: Option<Task<()>>,
+    /// The channel this device asks over about the work in a folder, if it
+    /// opened one.
+    workspace: Option<workspace_channel::WorkspaceChannel>,
 }
 
 /// What a finished request had been holding, so that it can be given back.
@@ -376,6 +395,18 @@ impl ActiveSession {
         self.router.hello_done() && self.router.push_capable()
     }
 
+    /// Whether something other than a terminal uses `stream_id`.
+    fn stream_is_taken(&self, stream_id: u32) -> bool {
+        self.ide
+            .as_ref()
+            .is_some_and(|ide| ide.stream_id == stream_id)
+            || self.uploads.uses_stream(stream_id)
+            || self
+                .workspace
+                .as_ref()
+                .is_some_and(|channel| channel.stream_id == stream_id)
+    }
+
     /// Whether one more request that may be answered with [`MAX_REPLY_BYTES`]
     /// fits this device's allowance: how many it may have being worked on, and
     /// how much it may have waiting for the relay on top of what the ones
@@ -457,6 +488,8 @@ pub(crate) struct Hosting {
     /// When each device started the opens still inside the rolling window, by
     /// device id, so reconnecting does not reset the count.
     open_starts: HashMap<String, open::OpenStarts>,
+    /// The changes devices asked for, so that none is made twice.
+    workspace_writes: WriteLedger,
     /// Holds every open back until the gate opens, so tests can catch one
     /// still running.
     #[cfg(test)]
@@ -511,14 +544,42 @@ pub(crate) struct HostingParts {
     pub(crate) subscriptions: Vec<Subscription>,
 }
 
-/// "in about 12 minutes", rounded up so the wait is never understated.
-fn wait_phrase(wait: Duration) -> String {
-    let minutes = wait.as_secs().div_ceil(60).max(1);
+/// The minutes left, rounded up so the wait is never understated.
+fn wait_minutes(wait: Duration) -> u64 {
+    wait.as_secs().div_ceil(60).max(1)
+}
+
+fn asked_too_often(minutes: u64) -> Message {
     if minutes == 1 {
-        "in about a minute".to_string()
-    } else {
-        format!("in about {minutes} minutes")
+        return tr_message!(
+            "A device asked to pair, but Zode has already asked you {times} times this hour, so \
+             it did not ask again. Try again in about a minute.",
+            times = MAX_PAIRING_REQUESTS_PER_HOUR
+        );
     }
+    tr_message!(
+        "A device asked to pair, but Zode has already asked you {times} times this hour, so it \
+         did not ask again. Try again in about {minutes} minutes.",
+        times = MAX_PAIRING_REQUESTS_PER_HOUR,
+        minutes
+    )
+}
+
+fn answered_too_often(minutes: u64) -> Message {
+    if minutes == 1 {
+        return mark(
+            "Devices have started pairing too many times this hour, so Zode stopped answering \
+             them. If you did not do this, someone may be trying to guess a pairing code; try \
+             again in about a minute.",
+        )
+        .into();
+    }
+    tr_message!(
+        "Devices have started pairing too many times this hour, so Zode stopped answering them. \
+         If you did not do this, someone may be trying to guess a pairing code; try again in \
+         about {minutes} minutes.",
+        minutes
+    )
 }
 
 fn unix_now() -> u64 {
@@ -571,6 +632,7 @@ impl Hosting {
             sessions_available: parts.sessions_available,
             resume_cooldowns: HashMap::default(),
             open_starts: HashMap::default(),
+            workspace_writes: WriteLedger::default(),
             #[cfg(test)]
             open_gate: None,
             upload_store: UploadStore::new(file_upload_storage::default_root()),
@@ -814,7 +876,10 @@ impl Hosting {
                     log::info!("refused a pairing request: {error}");
                     self.report_refusal(
                         RefusalNotice::CannotPin,
-                        format!("A device asked to pair, but Zode did not ask you: {error}."),
+                        tr_message!(
+                            "A device asked to pair, but Zode did not ask you: {error}.",
+                            error
+                        ),
                         cx,
                     );
                     self.end_session(session_id, cx);
@@ -853,22 +918,12 @@ impl Hosting {
                         match refusal {
                             PairingRefusal::RateLimited { retry_after } => self.report_refusal(
                                 RefusalNotice::RateLimited,
-                                format!(
-                                    "A device asked to pair, but Zode has already asked you \
-                                     {MAX_PAIRING_REQUESTS_PER_HOUR} times this hour, so it did \
-                                     not ask again. Try again {}.",
-                                    wait_phrase(retry_after)
-                                ),
+                                asked_too_often(wait_minutes(retry_after)),
                                 cx,
                             ),
                             PairingRefusal::TooManyAnswered { retry_after } => self.report_refusal(
                                 RefusalNotice::TooManyAnswered,
-                                format!(
-                                    "Devices have started pairing too many times this hour, so \
-                                     Zode stopped answering them. If you did not do this, someone \
-                                     may be trying to guess a pairing code; try again {}.",
-                                    wait_phrase(retry_after)
-                                ),
+                                answered_too_often(wait_minutes(retry_after)),
                                 cx,
                             ),
                             PairingRefusal::LockedOut => self.report_lockout(cx),
@@ -926,7 +981,7 @@ impl Hosting {
                 _ = timeout => None,
             };
             this.update(cx, |this, cx| {
-                let name = name.unwrap_or_else(|| "A browser".to_string());
+                let name = name.unwrap_or_else(|| FALLBACK_DEVICE_NAME.to_string());
                 this.present_pairing(session_id, name, cx);
             })
             .ok();
@@ -1017,9 +1072,11 @@ impl Hosting {
             self.end_session(expired, cx);
             if trust && expired == session_id {
                 cx.emit(RemoteHostEvent::Problem {
-                    message: "The request to pair ran out of time before it was answered. \
-                              Ask the other device to try again."
-                        .to_string(),
+                    message: mark(
+                        "The request to pair ran out of time before it was answered. \
+                              Ask the other device to try again.",
+                    )
+                    .into(),
                     retry: false,
                 });
             }
@@ -1075,7 +1132,11 @@ impl Hosting {
             Err(error) => {
                 log::error!("could not trust {}: {error}", decision.peer_name);
                 cx.emit(RemoteHostEvent::Problem {
-                    message: format!("Could not trust {}: {error}", decision.peer_name),
+                    message: tr_message!(
+                        "Could not trust {device}: {error}",
+                        device = Message::from(decision.peer_name.as_str()),
+                        error
+                    ),
                     retry: false,
                 });
                 None
@@ -1141,8 +1202,10 @@ impl Hosting {
                 log::error!("no randomness for the pairing QR code: {error}");
                 self.report_refusal(
                     RefusalNotice::NoQrRandomness,
-                    "Zode could not make a pairing QR code: no secure randomness is available."
-                        .to_string(),
+                    mark(
+                        "Zode could not make a pairing QR code: no secure randomness is available.",
+                    )
+                    .into(),
                     cx,
                 );
                 return false;
@@ -1191,9 +1254,11 @@ impl Hosting {
     fn report_lockout(&mut self, cx: &mut Context<RemoteHost>) {
         self.report_refusal(
             RefusalNotice::LockedOut,
-            "Pairing is locked after repeated mismatches, so devices cannot be added. \
-             Unlock it in Manage Trusted Devices."
-                .to_string(),
+            mark(
+                "Pairing is locked after repeated mismatches, so devices cannot be added. \
+             Unlock it in Manage Trusted Devices.",
+            )
+            .into(),
             cx,
         );
     }
@@ -1203,7 +1268,7 @@ impl Hosting {
     fn report_refusal(
         &mut self,
         notice: RefusalNotice,
-        message: String,
+        message: Message,
         cx: &mut Context<RemoteHost>,
     ) {
         if self.reported_refusal == Some(notice) {
@@ -1297,6 +1362,7 @@ impl Hosting {
                 uploads: Uploads::default(),
                 upload_syncs: HashMap::default(),
                 opening: None,
+                workspace: None,
             },
         );
     }
@@ -1419,6 +1485,10 @@ impl Hosting {
                 terminal_id,
                 stream_id,
             } => self.attach(session_id, terminal_id, stream_id, cx),
+            RouterAction::OpenWorkspace { stream_id } => {
+                self.open_workspace(session_id, stream_id, cx);
+            }
+            RouterAction::CloseWorkspace => self.close_workspace(session_id),
             RouterAction::Detach { terminal_id } => {
                 self.terminals.update(cx, |terminals, cx| {
                     terminals.detach(session_id, &terminal_id, cx)
@@ -1498,12 +1568,7 @@ impl Hosting {
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return;
         };
-        if session
-            .ide
-            .as_ref()
-            .is_some_and(|ide| ide.stream_id == stream_id)
-            || session.uploads.uses_stream(stream_id)
-        {
+        if session.stream_is_taken(stream_id) {
             self.queue_control(
                 session_id,
                 error_control(error_code::MALFORMED, "that stream is already in use"),
@@ -1590,7 +1655,9 @@ impl Hosting {
             self.on_ide_data(session_id, frame, now, cx);
             return;
         }
-        if self.on_upload_data(session_id, &frame, now, cx) {
+        if self.on_upload_data(session_id, &frame, now, cx)
+            || self.on_workspace_data(session_id, &frame, cx)
+        {
             return;
         }
         let Some(session) = self.sessions.get_mut(&session_id) else {
@@ -1648,7 +1715,7 @@ impl Hosting {
             self.queue_control(session_id, refusal, cx);
             return;
         }
-        if session.streams.contains_key(&stream_id) || session.uploads.uses_stream(stream_id) {
+        if session.streams.contains_key(&stream_id) || session.stream_is_taken(stream_id) {
             let refusal = refusal(error_code::MALFORMED, "that stream is already in use");
             self.queue_control(session_id, refusal, cx);
             return;

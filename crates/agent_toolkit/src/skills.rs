@@ -13,6 +13,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
+use i18n::tr_message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -76,7 +77,7 @@ pub fn folder(home: &Path, agent: &str) -> Result<PathBuf> {
     let (_, _, folder) = SKILL_FOLDERS
         .iter()
         .find(|(id, _, _)| *id == agent)
-        .with_context(|| format!("{agent} has no skills folder"))?;
+        .with_context(|| tr_message!("{agent} has no skills folder", agent))?;
     Ok(home.join(folder))
 }
 

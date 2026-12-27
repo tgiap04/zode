@@ -166,3 +166,75 @@ async fn a_forward_nobody_uses_is_closed(cx: &mut TestAppContext) {
     );
     assert!(TcpStream::connect(("127.0.0.1", local_port)).is_err());
 }
+
+#[gpui::test]
+async fn a_stopped_forward_closes_its_listener_and_its_connections(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (host, forwards) = forwards(cx);
+    host.answer_ok();
+    let local_port = open_forward(&forwards, 9, cx);
+    let mut connection = TcpStream::connect(("127.0.0.1", local_port)).unwrap();
+    connection.set_nonblocking(true).unwrap();
+    wait_for(cx, || host.request_count() == 1);
+
+    assert!(forwards.update(cx, |forwards, _| forwards.stop(9)));
+    let mut buffer = [0; 1];
+    wait_for(cx, || match connection.read(&mut buffer) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(error) => error.kind() != std::io::ErrorKind::WouldBlock,
+    });
+    assert!(TcpStream::connect(("127.0.0.1", local_port)).is_err());
+    assert_eq!(host.kills().len(), 1, "the connection there is ended too");
+    assert!(!forwards.update(cx, |forwards, _| forwards.stop(9)));
+}
+
+#[gpui::test]
+async fn a_kept_forward_is_not_closed_for_being_idle(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_host, processes) = setup(cx);
+    let forwards = cx.new(|_| PortForwards::kept(processes));
+    let local_port = open_forward(&forwards, 9, cx);
+
+    cx.executor().advance_clock(IDLE_CLOSE * 3);
+    cx.run_until_parked();
+
+    assert_eq!(
+        forwards.read_with(cx, |forwards, _| forwards.local_port(9)),
+        Some(local_port)
+    );
+    assert!(TcpStream::connect(("127.0.0.1", local_port)).is_ok());
+}
+
+#[gpui::test]
+async fn new_connections_go_to_the_server_reached_now(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (first, forwards) = forwards(cx);
+    let (second, processes) = setup(cx);
+    second.answer_ok();
+    let local_port = open_forward(&forwards, 9, cx);
+
+    forwards.update(cx, |forwards, _| forwards.set_processes(processes));
+    let _connection = TcpStream::connect(("127.0.0.1", local_port)).unwrap();
+
+    wait_for(cx, || second.request_count() == 1);
+    assert_eq!(first.request_count(), 0);
+}
+
+#[gpui::test]
+async fn a_forward_can_ask_for_the_local_port_it_had(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_host, forwards) = forwards(cx);
+    let preferred = {
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let local_port = forwards
+        .update(cx, |forwards, cx| forwards.open(9, preferred, cx))
+        .unwrap();
+    assert_eq!(local_port, preferred);
+    assert_eq!(
+        forwards.read_with(cx, |forwards, _| forwards.forwarded().collect::<Vec<_>>()),
+        [(9, preferred)]
+    );
+}

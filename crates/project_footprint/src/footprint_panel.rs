@@ -2,6 +2,7 @@
 //! for the columns, one row per tracked project and a note under them.
 
 use gpui::{AnyElement, App, FontWeight, SharedString};
+use i18n::{t, tr};
 use ui::design_metrics::footprint;
 use ui::{Indicator, prelude::*};
 
@@ -24,13 +25,13 @@ pub(crate) fn header(footprints: &Footprints, cx: &App) -> AnyElement {
     let total = footprints
         .combined()
         .memory_bytes
-        .map(|bytes| format!("{} total", format_memory(bytes)));
+        .map(|bytes| tr!("{memory} total", memory = format_memory(bytes)));
     h_flex()
         .debug_selector(|| "footprint-header".into())
         .w_full()
         .py(px(footprint::HEADER_PADDING_Y))
         .items_center()
-        .child(Label::new("Footprint per workspace").weight(FontWeight::SEMIBOLD))
+        .child(Label::new(t("Footprint per workspace")).weight(FontWeight::SEMIBOLD))
         .children(total.map(|total| {
             div().ml_auto().child(
                 Label::new(total)
@@ -47,7 +48,7 @@ pub(crate) fn captions() -> AnyElement {
         .w_full()
         .pt_2()
         .pb_1()
-        .child(div().flex_1().child(Label::section_caption("Workspace")))
+        .child(div().flex_1().child(Label::section_caption(t("Workspace"))))
         .child(
             div()
                 .w(px(footprint::RAM_COLUMN))

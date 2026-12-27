@@ -1,4 +1,5 @@
 use gpui::{Action, Focusable as _, FontWeight, IntoElement, Render, Window};
+use i18n::{mark, t, translate};
 use ui::{ButtonLike, Tooltip, brand_sunken, design_metrics::github as metrics, prelude::*};
 use zode_actions::github as actions;
 
@@ -27,55 +28,55 @@ const TOOLBAR: [(MarkdownFormat, &str, Face, &str); 9] = [
         MarkdownFormat::Heading,
         "heading",
         Face::Letter("H", Some(FontWeight::BOLD), false),
-        "Heading",
+        mark("Heading"),
     ),
     (
         MarkdownFormat::Bold,
         "bold",
         Face::Letter("B", Some(FontWeight::BOLD), false),
-        "Bold",
+        mark("Bold"),
     ),
     (
         MarkdownFormat::Italic,
         "italic",
         Face::Letter("I", None, true),
-        "Italic",
+        mark("Italic"),
     ),
     (
         MarkdownFormat::Quote,
         "quote",
         Face::Icon(IconName::Quote),
-        "Quote",
+        mark("Quote"),
     ),
     (
         MarkdownFormat::Code,
         "code",
         Face::Icon(IconName::Code),
-        "Code",
+        mark("Code"),
     ),
     (
         MarkdownFormat::Link,
         "link",
         Face::Icon(IconName::Link),
-        "Link",
+        mark("Link"),
     ),
     (
         MarkdownFormat::BulletList,
         "bullets",
         Face::Icon(IconName::ListTree),
-        "Bulleted list",
+        mark("Bulleted list"),
     ),
     (
         MarkdownFormat::NumberedList,
         "numbers",
         Face::Letter("1.", None, false),
-        "Numbered list",
+        mark("Numbered list"),
     ),
     (
         MarkdownFormat::TaskList,
         "tasks",
         Face::Icon(IconName::ListTodo),
-        "Task list",
+        mark("Task list"),
     ),
 ];
 
@@ -83,9 +84,9 @@ impl MarkdownComposer {
     /// Write when `preview` is false, Preview when it is true.
     fn render_tab(&self, preview: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, text) = if preview {
-            ("markdown-preview", "Preview")
+            ("markdown-preview", t("Preview"))
         } else {
-            ("markdown-write", "Write")
+            ("markdown-write", t("Write"))
         };
         let chosen = self.is_previewing() == preview;
         Button::new(id, text)
@@ -137,6 +138,7 @@ impl MarkdownComposer {
                     )
                     .tooltip({
                         let focus = focus.clone();
+                        let tooltip = translate(tooltip);
                         move |_window, cx| match shortcut(format) {
                             Some(action) => {
                                 Tooltip::for_action_in(tooltip, action.as_ref(), &focus, cx)
@@ -162,7 +164,7 @@ impl Render for MarkdownComposer {
         };
         let body = match &self.preview {
             Some(preview) if preview.read(cx).source(cx).trim().is_empty() => {
-                Label::new("Nothing to preview")
+                Label::new(t("Nothing to preview"))
                     .size(LabelSize::Small)
                     .color(Color::Muted)
                     .into_any_element()

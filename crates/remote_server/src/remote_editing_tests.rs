@@ -2484,6 +2484,7 @@ async fn test_remote_git_push_settings_are_the_hosts(
     let settings = git::repository::PushSettings {
         remote: Some("fork".to_string()),
         urls: vec!["git@github.com:me/repo.git".to_string()],
+        push_ref: Some("refs/remotes/fork/fix".to_string()),
     };
     fs.with_git_state(Path::new(path!("/code/project1/.git")), false, |state| {
         state.push_settings = settings.clone();
@@ -2589,6 +2590,27 @@ async fn test_remote_git_fetches_a_refspec_and_branches_from_a_base(
         branch_head.as_deref(),
         Some("f0rk"),
         "the base must reach the server"
+    );
+    cx.update(|cx| {
+        repository.update(cx, |repository, _| {
+            repository.create_tracking_branch(
+                "pr-9".to_string(),
+                "refs/remotes/upstream/pull/7/head".to_string(),
+            )
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let tracked = fs
+        .with_git_state(dot_git, false, |state| {
+            ["pr-7", "pr-9"].map(|branch| state.upstreams.get(branch).map(|(name, _)| name.clone()))
+        })
+        .unwrap();
+    assert_eq!(
+        tracked,
+        [None, Some("refs/remotes/upstream/pull/7/head".to_string())],
+        "only the branch asked to track its base does"
     );
     let shown = cx
         .update(|cx| {
@@ -2880,6 +2902,148 @@ async fn test_remote_git_created_branch_is_checked_out_until_switched_away(
         .with_git_state(dot_git, false, |state| state.branches.clone())
         .unwrap();
     assert!(!branches.contains("pr-7"), "{branches:?}");
+}
+
+#[gpui::test]
+async fn test_remote_git_cherry_pick_is_paused_and_aborted_on_the_host(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    use git::repository::{GitOperation, OperationOutcome, OperationStep, repo_path};
+    use project::git_store::CommitAction;
+
+    let fs = FakeFs::new(server_cx.executor());
+    fs.insert_tree(
+        path!("/code"),
+        json!({ "project1": { ".git": {}, "README.md": "# project 1" } }),
+    )
+    .await;
+    let dot_git = Path::new(path!("/code/project1/.git"));
+    fs.with_git_state(dot_git, false, |state| {
+        state.simulated_operation_conflicts = vec![repo_path("README.md")];
+    })
+    .unwrap();
+
+    let (project, _headless_project) = init_test(&fs, cx, server_cx).await;
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/code/project1"), true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let repository = project.update(cx, |project, cx| project.active_repository(cx).unwrap());
+    let commit = git::Oid::from_bytes(&[7; 20]).unwrap();
+
+    let outcome = repository
+        .update(cx, |repository, _| {
+            repository.apply_commit(CommitAction::CherryPick, commit)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, OperationOutcome::StoppedOnConflicts);
+    cx.run_until_parked();
+    assert_eq!(
+        repository.read_with(cx, |repository, _| repository.operation),
+        Some(GitOperation::CherryPick),
+        "the client is told what the host is in the middle of"
+    );
+
+    let refused = repository
+        .update(cx, |repository, _| {
+            repository.step_operation(GitOperation::Merge, OperationStep::Abort)
+        })
+        .await
+        .unwrap();
+    let message = format!("{:#}", refused.unwrap_err());
+    assert!(
+        message.contains("no longer in the middle of a merge"),
+        "{message}"
+    );
+
+    repository
+        .update(cx, |repository, _| {
+            repository.step_operation(GitOperation::CherryPick, OperationStep::Abort)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        repository.read_with(cx, |repository, _| repository.operation),
+        None
+    );
+    let commands = fs
+        .with_git_state(dot_git, false, |state| state.operation_commands.clone())
+        .unwrap();
+    assert_eq!(
+        commands,
+        [
+            format!("cherry-pick {commit}"),
+            "cherry-pick --abort".to_string()
+        ]
+    );
+}
+
+#[gpui::test]
+async fn test_remote_git_asks_the_host_what_would_be_lost(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    fs.insert_tree(path!("/code/project1"), json!({ ".git": {} }))
+        .await;
+    let dot_git = Path::new(path!("/code/project1/.git"));
+    let worktree = PathBuf::from(path!("/code/tree"));
+    fs.with_git_state(dot_git, false, |state| {
+        state.current_branch_name = None;
+        state.commits_left_behind = 3;
+        state.worktree_removal_refusals.insert(
+            worktree.clone(),
+            "cannot remove a locked working tree;".into(),
+        );
+    })
+    .unwrap();
+    let (project, _headless_project) = init_test(&fs, cx, server_cx).await;
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/code/project1"), true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let repository = project.update(cx, |project, cx| project.active_repository(cx).unwrap());
+
+    let commit = git::Oid::from_bytes(&[7; 20]).unwrap();
+    let left_behind = repository
+        .update(cx, |repository, _| repository.commits_left_behind(commit))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(left_behind, Some(3));
+    let commands = fs
+        .with_git_state(dot_git, false, |state| state.operation_commands.clone())
+        .unwrap();
+    assert!(commands.is_empty(), "only asked: {commands:?}");
+
+    let check = |path: PathBuf, cx: &mut TestAppContext| {
+        repository.update(cx, |repository, _| repository.check_worktree_removal(path))
+    };
+    let refusal = check(worktree.clone(), cx).await.unwrap().unwrap();
+    assert_eq!(
+        refusal.as_deref(),
+        Some("cannot remove a locked working tree;")
+    );
+    let other = PathBuf::from(path!("/code/other"));
+    assert_eq!(check(other, cx).await.unwrap().unwrap(), None);
+
+    fs.with_git_state(dot_git, false, |state| {
+        state.simulated_removal_check_error = Some("git is gone".into());
+    })
+    .unwrap();
+    let failed = check(worktree, cx).await.unwrap();
+    assert!(format!("{:#}", failed.unwrap_err()).contains("git is gone"));
 }
 
 #[gpui::test]
@@ -4360,7 +4524,7 @@ mod agent_cli {
             BypassCheck::Unprobed {
                 reason:
                     "the remote server does not support agent terminals yet; reconnect to update it"
-                        .to_string()
+                        .into()
             },
             "a server without the handler fails the probe closed"
         );
@@ -6644,6 +6808,67 @@ mod host_processes {
                 "{refused:?} must be refused"
             );
         }
+    }
+
+    struct Listener(std::process::Child);
+
+    impl Drop for Listener {
+        fn drop(&mut self) {
+            if let Err(error) = self.0.kill().and_then(|()| self.0.wait().map(drop)) {
+                eprintln!("could not end the listener: {error}");
+            }
+        }
+    }
+
+    /// Reads the real ports of this machine: the test stands in for the server,
+    /// so what it listens on itself is left out and what its child listens on
+    /// is marked as started by it.
+    #[gpui::test]
+    async fn the_listening_ports_here_are_listed_without_the_servers_own(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        let own = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
+        let own_port = u32::from(own.local_addr().expect("an address").port());
+        let free = {
+            let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
+            probe.local_addr().expect("an address").port()
+        };
+        #[allow(clippy::disallowed_methods)]
+        let child = std::process::Command::new("nc")
+            .args(["-l", "127.0.0.1", &free.to_string()])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("nc, to listen with");
+        let _child = Listener(child);
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let listed = loop {
+            let listed = host
+                .client
+                .request(proto::ListHostPorts {
+                    project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                })
+                .await
+                .expect("the ports are listed");
+            assert_eq!(listed.unavailable, "");
+            if listed.ports.iter().any(|port| port.port == u32::from(free)) {
+                break listed;
+            }
+            assert!(Instant::now() < deadline, "{:?}", listed.ports);
+            std::thread::sleep(Duration::from_millis(100));
+        };
+
+        let found = listed
+            .ports
+            .iter()
+            .find(|port| port.port == u32::from(free))
+            .expect("just seen");
+        assert_eq!(found.process_name, "nc");
+        assert!(!found.folder.is_empty());
+        assert!(found.started_by_zode, "a child of this server");
+        assert!(!listed.ports.iter().any(|port| port.port == own_port));
     }
 }
 

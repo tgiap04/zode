@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use github::{ProjectDetails, ProjectFieldKind, ProjectV2Item, ProjectValue, ProjectView};
 
 use crate::projects::project_layout::{cell_text, value_of};
+use i18n::tr;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TableLine {
@@ -36,7 +37,8 @@ pub fn table_lines(
     };
     // `(key, name)` of each group in the order it is drawn; key "" is
     // the group of items without a value.
-    let mut groups: Vec<(String, String)> = vec![(String::new(), format!("No {}", field.name))];
+    let mut groups: Vec<(String, String)> =
+        vec![(String::new(), tr!("No {field}", field = field.name))];
     match &field.kind {
         ProjectFieldKind::SingleSelect(options) => groups.extend(
             options

@@ -214,3 +214,16 @@ fn one_reading_from_long_before_thins_the_others_no_more_than_a_day_would() {
     let with = kept_of(Some(NOW - 365 * 24 * 60 * 60));
     assert!(with + without / 5 >= without, "{with} of {without}");
 }
+
+#[test]
+fn the_name_of_a_window_is_stored_in_english() {
+    let _language = i18n::set_language_for_test("vi");
+    let unnamed = UsageWindow {
+        percent: 1,
+        resets_at: None,
+        label: None,
+        kind: WindowKind::Unknown,
+        short_of_full: false,
+    };
+    assert_eq!(window_tag(&unnamed), "Window");
+}

@@ -31,7 +31,7 @@ async fn signed_in_rig(cx: &mut TestAppContext) -> Rig {
     .await
 }
 
-async fn greeted(cx: &mut TestAppContext) -> (Rig, Browser, Connected) {
+pub(super) async fn greeted(cx: &mut TestAppContext) -> (Rig, Browser, Connected) {
     let rig = signed_in_rig(cx).await;
     let browser = Browser::new(&rig, "browser-1");
     pair(&rig, &browser, cx);
@@ -111,7 +111,7 @@ async fn the_files_capability_is_advertised_when_the_host_can_serve_files(cx: &m
             &controls[0],
             Control::HelloAck { capabilities, .. }
                 if capabilities
-                    == &["terminal".to_string(), "files".to_string(), "upload".to_string(), "push".to_string()]
+                    == &["terminal".to_string(), "files".to_string(), "upload".to_string(), "workspace".to_string(), "push".to_string()]
         ),
         "{controls:?}"
     );

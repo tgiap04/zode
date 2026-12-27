@@ -10,6 +10,7 @@ use gpui::{
     App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString, Styled,
     Subscription, div, prelude::*,
 };
+use i18n::tr;
 use language::Buffer;
 use multi_buffer::MultiBufferRow;
 use text::{Bias, Point};
@@ -133,10 +134,10 @@ impl GoToLine {
         });
         let line_editor_change = cx.subscribe_in(&line_editor, window, Self::on_line_editor_event);
 
-        let current_text = format!(
-            "Current Line: {} of {} (column {})",
+        let current_text = tr!(
+            "Current Line: {line} of {last_line} (column {column})",
             line,
-            last_line + 1,
+            last_line = last_line + 1,
             column
         );
 
@@ -316,13 +317,18 @@ impl Render for GoToLine {
             } else {
                 self.current_line.saturating_sub(offset.unsigned_abs())
             };
-            format!("Go to line {target_line} ({offset:+} from current)").into()
+            tr!(
+                "Go to line {target_line} ({offset} from current)",
+                target_line,
+                offset = format!("{:+}", offset)
+            )
+            .into()
         } else {
             match self.line_and_char_from_query(cx) {
                 Some((line, Some(character))) => {
-                    format!("Go to line {line}, character {character}").into()
+                    tr!("Go to line {line}, character {character}", line, character).into()
                 }
-                Some((line, None)) => format!("Go to line {line}").into(),
+                Some((line, None)) => tr!("Go to line {line}", line).into(),
                 None => self.current_text.clone(),
             }
         };

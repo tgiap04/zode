@@ -1,15 +1,20 @@
 //! Starting an agent's MCP servers and handing them to its launch, for an
 //! agent on this machine or inside WSL.
 
+use crate::AgentView;
 use crate::agent_browser_mcp::{
     CommandLine, McpLaunch, mcp_launch, takes_session_mcp_server, zode_server,
 };
-use agent_toolkit::mcp_servers::McpServer;
-use gpui::{App, BackgroundExecutor, Task, WeakEntity, Window};
+use agent_toolkit::mcp_servers::{McpServer, McpTransport};
+use gpui::{App, BackgroundExecutor, Context, SharedString, Task, WeakEntity, Window};
 use project::{Project, agent_server_store::AgentId};
 use remote::{RemoteConnectionOptions, WslConnectionOptions};
-use std::{path::Path, time::Duration};
-use workspace::{AgentBrowserToolsServer, Workspace};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
+use workspace::{AgentBrowserToolsServer, AgentDeviceTab, AgentDeviceTools, Workspace};
 
 /// The first word that parses as a version decides: the CLI may print its
 /// name before it, or an update notice after it.
@@ -88,12 +93,41 @@ pub(crate) fn start_browser_tools(
     Some(tools.start(window.window_handle(), workspace, cx))
 }
 
+/// Starts the MCP server over simulators and emulators for an agent about to
+/// launch, when the agent takes a per-session server and the user has the
+/// device tools on. The caller has already checked the agent is on this
+/// computer.
+pub(crate) fn start_device_tools(
+    agent: &AgentId,
+    workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut Context<AgentView>,
+) -> Option<Task<anyhow::Result<AgentBrowserToolsServer>>> {
+    if !takes_session_mcp_server(agent) {
+        return None;
+    }
+    let tools = cx.try_global::<AgentDeviceTools>()?.clone();
+    let view = cx.weak_entity();
+    let fallback = SharedString::from(agent.as_ref().to_string());
+    let tab = AgentDeviceTab {
+        window: window.window_handle(),
+        workspace,
+        name: Rc::new(move |cx| {
+            view.upgrade()
+                .map_or_else(|| fallback.clone(), |view| view.read(cx).tab_label())
+        }),
+    };
+    tools.start(tab, cx)
+}
+
 /// The MCP servers an agent about to launch gets.
 #[derive(Default)]
 pub(crate) struct McpServers {
     pub(crate) browser: Option<Task<anyhow::Result<AgentBrowserToolsServer>>>,
     /// The tools an agent starts and talks to other agents with.
     pub(crate) agents: Option<Task<anyhow::Result<AgentBrowserToolsServer>>>,
+    /// The tools an agent drives simulators and emulators with.
+    pub(crate) devices: Option<Task<anyhow::Result<AgentBrowserToolsServer>>>,
     /// The user's own list.
     pub(crate) user: Vec<McpServer>,
 }
@@ -124,11 +158,12 @@ pub(crate) async fn connect_mcp_servers(
             .ok()
             .map(|server: AgentBrowserToolsServer| (name, server))
     };
-    let (browser, agents) = futures::join!(
+    let (browser, agents, devices) = futures::join!(
         start(workspace::AGENT_BROWSER_MCP_SERVER_NAME, servers.browser),
         start(crate::orchestration::SERVER_NAME, servers.agents),
+        start(workspace::AGENT_DEVICES_MCP_SERVER_NAME, servers.devices),
     );
-    let own: Vec<_> = browser.into_iter().chain(agents).collect();
+    let own: Vec<_> = browser.into_iter().chain(agents).chain(devices).collect();
     if own.is_empty() && servers.user.is_empty() {
         return None;
     }
@@ -145,7 +180,9 @@ pub(crate) async fn connect_mcp_servers(
             own.iter()
                 .map(|(name, server)| zode_server(name, &zode, &server.socket_path)),
         );
-        all.extend(servers.user);
+        let local_zode = matches!(host, BrowserToolsHost::Local).then_some(zode.as_str());
+        let (user, left_out, files) = behind_sign_ins(servers.user, local_zode, config_dir.path())?;
+        all.extend(user);
         let launch = mcp_launch(
             agent,
             &all,
@@ -153,11 +190,18 @@ pub(crate) async fn connect_mcp_servers(
             agent_config_dir.as_deref(),
             opencode_standalone,
             CommandLine {
-                zode: matches!(host, BrowserToolsHost::Local).then_some(zode.as_str()),
+                zode: local_zode,
                 through_cmd,
             },
-        )
-        .ok_or_else(|| anyhow::anyhow!("{agent} takes none of them"))?;
+        );
+        let mut launch = match launch {
+            Some(launch) => launch,
+            // The launch still tells of them.
+            None if !left_out.is_empty() => McpLaunch::default(),
+            None => anyhow::bail!("{agent} takes none of them"),
+        };
+        launch.left_out.extend(left_out);
+        launch.files.extend(files);
         for (path, contents) in &launch.files {
             write_private(path, contents)?;
         }
@@ -203,6 +247,41 @@ fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
     std::io::Write::write_all(&mut options.open(path)?, contents.as_bytes())
 }
 
+/// The user's servers with each one they signed in to as a command that starts
+/// `zode`, which forwards to it: the agent is given no token. The names of
+/// those left out, and the files that describe the others, come along.
+#[allow(clippy::type_complexity)]
+fn behind_sign_ins(
+    servers: Vec<McpServer>,
+    zode: Option<&str>,
+    config_dir: &Path,
+) -> anyhow::Result<(Vec<McpServer>, Vec<String>, Vec<(PathBuf, String)>)> {
+    let mut reachable = Vec::with_capacity(servers.len());
+    let mut left_out = Vec::new();
+    let mut files = Vec::new();
+    for (index, mut server) in servers.into_iter().enumerate() {
+        if let Some(described) = server.behind_sign_in() {
+            let Some(zode) = zode else {
+                left_out.push(format!(
+                    "{} (a sign-in does not reach into WSL)",
+                    server.name
+                ));
+                continue;
+            };
+            // Not by its name, which the list's file can hold anything as.
+            let file = config_dir.join(format!("signed-in-{index}.json"));
+            server.transport = McpTransport::Stdio {
+                command: zode.to_string(),
+                args: vec!["--run-mcp".to_string(), file.to_string_lossy().into_owned()],
+                env: Default::default(),
+            };
+            files.push((file, serde_json::to_string(&described)?));
+        }
+        reachable.push(server);
+    }
+    Ok((reachable, left_out, files))
+}
+
 async fn within<T>(
     limit: Duration,
     executor: &BackgroundExecutor,
@@ -227,6 +306,36 @@ mod tests {
         McpServers {
             browser: Some(start),
             ..McpServers::default()
+        }
+    }
+
+    #[gpui::test]
+    async fn the_device_tools_are_handed_over_beside_the_others(cx: &mut gpui::TestAppContext) {
+        let server = |socket: &str| {
+            Some(Task::ready(Ok(AgentBrowserToolsServer {
+                socket_path: PathBuf::from(socket),
+                config_dir: PathBuf::from("/tmp"),
+                keep_alive: Box::new(()),
+            })))
+        };
+        let servers = McpServers {
+            browser: server("/tmp/browser.sock"),
+            devices: server("/tmp/devices.sock"),
+            ..McpServers::default()
+        };
+        let (launch, _keep_alive) = connect_mcp_servers(
+            &claude(),
+            servers,
+            Some(&BrowserToolsHost::Local),
+            cx.background_executor.clone(),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        let config = &launch.files[0].1;
+        for expected in ["zode_devices", "/tmp/devices.sock", "/tmp/browser.sock"] {
+            assert!(config.contains(expected), "{expected} is missing: {config}");
         }
     }
 
@@ -258,6 +367,74 @@ mod tests {
         );
         drop(keep_alive);
         assert!(!path.exists(), "the keys in it go with the tab");
+    }
+
+    fn signed_in() -> Vec<McpServer> {
+        let mut servers = agent_toolkit::mcp_servers::parse(
+            r#"{"far": {"url": "https://mcp.example.com/mcp", "headers": {"X-Key": "s3cret"}},
+                "open": {"url": "https://open.example.com/mcp"}}"#,
+        )
+        .unwrap();
+        servers[0].signed_in = true;
+        servers
+    }
+
+    #[gpui::test]
+    async fn a_signed_in_server_is_handed_over_as_a_command_of_zodes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for agent in [
+            CLAUDE_CODE_AGENT_ID,
+            project::agent_server_store::CODEX_AGENT_ID,
+            project::agent_server_store::COPILOT_AGENT_ID,
+            project::agent_server_store::OPENCODE_AGENT_ID,
+        ] {
+            let servers = McpServers {
+                user: signed_in(),
+                ..McpServers::default()
+            };
+            let (launch, _keep_alive) = connect_mcp_servers(
+                &AgentId(agent.into()),
+                servers,
+                Some(&BrowserToolsHost::Local),
+                cx.background_executor.clone(),
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(launch.left_out.is_empty());
+            let told = format!("{:?} {:?}", launch.args, launch.env);
+            assert!(!told.contains("s3cret"), "{agent}: {told}");
+            let description = launch
+                .files
+                .iter()
+                .find(|(path, _)| path.ends_with("signed-in-0.json"))
+                .unwrap_or_else(|| panic!("{agent} is given no description"));
+            assert!(description.0.exists());
+            let described: serde_json::Value = serde_json::from_str(&description.1).unwrap();
+            assert_eq!(described["type"], "signed_in");
+            assert_eq!(described["url"], "https://mcp.example.com/mcp");
+            let agents: String = launch
+                .files
+                .iter()
+                .filter(|(path, _)| *path != description.0)
+                .map(|(_, contents)| contents.as_str())
+                .collect();
+            assert!(agents.contains("--run-mcp"), "{agent}: {agents}");
+            assert!(!agents.contains("mcp.example.com"), "{agent}: {agents}");
+            assert!((agents + &told).contains("open.example.com"));
+        }
+    }
+
+    #[test]
+    fn a_signed_in_server_is_left_out_of_wsl_and_told_of() {
+        let (servers, left_out, files) =
+            behind_sign_ins(signed_in(), None, Path::new("/tmp/x")).unwrap();
+        let names: Vec<_> = servers.iter().map(|server| server.name.as_str()).collect();
+        assert_eq!(names, ["open"]);
+        assert_eq!(left_out, ["far (a sign-in does not reach into WSL)"]);
+        assert!(files.is_empty());
     }
 
     fn claude() -> AgentId {

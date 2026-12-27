@@ -4,6 +4,7 @@ use fs::Fs;
 use gpui::{
     ClipboardItem, Context, Entity, PromptLevel, Render, SharedString, Subscription, Task, Window,
 };
+use i18n::{Message, mark, t, tr};
 use ui::{SwitchField, Tooltip, prelude::*};
 use ui_input::{
     InputField,
@@ -76,11 +77,11 @@ impl PasswordsPage {
             _passwords_changed: cx.observe(&passwords, |_, _, cx| cx.notify()),
             passwords,
             filter: cx.new(|cx| {
-                InputField::new(window, cx, "Filter").start_icon(IconName::MagnifyingGlass)
+                InputField::new(window, cx, t("Filter")).start_icon(IconName::MagnifyingGlass)
             }),
             site: cx.new(|cx| InputField::new(window, cx, "https://example.com")),
-            username: cx.new(|cx| InputField::new(window, cx, "Name or email")),
-            password: cx.new(|cx| InputField::new(window, cx, "Password").masked(true)),
+            username: cx.new(|cx| InputField::new(window, cx, t("Name or email"))),
+            password: cx.new(|cx| InputField::new(window, cx, t("Password")).masked(true)),
             outcome: None,
             problem: None,
         };
@@ -98,8 +99,10 @@ impl PasswordsPage {
             .update(cx, |passwords, cx| passwords.open(cx));
         cx.spawn(async move |this, cx| {
             if let Err(error) = opening.await {
-                this.update(cx, |this, cx| this.fail(anyhow::anyhow!("{error:#}"), cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.fail(anyhow::anyhow!(Message::of(&error)), cx)
+                })
+                .ok();
             }
         })
         .detach();
@@ -179,7 +182,7 @@ impl PasswordsPage {
     }
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = ask_for_path(false, "Import", cx);
+        let path = ask_for_path(false, t("Import"), cx);
         let profile = self.profile.clone();
         cx.spawn_in(window, async move |this, cx| {
             let path = path.await;
@@ -207,10 +210,10 @@ impl PasswordsPage {
         self.change(
             move |vault| {
                 let size = std::fs::metadata(&path)?.len();
-                anyhow::ensure!(size <= MAX_CSV_BYTES, "This file is too large");
+                anyhow::ensure!(size <= MAX_CSV_BYTES, mark("This file is too large"));
                 let text = std::fs::read_to_string(&path)
                     .map(Zeroizing::new)
-                    .context("This is not a CSV file of passwords")?;
+                    .context(mark("This is not a CSV file of passwords"))?;
                 vault.import_csv(&text)
             },
             cx,
@@ -221,9 +224,15 @@ impl PasswordsPage {
     pub(super) fn remove(&mut self, login: Login, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Remove the password for {}?", site_name(&login.origin)),
-            Some("Your account on the site is not changed."),
-            &["Remove", "Cancel"],
+            &tr!(
+                "Remove the password for {site}?",
+                site = site_name(&login.origin)
+            ),
+            Some(t("Your account on the site is not changed.")),
+            &[
+                gpui::PromptButton::new(t("Remove")),
+                gpui::PromptButton::cancel(t("Cancel")),
+            ],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -241,7 +250,7 @@ impl PasswordsPage {
     fn render_login(&self, login: Login, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (to_copy, to_remove) = (login.password.clone(), login.clone());
         let name = if login.username.is_empty() {
-            "No name".to_string()
+            t("No name").to_string()
         } else {
             login.username.clone()
         };
@@ -258,7 +267,7 @@ impl PasswordsPage {
                     )
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted)
-                    .tooltip(Tooltip::text("Copy Password"))
+                    .tooltip(Tooltip::text(t("Copy Password")))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(to_copy.to_string()))
                     }),
@@ -271,17 +280,26 @@ impl PasswordsPage {
 }
 
 fn imported(import: &CsvImport) -> SharedString {
-    let mut said = format!("{} added, {} updated.", import.added, import.updated);
+    let mut said = tr!(
+        "{added} added, {updated} updated.",
+        added = import.added,
+        updated = import.updated
+    );
     if import.unchanged > 0 {
-        said.push_str(&format!(" {} were saved already.", import.unchanged));
-    }
-    if import.skipped > 0 {
-        said.push_str(&format!(
-            " {} had no web address or no password.",
-            import.skipped
+        said.push_str(&tr!(
+            " {count} were saved already.",
+            count = import.unchanged
         ));
     }
-    said.push_str(" Delete the file now: anyone who opens it can read your passwords.");
+    if import.skipped > 0 {
+        said.push_str(&tr!(
+            " {count} had no web address or no password.",
+            count = import.skipped
+        ));
+    }
+    said.push_str(t(
+        " Delete the file now: anyone who opens it can read your passwords.",
+    ));
     said.into()
 }
 
@@ -291,10 +309,10 @@ impl Render for PasswordsPage {
         let this = cx.weak_entity();
         let switch = SwitchField::new(
             "password-manager",
-            Some("Offer to save and fill in passwords"),
+            Some(t("Offer to save and fill in passwords")),
             Some(
-                "Kept encrypted on this computer, with the key in your system's keychain. Takes \
-                 effect for pages opened from now on."
+                t("Kept encrypted on this computer, with the key in your system's keychain. Takes \
+                 effect for pages opened from now on.")
                     .into(),
             ),
             on,
@@ -305,9 +323,11 @@ impl Render for PasswordsPage {
             },
         );
         let page = page(
-            "Passwords",
-            "Asked for each time: a password goes into a page only when you pick it there. An \
+            t("Passwords"),
+            t(
+                "Asked for each time: a password goes into a page only when you pick it there. An \
              agent working in that tab can read what is filled in.",
+            ),
             self.problem.as_ref(),
         )
         .child(card([form().child(switch)], cx));
@@ -317,7 +337,7 @@ impl Render for PasswordsPage {
         let page = page.child(
             h_flex()
                 .gap_2()
-                .child(Label::new("In the profile"))
+                .child(Label::new(t("In the profile")))
                 .child(profile_picker(self, window, cx)),
         );
         let logins = self.passwords.read(cx).logins().to_vec();
@@ -334,13 +354,13 @@ impl Render for PasswordsPage {
         let list = if rows.is_empty() {
             let (title, hint) = if count == 0 {
                 (
-                    "No passwords yet",
-                    "Sign in to a site in a browser tab, or add one below",
+                    t("No passwords yet"),
+                    t("Sign in to a site in a browser tab, or add one below"),
                 )
             } else {
                 (
-                    "Nothing by that name",
-                    "Change the filter to see the others",
+                    t("Nothing by that name"),
+                    t("Change the filter to see the others"),
                 )
             };
             empty(IconName::LockOutlined, title, hint, cx)
@@ -353,13 +373,13 @@ impl Render for PasswordsPage {
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(section(format!("Saved ({count})")).flex_1())
+                        .child(section(tr!("Saved ({count})", count)).flex_1())
                         .child(div().w(rems(14.)).child(self.filter.clone())),
                 )
                 .child(list),
         )
         .child(
-            section("Add one").child(card(
+            section(t("Add one")).child(card(
                 [form().child(
                     h_flex()
                         .gap_2()
@@ -371,7 +391,7 @@ impl Render for PasswordsPage {
                                 .map(|field| div().flex_1().min_w_0().child(field.clone())),
                         )
                         .child(
-                            Button::new("add-password", "Add")
+                            Button::new("add-password", t("Add"))
                                 .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                         ),
@@ -380,16 +400,16 @@ impl Render for PasswordsPage {
             )),
         )
         .child(
-            section("From another browser or password manager").child(card(
+            section(t("From another browser or password manager")).child(card(
                 [form()
                     .child(
                         h_flex()
                             .gap_2()
                             .justify_between()
-                            .child(muted(
+                            .child(muted(t(
                                 "Export your passwords there as a CSV file, then choose it here.",
-                            ))
-                            .child(Button::new("import-passwords", "Choose File…").on_click(
+                            )))
+                            .child(Button::new("import-passwords", t("Choose File…")).on_click(
                                 cx.listener(|this, _, window, cx| this.import(window, cx)),
                             )),
                     )

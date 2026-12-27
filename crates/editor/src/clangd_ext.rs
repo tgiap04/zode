@@ -1,5 +1,6 @@
 use anyhow::Context as _;
 use gpui::{App, Context, Entity, Window};
+use i18n::tr_message;
 use language::Language;
 use project::lsp_store::lsp_ext_command::SwitchSourceHeaderResult;
 use rpc::proto;
@@ -84,10 +85,10 @@ pub fn switch_source_header(
             )
         })?;
         let path = path.to_file_path_ext(path_style).map_err(|()| {
-            anyhow::anyhow!(
-                "URL conversion to file path failed for \"{}\"",
-                switch_source_header.0
-            )
+            anyhow::anyhow!(tr_message!(
+                "URL conversion to file path failed for \"{url}\"",
+                url = switch_source_header.0
+            ))
         })?;
 
         workspace

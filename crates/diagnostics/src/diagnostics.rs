@@ -21,6 +21,7 @@ use gpui::{
     Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     Styled, Subscription, Task, WeakEntity, Window, actions, div,
 };
+use i18n::{t, tr_plural};
 use itertools::Itertools as _;
 use language::{
     Bias, Buffer, BufferRow, BufferSnapshot, DiagnosticEntry, DiagnosticEntryRef, Point,
@@ -104,9 +105,9 @@ impl Render for ProjectDiagnosticsEditor {
         let child =
             if warning_count + self.summary.error_count == 0 && self.editor.read(cx).is_empty(cx) {
                 let label = if self.summary.warning_count == 0 {
-                    SharedString::new_static("No problems in workspace")
+                    SharedString::new_static(t("No problems in workspace"))
                 } else {
-                    SharedString::new_static("No errors in workspace")
+                    SharedString::new_static(t("No errors in workspace"))
                 };
                 v_flex()
                     .key_context("EmptyPane")
@@ -118,14 +119,10 @@ impl Render for ProjectDiagnosticsEditor {
                     .bg(cx.theme().colors().editor_background)
                     .child(Label::new(label).color(Color::Muted))
                     .when(self.summary.warning_count > 0, |this| {
-                        let plural_suffix = if self.summary.warning_count > 1 {
-                            "s"
-                        } else {
-                            ""
-                        };
-                        let label = format!(
-                            "Show {} warning{}",
-                            self.summary.warning_count, plural_suffix
+                        let label = tr_plural!(
+                            self.summary.warning_count,
+                            "Show {count} warning",
+                            "Show {count} warnings"
                         );
                         this.child(
                             Button::new("diagnostics-show-warning-label", label).on_click(
@@ -169,7 +166,7 @@ impl Render for ProjectDiagnosticsEditor {
                                 .child(Icon::new(IconName::Warning).color(Color::Warning))
                                 .child(
                                     Label::new(
-                                        "Project re-indexing after waking — some counts may be stale",
+                                        t("Project re-indexing after waking — some counts may be stale"),
                                     )
                                     .color(Color::Muted),
                                 ),
@@ -784,7 +781,7 @@ impl Item for ProjectDiagnosticsEditor {
     }
 
     fn tab_content_text(&self, _detail: usize, _: &App) -> SharedString {
-        "Diagnostics".into()
+        t("Diagnostics").into()
     }
 
     fn tab_content(&self, params: TabContentParams, _window: &Window, _: &App) -> AnyElement {
@@ -797,7 +794,7 @@ impl Item for ProjectDiagnosticsEditor {
                         h_flex()
                             .gap_1()
                             .child(Icon::new(IconName::Check).color(Color::Success))
-                            .child(Label::new("No problems").color(params.text_color())),
+                            .child(Label::new(t("No problems")).color(params.text_color())),
                     )
                 },
             )

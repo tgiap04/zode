@@ -10,6 +10,7 @@
 //!
 //! Engine output is untrusted text: everything here is shown, nothing is acted on.
 
+use i18n::{t, tr_message};
 use serde_json::Value;
 
 pub use crate::secret_masking::{looks_secret, mask_secrets_in_text};
@@ -282,7 +283,7 @@ pub(crate) fn number(value: Option<&Value>) -> Option<u64> {
 }
 
 pub(crate) fn yes_no(value: bool) -> String {
-    if value { "yes" } else { "no" }.to_string()
+    if value { t("yes") } else { t("no") }.to_string()
 }
 
 /// A command: an array of words, or one string (Podman prints `Entrypoint`
@@ -373,7 +374,7 @@ pub(crate) fn single_object(
 ) -> Result<Value, crate::backend::ContainerError> {
     let parsed: Value = serde_json::from_str(stdout.trim()).map_err(|error| {
         crate::backend::ContainerError::Parse {
-            detail: format!("could not read inspect output: {error}"),
+            detail: tr_message!("could not read inspect output: {error}", error),
         }
     })?;
     let object = match parsed {
