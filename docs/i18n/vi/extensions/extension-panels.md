@@ -30,8 +30,10 @@ xem thay cho trình soạn thảo. Khung này chỉ để đọc. Nếu file đ�
 khác, nội dung trong khung cũng đổi theo.
 
 Bấm `Open as Text` để chuyển sang trình soạn thảo thông thường. Muốn quay lại
-khung xem, đóng tab rồi mở lại file. Khi khung xem đang mở, nhảy tới một dòng từ
-kết quả tìm kiếm sẽ dừng ở khung xem, nên hãy bấm `Open as Text` trước.
+khung xem, đóng tab rồi mở lại file.
+
+Khi khung xem đang mở, nhảy tới một dòng của file, ví dụ từ kết quả tìm kiếm,
+sẽ dừng ở khung xem. Hãy bấm `Open as Text` trước để thấy dòng đó.
 
 Các file sau luôn mở bằng trình soạn thảo:
 
@@ -59,5 +61,4 @@ hoạt động bình thường.
 Extension có thể lưu một ít dữ liệu cho từng dự án, ví dụ một danh sách ghi chú.
 Zode xoá dữ liệu này khi bạn gỡ extension.
 
-Muốn tự làm, xem
-[Phát triển bảng và khung xem file](./developing-panels.md).
+Muốn tự làm, xem [Phát triển bảng và khung xem file](./developing-panels.md).

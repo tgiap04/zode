@@ -180,10 +180,10 @@ Cuối menu là **Settings**, mở thẳng tới hai cài đặt dưới đây.
 - `default_mode` — `"normal"` (mặc định) giữ các lời hỏi quyền của agent.
   `"without_permission_prompts"` mở phiên mới không hỏi quyền, tức agent tự làm
   mà không hỏi; chỉ bật khi bạn thật sự muốn vậy. Cài đặt này chỉ áp dụng khi cú
-  bấm mở phiên mới: agent đang mở thì vẫn hiện như cũ, còn agent được mở thay vì
-  agent trong `default_agent` đã bị gỡ khỏi rail thì vẫn hỏi quyền. Giống như
-  từ menu, Zode từ chối mở nếu bản agent đã cài không xác nhận được cờ cho chế
-  độ này.
+  bấm mở phiên mới: agent đang mở thì vẫn hiện như cũ, còn agent được mở thay,
+  vì agent trong
+  `default_agent` đã bị gỡ khỏi rail, thì vẫn hỏi quyền. Giống như từ menu,
+  Zode từ chối mở nếu bản agent đã cài không xác nhận được cờ cho chế độ này.
 
 Chân rail chỉ còn Settings và Account. **Open Project** là hàng cuối của danh
 sách project, còn danh sách project thì ẩn/hiện từ menu chuột phải của rail (hoặc
@@ -192,9 +192,10 @@ sách project, còn danh sách project thì ẩn/hiện từ menu chuột phải
 ### Chọn nút hiện trên rail
 
 Chuột phải vào chỗ trống trên rail, hoặc vào một nút, để thấy danh sách mọi nút
-rail có thể hiện. Bỏ tick để gỡ nút khỏi rail, tick lại để nó quay về; khối nào
-bị gỡ hết nút thì biến mất. Ô project và nút agent vẫn giữ menu chuột phải
-riêng. Lựa chọn được lưu ở `hidden_rail_buttons`:
+rail có thể hiện. Bỏ tick để gỡ nút khỏi rail, tick lại để nó quay về;
+khối nào bị gỡ hết nút thì biến mất. Ô project và
+nút agent vẫn giữ menu chuột phải riêng. Lựa chọn được lưu ở
+`hidden_rail_buttons`:
 
 ```json [settings]
 {

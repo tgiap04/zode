@@ -166,8 +166,9 @@ không được biết tên file.
 
 ## Lưu trạng thái {#state}
 
-`ProjectStorage` lưu chữ theo khoá, tách riêng cho từng dự án và từng extension.
-Dự án được nhận ra theo thư mục đầu tiên, nên thêm thư mục về sau cũng không sao. Nó có `get`, `set`, `remove` và `keys`. Zode xoá tất cả khi extension bị gỡ.
+`ProjectStorage` lưu chữ theo khoá, tách riêng cho từng dự án và từng extension. Dự án
+được nhận ra theo thư mục đầu tiên, nên thêm thư mục về sau cũng không sao. Nó có `get`, `set`, `remove` và `keys`. Zode xoá tất cả khi extension
+bị gỡ.
 
 Hãy lưu ở đó mọi thứ bạn cần dùng lại. Khi extension bị lỗi hoặc trả lời quá lâu,
 Zode khởi động lại nó, và những gì nằm trong bộ nhớ sẽ mất.
@@ -188,4 +189,5 @@ Zode khởi động lại nó, và những gì nằm trong bộ nhớ sẽ mất
 | Một khoá và một giá trị trong kho lưu | 256 byte và 64 KB  |
 
 Cây vượt giới hạn sẽ không được vẽ, và bảng cho biết đã vượt giới hạn nào. `set`
-trả về lỗi khi kho lưu đã đầy, hoặc khi không đọc được những gì đã lưu.
+trả về lỗi khi kho lưu đã đầy, hoặc khi không đọc được những gì
+đã lưu.

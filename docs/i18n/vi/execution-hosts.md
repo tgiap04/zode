@@ -12,8 +12,9 @@ server và các server mà app của bạn khởi động. Zode giữ một bả
 của project trên B để chúng làm việc.
 
 Đây là chiều ngược lại của [phát triển từ xa](./remote-development.md), nơi
-code nằm ở máy kia. Dùng tính năng này khi B nhanh hơn, chạy hệ điều hành khác
-(build cho Windows từ một máy Mac), hoặc có phần cứng hay mạng mà bản build cần.
+code nằm ở máy kia. Dùng tính năng này khi B nhanh hơn, chạy hệ điều
+hành khác (build cho Windows từ một máy Mac), hoặc có phần cứng hay
+mạng mà bản build cần.
 
 - [Trước khi bắt đầu](#before-you-start)
 - [Chạy task trên B](#run-a-task-on-b)
@@ -36,9 +37,10 @@ code nằm ở máy kia. Dùng tính năng này khi B nhanh hơn, chạy hệ đ
    số trên cả hai máy.
 4. Hai máy phải chạy cùng một phiên bản Zode.
 
-Hai máy nói chuyện qua relay zodekit.com, mã hoá đầu cuối, nên không cần chung
-mạng hay SSH tới được nhau. Một Zode đã ghép đôi vốn đã mở được mọi thư mục và
-terminal trên B, nên chạy thứ gì đó ở đó không cần thêm quyền nào.
+Hai máy nói chuyện qua relay zodekit.com, mã hoá đầu cuối, nên
+không cần chung mạng hay SSH tới được nhau. Một Zode đã ghép đôi
+vốn đã mở được mọi thư mục và terminal trên B, nên chạy thứ gì đó ở đó không
+cần thêm quyền nào.
 
 ## Chạy task trên B
 
@@ -96,9 +98,9 @@ definition, đổi tên, diagnostics.
 }
 ```
 
-Server không được tìm ở máy này, nên chỉ cần cài nó trên B. Zode chạy tên của
-server như một lệnh ở đó; khi lệnh khác tên hoặc không nằm trong `PATH` của B,
-hãy đặt nó, đọc như một đường dẫn trên B:
+Server không được tìm ở máy này, nên chỉ cần cài nó trên B. Zode chạy
+tên của server như một lệnh ở đó; khi lệnh khác tên hoặc
+không nằm trong `PATH` của B, hãy đặt nó, đọc như một đường dẫn trên B:
 
 ```json [settings]
 {
@@ -132,9 +134,9 @@ chính nó, nên không gì khác trên mạng của hai bên dùng được ch�
 
 ## Debug chương trình chạy trên B
 
-Khởi động debug adapter trên B ở chế độ server bằng một task có `executor`,
-rồi forward cổng của nó bằng action `execution_host::ForwardPort`, ví dụ từ một
-phím tắt:
+Khởi động debug adapter trên B ở chế độ server bằng một task có
+`executor`, rồi forward cổng của nó bằng action `execution_host::ForwardPort`,
+ví dụ từ một phím tắt:
 
 ```json [keymap]
 [
@@ -151,7 +153,8 @@ phím tắt:
 
 Sau đó kết nối tới nó bằng `tcp_connection` trong cấu hình debug, và cho
 adapter biết đường dẫn trên B ứng với máy này thế nào bằng setting riêng của nó
-(`pathMappings`, `sourceMap` hoặc `localRoot`/`remoteRoot`, tuỳ adapter):
+(`pathMappings`, `sourceMap` hoặc `localRoot`/`remoteRoot`, tuỳ
+adapter):
 
 ```json [debug]
 [
@@ -189,8 +192,9 @@ trên B.
   không lỗi, và log (`zode: open log` trong command palette) ghi tên từng file
   bị bỏ qua cùng lý do. Đổi tên file để nó được sao chép.
 
-File đã được sao chép nhưng sau đó vượt giới hạn hoặc không đọc được nữa sẽ bị
-xoá khỏi bản sao, để bản build trên B không dùng nhầm phiên bản cũ.
+File đã được sao chép nhưng sau đó không sao chép được nữa, vì đã vượt
+giới hạn hoặc không đọc được, sẽ bị xoá khỏi bản sao, để bản build trên B
+không bao giờ dùng nhầm phiên bản cũ.
 
 Bản sao nằm trên B trong thư mục dữ liệu của Zode, dưới `execution-mirrors`
 (`%LOCALAPPDATA%\Zode\execution-mirrors` trên Windows), mỗi project một thư
@@ -205,9 +209,10 @@ Khi project đang dùng B, status bar hiện tên B, và tiến độ sao chép
 (`syncing 120/5000`) trong lúc đang chạy. Nếu sao chép lỗi, nó báo lỗi, kèm lý
 do trong tooltip.
 
-Nếu không dùng được B khi bạn chạy task (offline, chưa ghép đôi, sai tên), Zode
-báo lý do và đưa ra **Run on This Machine**, chạy task đó ở đây một lần. Nó
-không bao giờ tự rơi về máy này, vì kết quả có thể khác.
+Nếu không dùng được B khi bạn chạy task (offline, chưa ghép đôi, sai tên),
+Zode báo lý do và đưa ra **Run on This Machine**, chạy task đó ở đây
+một lần. Nó không bao giờ tự rơi về máy này, vì kết quả có
+thể khác.
 
 Kết nối tới B đóng sau mười phút kể từ khi terminal, task hoặc language server
 cuối cùng trên đó kết thúc.
@@ -224,10 +229,9 @@ rồi chép kết quả vào clipboard.
 
 Ghép đôi hai máy là trao cho Zode kia quyền ngang một shell trên B, giống như
 một terminal trên B: nó chạy được mọi lệnh ở đó, đọc được mọi file mà user của
-bạn trên B đọc được, và nối được tới mọi cổng trên loopback của B. Zode không
-thu hẹp quyền này vào bản sao của project, nên chỉ ghép đôi những máy bạn tin
-và bỏ ghép những máy không còn dùng. Tài khoản khác hay thiết bị khác không
-vào được B theo cách này.
+bạn trên B đọc được, và nối được tới mọi cổng trên loopback của B. Zode không thu
+hẹp quyền này vào bản sao của project, nên chỉ ghép đôi máy bạn tin và bỏ ghép
+máy không còn dùng. Tài khoản khác hay thiết bị khác không vào được B theo cách này.
 
 Zode vẫn chặn một phiên dồn quá nhiều lên B: tối đa 64 tiến trình và kết nối
 cùng lúc, và không quá 16 MiB đầu vào chờ một tiến trình đã ngừng đọc. Mọi thứ
@@ -238,8 +242,9 @@ khởi động lại Zode trên B để mở thêm.
 ## Giới hạn
 
 - Mỗi project chạy thứ gì đó trên B dùng một trong bốn kết nối của B.
-- Dữ liệu qua relay tính vào gói của bạn: gói Free là 5 GiB mỗi ngày. Lần sao
-  chép đầu của project lớn tốn nhiều nhất; các lần sau chỉ gửi phần đã đổi.
+- Dữ liệu qua relay tính vào gói của bạn: gói Free là 5 GiB mỗi
+  ngày. Lần sao chép đầu của project lớn tốn nhiều nhất; các lần sau chỉ gửi
+  phần đã đổi.
 - Language server trả lời chậm hơn local, đúng bằng một vòng hỏi-đáp tới B.
 - Language server không được tự tải về B.
 - Quyền đọc, ghi và thực thi được sao từ máy Mac hoặc Linux sang máy có dùng

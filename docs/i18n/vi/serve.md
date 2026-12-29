@@ -28,14 +28,13 @@ Nếu chưa cài lệnh `zode`, hãy gọi thẳng ứng dụng với cùng các
 `~/.local/zode.app/libexec/zode-editor` trên Linux, hoặc
 `/Applications/Zode.app/Contents/MacOS/zode` trên macOS.
 
-Các dự án mở ở lần trước cũng được mở lại, theo cài đặt `restore_on_startup`.
-Điện thoại đã ghép nối có thể mở thêm.
+Các dự án mở ở lần trước cũng được mở lại, theo cài đặt
+`restore_on_startup`. Điện thoại đã ghép nối có thể mở thêm.
 
 Zode không khởi động nếu đã có một Zode khác chạy cùng thư mục dữ liệu. Hãy thoát
 Zode kia, hoặc cho Zode này một thư mục riêng bằng `--user-data-dir <thư mục>`.
 
-Trên Linux, nếu Zode không chạy được, lệnh này liệt kê các thư viện hệ thống còn
-thiếu:
+Trên Linux, nếu Zode không chạy được, lệnh này liệt kê các thư viện hệ thống còn thiếu:
 
 ```sh
 ldd ~/.local/zode.app/libexec/zode-editor | grep "not found"
@@ -43,8 +42,8 @@ ldd ~/.local/zode.app/libexec/zode-editor | grep "not found"
 
 ## Đăng nhập và ghép nối {#sign-in-and-pair}
 
-Lần đầu, hãy khởi động trong một terminal bạn gõ được. Những gì vốn làm trong cửa
-sổ thì ở đây là một từ bạn gõ vào; `help` liệt kê tất cả.
+Lần đầu, hãy khởi động trong một terminal bạn gõ được. Những gì vốn làm
+trong cửa sổ thì ở đây là một từ bạn gõ vào; `help` liệt kê tất cả.
 
 1. Gõ `sign-in`. Zode in ra một địa chỉ và một mã. Mở địa chỉ đó trên bất kỳ
    thiết bị nào có trình duyệt, xem mã có giống không rồi chấp thuận.
@@ -77,8 +76,8 @@ Zode bạn mở bằng cửa sổ sau này vẫn như cũ.
 
 Zode lưu thông tin đăng nhập và khoá ghép nối trong keychain của hệ thống. Máy chủ
 thường không có keychain, còn macOS khoá keychain khi bạn vào qua SSH. Khi đó Zode
-hỏi bạn có muốn lưu vào file không: `serve/credentials.json` trong thư mục dữ
-liệu, chỉ người dùng của bạn đọc được.
+hỏi bạn có muốn lưu vào file không:
+`serve/credentials.json` trong thư mục dữ liệu, chỉ người dùng của bạn đọc được.
 
 Ai đọc được file đó, hoặc một bản sao lưu của nó, đều có thể mạo danh bạn. Trên
 macOS, bạn có thể mở khoá keychain trước khi khởi động Zode để khỏi cần file này:
@@ -143,10 +142,12 @@ journalctl --user -u zode
 
 ## Những điểm khác {#what-is-different}
 
-- **Câu hỏi bị từ chối.** Những gì vốn chờ trả lời trong cửa sổ, như mật khẩu SSH
-  hay chọn file, bị từ chối ngay và log có ghi lại. Agent chờ bạn duyệt thì không
-  bị ảnh hưởng: bạn trả lời từ thiết bị đã ghép nối như mọi khi.
-- **Không mở dự án trên máy khác.** Chỉ mở thư mục của chính máy đang chạy Zode.
+- **Câu hỏi bị từ chối.** Những gì vốn chờ trả lời trong cửa sổ, như
+  mật khẩu SSH hay chọn file, bị từ chối ngay và log có ghi
+  lại. Agent chờ bạn duyệt thì không bị ảnh hưởng: bạn trả lời từ
+  thiết bị đã ghép nối như mọi khi.
+- **Không mở dự án trên máy khác.** Chỉ mở thư mục của chính máy
+  đang chạy Zode.
 - **Tắt cập nhật,** vì cài bản mới xong phải khởi động lại. Hãy cập nhật theo cách
   bạn đã cài, rồi chạy lại Zode.
 - **Tắt thông báo trên màn hình,** vì không có màn hình. Thông báo đẩy tới thiết

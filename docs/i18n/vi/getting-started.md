@@ -5,7 +5,7 @@ description: Get started with Zode, the fast open-source code editor. Essential 
 
 # Bắt đầu
 
-Zode là trình soạn thảo code mã nguồn mở, tích hợp sẵn công cụ cộng tác và AI.
+Zode là môi trường phát triển cùng agent (ADE) mã nguồn mở: bạn và các coding agent làm việc trong một cửa sổ, với worktree, cơ sở dữ liệu, container và trình duyệt ngay cạnh code.
 
 Hướng dẫn này nói về các lệnh thiết yếu, thiết lập môi trường và cách di chuyển cơ bản.
 

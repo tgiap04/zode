@@ -113,9 +113,10 @@ ràng vẫn đang chạy, hãy tăng giá trị này thay vì coi đó là bug.
   hoặc không phải file âm thanh thì dùng lại `"default"`, và log chỉ cảnh báo
   một lần.
 
-`volume` (từ `0.0` đến `1.0`) chỉ áp dụng cho file âm thanh; âm của hệ điều hành
-thì không chỉnh được từ đây. File chỉ được phát khi có đăng thông báo desktop,
-và thông báo đến trong lúc file còn đang phát sẽ không phát lại từ đầu.
+`volume` (từ `0.0` đến `1.0`) chỉ áp dụng cho file âm thanh; âm của hệ
+điều hành thì không chỉnh được từ đây. File chỉ được phát khi có đăng
+thông báo desktop, và thông báo đến trong lúc file còn đang phát sẽ
+không phát lại từ đầu.
 
 Trên Linux, có im được hay không tùy trình thông báo có tôn trọng hint
 `suppress-sound`.
@@ -151,11 +152,11 @@ cuộc hội thoại đến được tầng hệ điều hành.
 
 ## Hỗ trợ nền tảng
 
-| Nền tảng | Cơ chế gửi                                                                                       | Kiểm chứng                                                                                                                                                                                                                           |
-| -------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| macOS    | `UNUserNotificationCenter`                                                                       | Hành vi về bundle identity, vị trí bundle và thời điểm cấp quyền được đo trực tiếp trên framework thật (bên dưới) bằng một probe độc lập. **Chưa có người nào xác nhận bằng mắt một banner** -- API chấp nhận không phải là quan sát |
-| Linux    | `org.freedesktop.Notifications` over the session bus (zbus), the same call under X11 and Wayland | **Chỉ kiểm chứng ở mức biên dịch.** Đã type-check với các crate thật cho target Linux và build trong CI. Chưa ai chạy và nhìn thấy một thông báo hiện ra                                                                             |
-| Windows  | WinRT `ToastNotification`                                                                        | **Chỉ kiểm chứng ở mức biên dịch,** như Linux. Chưa người nào xây dựng tính năng này thấy một toast từ nó                                                                                                                            |
+| Nền tảng | Cơ chế gửi                                                                                    | Kiểm chứng                                                                                                                                                                                                                           |
+| -------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| macOS    | `UNUserNotificationCenter`                                                                    | Hành vi về bundle identity, vị trí bundle và thời điểm cấp quyền được đo trực tiếp trên framework thật (bên dưới) bằng một probe độc lập. **Chưa có người nào xác nhận bằng mắt một banner** -- API chấp nhận không phải là quan sát |
+| Linux    | `org.freedesktop.Notifications` trên session bus (zbus), cùng một lệnh gọi cho X11 và Wayland | **Chỉ kiểm chứng ở mức biên dịch.** Đã type-check với các crate thật cho target Linux và build trong CI. Chưa ai chạy và nhìn thấy một thông báo hiện ra                                                                             |
+| Windows  | WinRT `ToastNotification`                                                                     | **Chỉ kiểm chứng ở mức biên dịch,** như Linux. Chưa người nào xây dựng tính năng này thấy một toast từ nó                                                                                                                            |
 
 Chưa có người nào quan sát được thông báo từ tính năng này trên cả ba nền tảng.
 

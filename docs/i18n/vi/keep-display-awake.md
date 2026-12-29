@@ -97,16 +97,18 @@ và bật công tắc này:
 }
 ```
 
-Khi có agent đang xuất output, Zode yêu cầu hệ điều hành đừng ngủ, còn màn hình
-vẫn được mờ, tắt và khóa. Quy tắc giống việc giữ màn hình, khác hai điểm: chỉ
-tính tab agent chứ không tính terminal, và không giữ thêm gì khi màn hình đang
-được giữ, vì màn hình sáng thì máy đã không ngủ. Zode nhả khoảng một phút sau
-khi agent cuối cùng im lặng, khi chạy pin, và khi thoát.
+Khi có agent đang xuất output, Zode yêu cầu hệ điều hành đừng ngủ, còn
+màn hình vẫn được mờ, tắt và khóa. Quy tắc giống việc giữ màn hình,
+khác hai điểm: chỉ tính tab agent chứ không tính terminal, và không giữ
+thêm gì khi màn hình đang được giữ, vì màn hình sáng thì máy đã không
+ngủ. Zode nhả khoảng một phút sau khi agent cuối cùng im lặng, khi
+chạy pin, và khi thoát.
 
-macOS dùng assertion `PreventUserIdleSystemSleep`, Windows dùng
-`ES_SYSTEM_REQUIRED`. Trên Linux chưa có cách giữ này nên cài đặt không có tác
-dụng. Mặc định tắt; bật tắt từ menu của biểu tượng con mắt (**Keep Computer Awake
-While an Agent Works, Display Off**) hoặc ở trang Agents trong cửa sổ Settings.
+macOS dùng assertion `PreventUserIdleSystemSleep`, Windows
+dùng `ES_SYSTEM_REQUIRED`. Trên Linux chưa có cách giữ này nên cài
+đặt không có tác dụng. Mặc định tắt; bật tắt từ menu của biểu tượng con mắt
+(**Keep Computer Awake While an Agent Works, Display Off**) hoặc ở trang
+Agents trong cửa sổ Settings.
 
 ## Công tắc trên thanh trạng thái
 
@@ -121,7 +123,7 @@ công tắc cùng một dòng cho biết điều gì đang thật sự diễn ra
 | Paused - running on battery     | Có output, nhưng máy đang chạy pin                        |
 | The system refused the request  | Mọi điều kiện đều đạt mà hệ điều hành vẫn từ chối         |
 
-Khi chỉ cần [giữ máy không ngủ](#chỉ-giữ-máy-không-ngủ), dòng này còn có thể ghi
+Khi chỉ cần [giữ máy không ngủ](#keeping-only-the-computer-awake), dòng này còn có thể ghi
 "The computer is kept awake; the display may turn off" hoặc "No agent is
 working".
 

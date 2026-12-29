@@ -5,7 +5,7 @@ description: Get started with Zode, the fast open-source code editor. Essential 
 
 # Getting Started
 
-Zode is an open-source code editor with built-in collaboration and AI tools.
+Zode is an open-source agentic development environment (ADE): you and your coding agents work in one window, with worktrees, databases, containers and a browser beside the code.
 
 This guide covers the essential commands, environment setup, and navigation basics.
 

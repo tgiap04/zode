@@ -13,6 +13,7 @@ không theo dõi terminal nào.
 - [Bật lên](#turn-it-on)
 - [Ghép nối thiết bị](#pair-a-device)
 - [Điều khiển A từ trình duyệt](#control-a-from-a-browser)
+- [Làm việc với dự án từ điện thoại](#work-in-a-project-from-the-phone)
 - [Điều khiển A từ một Zode khác](#control-a-from-another-zode)
 - [Khi bạn đang bị điều khiển](#while-you-are-being-controlled)
 - [Thu hồi thiết bị](#revoke-a-device)
@@ -163,32 +164,36 @@ cũ hơn cũng không hiện. Trình duyệt chưa có phần này.
 | **Tệp**          | Duyệt thư mục, đọc file văn bản, sửa rồi lưu.                                                                                                                                                          |
 | **Pull request** | Xem pull request của nhánh hiện tại: tiêu đề, kiểm tra, mô tả và diff của từng file. Bình luận, duyệt hoặc yêu cầu sửa, và merge. Mọi việc đi qua [tài khoản GitHub đã đăng nhập](./github.md) trên A. |
 
-**Mức sử dụng** cho thấy con số gần nhất A đọc được cho thanh trạng thái, theo từng
-tài khoản agent. Mục này chỉ để xem, và để trống khi thanh trạng thái không hiện
-mức sử dụng.
+**Mức sử dụng** cho thấy con số gần nhất A đọc được cho thanh trạng thái, theo từng tài khoản
+agent. Mục này chỉ để xem, và để trống khi thanh trạng thái không hiện mức sử dụng.
 
 - Bỏ thay đổi, merge và bỏ phần đang sửa dở lần nào cũng hỏi lại bạn.
 - Git chạy trên A, với hook và chữ ký commit của A. Khi cần passphrase hay đăng
-  nhập, điện thoại báo bạn làm bước đó trên máy tính, không bao giờ hỏi mật khẩu.
-- Push không bao giờ ép (force) và chỉ đi tới đúng nơi điện thoại đang hiện, ví dụ
-  `origin/feature`. Nhánh luôn được push lên nhánh cùng tên, kể cả khi nó tách ra từ
-  `origin/main` và đang theo dõi nhánh đó, trừ khi cấu hình Git trên A quy định khác.
-  Nhánh mới sẽ lên remote duy nhất; nếu có nhiều remote, lần đầu hãy push trên máy tính.
-- Pull request đã checkout trong Zode thì phải push trên máy tính, vì phần push cần
-  lên đúng nhánh của pull request đó và Zode hỏi lại trước khi đẩy.
-- Bạn bỏ hay commit đúng những gì điện thoại đang hiện. Nếu lúc đó file hoặc phần đã
-  stage trên A đã khác, hay file định bỏ đang có phần sửa chưa lưu, thì A không làm gì
-  và danh sách được tải lại.
-- Việc nào chạy lâu, chẳng hạn commit có hook chậm, thì bấm **Dừng** được. Quá 10 phút
-  A cũng tự dừng. Hãy xem lại dự án trước khi làm lại, vì có thể một phần đã xong.
-- File chỉ được lưu khi vẫn đúng như lúc bạn đọc. Nếu nó đã đổi trên A, hoặc đang
-  có phần sửa chưa lưu ở đó, thì không lưu gì cả và nội dung bạn gõ vẫn còn trên
-  điện thoại.
-- Dự án ở [Restricted Mode](./worktree-trust.md) chỉ xem được, không sửa được.
+  nhập, điện thoại báo bạn làm bước đó trên máy tính, không bao giờ hỏi mật
+  khẩu.
+- Push không bao giờ ép (force) và chỉ đi tới đúng nơi điện thoại đang hiện, ví
+  dụ `origin/feature`. Nhánh luôn được push lên nhánh cùng tên, kể cả khi nó
+  tách ra từ `origin/main` và đang theo dõi nhánh đó, trừ khi cấu hình Git trên
+  A quy định khác. Nhánh mới sẽ lên remote duy nhất; nếu có nhiều remote, lần
+  đầu hãy push trên máy tính.
+- Pull request đã checkout trong Zode thì phải push trên máy tính, vì phần push
+  cần lên đúng nhánh của pull request đó và Zode hỏi lại trước khi đẩy.
+- Bạn bỏ hay commit đúng những gì điện thoại đang hiện. Nếu lúc đó file hoặc
+  phần đã stage trên A đã khác, hay file định bỏ đang có phần sửa chưa lưu, thì
+  A không làm gì và danh sách được tải lại.
+- Việc nào chạy lâu, chẳng hạn commit có hook chậm, thì bấm **Dừng** được. Quá
+  10 phút A cũng tự dừng. Hãy xem lại dự án trước khi làm lại, vì có thể một
+  phần đã xong.
+- File chỉ được lưu khi vẫn đúng như lúc bạn đọc. Nếu nó đã đổi trên A, hoặc
+  đang có phần sửa chưa lưu ở đó, thì không lưu gì cả và nội dung bạn gõ vẫn
+  còn trên điện thoại.
+- Dự án ở [Restricted Mode](./worktree-trust.md) chỉ xem được,
+  không sửa được.
 - Mỗi thay đổi đều hiện một [toast](#while-you-are-being-controlled) trên A.
-- Mất kết nối giữa chừng thì A vẫn làm cho xong, và khi kết nối lại điện thoại hỏi
-  kết quả chứ không gửi lại thay đổi đó. Nếu Zode vừa khởi động lại thì không ai
-  biết kết quả, app sẽ nhắc bạn xem lại trước.
+- Mất kết nối giữa chừng thì A vẫn làm cho xong, và khi kết nối lại điện thoại
+  hỏi kết quả chứ không gửi lại thay đổi đó. Nếu Zode vừa khởi động lại thì
+  không ai biết kết quả, app sẽ nhắc bạn
+  xem lại trước.
 
 ## Điều khiển A từ một Zode khác
 

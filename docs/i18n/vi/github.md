@@ -81,6 +81,10 @@ Mọi thay đổi đều đến từ một nút bạn bấm; không có gì đư
 
 Muốn đổi nhiều issue một lúc, đánh dấu chúng trong danh sách rồi chọn **Close…** hoặc **Add label…**. Hộp thoại liệt kê từng issue và hỏi xác nhận trước; sau đó thanh tiến độ chạy, **Cancel** dừng trước issue kế tiếp, và từng issue báo thành công hay thất bại.
 
+### Làm một issue trong worktree
+
+**New worktree** trong tab issue, hoặc **New worktree…** trong menu của dòng, mở form tạo worktree cho một issue đang mở, khi dự án có checkout repo của issue. Nhánh được đặt tên theo issue. Nếu bạn chọn một agent, nó khởi chạy trong worktree mới với tiêu đề và nội dung của issue ở ô nhập; bạn đọc rồi tự gửi. Phần chữ được đánh dấu là do người khác viết, không phải bạn. Thẻ của worktree trong bảng **Branches** có link quay về issue.
+
 ## Epic: sub-issue và issue type
 
 Issue có sub-issue hiện tiến độ, ví dụ _2/5 done_, và mở ra các issue con ngay trong danh sách. Trong tab issue, phần **Sub-issues** liệt kê chúng và cho phép thêm một issue có sẵn, tạo issue mới làm con, đưa lên hoặc xuống, hay bỏ ra sau khi xác nhận. **Parent** đổi hoặc bỏ issue cha.
@@ -113,11 +117,19 @@ Sửa project cần scope `project`, chỉ `read:project` là không đủ; mụ
 
 Mục Pull requests liệt kê pull request kèm trạng thái check (đạt, lỗi hay đang chạy), trạng thái review, nhánh và nhãn _Draft_. Lọc theo Open, Closed, Merged hoặc All, và theo Created by me hoặc Review requested. Hai bộ lọc sau chỉ lọc các trang đã tải; bấm **Load more** để xem xa hơn.
 
-Pull request mở trong tab riêng. Phần đầu cho biết ai muốn merge bao nhiêu commit, từ nhánh nào vào nhánh nào, và bao nhiêu check đã qua. Bên dưới có bốn tab: **Conversation** (mô tả và bình luận, bạn bình luận được ngay ở đó), **Commits**, **Checks** (kèm thời gian chạy của từng check và link tới lần chạy) và **Files changed** (diff của từng file, nơi bạn [review thay đổi](#review-thay-đổi)). Cột bên chứa thẻ merge, các check, người review, label và những issue mà pull request sẽ đóng.
+Pull request mở trong tab riêng. Phần đầu cho biết ai muốn merge bao nhiêu commit, từ nhánh nào vào nhánh nào, và bao nhiêu check đã qua. Bên dưới có bốn tab: **Conversation** (mô tả và bình luận, bạn bình luận được ngay ở đó), **Commits**, **Checks** (kèm thời gian chạy của từng check và link tới lần chạy) và **Files changed** (diff của từng file, nơi bạn [review thay đổi](#reviewing-the-changes)). Cột bên chứa thẻ merge, các check, người review, label và những issue mà pull request sẽ đóng.
 
-**Close pull request** (hoặc **Reopen** với pull request đã đóng) nằm cạnh nút **Comment**. Pull request đã merge thì không đóng hay mở lại được. **New pull request** trong danh sách mở trang compare của GitHub trên trình duyệt.
+**Close pull request** (hoặc **Reopen** với pull request đã đóng) nằm cạnh nút **Comment**. Pull request đã merge thì không đóng hay mở lại được. **New pull request** trong danh sách mở [form](#new-pull-request) cho bản checkout repo của dự án, hoặc trang compare của GitHub trên trình duyệt khi dự án không có.
 
-### Review thay đổi
+### Review thread và reaction
+
+**Conversation** liệt kê các bình luận để trên dòng của diff, theo từng thread: thread đang mở đứng trước, rồi xếp theo phản hồi mới nhất. Mỗi thread cho biết nó nói về file nào, dòng nào, và dòng đó đã đổi từ lúc ấy chưa (**Outdated**).
+
+- **Reply** trả lời trong thread. Khi không gửi được, nội dung vẫn nằm trong ô.
+- **Resolve** đóng thread và gập nó lại; **Unresolve** mở lại. Hai nút này chỉ có khi GitHub cho phép bạn.
+- Thêm reaction vào mô tả, bình luận hoặc bình luận review, hay bấm vào reaction đang có để cùng thả hoặc gỡ cái của bạn.
+
+### Review các thay đổi
 
 **Files changed** liệt kê các file kèm số dòng thêm, bớt. Bấm vào một file để đọc diff; lúc đó Zode mới hỏi GitHub. Diff quá dài (hơn 1.500 dòng), diff bị GitHub bỏ qua vì quá lớn, và file nhị phân đều được ghi rõ, kèm nút **Open on GitHub**.
 
@@ -129,11 +141,22 @@ Review được gửi cho đúng commit mà bạn đã xem diff. Nếu trong lú
 
 Mỗi review chỉ gửi một lần. GitHub từ chối thì Zode hiện lý do và giữ nguyên mọi thứ bạn đã viết. Khi mất câu trả lời nên không biết review đã tới chưa, Zode không gửi lại cho tới khi bạn xem pull request và xác nhận nó đã có ở đó hay chưa.
 
+### Pull request mới
+
+{#action git::CreatePullRequest} mở form cho nhánh bạn đang checkout:
+
+- **Into** mặc định là nhánh mặc định. Với fork, chọn giữa repo gốc và chính fork đó.
+- **Title** lấy sẵn tiêu đề của issue được liên kết hoặc của commit cuối, còn **Description** lấy template pull request của repo. **Write with Agent** nhờ agent của ô commit viết cả hai từ các thay đổi của nhánh.
+- Khi worktree được tạo cho một issue, **Close issue #… when it is merged** thêm một dòng `Fixes`, trừ khi mô tả đã đóng issue đó. GitHub chỉ đóng issue khi thay đổi đã vào nhánh mặc định.
+- **Open as a draft** mở ở dạng draft.
+
+Nhánh chưa push sẽ được push trước, dưới đúng tên của nó và không bao giờ force. Nhánh mặc định của repo không bao giờ được push cho việc này: hãy tạo một nhánh cho thay đổi. Thay đổi chưa commit không nằm trong đó, và form cho biết có bao nhiêu. Nếu nhánh đã có pull request đang mở vào cùng nhánh đích, form đưa ra pull request đó. Khi có lỗi, những gì bạn đã gõ và chọn vẫn còn, kể cả khi đóng form rồi mở lại trước lúc Zode khởi động lại. Phần do agent viết thì được viết lại.
+
 ### Checkout pull request
 
 **Check out** lấy nhánh của pull request từ git remote trỏ tới repo đang chọn rồi chuyển sang nó, trong một nhánh cục bộ mặc định tên `pr-<number>-<branch>`. Bạn sửa được tên; tên git không nhận, tên bắt đầu bằng `-` và tên có ký tự ẩn đều bị từ chối. Nếu nhánh đã có, Zode hỏi chuyển sang nhánh đó, giữ nguyên như cũ, hay dùng tên khác. Khi còn thay đổi chưa commit, Zode dừng và nhờ bạn commit hoặc stash trước.
 
-Nhánh cục bộ theo dõi nhánh của pull request, nên pull sẽ lấy về những gì người khác đã push lên đó. Vì hai nhánh khác tên, trước khi push Zode hỏi bạn muốn đẩy [trở lại pull request](./git.md#cấu-hình-push) hay lên một nhánh mới.
+Nhánh cục bộ theo dõi nhánh của pull request, nên pull sẽ lấy về những gì người khác đã push lên đó. Vì hai nhánh khác tên, trước khi push Zode hỏi bạn muốn đẩy [trở lại pull request](./git.md#push-configuration) hay lên một nhánh mới.
 
 Pull request từ **fork** được lấy từ `refs/pull/<number>/head`. GitHub không nhận push lên đó, nên nhánh cục bộ của nó không theo dõi nhánh nào. Trước khi lấy về, Zode cảnh báo ai viết và nó đến từ đâu: checkout xong, mã này chạy trong một worktree đã tin cậy, nơi settings dự án, task, build script và language server của nó có thể chạy mà không hỏi. Chỉ checkout khi bạn tin nó. Cảnh báo hiện ra mọi lần, và sau đó Zode không tự chạy gì cho bạn.
 

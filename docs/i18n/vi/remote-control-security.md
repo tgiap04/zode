@@ -200,18 +200,18 @@ luận, review, merge pull request của nhánh. Nó vốn đã có shell nên k
 quyền gì; những kiểm tra dưới đây để một lần bấm nhầm hay một lần rớt mạng không gây
 hại. Máy này tự kiểm tra, bất kể điện thoại nói gì.
 
-- Thư mục ở Restricted Mode, hoặc chưa được xét tin cậy, chỉ được xem, không sửa.
+- Thư mục ở Restricted Mode, hoặc chưa được xét tin cậy, chỉ được xem,
+  không được sửa.
 - Chỉ nhận đường dẫn nằm trong thư mục đang mở. File riêng tư, file bị loại và
   symlink không được hiện cũng không được ghi.
-- File, phần đã stage hay pull request không còn như điện thoại đã hiện thì được để
-  nguyên. File đang có phần sửa chưa lưu trên máy này cũng vậy.
-- Push chỉ đi tới đúng remote và nhánh điện thoại đã hiện, không bao giờ vào nhánh mà
-  nhánh mới tách ra từ đó.
+- File, phần đã stage hay pull request không còn như điện thoại đã hiện thì
+  được để nguyên, file đang có phần sửa chưa lưu trên máy này cũng vậy.
+- Push chỉ đi tới đúng remote và nhánh điện thoại đã hiện, không bao giờ vào
+  nhánh mà nhánh mới được tách ra.
 - Thay đổi nào chạy quá 10 phút thì bị dừng, và khi bạn quên thiết bị cũng vậy.
 - Một thay đổi chỉ được làm một lần, kể cả khi nó đến hai lần.
-- Passphrase và đăng nhập không bao giờ được hỏi trên điện thoại, và không token nào
-  được gửi tới đó. Việc trên GitHub dùng tài khoản đã đăng nhập ở Zode này, đứng tên
-  bạn.
+- Passphrase và đăng nhập không bao giờ được hỏi trên điện thoại, không token nào được gửi
+  tới đó. Việc trên GitHub dùng tài khoản đã đăng nhập ở Zode này, đứng tên bạn.
 - Mỗi thay đổi hiện một toast nêu tên thiết bị.
 
 Không có thiết lập nào cho một thiết bị đã ghép đôi chỉ được xem. Muốn một thiết bị

@@ -313,7 +313,7 @@ TBD: Centered layout related settings
 
 ### Thanh trạng thái
 
-`claude_usage_button` và `codex_usage_button` cũng truy cập được bằng cách bấm chuột phải vào chỉ báo mức dùng trên thanh trạng thái; `agent_usage_display` truy cập được từ nút chuyển Detailed/Compact trong bảng mức dùng (bấm chuột trái vào chỉ báo để mở) — xem [Chỉ báo mức dùng agent](./agent-usage.md) để biết bảng và menu đi kèm.
+Các setting `*_usage_button` cũng truy cập được bằng cách bấm chuột phải vào chỉ báo mức dùng trên thanh trạng thái; `agent_usage_display` và `agent_usage_percent` truy cập được từ menu **Usage options** trong bảng mức dùng (bấm chuột trái vào chỉ báo để mở). Xem [Chỉ báo mức dùng agent](./agent-usage.md) để biết bảng và menu đi kèm.
 
 Bấm chuột phải vào phần _trống_ của thanh trạng thái (không trúng nút nào) sẽ mở menu gồm mọi mục có thể bật/tắt bên dưới, cộng thêm năm mục khác nằm ngoài `status_bar` — các nút tìm kiếm, language server, chẩn đoán, dung lượng dự án và giữ màn hình luôn sáng. Xem [Tất cả cài đặt § Thanh trạng thái](./reference/all-settings.md#status-bar) để biết danh sách đầy đủ, cách menu nhóm chúng theo phía, và việc ẩn một mục qua menu thực sự làm gì (nó bỏ hẳn entity của mục đó, không chỉ bỏ phần vẽ).
 
@@ -346,10 +346,36 @@ Bấm chuột phải vào phần _trống_ của thanh trạng thái (không tr�
     // Show/hide Codex's subscription quota in the status bar.
     // Defaults to true.
     "codex_usage_button": true,
-    // How much of an agent's quota the status bar and usage panel show.
-    // "detailed" shows every window the agent reports; "compact" shows only
-    // the window closest to running out. Defaults to "detailed".
-    "agent_usage_display": "detailed",
+    // Use your Claude Code login to check usage, credits and inactive
+    // accounts. When false, only what a running session reports is shown.
+    // Defaults to true.
+    "claude_usage_polling": true,
+    // The same as above for the other agents. Each defaults to true, and an
+    // agent that is not set up on your machine takes no space.
+    "copilot_usage_button": true,
+    "antigravity_usage_button": true,
+    "opencode_go_usage_button": true,
+    "gemini_usage_button": true,
+    "cursor_usage_button": true,
+    "minimax_usage_button": true,
+    "zcode_usage_button": true,
+    "deepseek_usage_button": true,
+    "grok_usage_button": true,
+    "kimi_usage_button": true,
+    "mistral_vibe_usage_button": true,
+    "muse_usage_button": true,
+    // Let Zode read Cursor Agent's token from the macOS keychain, which asks
+    // you to allow it. Defaults to false.
+    "cursor_usage_from_keychain": false,
+    // How much of an agent's quota the status bar and usage popover show.
+    // "compact" shows one percentage per agent; "detailed" shows each window
+    // that still matters. Defaults to "compact".
+    "agent_usage_display": "compact",
+    // Whether to show how much is "used" or "remaining". Defaults to "used".
+    "agent_usage_percent": "used",
+    // A template that replaces each agent's numbers in the status bar.
+    // Defaults to "" (the numbers as usual).
+    "agent_usage_format": "",
     // Show/hide the activity indicator (language-server status, extension
     // operations, updates and git operations).
     // Defaults to true.

@@ -96,7 +96,7 @@ Trong tab Git Graph, bấm chuột phải vào một commit, ở dòng của nó
 - **Copy SHA** sao chép mã hash đầy đủ của commit.
 - **Open** mở diff của commit.
 
-Không cherry-pick hay revert được merge commit ở đây, và ba mục đầu không chạy khi đang có [merge, rebase, cherry-pick hoặc revert dở dang](#thao-tác-git-đang-dở-dang). Cherry-pick hoặc revert gặp xung đột sẽ dừng lại chờ bạn hoàn tất.
+Không cherry-pick hay revert được merge commit ở đây, và ba mục đầu không chạy khi đang có [merge, rebase, cherry-pick hoặc revert dở dang](#paused-git-operations). Cherry-pick hoặc revert gặp xung đột sẽ dừng lại chờ bạn hoàn tất.
 
 Các thao tác này cũng dùng được trong dự án từ xa và chạy trên máy chủ. Nếu máy chủ đang chạy Zode bản cũ, bạn sẽ được báo như vậy; hãy kết nối lại để cập nhật.
 
@@ -107,6 +107,20 @@ Bạn xem được mọi thay đổi Git ghi nhận trong Zode bằng cách mở
 Mọi thay đổi hiển thị trong Project Diff hoạt động y như bất kỳ multibuffer nào khác: chúng đều là các đoạn file có thể sửa được.
 
 Bạn có thể stage hoặc unstage từng hunk cũng như cả file bằng các nút trên thanh tab hoặc phím tắt tương ứng.
+
+### So với một nhánh hoặc tag
+
+{#action git::BranchDiff} cho thấy nhánh của bạn đổi những gì so với nhánh mặc định. Nút **Base:** trên thanh đầu cho chọn nhánh hoặc tag khác. Zode nhớ lựa chọn cho từng repository đến khi đóng cửa sổ.
+
+### Ảnh
+
+Ảnh có thay đổi được liệt kê phía trên phần chữ của Project Diff. Chọn một ảnh trong bảng Git cũng mở khung xem này, còn trong một commit thì bấm **View Image** ở đầu file. Bạn thấy bản trước và bản sau, kèm kích thước theo pixel và byte:
+
+- **Side by Side**: đặt cạnh nhau.
+- **Swipe**: chồng cùng một chỗ, kéo đường phân cách để xem nhiều bản này hay bản kia.
+- **Onion Skin**: bản mới phủ lên bản cũ, kéo để chỉnh độ mờ.
+
+Ảnh mới thêm hoặc đã xoá thì chỉ có một bản. Xem được PNG, JPEG, WebP, GIF, SVG, BMP, TIFF, ICO và PNM; SVG vẫn có cả diff dạng chữ. File quá 20 MiB thì không được tải, ảnh quá 67 megapixel cũng vậy. GIF có các khung hình chiếm hơn 512 MiB bộ nhớ thì chỉ chạy những khung đầu. Bản nào repository cất trong Git LFS thì không so sánh được, Zode sẽ ghi rõ ngay tại chỗ của bản đó.
 
 ### Tô sáng diff theo từ
 
@@ -148,20 +162,6 @@ Xem [Cấu hình Zode](./configuring-zode.md) để biết thêm về Settings E
 - **Unified**: Hiển thị thay đổi nội tuyến với phần thêm và xoá trong một khung nhìn. Hữu ích để tập trung vào các thay đổi ở từng dòng.
 
 Bạn có thể chuyển giữa các chế độ bất cứ lúc nào. Lựa chọn của bạn áp dụng cho [Project Diff](#project-diff), [File History](#file-history) và [Stash Diff View](#stash-diff-view). Các khung nhìn diff này hoạt động như [multibuffer](./multibuffers.md), cho phép bạn sửa nhiều đoạn cùng lúc.
-
-### So với một nhánh hoặc tag
-
-{#action git::BranchDiff} cho thấy nhánh của bạn đổi những gì so với nhánh mặc định. Nút **Base:** trên thanh đầu cho chọn nhánh hoặc tag khác. Zode nhớ lựa chọn cho từng repository đến khi đóng cửa sổ.
-
-### Ảnh
-
-Ảnh có thay đổi được liệt kê phía trên phần chữ của Project Diff. Chọn một ảnh trong bảng Git cũng mở khung xem này, còn trong một commit thì bấm **View Image** ở đầu file. Bạn thấy bản trước và bản sau, kèm kích thước theo pixel và byte:
-
-- **Side by Side**: đặt cạnh nhau.
-- **Swipe**: chồng cùng một chỗ, kéo đường phân cách để xem nhiều bản này hay bản kia.
-- **Onion Skin**: bản mới phủ lên bản cũ, kéo để chỉnh độ mờ.
-
-Ảnh mới thêm hoặc đã xoá thì chỉ có một bản. Xem được PNG, JPEG, WebP, GIF, SVG, BMP, TIFF, ICO và PNM; SVG vẫn có cả diff dạng chữ. File quá 20 MiB thì không được tải, ảnh quá 67 megapixel cũng vậy. GIF có các khung hình chiếm hơn 512 MiB bộ nhớ thì chỉ chạy những khung đầu. Bản nào repository cất trong Git LFS thì không so sánh được, Zode sẽ ghi rõ ngay tại chỗ của bản đó.
 
 ## File History
 
@@ -221,6 +221,19 @@ Zode có hai ô nhập commit:
 1. Ô thứ nhất nằm ở đầu bảng Git, trong mục **Changes**, phía trên danh sách file. Nhấn {#kb git::Commit} sẽ commit ngay mọi thay đổi đã stage.
 2. Ô thứ hai mở được bằng action {#action git::ExpandCommitEditor} hoặc nhấn {#kb git::ExpandCommitEditor} khi đang focus ở ô commit của bảng Git.
 
+### Khi hook từ chối commit
+
+Commit bị hook, hoặc chính Git, từ chối sẽ để lại một thanh phía trên ô commit. **View Log** cho xem những gì đã in ra, còn **Fix with Agent** đưa một prompt kèm phần cuối của những dòng đó vào ô nhập của một agent. Prompt yêu cầu agent sửa code, không lách qua hook, và không commit.
+
+### Commit trong nhiều repository
+
+Khi một task trải qua nhiều repository của dự án, {#action git::CommitSeveralRepositories}, cũng có trong menu cạnh nút push, commit chúng với cùng một message. Đánh dấu các repository, rồi chọn có push chúng và mở pull request cho từng cái không.
+
+- Nếu có bất cứ gì đã stage ở một repository thì ở tất cả chỉ commit các thay đổi đã stage. Nếu không thì commit các file đã đổi, còn file mới chỉ khi chọn **Add new files too**. Repository mà mọi thay đổi bị bỏ ra theo cách này thì cũng không được push.
+- Với pull request, mỗi repository phải đang ở một nhánh riêng. Repository đang ở nhánh mặc định được để nguyên, không commit hay push gì.
+- Chúng được xử lý lần lượt, repository nằm bên trong repository khác đi trước. Cái lỗi không chặn những cái còn lại; dòng của nó ghi lý do, và **Try Again** làm tiếp phần còn dở. Repository có một cái lỗi nằm bên trong thì được để nguyên. Khi hook từ chối commit, những gì Zode đã stage cho nó được unstage lại.
+- Nhánh được push lên remote mà nó theo dõi, hoặc lên `origin` dưới đúng tên của nó. Khi cấu hình Git của bạn đẩy nó đi nơi khác (`remote.pushDefault`, `pushRemote` hoặc `pushurl`), Zode không push mà báo cho bạn.
+
 ### Hoàn tác một commit
 
 Ngay khi bạn commit trong Zode, bảng Git hiển thị dòng tiêu đề của commit dưới ô commit. Bấm vào đó để mở chi tiết commit, hoặc rê chuột lên để xem nhanh.
@@ -247,11 +260,11 @@ Tạo nhánh mới bằng {#action git::Branch} hoặc chuyển sang nhánh có 
 
 ## Worktree
 
-Tạo worktree từ bảng **Branches**: đó là bản checkout thứ hai của repository, có nhánh riêng, để agent làm việc mà không đụng tới file của bạn. Project có nhiều repository thì đánh dấu những cái cần worktree; mỗi cái được một worktree với cùng tên nhánh. Nếu bạn mở thư mục chứa các repository, chỉ cái bạn chọn được đánh dấu, và cửa sổ mới hiện các worktree mà không kèm thư mục đó. **Open in New Worktree** trong menu của một nhánh có sẵn sẽ mở chính nhánh đó trong worktree, nên commit ở đó nằm trên nhánh ấy. Git chỉ cho một nhánh checkout ở một nơi: nhánh đang mở chỗ khác thì được mở tại cùng commit nhưng không gắn với nhánh. Muốn tạo worktree cho một issue trên GitHub, dùng [**New worktree…**](./github.md#issue) trên issue.
+Tạo worktree từ bảng **Branches**: đó là bản checkout thứ hai của repository, có nhánh riêng, để agent làm việc mà không đụng tới file của bạn. Project có nhiều repository thì đánh dấu những cái cần worktree; mỗi cái được một worktree với cùng tên nhánh. Nếu bạn mở thư mục chứa các repository, chỉ cái bạn chọn được đánh dấu, và cửa sổ mới hiện các worktree mà không kèm thư mục đó. **Open in New Worktree** trong menu của một nhánh có sẵn sẽ mở chính nhánh đó trong worktree, nên commit ở đó nằm trên nhánh ấy. Git chỉ cho một nhánh checkout ở một nơi: nhánh đang mở chỗ khác thì được mở tại cùng commit nhưng không gắn với nhánh. Muốn tạo worktree cho một issue trên GitHub, dùng [**New worktree…**](./github.md#work-on-an-issue-in-a-worktree) trên issue.
 
 ### Nhánh mới bắt đầu từ đâu
 
-Mặc định nhánh mới bắt đầu từ `HEAD`. Muốn bắt đầu từ chỗ khác, điền ô **Base** ở tab **Name** bằng một nhánh local hay remote, một tag hoặc một commit, hoặc chọn trong danh sách. Zode kiểm tra trước khi tạo bất cứ thứ gì. Khi đánh dấu nhiều repository, repository nào không có base đó sẽ được nêu tên và không worktree nào được tạo. Nhánh mới không theo dõi base ở remote, nên lần push đầu tiên sẽ lên một nhánh cùng tên với nó. Nhánh mới chỉ theo dõi nhánh remote khi bạn checkout nhánh đó và giữ nguyên tên, hoặc khi bạn checkout một pull request.
+Mặc định nhánh mới bắt đầu từ `HEAD`. Muốn bắt đầu từ chỗ khác, điền ô **Base** ở tab **Name** bằng một nhánh local hay remote, một tag hoặc một commit, hoặc chọn trong danh sách. Zode kiểm tra trước khi tạo bất cứ thứ gì. Khi đánh dấu nhiều repository, repository nào không có base đó sẽ được nêu tên và không worktree nào được tạo. Nhánh mới không theo dõi base ở remote, nên lần push đầu tiên sẽ lên một nhánh cùng tên với nó. Nhánh mới chỉ theo dõi nhánh remote khi bạn checkout nhánh đó và giữ nguyên tên, hoặc khi bạn [checkout một pull request](./github.md#checking-out-a-pull-request).
 
 ### Chỉ checkout vài thư mục
 
@@ -266,13 +279,13 @@ Khi đã chọn agent mà để trống ô tên, Zode tự nghĩ ra tên nhánh.
 Worktree mới chỉ có những gì đã commit, nên thiếu các file như `.env`. Có hai cách đưa chúng sang:
 
 - **Sao chép**: liệt kê file trong `.worktreeinclude` ở gốc repository, theo cú pháp của `.gitignore`. Những file mà Git bỏ qua sẽ được chép từ checkout chính. Hãy commit file này để mọi người cùng có.
-- **Liên kết**: liệt kê thư mục trong [`git_worktree_shared_directories`](./reference/all-settings.md), ví dụ `node_modules`. Các worktree dùng chung thư mục của checkout chính, không chép gì, và sửa ở một nơi thì nơi nào cũng thấy. Thư mục mà Git không bỏ qua ở repository nào thì repository đó không được liên kết. Trên Windows, thư mục từng có file trong một commit nào đó cũng bị bỏ qua và Zode sẽ báo: checkout commit ấy trong worktree sẽ sửa file của checkout chính.
+- **Liên kết**: liệt kê thư mục trong [`git_worktree_shared_directories`](./reference/all-settings.md#git-worktree-shared-directories), ví dụ `node_modules`. Các worktree dùng chung thư mục của checkout chính, không chép gì, và sửa ở một nơi thì nơi nào cũng thấy. Thư mục mà Git không bỏ qua ở repository nào thì repository đó không được liên kết. Trên Windows, thư mục từng có file trong một commit nào đó cũng bị bỏ qua và Zode sẽ báo: checkout commit ấy trong worktree sẽ sửa file của checkout chính.
 
 Nếu có thứ không đưa sang được, worktree vẫn được tạo và một thông báo cho biết còn thiếu gì. Với project remote, thông tin này chỉ có trong log của remote server. Gỡ worktree thì chỉ gỡ liên kết, còn nội dung được trỏ tới vẫn nguyên.
 
 ### Ghi chú và trạng thái
 
-Thẻ của mỗi worktree có thể gắn trạng thái (**To do**, **In progress**, **In review** hoặc **Done**), một ghi chú và issue mà nó được tạo cho. Đặt chúng từ menu của thẻ. Agent có [công cụ điều phối](./managing-agents.md#agent-khởi-chạy-agent-khác) có thể tự đặt trạng thái và ghi chú cho worktree của nó. Các thông tin này chỉ nằm trên máy bạn, không thuộc repository.
+Thẻ của mỗi worktree có thể gắn trạng thái (**To do**, **In progress**, **In review** hoặc **Done**), một ghi chú và issue mà nó được tạo cho. Đặt chúng từ menu của thẻ. Agent có [công cụ điều phối](./managing-agents.md#agents-that-start-agents) có thể tự đặt trạng thái và ghi chú cho worktree của nó. Các thông tin này chỉ nằm trên máy bạn, không thuộc repository.
 
 ### Pull request trên thẻ
 
@@ -290,7 +303,7 @@ Zode chưa hỏi GitHub gì cho đến khi bạn mở tab GitHub và đăng nh�
 
 ### Gỡ worktree
 
-Task gắn [hook `delete_worktree`](./tasks.md#hook-của-worktree) chạy trong worktree trước khi Zode gỡ nó, dù bạn gỡ từ thẻ, từ bộ chọn worktree hay khi dọn các worktree đã xong việc. Nếu task lỗi, hoặc sau 60 giây vẫn chưa xong, Zode hiện phần cuối output và hỏi bạn có vẫn gỡ worktree không. Trước khi chạy task, Zode kiểm tra xem Git có từ chối gỡ không, vì worktree còn thay đổi chưa commit, còn file chưa được theo dõi, có submodule hoặc đang bị khoá. Nếu có, Zode hiện lý do của Git, không chạy task và không gỡ gì. Khi không kiểm tra được, chẳng hạn vì remote server là bản cũ, Zode hỏi bạn trước.
+Task gắn [hook `delete_worktree`](./tasks.md#worktree-hooks) chạy trong worktree trước khi Zode gỡ nó, dù bạn gỡ từ thẻ, từ bộ chọn worktree hay khi dọn các worktree đã xong việc. Nếu task lỗi, hoặc sau 60 giây vẫn chưa xong, Zode hiện phần cuối output và hỏi bạn có vẫn gỡ worktree không. Trước khi chạy task, Zode kiểm tra xem Git có từ chối gỡ không, vì worktree còn thay đổi chưa commit, còn file chưa được theo dõi, có submodule hoặc đang bị khoá. Nếu có, Zode hiện lý do của Git, không chạy task và không gỡ gì. Khi không kiểm tra được, chẳng hạn vì remote server là bản cũ, Zode hỏi bạn trước.
 
 Khi dọn dẹp, Zode xem lại từng worktree ngay trước lúc gỡ, và giữ lại worktree đã được dùng tiếp từ khi danh sách hiện ra.
 
@@ -316,6 +329,10 @@ Mỗi xung đột có ba nút:
 - **Use Both**: Giữ cả hai bộ thay đổi, thay đổi của nhánh bạn đứng trước
 
 Bấm một nút để giải quyết xung đột đó. Các dấu xung đột bị xoá và thay bằng nội dung bạn chọn. Sau khi giải quyết hết xung đột trong một file, hãy stage và commit để hoàn tất merge.
+
+### Giải quyết xung đột bằng agent
+
+Trong lúc có file đang xung đột, bảng Git hiện **Fix with Agent** phía trên ô commit. Nút này đưa một prompt kèm tên các file đó vào ô nhập của agent đang chạy trong checkout đó, hoặc của một agent mới, và bạn là người gửi. Prompt chỉ yêu cầu sửa: stage, commit và tiếp tục merge hay rebase vẫn là việc của bạn.
 
 > **Mẹo:** Với xung đột phức tạp cần sửa tay, bạn có thể sửa thẳng file. Xoá các dấu xung đột (`<<<<<<<`, `=======`, `>>>>>>>`) và giữ nội dung bạn muốn.
 
@@ -372,8 +389,12 @@ Hiện Zode hỗ trợ liên kết tới bản lưu trữ của
 [GitHub](https://github.com),
 [GitLab](https://gitlab.com),
 [Bitbucket](https://bitbucket.org),
-[SourceHut](https://sr.ht) and
+[SourceHut](https://sr.ht) và
 [Codeberg](https://codeberg.org).
+
+### Tạo pull request
+
+{#action git::CreatePullRequest}, cũng có trong menu cạnh nút push, mở một form khi remote nằm trên `github.com` và bạn đã [đăng nhập GitHub trong Zode](./github.md#signing-in). Nếu không, nó mở trang của máy chủ lưu trữ trên trình duyệt. Xem [Pull request mới](./github.md#new-pull-request).
 
 ### Instance tự lưu trữ
 
@@ -410,10 +431,10 @@ hoặc đơn giản là bấm chuột phải và chọn `Copy Permalink` khi đ�
 
 Khi xem file có thay đổi, Zode hiển thị các diff hunk có thể mở rộng hoặc thu gọn để xem lại chi tiết:
 
-- **Expand all diff hunks**: {#action editor::ExpandAllDiffHunks} ({#kb editor::ExpandAllDiffHunks})
-- **Collapse all diff hunks**: Nhấn `Escape` (gắn với {#action editor::Cancel})
-- **Toggle selected diff hunks**: {#action editor::ToggleSelectedDiffHunks} ({#kb editor::ToggleSelectedDiffHunks})
-- **Navigate between hunks**: {#action editor::GoToHunk} và {#action editor::GoToPreviousHunk}
+- **Mở rộng mọi diff hunk**: {#action editor::ExpandAllDiffHunks} ({#kb editor::ExpandAllDiffHunks})
+- **Thu gọn mọi diff hunk**: Nhấn `Escape` (gắn với {#action editor::Cancel})
+- **Bật/tắt các diff hunk đang chọn**: {#action editor::ToggleSelectedDiffHunks} ({#kb editor::ToggleSelectedDiffHunks})
+- **Di chuyển giữa các hunk**: {#action editor::GoToHunk} và {#action editor::GoToPreviousHunk}
 
 > **Mẹo:** Phím `Escape` là cách nhanh nhất để thu gọn mọi diff hunk đã mở rộng và quay về cái nhìn tổng quát các thay đổi.
 
@@ -434,6 +455,10 @@ Khi xem file có thay đổi, Zode hiển thị các diff hunk có thể mở r�
 | {#action git::Pull}                       | {#kb git::Pull}                       |
 | {#action git::PullRebase}                 | {#kb git::PullRebase}                 |
 | {#action git::Fetch}                      | {#kb git::Fetch}                      |
+| {#action git::CreatePullRequest}          | {#kb git::CreatePullRequest}          |
+| {#action git::CommitSeveralRepositories}  | {#kb git::CommitSeveralRepositories}  |
+| {#action git::FixConflictsWithAgent}      | {#kb git::FixConflictsWithAgent}      |
+| {#action git::FixCommitWithAgent}         | {#kb git::FixCommitWithAgent}         |
 | {#action git::Diff}                       | {#kb git::Diff}                       |
 | {#action git::Restore}                    | {#kb git::Restore}                    |
 | {#action git::RestoreFile}                | {#kb git::RestoreFile}                |

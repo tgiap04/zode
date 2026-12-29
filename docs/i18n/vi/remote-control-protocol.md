@@ -248,26 +248,27 @@ Bản tóm tắt agent và bản tóm tắt terminal còn có thể nói chúng 
 đang mở nào: `worktree_id` là id mà `files_list` gán cho thư mục đó ở cấp trên
 cùng (với thư mục trên host từ xa thì có token của host ở trước, `{token}:{id}`,
 giống mục phiên), và `project` là tên thư mục, tối đa 200 ký tự. Thư mục đó là
-thư mục đang mở sâu nhất chứa thư mục làm việc của CLI agent hay của shell
-trong terminal, tìm trước trong các thư mục của chính workspace chứa tab hay
-terminal đó; nhờ vậy một thư mục mở ở hai cửa sổ được gọi theo bản ở cửa sổ
-chứa nó. Tab mà CLI chưa chạy thuộc thư mục nó được mở để bắt đầu: thư mục
+thư mục đang mở sâu nhất chứa thư mục làm việc của CLI agent hay của shell trong
+terminal, tìm trước trong các thư mục của chính workspace chứa tab hay terminal
+đó, nên một thư mục mở ở hai cửa sổ được gọi theo bản ở cửa sổ chứa mục đó.
+Tab mà CLI chưa chạy thuộc thư mục nó được mở để bắt đầu: thư mục
 `agent_open` nêu. Tab hay terminal không rõ thư mục làm việc, ví dụ shell trên
 host từ xa, thuộc thư mục đầu tiên của workspace chứa nó. Hai trường cùng bị bỏ
 khi host không biết, hoặc khi biết thư mục làm việc nhưng nó nằm ngoài mọi thư
-mục đang mở (shell đã `cd ~`). Hai trường cũng bị bỏ với thư mục có id trùng với
+mục đang mở
+(shell đã chuyển tới `~`). Hai trường cũng bị bỏ với thư mục có id trùng với
 một thư mục khác, như hai cửa sổ từ xa trên cùng một host có thể gặp: thiết bị
 không được gom nhóm hay mở theo id như vậy. Mở hoặc đóng một thư mục thì host
-gửi `agent_update` cho mỗi tab có thư mục thay đổi, và gửi lại `terminal_list`;
-terminal mới được liệt kê lại khi nó đã vào một workspace, vì đến lúc đó mới
-biết nó thuộc thư mục nào.
+gửi `agent_update` cho mỗi tab có thư mục thay đổi, và gửi lại
+`terminal_list`; terminal mới được liệt kê lại khi nó đã vào một
+workspace, vì đến lúc đó mới biết nó thuộc thư mục nào.
 
 `capabilities` trong `hello_ack` liệt kê những gì host phục vụ: luôn có `terminal`,
 rồi `files`, `ide` và `sessions` theo thứ tự đó, mỗi cái chỉ khi nó được phục vụ,
 rồi `upload` khi nó được phục vụ, rồi `open` khi nó được phục vụ (đi cùng
-`sessions`), rồi `workspace` khi nó được phục vụ (đi cùng `files`), và cuối cùng luôn
-có `push`.
-Yêu cầu mà capability của nó thiếu sẽ được trả lời bằng `error` code
+`sessions`), rồi `workspace` khi nó được phục vụ (đi cùng `files`), và `push` ở cuối,
+lúc nào cũng có. Yêu cầu
+mà capability của nó thiếu sẽ được trả lời bằng `error` code
 `unsupported`.
 
 Sau `terminal_attach`, đầu ra terminal chảy Zode → trình duyệt và phím gõ
@@ -382,7 +383,7 @@ không dùng cái này.
   có file.
 - **Terminal.** Một project server giữ tối đa 16 terminal cho controller của nó
   cùng lúc, và terminal còn đang đóng vẫn được tính cho tới khi tiến trình của nó
-  được thu dọn. Cái thứ thêm bị từ chối với thông điệp "too many terminals: at most 16 may
+  được thu dọn. Thêm một cái nữa thì bị từ chối với thông điệp "too many terminals: at most 16 may
   be open at once".
 - **Phiên bản.** Thông điệp của project server chỉ tương thích giữa các
   bản build giống hệt nhau, và ở phiên bản này không có gì được tải lên qua relay. Vì vậy
@@ -396,7 +397,8 @@ không dùng cái này.
 
 ### File
 
-Duyệt chỉ đọc các thư mục đang mở trên host. Ở đây không có gì ghi, và không
+Duyệt chỉ đọc các thư mục đang mở trên host. Ở đây không có gì ghi (thiết bị
+thay đổi file thì làm qua [kênh workspace](#workspace-channel)), và không
 chương trình nào được chạy để tạo diff.
 
 - **Capability.** Host chỉ liệt kê `files` trong `hello_ack` `capabilities` khi
@@ -645,20 +647,22 @@ nằm ở đâu.
   Thiết bị chỉ gửi `file_upload` cho host có liệt kê nó.
 - **Stream.** `stream_id` do thiết bị chọn: từ 1 tới `0x7fffffff`, và không
   trùng stream mà phiên này đang dùng cho terminal, project server hay một lần
-  tải lên khác; ngoài ra là `malformed`. Ngay sau `file_upload`, không chờ trả
-  lời, thiết bị gửi `size` byte bằng frame data trên stream đó và kết thúc bằng
-  một frame data rỗng.
-- **Trả lời.** Khi stream đã kết thúc và file đã được ghi hẳn xuống đĩa, host trả
-  `file_uploaded` kèm `path` tuyệt đối của file trên host. Mọi lời từ chối là
-  `error` kèm `request_id`. Sau khi từ chối, host bỏ đi mọi thứ còn tới trên
-  stream đó cho tới hết, vì chúng đã trên đường tới; không nói gì thêm về nó.
+  tải lên khác; ngoài ra là `malformed`. Thiết bị gửi `size` byte bằng frame
+  data trên stream đó ngay sau `file_upload`, không chờ trả lời, và
+  kết thúc bằng một frame data rỗng.
+- **Trả lời.** Khi stream đã kết thúc và file đã được ghi hẳn xuống đĩa, host
+  trả `file_uploaded` kèm `path` tuyệt đối của file trên host.
+  Mọi lời từ chối là `error` kèm `request_id`. Sau khi từ chối, host
+  bỏ đi mọi thứ còn tới trên stream đó cho tới hết, vì chúng đã
+  trên đường tới; không nói gì thêm về nó.
 - **Lưu ở đâu.** Mỗi lần tải lên có một thư mục riêng trong thư mục tạm của hệ
-  thống, riêng cho từng người dùng: `<temp>/zode-uploads-<uid>/<16 chữ số hex ngẫu nhiên>/<name>`
-  trên macOS và Linux, `<temp>\zode-uploads\<16 chữ số hex ngẫu nhiên>\<name>` trên
+  thống, riêng cho từng người dùng: `<temp>/zode-uploads-<uid>/<16 chữ số hex ngẫu nhiên>/<name>` trên
+  macOS và Linux, `<temp>\zode-uploads\<16 chữ số hex ngẫu nhiên>\<name>` trên
   Windows. Chỉ người dùng của host đọc được (`0600`, các thư mục `0700`). Trên
-  macOS và Linux, host tạo `zode-uploads-<uid>` với quyền `0700` nếu chưa có, và
-  từ chối bằng `internal` nếu thứ đang nằm đó là liên kết, không phải thư mục,
-  thuộc người dùng khác, hoặc nhóm hay người khác mở được.
+  macOS và Linux, host tạo `zode-uploads-<uid>` với quyền `0700` nếu chưa có,
+  và từ chối bằng `internal` nếu thứ đang nằm đó là liên kết,
+  không phải thư mục, thuộc người dùng khác, hoặc nhóm hay
+  người khác mở được.
 - **Tên.** `name` trống hoặc chỉ có khoảng trắng là `malformed`. Mọi tên khác
   được làm sạch theo cùng một cách trên mọi hệ thống, để đường dẫn đưa vào
   prompt hay dòng lệnh shell đều an toàn:
@@ -668,13 +672,13 @@ nằm ở đâu.
      (khoảng trắng, dấu câu, cú pháp shell, ký tự điều khiển, ký tự vô hình
      và ký tự đổi chiều chữ) thành `-`, và nhiều `-` liền nhau gộp thành một.
   3. Bỏ `.` và `-` ở đầu, và `.` và `-` ở cuối.
-  4. Cắt còn tối đa 100 byte UTF-8, không bao giờ cắt giữa một ký tự, giữ phần
-     mở rộng nếu phần đó, tính cả dấu chấm, không quá 16 byte; `.` hay `-` mà
-     lần cắt để lại ở cuối cũng bị bỏ.
-  5. Nếu phần trước dấu chấm đầu tiên khi đó là tên thiết bị của Windows
-     (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` tới `COM9`, `LPT0`
-     tới `LPT9`, `COM¹` tới `COM³`, `LPT¹` tới `LPT³`, hoa thường gì cũng vậy)
-     thì thêm `_` ở đầu.
+  4. Cắt còn tối đa 100 byte UTF-8, không bao giờ cắt giữa một ký tự, giữ
+     phần mở rộng nếu phần đó, tính cả dấu chấm, không quá 16 byte; dấu
+     `.` hay `-` mà lần cắt để lại ở cuối cũng bị bỏ.
+  5. Nếu phần trước dấu chấm đầu tiên khi đó là tên thiết bị của Windows (`CON`,
+     `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` tới `COM9`, `LPT0` tới
+     `LPT9`, `COM¹` tới `COM³`, `LPT¹` tới `LPT³`, hoa thường gì cũng vậy), thì thêm `_` ở
+     đầu.
 
   Tên không còn gì, như `..` hay `dir/`, thì gọi là `upload`.
 
@@ -730,19 +734,22 @@ không kèm `worktree_id`.
   làm đổi trạng thái tin cậy nào trên máy. Một id mà hai thư mục khác nhau cùng mang,
   như hai cửa sổ từ xa trên cùng một host có thể gặp, cũng không mở gì: server
   của mỗi cửa sổ tự đánh số thư mục từ đầu.
-- **Trả lời.** `terminal_opened` mang `id` mà terminal có trong `terminal_list`.
-  `agent_opened` mang `id` mà tab có trong `agent_list` và `agent_update` ngay
-  lúc đó: `agent-<n>`, vì CLI chưa chạy. Khi terminal của CLI chạy, tab chuyển
-  sang id `terminal-<n>` của terminal đó: host gửi `agent_list` không còn
-  `agent-<n>`, rồi `agent_update` cho `terminal-<n>` với cùng `worktree_id` và
-  `agent`. Thiết bị muốn theo dõi tab thì coi mục đầu tiên có cùng `worktree_id`
-  và `agent` mà trước đó chưa có là chính tab đó.
+- **Trả lời.** `terminal_opened` mang `id` mà terminal được liệt kê
+  trong `terminal_list`. `agent_opened` mang `id` mà tab được liệt kê trong
+  `agent_list` và `agent_update` ngay lúc đó: `agent-<n>`, vì CLI của nó
+  chưa chạy. Khi terminal của CLI chạy, tab được liệt kê theo id
+  `terminal-<n>` của terminal đó: host gửi một `agent_list` không còn
+  `agent-<n>`, rồi một `agent_update` cho `terminal-<n>` với cùng
+  `worktree_id` và `agent`. Thiết bị muốn theo dõi tab thì coi mục
+  đầu tiên có cùng `worktree_id` và `agent` mà trước đó chưa được liệt kê
+  là chính tab đó.
 - **Thông báo.** Host hiện "<thiết bị> opened a terminal in <thư mục>" hoặc
-  "<thiết bị> opened an agent in <thư mục>" ở workspace được mở, và ở workspace
-  đang ở trước của cửa sổ đó nếu là workspace khác, sau khi terminal hay tab đã
-  mở xong; lần mở bị từ chối hay thất bại thì không hiện gì. Lần mở host đã nhận
-  thì vẫn chạy xong và được thông báo, kể cả khi thiết bị ngắt kết nối, câu trả
-  lời quá hạn, thiết bị bị huỷ ghép đôi hay remote control bị tắt.
+  "<thiết bị> opened an agent in <thư mục>" ở workspace được mở, và
+  ở workspace đang ở trước của cửa sổ đó nếu là workspace khác, sau khi
+  terminal hay tab đã mở xong; lần mở bị từ chối hay thất bại thì không hiện gì.
+  Lần mở host đã nhận thì vẫn chạy xong và được thông báo, kể cả khi
+  thiết bị ngắt kết nối, câu trả lời quá hạn, thiết bị bị huỷ ghép đôi hay
+  remote control bị tắt.
 - **Giới hạn.** Mỗi thiết bị mở một thứ một lúc, tính trên mọi phiên của nó, và
   tối đa 10 lần mở trong 60 giây bất kỳ cho mỗi thiết bị; kết nối lại không xoá
   được số đếm này. Lần bị từ chối không tính. Một lần mở được tính là đang chạy
@@ -776,11 +783,12 @@ nhận báo lỗi. Chúng đi trên một stream riêng, mở bằng cách attac
 - **Capability.** Host liệt kê `workspace` trong `capabilities` của `hello_ack` khi
   nó liệt kê `files`. Thiết bị chỉ attach vào `zode:workspace` ở host có liệt kê
   nó; host cũ hơn trả lời `not_found`, như với mọi terminal nó không có.
-- **Đóng khung.** Cả hai chiều, stream chở các message nối tiếp nhau: 4 byte độ dài
-  big-endian, rồi đúng ngần ấy byte JSON UTF-8, tối đa 2 MiB. Một message có thể bị
-  cắt ở bất kỳ đâu giữa các frame data. Mỗi phiên có một kênh; attach lần nữa thì
-  kênh mới thay kênh cũ. Độ dài vượt giới hạn, hoặc message không có `id`, làm kênh
-  đóng bằng `terminal_closed`, còn phiên vẫn chạy tiếp.
+- **Đóng khung.** Cả hai chiều, stream chở các message nối tiếp nhau: 4 byte
+  độ dài big-endian, rồi đúng ngần ấy byte JSON UTF-8, tối đa 2 MiB. Một
+  message có thể bị cắt ở bất kỳ đâu giữa các frame data. Mỗi phiên có một
+  kênh; attach lần nữa thì kênh mới thay kênh cũ. Độ dài vượt giới hạn, hoặc
+  message không có `id`, làm kênh đóng bằng `terminal_closed`, còn phiên
+  vẫn chạy tiếp.
 - **Id.** Mỗi yêu cầu có một `id` do thiết bị chọn, và mọi trả lời lặp lại nó. Trả
   lời cho các yêu cầu khác nhau có thể đến theo thứ tự bất kỳ.
 - **Yêu cầu lạ.** Yêu cầu, hoặc loại thay đổi, mà host không biết được trả lời bằng
@@ -810,27 +818,28 @@ và dùng `/`. Yêu cầu nào cũng có thể được trả lời bằng `erro
 ← {"id":2,"t":"done","version":"c07a…"}
 ```
 
-- **Từng phần.** File hay diff đến thành các `part`, mỗi phần tối đa 32 KiB văn bản,
-  `index` đếm từ 0; trả lời kết thúc cho biết có bao nhiêu phần. Bên đọc đếm ra số
-  khác thì bỏ câu trả lời đó. File trên 1 MiB là `too_large`; diff của một file dài
-  quá 512 KiB bị cắt ở ranh giới dòng, kèm `truncated`.
+- **Từng phần.** File hay diff đến thành các `part`, mỗi phần tối đa 32 KiB văn bản, `index`
+  đếm từ 0, và trả lời kết thúc cho biết có bao nhiêu phần. Bên
+  đọc đếm ra số khác thì bỏ câu trả lời đó. File trên 1 MiB là `too_large`;
+  diff của một file dài quá 512 KiB bị cắt ở ranh giới dòng, kèm `truncated`.
 - **Thay đổi.** `change.kind` là `stage` hoặc `unstage` (kèm `paths`), `discard`
   (`files`, mỗi file gồm `path` và `version`), `commit` (`message`,
-  `staged_version`), `push` (`to`), `save_file` (`path`, `version`, `text`, tối đa
-  256 KiB), `comment` (`number`, `body`), `review` (`number`, `head`, `verdict` là
-  `approve` hoặc `request_changes`, `body`), hoặc `merge` (`number`, `head`, `method`
-  là `merge`, `squash` hoặc `rebase`). Mỗi thay đổi nêu tối đa 500 file.
-- **Đúng thứ đã đọc.** Thay đổi phải nhắc lại những gì thiết bị đã được cho xem. Với
-  `save_file`, `version` là giá trị `file` đã trả; với `discard`, là giá trị `changes`
-  trả kèm từng file. `staged_version` và `push_to` (gửi lại trong `to`) cũng lấy từ
-  `changes`, còn `head` là commit mà `pull_request` đã trả. Nếu có thứ nào nay đã khác,
-  hoặc file định bỏ đang có phần sửa chưa lưu trên host, thì trả lời là `changed` và
+  `staged_version`), `push` (`to`), `save_file` (`path`, `version`, `text`, tối
+  đa 256 KiB), `comment` (`number`, `body`), `review` (`number`, `head`,
+  `verdict` là `approve` hoặc `request_changes`, `body`), hoặc `merge` (`number`,
+  `head`, `method` là `merge`, `squash` hoặc `rebase`). Mỗi thay đổi nêu tối đa
+  500 file.
+- **Đúng thứ đã đọc.** Thay đổi phải nhắc lại những gì thiết bị đã được cho xem. Với `save_file`,
+  `version` là giá trị `file` đã trả; với `discard`, là giá trị `changes` trả kèm từng
+  file. `staged_version` và `push_to`, gửi lại trong `to`, cũng lấy từ `changes`, còn
+  `head` là commit mà `pull_request` đã trả. Nếu có thứ nào nay đã khác, hoặc
+  file định bỏ đang có phần sửa chưa lưu trên host, thì trả lời là `changed` và
   không làm gì cả.
-- **Push đi đâu.** `push_to` gồm remote và nhánh, ví dụ `origin/feature`: nhánh cùng
-  tên, trừ khi cấu hình Git quy định khác (`push.default` là `upstream`,
-  `remote.<name>.push`, `branch.<name>.pushRemote` hoặc `remote.pushDefault`). Host bỏ
-  trống trường này khi nó sẽ từ chối push; lúc đó `push` không kèm `to` sẽ được trả
-  lời bằng lý do.
+- **Push đi đâu.** `push_to` gồm remote và nhánh, ví dụ
+  `origin/feature`: nhánh cùng tên, trừ khi cấu hình Git quy định
+  khác (`push.default` là `upstream`, `remote.<name>.push`,
+  `branch.<name>.pushRemote` hoặc `remote.pushDefault`). Host bỏ trống trường này khi
+  nó sẽ từ chối push; lúc đó `push` không kèm `to` sẽ được trả lời bằng lý do.
 - **Chỉ một lần.** `operation` là tên cố định của một lần ghi, tối đa 64 byte. Host
   giữ trong bộ nhớ 64 lần ghi gần nhất của mỗi thiết bị cùng kết quả, xuyên suốt các
   phiên. `write` đến lần nữa thì được trả lời bằng kết quả đó chứ không làm lại;
@@ -844,9 +853,9 @@ và dùng `/`. Yêu cầu nào cũng có thể được trả lời bằng `erro
   xét tin cậy, mọi `write` là `restricted`, còn lại vẫn được trả lời; `can_change`
   trong trả lời chỉ để thiết bị ẩn đi những gì sẽ bị từ chối. Đường dẫn riêng tư, bị
   loại, là symlink hoặc nằm ngoài thư mục đều là `not_found`.
-- **Giới hạn.** Mỗi thiết bị một lần ghi mỗi lúc trong một repository, tính trên mọi
-  phiên của nó; lần khác là `busy`. Số yêu cầu một phiên được để chờ tính chung với [File](#files),
-  quá mức thì trả lời là `rate_limited`.
+- **Giới hạn.** Mỗi thiết bị một lần ghi mỗi lúc trong một repository, tính trên mọi phiên của nó;
+  lần khác là `busy`. Số yêu cầu một phiên được để chờ tính chung với
+  [File](#files), quá mức thì trả lời là `rate_limited`.
 
 | Code             | Khi nào                                                                                                          |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -907,10 +916,10 @@ Thiết bị gửi `push_status` sẽ nhận `malformed`.
 | `internal`     | Bên nhận hỏng vì lý do không phải của bên gửi.                  |
 | `unsupported`  | Bên nhận biết yêu cầu nhưng chưa phục vụ.                       |
 
-Bên nhận gặp `code` không biết thì coi đó là từ chối yêu cầu đã gây ra nó.
-`version` cũng là phản hồi cho `ide_open` từ một bản build khác; không như
-`hello` với `relay_protocol` không rõ, nó không kết thúc phiên.
-not end the session.
+Bên nhận gặp `code` không biết thì coi đó là từ chối yêu cầu đã gây ra
+nó. `version` cũng là phản hồi cho `ide_open` từ một bản build
+khác; không như `hello` với `relay_protocol` không rõ, nó không
+kết thúc phiên.
 
 ### Phiên bản
 
@@ -991,7 +1000,7 @@ bị giới hạn (bên dưới), và một lần khớp sai làm ghép cặp th
 Khi cả hai người xác nhận các chữ số khớp, mỗi bên lưu khoá công khai của bên kia
 làm khoá tĩnh đã ghim cho handshake Noise.
 
-### Pairing by QR code
+### Ghép cặp bằng mã QR
 
 Mã QR hiện trên màn hình của acceptor và được camera của requester đọc là một
 kênh không ai chen vào được, nên nó thay cho các chữ số. Acceptor chỉ hiện

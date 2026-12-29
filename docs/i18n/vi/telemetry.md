@@ -65,19 +65,51 @@ thực hiện các request ra ngoài có chủ đích, và cần nói chính xá
 sử dụng. Còn một kết nối ra ngoài không khớp với mô tả đó, nên nó có
 mục riêng bên dưới.
 
-## Hạn mức đăng ký của agent
+## Hạn mức đăng ký của agent {#agent-subscription-quota}
 
-Thanh trạng thái có thể hiện mức dùng gói đăng ký Claude Code và/hoặc Codex của bạn — xem
-[Chỉ báo mức dùng của agent](./agent-usage.md) để biết đầy đủ. Khác với các
-request ở trên, request này không do một thao tác rõ ràng kích hoạt: nó thăm dò
-tự động mỗi 60 giây khi cửa sổ đang được focus.
+Thanh trạng thái có thể hiện mỗi coding agent đã dùng bao nhiêu hạn mức hoặc
+số dư. Xem [Chỉ báo mức dùng agent](./agent-usage.md) để biết đầy đủ. Khác với
+các request ở trên, request này không do một thao tác rõ ràng kích hoạt: các agent
+đang hiện được đọc mỗi 15 phút khi một cửa sổ đang được focus, và sớm hơn sau
+một lỗi hoặc khi bạn quay lại. Agent bạn đã tắt, hoặc chưa được thiết lập,
+thì không được đọc.
 
 Nó không mang telemetry của trình soạn thảo và không bao giờ chạm tới đường ống
-telemetry (đã bị gỡ) của bản build này. Thứ nó gửi: access token OAuth Claude của bạn, đọc
-mới từ keychain hoặc `~/.claude/.credentials.json` cho mỗi request tới endpoint
-mức dùng của chính Anthropic. Với Codex, không có gì liên quan tới thông tin xác thực rời
-khỏi trình soạn thảo này — một tiến trình con `codex app-server` riêng giữ
-phiên của nó.
+telemetry (đã bị gỡ) của bản build này. Thông tin xác thực của mỗi agent chỉ tới
+nhà cung cấp của chính agent đó, không đi đâu khác.
+
+| Agent        | Nơi được liên lạc                                               |
+| ------------ | --------------------------------------------------------------- |
+| Claude       | `api.anthropic.com`                                             |
+| Codex        | qua `codex app-server`; `chatgpt.com` khi nó không trả lời được |
+| Gemini       | `cloudcode-pa.googleapis.com`                                   |
+| Antigravity  | qua `agy`                                                       |
+| OpenCode Go  | `opencode.ai`                                                   |
+| Kimi         | `api.kimi.com`, hoặc địa chỉ trong cấu hình Kimi của bạn        |
+| MiniMax      | `platform.minimax.io`, hoặc `minimaxi.com` và `minimax.cn`      |
+| Grok         | `cli-chat-proxy.grok.com`, hoặc địa chỉ bạn ghi đè; qua `grok`  |
+| ZCode        | `api.z.ai`, `open.bigmodel.cn` hoặc `dev.bigmodel.cn`           |
+| Muse         | qua `muse`                                                      |
+| Mistral Vibe | `api.mistral.ai`                                                |
+| Cursor       | `cursor.com`                                                    |
+| Copilot      | qua `gh`, tới GitHub host của đăng nhập Copilot CLI của bạn     |
+| DeepSeek     | `api.deepseek.com`                                              |
+
+Dùng một lượt đặt lại giới hạn, việc bạn xác nhận từng lần, đi tới `api.anthropic.com`
+hoặc, với Codex, qua `codex app-server` hay tới `chatgpt.com`.
+
+Key trong `DEEPSEEK_API_KEY`, `OPENCODE_API_KEY`, `OPENCODE_AUTH_CONTENT` và
+`MISTRAL_API_KEY` được dùng mà không hỏi, mỗi key cho nhà cung cấp của nó. Khi một
+tab Claude Code đang chạy, Zode còn lấy các phần trăm tab đó báo ra. Đó là một
+file trên máy bạn và không tạo request nào.
+
+Zode giữ `agent_usage.json`, `agent_usage.key`, `agent_usage_readings.json`
+(14 ngày lịch sử) và `agent_usage_resets.json` trong thư mục trạng thái. Chúng
+chứa phần trăm, thời điểm và tài khoản đã băm: không token, key hay địa chỉ e-mail.
+Lịch sử còn giữ tên hiển thị của host từ xa. Key và cookie bạn
+lưu nằm trong kho thông tin xác thực của hệ thống (với bản development là file
+văn bản thuần). Xem
+[Số liệu giữ lại giữa các lần chạy](./agent-usage.md#numbers-kept-between-runs).
 
 ## Tự kiểm chứng
 

@@ -1,25 +1,46 @@
 ---
 title: Trình duyệt
-description: Mở trang web trong một tab ngay cạnh code, có công cụ cho dev, xem theo cỡ thiết bị, và link từ terminal hay editor mở thẳng vào đó.
+description: Mở trang web trong một tab ngay cạnh code, chỉ cho agent chỗ cần sửa trên trang, và giữ hồ sơ, mật khẩu, tiện ích mở rộng.
 ---
 
 # Trình duyệt
 
 Zode có một trình duyệt mở thành tab trong editor. Biểu tượng quả địa cầu trên rail bên trái, ngay trên biểu tượng database, mở nó (`browser: toggle browser` trong command palette). Bấm lần nữa để quay về tab đang đọc.
 
-Trình duyệt dùng nhân web có sẵn của hệ điều hành: WebKit trên macOS, Microsoft Edge WebView2 trên Windows. Không tải thêm gì, và không có gì chạy cho tới khi một tab trình duyệt được hiện ra.
+Trình duyệt dùng nhân web có sẵn của hệ điều hành: WebKit trên macOS, Microsoft Edge WebView2 trên Windows, và Chrome, Chromium, Edge, Brave hoặc Vivaldi đã cài trên Linux. Không tải thêm gì, và không có gì chạy cho tới khi một tab trình duyệt được hiện ra.
 
 ## Nền tảng
 
-| Nền tảng | Nhân                | Công cụ cho dev          |
-| -------- | ------------------- | ------------------------ |
-| macOS    | WebKit (như Safari) | Web Inspector của Safari |
-| Windows  | WebView2 (Chromium) | Edge DevTools            |
-| Linux    | Chưa có             | —                        |
+| Nền tảng | Nhân                       | Công cụ cho dev          | Hồ sơ            | Extension Chrome |
+| -------- | -------------------------- | ------------------------ | ---------------- | ---------------- |
+| macOS    | WebKit (như Safari)        | Web Inspector của Safari | macOS 14 trở lên | —                |
+| Windows  | WebView2 (Chromium)        | Edge DevTools            | Có               | Có               |
+| Linux    | Chromium đã cài, chạy ngầm | —                        | Có               | Có               |
 
-Trên Linux, và trên máy Windows chưa cài WebView2 Runtime, link mở bằng trình duyệt mặc định, còn tab trình duyệt có nút **Open in Default Browser**.
+Trên máy Windows chưa cài WebView2 runtime, và trên Linux không có trình duyệt nào kể trên, link mở bằng trình duyệt mặc định, còn tab trình duyệt có nút **Open in Default Browser**.
 
-Không dùng được extension của trình duyệt (như React DevTools) và Lighthouse. Khi cần, bấm **Open in Default Browser** trên thanh công cụ.
+Không dùng được Lighthouse. Khi cần, bấm **Open in Default Browser** trên thanh công cụ.
+
+### Trên Linux
+
+Zode chạy trình duyệt nó tìm thấy mà không mở cửa sổ riêng, dữ liệu để tách khỏi dữ liệu trình duyệt của bạn, rồi vẽ trang ngay trong tab. Muốn chọn trình duyệt nào thì đặt đường dẫn tới chương trình đó:
+
+```json
+{
+  "browser": {
+    "chromium_path": "/usr/bin/brave-browser"
+  }
+}
+```
+
+So với các hệ điều hành khác:
+
+- Không có công cụ cho dev và không có menu chuột phải. Các bảng console, mạng và lưu trữ vẫn dùng được.
+- Nút **Copy** của chính trang web không chép được vào clipboard của bạn. Bấm `ctrl-c` thì được.
+- **Print** lưu trang thành file PDF vào thư mục Downloads.
+- Mỗi lần bạn bấm, trang được mười lượt tải xuống. Trang tự đóng khi còn đang lưu file thì tab của nó vẫn giữ cho tới khi lưu xong.
+- Trang không dùng được camera, micro hay vị trí, và trang đòi tên và mật khẩu bằng hộp thoại của trình duyệt thì không mở được.
+- Chromium từ Snap Store không đọc được thư mục ẩn trong thư mục home. Extension có thể không nạp được, và có thể không tải lên được file từ các thư mục đó. Trình duyệt khác không bị giới hạn này.
 
 ## Mở link
 
@@ -71,21 +92,22 @@ Tab agent mở trong project local hoặc WSL được Zode cấp các công c�
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `browser_open`             | Mở địa chỉ http hoặc https (hoặc tên máy như `localhost:3000`) và chờ trang tải xong                                |
 | `browser_snapshot`         | Liệt kê tiêu đề, chữ, link, nút và ô nhập trên trang, mỗi phần tử điều khiển có một mã như `e12`                    |
+| `browser_screenshot`       | Chụp ảnh phần trang đang hiện, cả trang, hoặc một phần tử                                                           |
 | `browser_click`            | Bấm vào phần tử theo mã                                                                                             |
 | `browser_type`             | Gõ vào ô nhập theo mã, hoặc chọn một mục của danh sách chọn; có thể nhấn Enter sau đó                               |
 | `browser_press_key`        | Gửi một phím như `Escape` tới phần tử đang được chọn                                                                |
 | `browser_eval`             | Chạy JavaScript trong trang và trả về kết quả; dùng được `await`                                                    |
 | `browser_wait_for`         | Chờ tối đa 30 giây cho tới khi một đoạn chữ xuất hiện                                                               |
-| `browser_close`            | Đóng tab hiện tại của agent                                                                                         |
 | `browser_console_messages` | Liệt kê những gì trang đã ghi ra console từ lần tải gần nhất                                                        |
 | `browser_network_requests` | Liệt kê các request của trang: phương thức, mã trạng thái, loại, thời gian và địa chỉ, không có header hay nội dung |
 | `browser_tabs`             | Liệt kê các tab agent đã mở và tab nào đang được dùng                                                               |
 | `browser_switch_tab`       | Chuyển sang dùng một tab khác trong số đó                                                                           |
-| `browser_set_viewport`     | Hiển thị trang theo cỡ của một thiết bị                                                                             |
+| `browser_set_viewport`     | Hiển thị trang theo [cỡ thiết bị](#device-sizes)                                                                    |
+| `browser_close`            | Đóng tab hiện tại của agent, trừ khi tab còn ghi chú thiết kế bạn chưa gửi                                          |
 
 Hai danh sách giữ lại những dòng mới nhất, tối đa 200 dòng, và báo khi đã bị cắt. Nếu tắt cài đặt `browser.devtools_capture`, Zode không ghi lại console lẫn request, và hai công cụ này sẽ báo như vậy.
 
-Các công cụ chỉ chạm được vào những tab agent tự mở bằng `browser_open`, không bao giờ đụng tới tab của bạn. Chúng dùng chung cookie của trình duyệt, nên trang nào bạn đã đăng nhập trong Zode thì agent cũng đang ở trạng thái đăng nhập: agent chạy ở chế độ không hỏi quyền có thể thao tác trên trang đó với tư cách của bạn. Chữ agent đọc được là của trang web, không phải của bạn, và có thể tìm cách điều khiển agent.
+Các công cụ chỉ chạm được vào những tab agent tự mở bằng `browser_open`, không bao giờ đụng tới tab của bạn. Chúng dùng hồ sơ mà tab mới trong project đang dùng, cùng cookie của hồ sơ đó, nên trang nào bạn đã đăng nhập trong Zode thì agent cũng đang ở trạng thái đăng nhập: agent chạy ở chế độ không hỏi quyền có thể thao tác trên trang đó với tư cách của bạn. Chữ agent đọc được là của trang web, không phải của bạn, và có thể tìm cách điều khiển agent.
 
 Claude Code, Codex, Copilot và opencode có các công cụ này. Antigravity thì không, vì nó không nhận được MCP server cho riêng một phiên. Agent sẽ hỏi trước lần đầu dùng mỗi công cụ, như với mọi công cụ MCP khác, trừ khi chạy ở chế độ không hỏi quyền. Trong Claude Code, gõ `/mcp` để kiểm tra; server có tên `zode`.
 
@@ -105,6 +127,10 @@ Muốn tắt các công cụ cho những agent mở sau đó:
 
 Lùi, tiến, tải lại (thành nút dừng khi đang tải), ô địa chỉ, cỡ xem trước, công cụ cho dev và **Open in Default Browser**. Gõ vào ô địa chỉ thứ không phải địa chỉ thì Zode tìm kiếm, theo địa chỉ trong `browser.search_url` (`%s` là chỗ chèn chữ vừa gõ); để trống hoặc ghi địa chỉ tương đối thì dùng DuckDuckGo. `localhost` và địa chỉ IP mở bằng `http`, địa chỉ khác bằng `https`.
 
+Khi bạn gõ, ô địa chỉ gợi ý tối đa tám trang mà [hồ sơ](#profiles) của tab đã ghé, khớp theo tiêu đề và địa chỉ, trang ghé nhiều và gần đây nhất đứng trước. Bấm `up` hoặc `down` để chọn rồi `enter` để tới đó, hoặc bấm chuột vào dòng gợi ý. `escape` đóng danh sách. Chưa chọn dòng nào thì `enter` đi theo đúng chữ bạn gõ.
+
+Một trang được tính là đã ghé khi tab dừng ở đó một giây. Sau đó nếu trang đổi địa chỉ mà không tải lại thì chỉ có thêm một mục, theo địa chỉ mới nhất. Mỗi hồ sơ giữ 2.000 trang gần nhất trong một file trên máy bạn, trong đó mỗi trang web tối đa 200. Trang trong tab do agent mở thì không được lưu. **Clear browsing data** xoá lịch sử này.
+
 | Việc                | macOS                                | Linux, Windows               |
 | ------------------- | ------------------------------------ | ---------------------------- |
 | Vào ô địa chỉ       | `cmd-l`                              | `ctrl-l`                     |
@@ -114,10 +140,6 @@ Lùi, tiến, tải lại (thành nút dừng khi đang tải), ô địa chỉ,
 | Tìm trong trang     | `cmd-f`, rồi `enter` / `shift-enter` | `ctrl-f`, `f3` / `shift-f3`  |
 | Phóng to, thu nhỏ   | `cmd-=`, `cmd--`, `cmd-0`            | `ctrl-=`, `ctrl--`, `ctrl-0` |
 | Tab trình duyệt mới | `cmd-t`                              | `ctrl-t`                     |
-
-Khi bạn gõ, ô địa chỉ gợi ý tối đa tám trang mà profile của tab đã ghé, khớp theo tiêu đề và địa chỉ, trang ghé nhiều và gần đây nhất đứng trước. Bấm `up` hoặc `down` để chọn rồi `enter` để tới đó, hoặc bấm chuột vào dòng gợi ý. `escape` đóng danh sách. Chưa chọn dòng nào thì `enter` đi theo đúng chữ bạn gõ.
-
-Một trang được tính là đã ghé khi tab dừng ở đó một giây. Sau đó nếu trang đổi địa chỉ mà không tải lại thì chỉ có thêm một mục, theo địa chỉ mới nhất. Mỗi profile giữ 2.000 trang gần nhất trong một file trên máy bạn, trong đó mỗi trang web tối đa 200. Trang trong tab do agent mở thì không được lưu. **Clear browsing data** xoá lịch sử này.
 
 In và xoá dữ liệu duyệt nằm trong command palette (`browser: print`, `browser: clear browsing data`).
 
@@ -130,6 +152,45 @@ Trang chỉ xin mở cửa sổ mới được với địa chỉ web (`http`, `
 ## Cỡ thiết bị
 
 Menu cỡ trên thanh công cụ hiện trang theo cỡ điện thoại, máy tính bảng hoặc laptop, đặt giữa tab. Cỡ điện thoại và iPad còn gửi user agent di động, để trang nào dựa vào đó sẽ trả bản mobile; chuyển sang hoặc ra khỏi các cỡ này thì trang tải lại. Nút xoay đổi chiều thiết bị.
+
+## Hồ sơ
+
+Mỗi hồ sơ giữ cookie, dữ liệu trang, lịch sử, mật khẩu và extension riêng, nên tab này đăng nhập tài khoản công việc còn tab kia đăng nhập tài khoản cá nhân được. Nút hồ sơ trên thanh công cụ chuyển tab sang hồ sơ khác, trang sẽ tải lại, và chọn hồ sơ mà tab mới trong project này dùng.
+
+**Manage Profiles…** trong cùng menu đó (`browser: manage browser`) mở một cửa sổ để thêm, đổi tên, xoá hồ sơ và chọn hồ sơ mà tab mới dùng ở những nơi khác. Xoá một hồ sơ là xoá mọi thứ nó đã giữ. Không xoá được hồ sơ **Default**.
+
+### Mang theo đăng nhập sẵn có
+
+**Import Cookies** trong cửa sổ đó chép cookie vào một hồ sơ, để những trang bạn đã đăng nhập ở nơi khác cũng đăng nhập sẵn ở đây. Cookie lấy từ:
+
+- **Một trình duyệt trên máy này:** Chrome, Edge, Brave, Vivaldi, Chromium hoặc Firefox. Hệ thống có thể hỏi bạn có cho Zode đọc khoá của trình duyệt không.
+- **Một file** theo định dạng `cookies.txt`, hoặc JSON do các extension cookie xuất ra.
+
+Chỉ nêu tên những trang bạn cần chứ đừng lấy hết: cookie còn hạn bao lâu thì có giá trị như mật khẩu bấy lâu, và agent cũng dùng hồ sơ đó.
+
+Chrome và Edge bản mới trên Windows khoá cookie cho riêng trình duyệt. Zode không tìm cách lách; nó cho biết có bao nhiêu cookie không đọc được, và muốn mang các cookie đó sang thì dùng file. Cookie của Safari không được đọc.
+
+### Mật khẩu
+
+Zode có thể đề nghị lưu mật khẩu bạn dùng để đăng nhập, rồi điền lại từ nút trên ô địa chỉ. Tính năng này tắt cho tới khi bạn bật:
+
+```json
+{
+  "browser": {
+    "password_manager": true
+  }
+}
+```
+
+Mật khẩu được mã hoá trên máy này, mỗi hồ sơ một phần riêng, khoá nằm trong keychain của hệ thống. Mật khẩu chỉ được điền khi bạn chọn, và chỉ trên trang nó được lưu cho. Agent không có công cụ nào đọc mật khẩu đã lưu, nhưng agent đọc được những gì có trên trang nó mở, kể cả ô đã điền sẵn.
+
+**Passwords** trong cửa sổ quản lý liệt kê các mật khẩu, chép một cái, thêm bằng tay, và nhập file CSV mà trình duyệt và trình quản lý mật khẩu xuất ra. Nhập xong hãy xoá file đó: nó không được mã hoá.
+
+### Extension
+
+Trên Windows và Linux, hồ sơ có thể dùng extension Chrome, như React DevTools. Trong **Extensions**, dán link của extension trên Chrome Web Store, hoặc chọn thư mục của extension bạn đang viết. Trước khi bạn thêm, Zode liệt kê mọi trang nó đọc được, những gì khác nó làm được và những quyền nó có thể xin sau này.
+
+Nút extension trên thanh công cụ liệt kê các extension đang dùng và mở trang hoặc phần tuỳ chọn của chúng. Extension không tự cập nhật; muốn có bản mới nhất thì thêm lại. Những phần của Chrome mà Zode không có, như popup trên thanh công cụ của extension, được mở thành một trang, và extension phụ thuộc vào chúng có thể không chạy.
 
 ## File PDF, âm thanh và video
 
@@ -144,7 +205,7 @@ Tab mang tên file, và mở lại file đó sẽ quay về tab cũ. File đư�
 Vài điều nên biết:
 
 - Âm thanh và video phát ngay khi tab được hiện.
-- Tab đang phát âm thanh hoặc video không bị [giải phóng khi ẩn](#bộ-nhớ), để khỏi bị ngắt.
+- Tab đang phát âm thanh hoặc video không bị [giải phóng khi ẩn](#memory), để khỏi bị ngắt.
 - File mà engine không hiển thị được vẫn nằm trong tab của nó kèm một thông báo. File không bị lưu vào thư mục tải xuống.
 - Tab của file chỉ hiện đúng file đó: bấm link hay thả một file khác vào không đưa tab sang file khác trên máy bạn.
 - Với dự án ở xa, file được chép về máy bạn trước nên mở chậm hơn một chút. File trên 100 MiB bị từ chối, và file thứ tư cũng bị từ chối khi ba file khác còn đang chép. Bản chép bị xoá khi đóng tab, và tab như vậy không tự mở lại sau khi khởi động lại.
@@ -154,11 +215,11 @@ Vài điều nên biết:
 
 ## Cookie, tải xuống và quyền
 
-Cookie và dữ liệu trang dùng chung cho mọi tab trình duyệt của mọi project, và còn giữ khi bạn thoát app. **Clear browsing data** xoá hết, kể cả lịch sử trang đã ghé.
+Cookie và dữ liệu trang dùng chung cho mọi tab trình duyệt cùng một [hồ sơ](#profiles), trong mọi project, và còn giữ khi bạn thoát app. **Clear browsing data** xoá cookie và dữ liệu của hồ sơ mà tab đang dùng, cùng lịch sử của hồ sơ đó.
 
 File tải xuống vào thư mục Downloads (tạo nếu chưa có), không bao giờ ghi đè file có sẵn. Tên mà hệ thống file từ chối, như `CON`, dấu chấm ở cuối hay `?`, được đổi đi. Thanh dưới trang hiện tiến độ và nút **Show in Folder**.
 
-Khi trang xin dùng camera hay micro, hệ điều hành hỏi bạn trước.
+Trên macOS và Windows, khi trang xin dùng camera hay micro, hệ điều hành hỏi bạn trước. Trên Linux yêu cầu như vậy bị từ chối.
 
 ## Bộ nhớ
 

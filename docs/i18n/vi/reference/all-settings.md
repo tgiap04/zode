@@ -90,6 +90,38 @@ Giá trị `float`
 }
 ```
 
+## Mức dùng agent
+
+- Mô tả: Cách hỏi mức dùng của các agent có khoá hoặc cookie đã lưu. Khoá và cookie không bao giờ nằm trong file cài đặt. Xem [Nguồn lấy mức dùng](../agent-usage.md#usage-sources).
+- Cài đặt: `agent_usage`
+- Mặc định:
+
+```json [settings]
+{
+  "agent_usage": {
+    "minimax": {
+      "endpoint": "overseas",
+      "group_id": "",
+      "models": "general"
+    },
+    "glm": {
+      "plan_site": "z_ai"
+    },
+    "opencode_go": {
+      "workspace_id": ""
+    }
+  }
+}
+```
+
+**Tùy chọn**
+
+- `minimax.endpoint`: dịch vụ MiniMax của tài khoản, `overseas` hoặc `cn`.
+- `minimax.group_id`: nhóm cần báo cáo, gửi kèm session cookie. Để trống thì lấy nhóm mà cookie nêu.
+- `minimax.models`: các model cần báo cáo, cách nhau bằng dấu phẩy. Model đầu tiên mà tài khoản có được hiển thị.
+- `glm.plan_site`: nơi cấp API key GLM Coding Plan đã lưu, `z_ai` hoặc `bigmodel`.
+- `opencode_go.workspace_id`: workspace trên console opencode.ai, được đọc bằng session cookie đã lưu, dạng `wrk_…`. Để trống thì tự tra.
+
 ## Cho phép rewrap
 
 - Mô tả: Điều khiển nơi action {#action editor::Rewrap} được phép chạy trong phạm vi ngôn ngữ hiện tại
@@ -420,7 +452,7 @@ quanh khung trung tâm trong workspace khi bật chế độ bố cục căn gi�
 
 ## CLI
 
-- Mô tả: Lệnh `zode` được làm gì ngoài việc mở file. Bật `allow_control` thì `zode worktree`, `zode terminal`, `zode agent` và `zode automation` điều khiển được Zode đang chạy, và mọi chương trình chạy được các lệnh đó cũng vậy, kể cả agent trong một tab. Chỉ đọc từ cài đặt của riêng bạn, không bao giờ từ cài đặt của dự án. Xem [Điều khiển Zode đang chạy](./cli.md#điều-khiển-zode-đang-chạy).
+- Mô tả: Lệnh `zode` được làm gì ngoài việc mở file. Bật `allow_control` thì `zode worktree`, `zode terminal`, `zode agent` và `zode automation` điều khiển được Zode đang chạy, và mọi chương trình chạy được các lệnh đó cũng vậy, kể cả agent trong một tab. Chỉ đọc từ cài đặt của riêng bạn, không bao giờ từ cài đặt của dự án. Xem [Điều khiển Zode đang chạy](./cli.md#controlling-the-running-zode).
 - Cài đặt: `cli`
 - Mặc định:
 
@@ -1677,8 +1709,24 @@ Giá trị `boolean`
     "line_endings_button": false,
     "active_encoding_button": "non_utf8",
     "claude_usage_button": true,
+    "claude_usage_polling": true,
     "codex_usage_button": true,
-    "agent_usage_display": "detailed",
+    "copilot_usage_button": true,
+    "antigravity_usage_button": true,
+    "opencode_go_usage_button": true,
+    "gemini_usage_button": true,
+    "cursor_usage_button": true,
+    "minimax_usage_button": true,
+    "zcode_usage_button": true,
+    "deepseek_usage_button": true,
+    "grok_usage_button": true,
+    "kimi_usage_button": true,
+    "mistral_vibe_usage_button": true,
+    "muse_usage_button": true,
+    "cursor_usage_from_keychain": false,
+    "agent_usage_display": "compact",
+    "agent_usage_percent": "used",
+    "agent_usage_format": "",
     "activity_indicator": true,
     "active_toolchain_button": true,
     "vim_mode_button": true,
@@ -1692,6 +1740,27 @@ Bấm chuột phải vào chỗ trống trên thanh trạng thái sẽ mở menu
 phía của thanh mà mục đó nằm. Ẩn một mục qua menu đó ghi cùng cài đặt như khi bạn sửa tay,
 và không chỉ ngừng vẽ nó: mục bị gỡ khỏi thanh và entity của nó
 bị hủy, nên mọi việc thăm dò hay tác vụ nền nó đang làm cũng dừng theo. Keep Display Awake do hai cài đặt điều khiển, và ẩn nó sẽ tắt cả `keep_display_awake` lẫn `keep_display_awake_always`, nhờ đó mọi giữ màn hình sáng đều được nhả.
+
+Các cài đặt mức dùng điều khiển [chỉ báo mức dùng agent](../agent-usage.md):
+
+- Mỗi cài đặt `*_usage_button` hiện và đọc một agent: `claude`, `codex`,
+  `copilot`, `antigravity`, `opencode_go`, `gemini`, `cursor`, `minimax`,
+  `zcode` (GLM Coding Plan), `deepseek`, `grok`, `kimi`, `mistral_vibe` và
+  `muse`. Tất cả mặc định là `true`, nhưng khi một file cài đặt tắt cả
+  bảy cái đầu thì một trong các cái còn lại sẽ tắt cho tới khi được đặt riêng.
+  Trước khi sửa tay một file như vậy, hãy bấm **Sao lưu và cập nhật** nếu Zode
+  đề nghị, hoặc nêu cả bảy cái còn lại: bật một trong bảy cái đầu, hoặc tắt cái
+  cuối cùng trong số đó, sẽ kéo theo mọi cái phía sau mà bạn chưa nêu. Agent
+  chưa được thiết lập thì không chiếm chỗ.
+- `claude_usage_polling`: khi là `false`, Zode không gửi yêu cầu nào bằng thông
+  tin đăng nhập Claude của bạn và chỉ hiện những gì phiên Claude Code đang chạy báo về.
+- `cursor_usage_from_keychain`: cho phép Zode đọc token của Cursor Agent từ
+  keychain trên macOS, và macOS sẽ hỏi bạn có cho phép không.
+- `agent_usage_display`: `compact` hiện một phần trăm cho mỗi agent, `detailed`
+  hiện từng cửa sổ hạn mức còn đáng quan tâm.
+- `agent_usage_percent`: `used` hoặc `remaining`.
+- `agent_usage_format`: một [mẫu](../agent-usage.md#your-own-format) thay cho
+  con số của từng agent trên thanh trạng thái. Để trống thì hiện như thường.
 
 `active_encoding_button` nhận `always`, `non_utf8` hoặc `never` chứ không phải boolean; menu
 chuột phải coi `never` là tắt và bật lại thành `non_utf8`, nên giá trị `always` không
@@ -2439,7 +2508,7 @@ Giá trị `boolean`
 
 ## Giữ máy không ngủ
 
-- Mô tả: Có giữ máy không ngủ khi một agent đang xuất dữ liệu, còn màn hình vẫn được tắt, hay không. Không có tác dụng khi màn hình đang được giữ, và được nhả khi chạy pin. macOS và Windows. Xem [Chỉ giữ máy không ngủ](../keep-display-awake.md#chỉ-giữ-máy-không-ngủ).
+- Mô tả: Có giữ máy không ngủ khi một agent đang xuất dữ liệu, còn màn hình vẫn được tắt, hay không. Không có tác dụng khi màn hình đang được giữ, và được nhả khi chạy pin. macOS và Windows. Xem [Chỉ giữ máy không ngủ](../keep-display-awake.md#keeping-only-the-computer-awake).
 - Cài đặt: `keep_system_awake`
 - Mặc định: `false`
 
@@ -2476,6 +2545,36 @@ Giá trị `boolean`
 - `sound`: `"default"`, `"none"`, hoặc đường dẫn tới file WAV, AIFF, MP3, FLAC hay Ogg Vorbis
 - `volume`: từ `0.0` đến `1.0`, cho file âm thanh
 - `dock_badge`: `boolean`, con số trên biểu tượng Dock của macOS
+
+## Agent
+
+- Mô tả: Agent được làm gì ngoài việc trả lời trong tab của mình. Những gì tự tiêu token, kết thúc một tiến trình hoặc sống lâu hơn Zode đều tắt cho tới khi bạn bật. Xem [Quản lý agent](../managing-agents.md).
+- Cài đặt: `agents`
+- Mặc định:
+
+```json [settings]
+{
+  "agents": {
+    "orchestration": false,
+    "own_worktree": false,
+    "continue_after_limit": true,
+    "hibernate_idle": false,
+    "hibernate_after_minutes": 30,
+    "keep_running": false
+  }
+}
+```
+
+**Tùy chọn**
+
+- `orchestration`: `boolean`, agent có được khởi động các agent khác trong tab riêng, giao việc cho chúng và chờ kết quả hay không. Claude Code, Codex, GitHub Copilot và OpenCode
+- `own_worktree`: `boolean`, agent được khởi động theo cách đó có được cấp một Git worktree riêng, trên nhánh mới, hay không, trừ khi agent khởi động nó quy định khác
+- `continue_after_limit`: `boolean`, agent Claude Code hoặc Codex trong dự án trên máy này đã dừng vì hết hạn mức có tự chạy tiếp khi hạn mức được đặt lại hay không
+- `hibernate_idle`: `boolean`, có kết thúc tiến trình của agent đã rảnh và khuất tầm nhìn, rồi khởi động lại nó trên cùng phiên khi mở tab, hay không. Claude Code
+- `hibernate_after_minutes`: `integer` từ `1` đến `1440`
+- `keep_running`: `boolean`, agent trong dự án trên máy này có chạy tiếp khi thoát Zode hay không
+
+`orchestration` và `keep_running` áp dụng cho agent được khởi động sau đó.
 
 ## Remote control
 
@@ -4329,7 +4428,7 @@ Xem Tính năng font của buffer
 
 ### Terminal: Chiều cao dòng của agent
 
-- Mô tả: Đặt chiều cao dòng của terminal mà tab agent chạy CLI. Nhận cùng các giá trị như `line_height`.
+- Mô tả: Đặt chiều cao dòng của terminal mà tab agent chạy CLI. Nhận cùng các giá trị như [`line_height`](#terminal-line-height).
 - Cài đặt: `agent_line_height`
 - Mặc định: `standard`
 
@@ -4636,7 +4735,7 @@ Giá trị `boolean`
 
 ### Terminal: Ảnh trong terminal
 
-- Mô tả: Có vẽ ảnh mà chương trình in ra (ảnh inline của iTerm2, Sixel, Kitty graphics) trong terminal hay không. Xem [Ảnh trong terminal](../terminal.md#ảnh-trong-terminal).
+- Mô tả: Có vẽ ảnh mà chương trình in ra (ảnh inline của iTerm2, Sixel, Kitty graphics) trong terminal hay không. Xem [Ảnh trong terminal](../terminal.md#inline-images).
 - Cài đặt: `inline_images`
 - Mặc định: `true`
 
@@ -4664,7 +4763,7 @@ Giá trị `boolean`
 
 ### Terminal: Đoán trước chữ gõ
 
-- Mô tả: Vẽ ngay thứ bạn gõ, trước khi đầu kia của một terminal chậm (ssh, dự án từ xa) phản hồi, rồi sửa lại khi phản hồi về tới. Xem [Đoán trước chữ gõ](../terminal.md#đoán-trước-chữ-gõ).
+- Mô tả: Vẽ ngay thứ bạn gõ, trước khi đầu kia của một terminal chậm (ssh, dự án từ xa) phản hồi, rồi sửa lại khi phản hồi về tới. Xem [Đoán trước chữ gõ](../terminal.md#predictive-echo).
 - Cài đặt: `predictive_echo`
 - Mặc định: `off`
 
@@ -4704,7 +4803,7 @@ Giá trị `boolean`
 
 ### Terminal: Các bảng màu
 
-- Mô tả: Các bảng màu terminal theo tên, đúng như lệnh `terminal: import color scheme` ghi ra từ theme của Ghostty hoặc Warp. Mỗi màu có dạng `#rrggbb` hoặc `#rgb`; màu nào bỏ trống thì giữ màu của theme. Các màu gồm `background`, `foreground`, `cursor`, `selection_background`, `selection_foreground`, tám màu ANSI (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`) và bản `bright_` của chúng. Xem [Bảng màu từ Ghostty và Warp](../terminal.md#bảng-màu-từ-ghostty-và-warp).
+- Mô tả: Các bảng màu terminal theo tên, đúng như lệnh `terminal: import color scheme` ghi ra từ theme của Ghostty, Kitty hoặc Warp. Mỗi màu có dạng `#rrggbb` hoặc `#rgb`; màu nào bỏ trống thì giữ màu của theme. Các màu gồm `background`, `foreground`, `cursor`, `selection_background`, `selection_foreground`, tám màu ANSI (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`) và bản `bright_` của chúng. Xem [Bảng màu từ Ghostty, Kitty và Warp](../terminal.md#color-schemes-from-ghostty-and-warp).
 - Cài đặt: `color_schemes`
 - Mặc định: `{}`
 
@@ -5351,6 +5450,20 @@ Xem [trang trình gỡ lỗi](../debugger.md) để biết thêm về hỗ trợ
 - `collapse_untracked_diff`: Có thu gọn các file chưa được theo dõi trong bảng diff hay không
 - `scrollbar`: Khi nào hiện thanh cuộn trong bảng git
 - `starts_open`: Bảng git có mở khi khởi động hay không, khi workspace chưa có trạng thái dock riêng đã lưu. Khi một dock đã khôi phục một bản ghi — kể cả bản ghi có bảng đang đóng — bản ghi đó được ưu tiên và `starts_open` không còn áp dụng.
+
+## Thư mục dùng chung giữa các Git Worktree
+
+- Mô tả: Các thư mục bị Git bỏ qua mà mọi worktree mới dùng chung với bản checkout chính, bằng liên kết thay vì bản sao.
+- Cài đặt: `git_worktree_shared_directories`
+- Mặc định: `[]`
+
+Đường dẫn tính tương đối so với thư mục gốc của repository. Dự án có thể đặt danh sách riêng trong `.zode/settings.json`. Những gì bị sửa hoặc xoá bên trong thư mục dùng chung sẽ đổi ở mọi bản checkout dùng chung nó. Trên Windows, thư mục mà có commit nào đó chứa file trong đó thì không được dùng chung, vì checkout commit đó trong worktree sẽ làm đổi file của bản checkout chính; cũng đừng checkout một commit như vậy được fetch về sau. Nếu muốn sao chép file, xem [File bị Git bỏ qua trong worktree mới](../git.md#files-git-ignores-in-a-new-worktree).
+
+```json [settings]
+{
+  "git_worktree_shared_directories": ["node_modules"]
+}
+```
 
 ## Thư mục Git Worktree
 

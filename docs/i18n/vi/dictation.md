@@ -1,9 +1,8 @@
 # Đọc chính tả
 
-Bạn nói, Zode viết lời nói vào chỗ con trỏ: trong trình soạn thảo, tab agent,
-terminal hay bất kỳ ô nhập chữ nào khác của cửa sổ dự án. Zode không bao giờ
-nhấn Enter thay bạn, nên chưa có gì được gửi hay chạy cho đến khi chính bạn
-làm việc đó.
+Bạn nói, Zode viết lời nói vào chỗ con trỏ: trong trình soạn thảo, tab agent, terminal
+hay bất kỳ ô nhập chữ nào khác của cửa sổ dự án. Zode không bao giờ nhấn Enter thay bạn,
+nên chưa có gì được gửi hay chạy cho đến khi chính bạn làm việc đó.
 
 ## Cách dùng
 
@@ -22,8 +21,9 @@ thanh trạng thái, Zode hiện thông báo rằng nó đang nghe.
 Zode cũng ngừng nghe sau 5 phút, và khi bạn chuyển sang cửa sổ khác. Cả hai
 trường hợp, những gì đã nói vẫn được viết vào.
 
-Chữ chỉ đi vào đúng ô nơi bạn bắt đầu. Nếu lúc có kết quả mà con trỏ đã sang ô
-khác của cửa sổ, Zode không viết gì và báo cho bạn.
+Chữ chỉ đi vào đúng ô nơi bạn bắt đầu. Nếu lúc có kết quả mà
+con trỏ đã sang ô khác của cửa sổ, Zode không viết gì và báo cho
+bạn.
 
 Chữ được viết trên một dòng: xuống dòng, tab và ký tự điều khiển đều thành dấu
 cách.
@@ -47,8 +47,9 @@ macOS sẽ hỏi quyền dùng micrô và quyền nhận dạng giọng nói. N�
 cấp lại trong **System Settings → Privacy & Security**, ở mục **Microphone** và
 **Speech Recognition**.
 
-Bộ nhận dạng này chỉ chạy với bản Zode đã cài đặt. Bản chạy thẳng từ mã nguồn
-không xin được quyền nhận dạng giọng nói; khi đó hãy dùng dịch vụ chép lời.
+Bộ nhận dạng này chỉ chạy với bản Zode đã cài đặt. Bản chạy thẳng từ mã
+nguồn không xin được quyền nhận dạng giọng nói; khi đó hãy dùng dịch vụ chép
+lời.
 
 ### Dịch vụ chép lời
 
@@ -79,7 +80,8 @@ nên trong lúc nói chưa có chữ nào hiện ra.
 
 ## Cài đặt
 
-Tất cả nằm ở phần **Dictation**, trang General của cửa sổ Settings.
+Tất cả nằm ở phần **Dictation**, trang General của cửa sổ
+Settings.
 
 | Cài đặt                     | Mặc định      | Ý nghĩa                                                                                              |
 | --------------------------- | ------------- | ---------------------------------------------------------------------------------------------------- |

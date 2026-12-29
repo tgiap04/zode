@@ -44,7 +44,7 @@ Bật `terminal.keep_running` thì khi bạn thoát Zode, terminal vẫn chạy 
 }
 ```
 
-Các terminal này do một tiến trình Zode thứ hai, không cửa sổ, chạy. Đó cũng là tiến trình chạy các [agent vẫn chạy tiếp](./managing-agents.md#agent-vẫn-chạy-tiếp), và nó tự thoát khi không còn gì để chạy.
+Các terminal này do một tiến trình Zode thứ hai, không cửa sổ, chạy. Đó cũng là tiến trình chạy các [agent vẫn chạy tiếp](./managing-agents.md#agents-that-keep-running), và nó tự thoát khi không còn gì để chạy.
 
 - Đóng tab vẫn kết thúc terminal và thứ đang chạy trong đó. Đóng cửa sổ hoặc thoát Zode thì không, và Zode cũng không hỏi.
 - Cài đặt có tác dụng với terminal mở sau đó. Tắt đi không làm các terminal đang chạy kết thúc.
@@ -214,13 +214,14 @@ Zode điều chỉnh màu terminal để giữ độ dễ đọc. Giá trị m�
 }
 ```
 
-### Bảng màu từ Ghostty và Warp
+### Bảng màu từ Ghostty, Kitty và Warp {#color-schemes-from-ghostty-and-warp}
 
-Terminal lấy màu từ giao diện (theme) của Zode. Nếu bạn muốn giữ bộ màu đang dùng ở Ghostty hoặc Warp, hãy nhập chúng vào. Bảng màu chỉ đổi riêng terminal: nền, chữ, con trỏ, vùng chọn và 16 màu ANSI. Phần còn lại của Zode vẫn theo giao diện.
+Terminal lấy màu từ giao diện (theme) của Zode. Nếu bạn muốn giữ bộ màu đang dùng ở Ghostty, Kitty hoặc Warp, hãy nhập chúng vào. Bảng màu chỉ đổi riêng terminal: nền, chữ, con trỏ, vùng chọn và 16 màu ANSI. Phần còn lại của Zode vẫn theo giao diện.
 
 Chạy `terminal: import color scheme` từ command palette. Danh sách gồm:
 
 - theme mà file cấu hình Ghostty của bạn chỉ tới, cùng các màu đặt ngay trong file đó
+- các màu trong `kitty.conf` của bạn và trong những file nó include
 - các theme trong thư mục theme của Ghostty và Warp
 - **Choose a file…**, dành cho theme bạn để ở chỗ khác
 
@@ -228,7 +229,7 @@ Chọn một mục thì Zode lưu nó vào settings theo tên và dùng luôn. B
 
 Chạy `terminal: select color scheme` để đổi giữa các bảng màu đã nhập, hoặc quay về màu của giao diện.
 
-Cả hai lệnh đều ghi vào settings, nơi bạn cũng có thể tự viết hay sửa một bảng màu:
+Bảng màu đã nhập nằm trong settings, nơi bạn cũng có thể tự viết hay sửa một bảng màu:
 
 ```json [settings]
 {
@@ -249,7 +250,8 @@ Một bảng màu có thể đặt `background`, `foreground`, `cursor`, `select
 
 Zode tìm theme ở:
 
-- **Ghostty** — `~/.config/ghostty/config` (hoặc `config.ghostty`) và `~/.config/ghostty/themes`; trên macOS còn có `~/Library/Application Support/com.mitchellh.ghostty` và các theme đi kèm trong `Ghostty.app`; trên Linux còn có `/usr/share/ghostty/themes`.
+- **Ghostty** — `~/.config/ghostty/config` (hoặc `config.ghostty`) và `~/.config/ghostty/themes`; trên macOS còn có `~/Library/Application Support/com.mitchellh.ghostty` và các theme đi kèm trong `Ghostty.app`; trên Linux còn có `/usr/share/ghostty/themes`. Trên Windows còn có `%LOCALAPPDATA%\ghostty`, trừ khi đã đặt `XDG_CONFIG_HOME`, và `%APPDATA%\ghostty` khi không thư mục nào khác có file cấu hình.
+- **Kitty** — `kitty.conf` đầu tiên tìm thấy trong `$XDG_CONFIG_HOME/kitty`, `~/.config/kitty` và, trên macOS, `~/Library/Preferences/kitty`. `KITTY_CONFIG_DIRECTORY` thay cho tất cả các chỗ đó. Trên Windows, Zode không tìm. File theme của Kitty chọn bằng **Choose a file…** cũng dùng được.
 - **Warp** — `~/.warp/themes` trên macOS, `~/.local/share/warp-terminal/themes` trên Linux, `%APPDATA%\warp\Warp\data\themes` trên Windows.
 
 Những thứ không mang sang được:
@@ -257,6 +259,7 @@ Những thứ không mang sang được:
 - Vùng chọn được vẽ trong suốt như mọi vùng chọn khác của Zode, nên trông nhạt hơn ở Ghostty. Màu chữ của vùng chọn được lưu nhưng chưa dùng.
 - Dấu `#` ở đầu tên theme.
 - Từ Ghostty: màu ghi bằng tên (`black`) thay vì mã hex, các ô palette trên 15, và file được kéo vào bằng `config-file`.
+- Từ Kitty: màu ghi bằng tên hoặc dạng `rgb:` thay vì mã hex, và số thứ tự màu trên 15. `include` tương đối được tìm cạnh file chứa nó, và chỉ được đi theo khi nằm trong thư mục của `kitty.conf` hoặc, với file được dẫn tới bởi một include tuyệt đối hay `~/`, trong thư mục của file đó. Include tuyệt đối và `~/` được đi theo ở bất cứ đâu trên máy này; đường dẫn mạng và URL không được đọc. Include được đi sâu tối đa năm cấp. `globinclude`, `envinclude`, `geninclude`, include có biến bên trong và `XDG_CONFIG_DIRS` không được đi theo.
 - Từ Warp: ảnh nền, và gradient, vốn chỉ lấy được màu đầu tiên (gradient viết trên một dòng thì bị bỏ qua). Theme nằm sau 200 theme đầu của một thư mục, hoặc sâu quá ba cấp thư mục, không được liệt kê; theme trong thư mục chỉ được link vào thư mục theme cũng vậy.
 - Việc nhập bị từ chối khi mục `terminal` trong settings, hoặc một bảng màu đã lưu trong đó, không đọc được. Thông báo cho biết chỗ nào; sửa xong rồi nhập lại.
 
@@ -403,12 +406,14 @@ Chương trình có thể in ảnh thẳng vào terminal, và Zode vẽ ảnh ng
 
 Những gì được vẽ:
 
-- File PNG, JPEG, GIF (khung hình đầu) và BMP, cùng dữ liệu điểm ảnh thô mà Sixel và Kitty gửi.
-- Mỗi ảnh tối đa 8 megapixel, không cạnh nào dài quá 8.192 điểm ảnh, gửi trong tối đa 8 MiB.
+- File PNG, JPEG, GIF (khung hình đầu), BMP và WebP tĩnh, cùng dữ liệu điểm ảnh thô mà Sixel và Kitty gửi.
+- Mỗi ảnh tối đa 8 megapixel, không cạnh nào dài quá 8.192 điểm ảnh, gửi trong tối đa 8 MiB. Các phần của iTerm2 (`MultipartFile`, `FilePart`, `FileEnd`) gộp lại cũng chịu cùng giới hạn đó.
 - Một ảnh chiếm tối đa 1.024 dòng. Các ảnh trong cùng một đợt output làm terminal cuộn tối đa 4.096 dòng; những ảnh sau đó bị bỏ qua.
 - Mỗi terminal giữ tối đa 32 MB ảnh đã giải mã và 1.024 ảnh. Vượt mức đó thì ảnh cũ nhất bị bỏ, chỗ của nó để trống.
 
-Những gì chưa hỗ trợ: file WebP, ảnh Kitty gửi bằng tên file hoặc qua bộ nhớ dùng chung (hãy dùng `kitten icat --transfer-mode=stream`), ảnh động, và Unicode placeholder của Kitty. Chương trình hỏi terminal hỗ trợ gì sẽ được báo là có Sixel.
+Những gì chưa hỗ trợ: file WebP động, file WebP lossless có bảng mã khiến bộ giải mã tốn hơn 32 MB (các trình mã hoá đã thử không cái nào ghi ra file như vậy), ảnh Kitty gửi bằng tên file hoặc qua bộ nhớ dùng chung (hãy dùng `kitten icat --transfer-mode=stream`), và ảnh động. Unicode placeholder của Kitty không được hỗ trợ: chương trình xin hiện ảnh qua chúng sẽ nhận trả lời lỗi, để nó in chữ thay vào. Chương trình hỏi terminal hỗ trợ gì sẽ được báo là có Sixel.
+
+Một số agent dựa vào tên terminal để quyết định có in ảnh không, và không biết tên của Zode. Khi ảnh đang bật, chương trình được khởi chạy với `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` cho Claude Code, trừ khi bạn hoặc môi trường của bạn đã đặt biến này. Chương trình ở máy khác không thừa hưởng môi trường của Zode, nên nó nhận giá trị mà chính Zode được khởi chạy cùng, nếu có.
 
 Vài điều nên biết:
 
@@ -417,6 +422,7 @@ Vài điều nên biết:
 - Chữ mà chương trình ghi đè lên ảnh trong cùng một đợt đầu ra với ảnh sẽ bị ảnh che. Chữ ghi sau đó thì lấy lại các ô, như đã nói ở trên.
 - Terminal chạy ở máy khác tính kích thước ảnh theo ô của cửa sổ bạn đang nhìn. Khi nó mở ở hai nơi với cỡ chữ khác nhau, các dòng sau ảnh có thể lệch nhau một hai hàng giữa hai nơi.
 - Ảnh đã có sẵn trên màn hình lúc bạn mở lại hoặc tham gia một terminal như vậy sẽ để trống; ảnh in ra từ lúc đó thì được vẽ.
+- Trên Windows, màn hình của terminal trên máy bạn còn được chính Windows giữ, và Windows không biết ảnh đã chiếm các hàng. Đổi cỡ terminal khiến Windows vẽ lại màn hình đó, và các ảnh trên đó biến mất. Những dòng chương trình in ngay sau ảnh cũng có thể nằm dưới nó.
 - Chương trình dội quá nhiều ảnh vào terminal, hoặc gửi một ảnh giải mã chậm, sẽ bị bỏ qua các ảnh kế tiếp trong chốc lát, để việc giải mã không làm đứng terminal. Terminal trên máy bạn cũng vậy, nên video phát bằng một chuỗi ảnh sẽ mất khung hình.
 
 Tắt đi nếu bạn muốn terminal bỏ qua các chuỗi này như trước:

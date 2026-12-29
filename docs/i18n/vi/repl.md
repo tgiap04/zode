@@ -49,6 +49,8 @@ Lệnh `repl: run` sẽ chạy trên vùng chọn của bạn, và kết quả h
 
 Có thể xóa kết quả bằng lệnh `repl: clear outputs`, hoặc từ menu REPL trên thanh công cụ.
 
+Các nút cạnh kết quả dạng văn bản sao chép nó và mở nó trong một tab. Giống như trong [notebook](#notebooks), tab đó chứa những gì đã in ra tính tới lúc mở: những gì cell in thêm sau đó không được thêm vào.
+
 ### Chế độ cell
 
 Zode hỗ trợ [notebook dạng script](https://jupytext.readthedocs.io/en/latest/formats-scripts.html) với dấu phân cách cell `# %%` trong Python và `// %%` trong TypeScript. Nhờ đó bạn viết code trong một file duy nhất và chạy như một notebook, từng cell một.
@@ -93,9 +95,13 @@ Chỉ ở chế độ lệnh:
 | `a` / `b`                 | Thêm cell code phía trên hoặc phía dưới, và gõ luôn vào đó |
 | `d d`                     | Xoá cell                                                   |
 | `m` / `y`                 | Đổi cell thành Markdown hoặc thành code                    |
+| `z`, `cmd-z`, `ctrl-z`    | Hoàn tác lần xoá hoặc đổi kiểu cell gần nhất               |
+| `shift-z`                 | Làm lại                                                    |
+| `cmd-shift-z`, `cmd-y`    | Như trên, trên macOS                                       |
+| `ctrl-shift-z`, `ctrl-y`  | Như trên, trên Linux và Windows                            |
 | `cmd-c` (macOS), `ctrl-c` | Ngắt kernel; trong cell thì phím này vẫn là sao chép       |
 
-Khi bật Vim mode, `a` vào chế độ sửa, còn `o` và `shift-o` thêm cell phía dưới và phía trên. Các nút cạnh cell làm cùng những việc đó, và `notebook: clear outputs` xoá sạch mọi kết quả.
+Khi bật Vim mode, `a` vào chế độ sửa, còn `o` và `shift-o` thêm cell phía dưới và phía trên, `u` và `ctrl-r` cũng hoàn tác và làm lại việc xoá và đổi kiểu. Các nút cạnh cell làm cùng những việc đó, và `notebook: clear outputs` xoá sạch mọi kết quả.
 
 Lưu sẽ ghi lại file `.ipynb` cùng các kết quả đang có. Notebook bạn chưa đổi gì thì file được giữ nguyên từng byte. File giữ nguyên kiểu thụt lề và ký tự xuống dòng, và kết quả nào bạn không chạy lại thì được ghi lại đúng như trong file. Nếu file đổi trên đĩa trong lúc notebook còn thay đổi chưa lưu, Zode hỏi trước khi ghi đè; notebook không có thay đổi chưa lưu thì tự nạp lại. Nạp lại không dời bàn phím đi đâu: đang gõ trong cell nào thì bạn gõ tiếp trong cell đó (nếu cell đó không còn thì là cell đang ở vị trí của nó), còn đang ở chế độ lệnh thì vẫn ở chế độ lệnh. File trên đĩa không còn là bản notebook đã đọc thì không bị ghi đè khi chưa hỏi, kể cả khi Zode chưa kịp nhận ra thay đổi: lần lưu bị từ chối, và lưu lại sẽ hỏi bạn giữ bản nào. Còn một kẽ hở: thay đổi tới file đúng vào khoảnh khắc giữa lần Zode xem file cuối cùng và lúc ghi sẽ bị ghi đè. Đóng một notebook bạn chưa sửa gì thì không bị hỏi gì.
 
@@ -103,20 +109,23 @@ Khi một tab khác đang có thay đổi chưa lưu trên cùng file, lưu note
 
 Vài điều cần biết trước khi dùng:
 
-- Xoá cell và đổi kiểu cell không hoàn tác được. Muốn quay lại thì đóng notebook mà không lưu.
+- Các phím hoàn tác ở trên lấy lại cell đã xoá hoặc đã đổi kiểu, ở chế độ lệnh; trong cell thì chúng hoàn tác văn bản của cell. Hoàn tác việc đổi kiểu vẫn giữ những gì bạn đã gõ vào cell từ đó. Khi cell đã đổi kiểu đã được chạy, việc đổi kiểu không hoàn tác nữa, vì như vậy sẽ vứt mất lần chạy đó: phím chuyển sang thay đổi trước nó. Lấy lại được 50 thay đổi gần nhất. Nạp lại file thì quên những gì có thể hoàn tác, và cell bị xoá khi đang chạy sẽ trở lại mà không có phần còn lại của lần chạy đó.
 - Khi bạn đã đổi notebook, lần lưu sẽ sắp lại thứ tự khoá trong JSON của file, bỏ các trường không thuộc định dạng notebook, và nâng notebook cũ (nbformat 3, và 4.0 tới 4.4) lên định dạng hiện tại. Vì vậy lần lưu đầu sau khi sửa có thể cho ra diff lớn.
 - File chỉ-đọc mở thành notebook chỉ-đọc: không sửa, thêm, chuyển hay xoá cell được. Cell vẫn chạy được, và chạy xong thì notebook bị tính là đã đổi; lúc đó lưu sẽ đề nghị lưu thành bản sao. Bấm ổ khoá trên tab để cho phép sửa.
-- Cell raw đổi được thành code hoặc Markdown, nhưng không đổi ngược lại được.
-- Kết quả dạng văn bản chỉ hiện những dòng cuối: mặc định 32 dòng, chỉnh bằng `repl.max_lines`. Notebook chưa có nút để mở hay chép toàn bộ một kết quả; file vẫn giữ đầy đủ.
+- Cell raw đổi được thành code hoặc Markdown, và chỉ hoàn tác mới đổi lại được.
+- Kết quả dạng văn bản chỉ hiện những dòng cuối: mặc định 32 dòng, chỉnh bằng `repl.max_lines`. Lăn chuột trên nó để xem ngược lại tối đa 10.000 dòng trong 1 MiB cuối. Các nút cạnh kết quả sao chép toàn bộ văn bản, dài bao nhiêu cũng được, và mở nó trong một tab, không có màu và không có phần mà thanh tiến trình đã ghi đè hoặc xoá trên một dòng; các lần vẽ lại đưa con trỏ lên trên không được phát lại, nên mỗi bản nháp của chúng đều được giữ. Tab chứa những gì đã in ra tính tới lúc mở. Kết quả hiện là quá lớn, hoặc không được hiện, thì không có nút.
 - Những gì file notebook chứa được vẽ trong giới hạn, để một file lớn hoặc hỏng không làm Zode đứng hình. Những gì kernel gửi về khi bạn chạy cell vẫn hiện như trước, không bị giới hạn. Khi lưu, mọi kết quả được ghi lại nguyên vẹn, dù có được hiện hay không.
   - Kết quả dạng văn bản dài hơn 1 MiB chỉ hiện phần cuối, dưới dòng "The beginning of this output is left out. It is kept in the file."
   - Kết quả quá lớn để vẽ ở dạng đầy đủ nhất sẽ hiện ở dạng gọn hơn, thường là văn bản thuần, dưới dòng "A richer form of this output is not shown. It is kept in the file." Đó là trường hợp của HTML có hơn khoảng 8.000 thẻ và ảnh có cạnh trên 16.384 pixel hoặc trên 128 MiB sau khi giải mã. Khi không dạng nào vừa, dòng hiện ra là "This output is too large to show. It is kept in the file."
   - Mỗi cell chỉ vẽ một lượng nhất định, sau đó một dòng cho biết còn bao nhiêu kết quả của cell chưa được hiện. Ước chừng một cell đủ chỗ cho khoảng một trăm kết quả văn bản đầy màn hình, một danh sách Markdown 2.500 mục, một bảng dữ liệu 10 cột và 590 dòng, hoặc 3.400 dòng của một cây JSON. Một bảng pandas 100 dòng và 20 cột thì vừa; bảng thứ hai cỡ đó trong cùng cell sẽ hiện dưới dạng văn bản.
   - Văn bản đã lưu giữ được màu và ký tự về đầu dòng của thanh tiến trình. Các chuỗi điều khiển terminal khác, như di chuyển con trỏ, xoá màn hình và đặt tiêu đề cửa sổ, bị bỏ đi.
+  - Kết quả SVG không được vẽ khi notebook mở ra. Ở chỗ đó là một dòng ghi kích thước và nút **Draw SVG**, đặt trên dạng Markdown hoặc văn bản thuần của kết quả nếu có. SVG dài hơn 8 MiB không có nút và không bao giờ được vẽ. Một SVG có thể được viết để ngốn hết bộ nhớ hoặc làm sập bộ vẽ nó, nên Zode không xem vào SVG lấy từ file cho tới khi bạn yêu cầu: notebook người khác gửi cho bạn không thể đánh sập Zode chỉ vì được mở ra, hay sập lại mỗi lần Zode khởi động và mở lại các tab. `notebook: draw svg outputs` trong command palette vẽ mọi kết quả SVG của một notebook. Lựa chọn này không được nhớ, nên nút lại hiện khi mở file lần nữa. Kết quả có cả dạng PNG hoặc JPEG thì hiện dạng đó và không có nút, kể cả khi ảnh ấy hỏng hoặc quá lớn để hiện: khi đó SVG của nó cũng không được đưa ra.
+  - SVG mà kernel gửi tới, cho notebook hay cho REPL, được vẽ ngay.
+  - SVG được vẽ ở chế độ nền, từng cái một, và trong giới hạn. SVG bị từ chối được hiện ở dạng Markdown hoặc văn bản thuần của nó, nếu có, dưới một dòng nêu lý do: "The picture is not shown: …". Điều đó xảy ra với SVG dùng pattern, filter, mask, marker hoặc chữ chạy theo đường; SVG nêu tên file hay địa chỉ để nạp ảnh; SVG tự tham chiếu vòng tròn, đặt cùng một id cho hai phần tử, hoặc chứa tham chiếu không đọc được; SVG khai báo XML entity hoặc không cho biết kích thước; hay SVG có style sheet chứa chú thích, tham chiếu tới phần tử khác hoặc chọn phần tử theo phần tử lân cận. Nó cũng xảy ra với SVG tốn quá nhiều: dài hơn 8 MiB, lồng sâu hơn 128 phần tử, hơn 100.000 phần tử sau khi `use` đã sao chép chúng, canvas hoặc các lớp chiếm quá nhiều bộ nhớ, lượng tô vẽ vượt xa mức một biểu đồ cần, hoặc mất hơn 10 giây để vẽ. Mọi hình SVG đã vẽ và còn được giữ, dù đang trên màn hình hay không, dùng chung 512 MiB pixel. Các giới hạn này giảm cái giá của một SVG; chúng không làm cho SVG từ người bạn không tin trở nên an toàn để vẽ: SVG được viết có chủ đích vẫn có thể ngốn hết bộ nhớ hoặc làm bộ vẽ bận mãi, và trong lúc một cái đang được vẽ thì các cái khác phải chờ.
   - Ảnh GIF hoặc WebP động viết trong Markdown bằng địa chỉ `data:` chỉ hiện phần chữ thay thế (alt).
   - Cell Markdown quá lớn được hiện dưới dạng văn bản của nó, kèm một dòng ở trên. Khi bạn sửa nội dung cell đó, toàn bộ lại được vẽ thành Markdown. Markdown lồng sâu hơn 64 cấp thì luôn được hiện đúng như cách nó được viết.
 - File không phải JSON notebook hợp lệ, ví dụ còn dấu xung đột merge, sẽ hiện lỗi thay vì các cell. Hãy sửa nó bằng trình soạn thảo khác.
-- Tab notebook không tự mở lại sau khi khởi động lại Zode.
+- Tab notebook tự mở lại sau khi khởi động lại và đọc lại file của nó; tab có file không còn nữa hoặc không còn là notebook thì không mở lại. Thay đổi chưa lưu không được mang sang: Zode hỏi về chúng khi bạn đóng hoặc thoát.
 - Đóng notebook, đóng cửa sổ của nó hoặc thoát Zode sẽ dừng kernel của notebook đó. Kernel trên Jupyter server hoặc máy SSH vẫn có thể còn chạy nếu Zode thoát đúng lúc kernel đang khởi động, hoặc server hay máy kia không trả lời kịp.
 - Khi kernel chết, hoặc mất kết nối tới nó, các cell đang chạy dừng lại kèm thông báo. Biến của kernel đó mất hết: hãy chạy lại các cell để tạo lại. Có hai trường hợp trên máy SSH chưa nhận ra được: kernel chết trong khi kết nối tới máy đó vẫn còn, và trên macOS, Linux là kết nối tới máy đó bị mất trong lúc kernel đang chạy (bản thân project vẫn báo là mất kết nối). Các cell vẫn hiện là đang chạy cho tới khi bạn ngắt hoặc khởi động lại kernel.
 - Trên máy SSH, lần chạy đầu chờ tối đa hai phút để kernel khởi động. Máy không có `ipykernel` báo ngay trong khoảng một giây, và thư mục làm việc không tồn tại trên máy đó được nêu rõ trong thông báo lỗi.
