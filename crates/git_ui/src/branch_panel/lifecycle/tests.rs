@@ -4560,6 +4560,29 @@ mod panel_chrome {
         );
     }
 
+    /// Going to an agent is not asking to switch to the branch or checkout its
+    /// row sits in: a click that reached the card too would ask about a switch
+    /// nobody requested, over an agent that has already opened.
+    #[gpui::test]
+    async fn clicking_an_agent_opens_it_without_switching_checkout(cx: &mut TestAppContext) {
+        let (_panel, _view, cx) = panel_showing_an_agent(cx).await;
+        draw(cx);
+        let switched = Rc::new(Cell::new(0usize));
+        cx.update(|_, cx| {
+            let switched = switched.clone();
+            cx.on_action(move |_: &zode_actions::SwitchWorktree, _| {
+                switched.set(switched.get() + 1)
+            });
+        });
+
+        click("agent-state:Ready", cx);
+        assert_eq!(
+            switched.get(),
+            0,
+            "the click must not fall through to the card around the agent"
+        );
+    }
+
     /// One glyph per meaning: worktrees are `GitWorktree` here, in the title bar
     /// and everywhere else they are drawn.
     #[gpui::test]

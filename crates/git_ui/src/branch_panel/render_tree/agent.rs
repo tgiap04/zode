@@ -370,6 +370,11 @@ impl BranchPanel {
             .on_click(cx.listener({
                 let entry = entry.clone();
                 move |panel, _: &ClickEvent, window, cx| {
+                    // The row sits inside a branch or checkout card whose own
+                    // click switches to it: without this, going to an agent
+                    // also asks to switch branch, and Cancel there cannot
+                    // undo an agent that has already opened.
+                    cx.stop_propagation();
                     panel.open_agent(&entry, window, cx);
                 }
             }))
