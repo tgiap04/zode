@@ -2,13 +2,12 @@ use ::serde::{Deserialize, Serialize};
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 use futures::{
-    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, FutureExt,
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
     io::BufReader,
-    select_biased,
 };
 use gpui::{App, AppContext, AsyncApp, Task};
-use net::async_net::{UnixListener, UnixStream};
+use net::async_net::UnixListener;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{json, value::RawValue};
@@ -196,7 +195,7 @@ impl McpServer {
     }
 
     fn serve_connection(
-        stream: UnixStream,
+        stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
         tools: Rc<RefCell<HashMap<&'static str, RegisteredTool>>>,
         handlers: Rc<RefCell<HashMap<&'static str, RequestHandler>>>,
         cx: &mut AsyncApp,
@@ -205,8 +204,23 @@ impl McpServer {
         let (incoming_tx, mut incoming_rx) = unbounded();
         let (outgoing_tx, outgoing_rx) = unbounded();
 
-        cx.background_spawn(Self::handle_io(outgoing_rx, incoming_tx, write, read))
-            .detach();
+        // A task each. On Windows, polling a socket's read again while it still
+        // waits can wake the task that polls it, so a task that also sent the
+        // answers never went back to sleep after one.
+        let write_answers = cx.background_spawn(async move {
+            Self::write_answers(outgoing_rx, write).await.log_err();
+        });
+        cx.background_spawn({
+            let outgoing_tx = outgoing_tx.clone();
+            async move {
+                Self::read_requests(read, incoming_tx, outgoing_tx)
+                    .await
+                    .log_err();
+                // A client that hung up has nobody left to answer.
+                drop(write_answers);
+            }
+        })
+        .detach();
 
         cx.spawn(async move |cx| {
             while let Some(request) = incoming_rx.next().await {
@@ -349,49 +363,45 @@ impl McpServer {
             .ok();
     }
 
-    async fn handle_io(
+    async fn write_answers(
         mut outgoing_rx: UnboundedReceiver<String>,
-        incoming_tx: UnboundedSender<RawRequest>,
         mut outgoing_bytes: impl Unpin + AsyncWrite,
-        incoming_bytes: impl Unpin + AsyncRead,
     ) -> Result<()> {
-        let mut output_reader = BufReader::new(incoming_bytes);
+        while let Some(message) = outgoing_rx.next().await {
+            log::trace!("send: {}", &message);
+            outgoing_bytes.write_all(message.as_bytes()).await?;
+            outgoing_bytes.write_all(b"\n").await?;
+        }
+        Ok(())
+    }
+
+    async fn read_requests(
+        incoming_bytes: impl Unpin + AsyncRead,
+        incoming_tx: UnboundedSender<RawRequest>,
+        outgoing_tx: UnboundedSender<String>,
+    ) -> Result<()> {
+        let mut incoming_bytes = BufReader::new(incoming_bytes);
         let mut incoming_line = String::new();
-        loop {
-            select_biased! {
-                message = outgoing_rx.next().fuse() => {
-                    if let Some(message) = message {
-                        log::trace!("send: {}", &message);
-                        outgoing_bytes.write_all(message.as_bytes()).await?;
-                        outgoing_bytes.write_all(&[b'\n']).await?;
-                    } else {
-                        break;
-                    }
+        while incoming_bytes.read_line(&mut incoming_line).await? > 0 {
+            log::trace!("recv: {}", &incoming_line);
+            match serde_json::from_str(&incoming_line) {
+                Ok(message) => {
+                    incoming_tx.unbounded_send(message).log_err();
                 }
-                bytes_read = output_reader.read_line(&mut incoming_line).fuse() => {
-                    if bytes_read? == 0 {
-                        break
-                    }
-                    log::trace!("recv: {}", &incoming_line);
-                    match serde_json::from_str(&incoming_line) {
-                        Ok(message) => {
-                            incoming_tx.unbounded_send(message).log_err();
-                        }
-                        Err(error) => {
-                            outgoing_bytes.write_all(serde_json::to_string(&json!({
-                                "jsonrpc": "2.0",
-                                "error": json!({
-                                    "code": -32603,
-                                    "message": format!("Failed to parse: {error}"),
-                                }),
-                            }))?.as_bytes()).await?;
-                            outgoing_bytes.write_all(&[b'\n']).await?;
-                            log::error!("failed to parse incoming message: {error}. Raw: {incoming_line}");
-                        }
-                    }
-                    incoming_line.clear();
+                Err(error) => {
+                    outgoing_tx
+                        .unbounded_send(serde_json::to_string(&json!({
+                            "jsonrpc": "2.0",
+                            "error": json!({
+                                "code": -32603,
+                                "message": format!("Failed to parse: {error}"),
+                            }),
+                        }))?)
+                        .log_err();
+                    log::error!("failed to parse incoming message: {error}. Raw: {incoming_line}");
                 }
             }
+            incoming_line.clear();
         }
         Ok(())
     }
@@ -433,4 +443,133 @@ struct RawRequest {
     method: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     params: Option<Box<serde_json::value::RawValue>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use net::async_net::UnixStream;
+    use std::{
+        io,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::Poll,
+        time::Duration,
+    };
+
+    const LIST_TOOLS: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+
+    /// The server's end of a connection, counting how often it is read from.
+    struct CountedReads {
+        stream: UnixStream,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl AsyncRead for CountedReads {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buffer: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Pin::new(&mut self.stream).poll_read(cx, buffer)
+        }
+    }
+
+    impl AsyncWrite for CountedReads {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buffer: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.stream).poll_write(cx, buffer)
+        }
+
+        fn poll_flush(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_flush(cx)
+        }
+
+        fn poll_close(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_close(cx)
+        }
+    }
+
+    /// A client connected over a real socket to a server without tools.
+    async fn connect(cx: &mut TestAppContext) -> (BufReader<UnixStream>, Arc<AtomicUsize>) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mcp.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let client = UnixStream::connect(&path).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        McpServer::serve_connection(
+            CountedReads {
+                stream,
+                reads: reads.clone(),
+            },
+            Rc::default(),
+            Rc::default(),
+            &mut cx.to_async(),
+        );
+        (BufReader::new(client), reads)
+    }
+
+    async fn send(client: &mut BufReader<UnixStream>, text: &str) {
+        client.get_mut().write_all(text.as_bytes()).await.unwrap();
+    }
+
+    async fn answer(client: &mut BufReader<UnixStream>) -> serde_json::Value {
+        let mut line = String::new();
+        client.read_line(&mut line).await.unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[gpui::test]
+    async fn an_idle_connection_is_left_alone_after_an_answer(cx: &mut TestAppContext) {
+        let (mut client, reads) = connect(cx).await;
+        for _ in 0..2 {
+            send(&mut client, &format!("{LIST_TOOLS}\n")).await;
+            assert_eq!(answer(&mut client).await["id"], 1);
+        }
+
+        // The socket's readiness comes from the real reactor thread, which the
+        // test clock does not drive.
+        smol::Timer::after(Duration::from_millis(50)).await;
+        let settled = reads.load(Ordering::SeqCst);
+        smol::Timer::after(Duration::from_millis(200)).await;
+        assert_eq!(reads.load(Ordering::SeqCst) - settled, 0);
+    }
+
+    #[gpui::test]
+    async fn an_answer_does_not_lose_a_request_that_is_half_read(cx: &mut TestAppContext) {
+        let (mut client, _) = connect(cx).await;
+        let (start, end) = LIST_TOOLS.split_at(20);
+        send(&mut client, &format!("{LIST_TOOLS}\n{start}")).await;
+        assert_eq!(answer(&mut client).await["id"], 1);
+
+        send(&mut client, &format!("{end}\n")).await;
+        let second = answer(&mut client).await;
+        assert!(second["result"]["tools"].is_array(), "{second}");
+    }
+
+    #[gpui::test]
+    async fn a_line_that_is_not_a_request_is_answered_with_an_error(cx: &mut TestAppContext) {
+        let (mut client, _) = connect(cx).await;
+        send(&mut client, "nonsense\n").await;
+        assert_eq!(answer(&mut client).await["error"]["code"], -32603);
+
+        send(&mut client, &format!("{LIST_TOOLS}\n")).await;
+        assert_eq!(answer(&mut client).await["id"], 1);
+    }
 }
