@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use cli::{
     CliRequest, CliResponse, ControlCommand, ControlRequest, IpcHandshake, ipc::IpcOneShotServer,
@@ -39,7 +39,7 @@ struct ControlArgs {
     /// Print the answer as JSON
     #[arg(long, global = true)]
     json: bool,
-    /// The user data directory of the Zode to ask; not on macOS
+    /// The user data directory of the Zode to ask; not on macOS or Windows
     #[arg(long, global = true, value_name = "DIR")]
     user_data_dir: Option<String>,
     /// Custom path to Zode.app or the zode binary
@@ -300,20 +300,37 @@ pub(crate) fn runs_the_app(process_list: &str, executable: &str) -> bool {
 }
 
 /// Refuses to ask the Zode of a user data directory where it cannot be told from
-/// another: macOS hands a link to whichever one of the app is running.
-fn check_can_be_named(user_data_dir: Option<&str>, is_macos: bool) -> Result<()> {
-    ensure!(
-        user_data_dir.is_none() || !is_macos,
-        "--user-data-dir cannot be used here on macOS, where the command could reach a Zode with \
-         another one; leave it out to ask the Zode that is running"
-    );
+/// another: macOS hands a link to whichever one of the app is running, and on
+/// Windows the pipe it listens at is named after its release channel alone.
+fn check_can_be_named(user_data_dir: Option<&str>, system: Option<&str>) -> Result<()> {
+    if let (Some(_), Some(system)) = (user_data_dir, system) {
+        bail!(
+            "--user-data-dir cannot be used here on {system}, where the command could reach a Zode \
+             with another one; leave it out to ask the Zode that is running"
+        );
+    }
     Ok(())
+}
+
+/// The system this runs on, if a command there cannot be sent to the Zode of one
+/// user data directory.
+fn system_that_cannot_name_a_zode() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some("macOS")
+    } else if cfg!(target_os = "windows") {
+        Some("Windows")
+    } else {
+        None
+    }
 }
 
 pub(crate) fn run(invocation: Invocation) -> Result<()> {
     let program = OsString::from("zode");
     let parsed = ControlArgs::parse_from(std::iter::once(program).chain(invocation.arguments));
-    check_can_be_named(parsed.user_data_dir.as_deref(), cfg!(target_os = "macos"))?;
+    check_can_be_named(
+        parsed.user_data_dir.as_deref(),
+        system_that_cannot_name_a_zode(),
+    )?;
     if let Some(directory) = &parsed.user_data_dir {
         paths::set_custom_data_dir(directory);
     }
@@ -410,11 +427,21 @@ mod tests {
     }
 
     #[test]
-    fn a_data_directory_names_no_running_app_on_macos() {
-        let error = check_can_be_named(Some("/data"), true).expect_err("it could be any");
-        assert!(error.to_string().contains("--user-data-dir"), "{error}");
-        assert!(check_can_be_named(None, true).is_ok());
-        assert!(check_can_be_named(Some("/data"), false).is_ok());
+    fn a_data_directory_names_no_running_app_on_macos_and_windows() {
+        let checked = check_can_be_named(Some("/data"), system_that_cannot_name_a_zode());
+        assert_eq!(
+            checked.is_err(),
+            cfg!(any(target_os = "macos", target_os = "windows")),
+            "{checked:?}"
+        );
+        for system in ["macOS", "Windows"] {
+            let error =
+                check_can_be_named(Some("/data"), Some(system)).expect_err("it could be any");
+            assert!(error.to_string().contains("--user-data-dir"), "{error}");
+            assert!(error.to_string().contains(system), "{error}");
+            assert!(check_can_be_named(None, Some(system)).is_ok());
+        }
+        assert!(check_can_be_named(Some("/data"), None).is_ok());
     }
 
     #[test]

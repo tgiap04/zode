@@ -270,6 +270,93 @@ fn a_sign_in_is_offered_done_and_forgotten(cx: &mut TestAppContext) {
     assert!(!fixture.list().contains("signed_in"));
 }
 
+/// Another address that is given the same name as [`ADDRESS`].
+const SAME_NAME_ADDRESS: &str = "https://mcp.example.org/mcp";
+
+fn is_signing_in(fixture: &Fixture, name: &str, cx: &mut VisualTestContext) -> bool {
+    fixture.page.read_with(cx, |page, _| {
+        matches!(page.activities.get(name), Some(Activity::SigningIn(_)))
+    })
+}
+
+fn start_sign_in(fixture: &Fixture, name: &str, cx: &mut VisualTestContext) {
+    fixture
+        .page
+        .update(cx, |page, cx| page.sign_in(name.to_string(), cx));
+    cx.run_until_parked();
+    assert!(is_signing_in(fixture, name, cx));
+}
+
+#[gpui::test]
+fn adding_a_server_leaves_the_sign_ins_of_the_others_under_way(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (fixture, cx) = Fixture::new(cx);
+    fixture.add(ADDRESS, cx);
+    let name = fixture.only_name(cx);
+    start_sign_in(&fixture, &name, cx);
+
+    fixture.add(SAME_NAME_ADDRESS, cx);
+    let numbered = format!("{name}-2");
+    assert_eq!(fixture.names(cx), [name.clone(), numbered.clone()]);
+    assert!(is_signing_in(&fixture, &name, cx), "a numbered server");
+    fixture.page.read_with(cx, |page, _| {
+        assert!(page.activities.contains_key(&numbered), "it is checked");
+    });
+
+    fixture.add(ADDRESS, cx);
+    assert!(is_signing_in(&fixture, &name, cx), "the same server again");
+
+    fixture.add(
+        &format!(r#"{{"mcpServers": {{"mine": {{"url": "{ADDRESS}"}}}}}}"#),
+        cx,
+    );
+    assert!(is_signing_in(&fixture, &name, cx), "another at its address");
+    fixture.page.read_with(cx, |page, _| {
+        assert!(page.activities.contains_key("mine"), "it is checked");
+    });
+
+    // Replaced, it is another server than the one being signed in to.
+    fixture.add(
+        &format!(r#"{{"mcpServers": {{"{name}": {{"url": "{SAME_NAME_ADDRESS}"}}}}}}"#),
+        cx,
+    );
+    assert!(!is_signing_in(&fixture, &name, cx));
+    fixture.page.read_with(cx, |page, _| {
+        assert!(page.activities.contains_key(&name), "it is checked");
+    });
+}
+
+#[gpui::test]
+fn copying_a_server_leaves_the_sign_in_of_the_one_that_has_its_name(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (fixture, cx) = Fixture::new(cx);
+    fixture.add(ADDRESS, cx);
+    let name = fixture.only_name(cx);
+    start_sign_in(&fixture, &name, cx);
+
+    let project = fixture.directory.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(
+        project.join(".mcp.json"),
+        json!({ "mcpServers": { &name: { "command": "local" } } }).to_string(),
+    )
+    .unwrap();
+    let sources: Vec<_> = mcp_import::sources(Some(&project))
+        .into_iter()
+        .filter(|source| source.file.starts_with(&project))
+        .collect();
+    let discovered = mcp_import::discover(&sources, Some(&project));
+    fixture.page.update(cx, |page, cx| {
+        page.show_discovered(discovered);
+        page.pick(0, true, cx);
+        page.copy_picked(cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(fixture.names(cx), [name.clone(), format!("{name}-2")]);
+    assert!(is_signing_in(&fixture, &name, cx));
+}
+
 #[gpui::test]
 fn removing_a_server_forgets_its_sign_in(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

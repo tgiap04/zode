@@ -138,7 +138,9 @@ Dùng là tốn một lượt đặt lại của tài khoản, và không hoàn 
 luôn hỏi trước. Nếu Zode không xác nhận được chuyện gì đã xảy ra, nó báo rằng
 lượt đặt lại có thể đã bị dùng. **Retry** gửi lại đúng request cũ, nên không tốn
 thêm lượt thứ hai. Nút này vẫn còn, kể cả khi danh sách của tài khoản không còn
-hiện lượt đó, cho tới khi dịch vụ cho biết kết quả hoặc giới hạn được gỡ.
+hiện lượt đó, cho tới khi dịch vụ cho biết kết quả hoặc giới hạn được gỡ. Lần thử
+quá 8 ngày không có câu trả lời thì bị quên: lúc đó giới hạn tuần đã đầy lại, và
+lần bấm tiếp theo là một lượt đặt lại mới.
 
 ## Menu bấm phải {#right-click-menu}
 
@@ -386,7 +388,8 @@ trên Linux và `%LOCALAPPDATA%\Zode` trên Windows.
 | Kho thông tin xác thực của hệ thống | Key và cookie bạn đã lưu                                                                                                                     |
 | Cơ sở dữ liệu của Zode              | Key nào đã được lưu, và việc bạn đã ẩn thẻ thiết lập                                                                                         |
 
-File khoá nằm cạnh các file JSON. Tổng token dùng để ước tính chi tiêu được
+File khoá nằm cạnh các file JSON; file khoá cho key và cookie đã lưu nằm trong
+thư mục cơ sở dữ liệu. Tổng token dùng để ước tính chi tiêu được
 cache chung với dữ liệu của trang **Tokens & Cost**. Chương trình Zode chạy để
 đọc mức dùng khởi động trong thư mục `usage-probe` ở thư mục tạm của Zode.
 
@@ -396,9 +399,17 @@ cache chung với dữ liệu của trang **Tokens & Cost**. Chương trình Zod
 agent, tài khoản và cửa sổ, và lâu hơn sau một quãng nghỉ: khoảng không có lần
 đọc nào chỉ tính nhiều nhất là một ngày. File từ phiên bản khác, hoặc file hỏng,
 được đổi tên để kết thúc bằng `other-version.json` hoặc `damaged.json`, rồi một file mới bắt đầu. Tài khoản được băm: không có tên hay địa chỉ e-mail. Số
-đọc của máy từ xa có kèm tên hiển thị của host đó. Gỡ một tài khoản
-là xoá lịch sử của nó. **Quota history** trên trang **Tokens & Cost** vẽ mỗi
-tài khoản một biểu đồ.
+đọc của máy từ xa có kèm tên hiển thị của host đó.
+
+Gỡ một tài khoản Claude hoặc Codex là xoá lịch sử của nó. **Quota history** trên
+trang **Tokens & Cost** vẽ mỗi tài khoản một biểu đồ. Với các agent khác, Zode
+không giữ danh sách tài khoản: nó phân biệt tài khoản của chúng theo lần đăng nhập,
+key hoặc cookie đã trả lời, và ghi nhãn **Another sign-in** cho mọi biểu đồ trừ
+biểu đồ của tài khoản đang đăng nhập. Key mới hoặc cookie dán lại có thể mở một
+biểu đồ mới, lần đăng nhập được ghi lại mà không nêu người dùng cũng vậy. Copilot
+và Muse không nêu tài khoản, nên mỗi agent có một biểu đồ, Antigravity cũng vậy
+khi phần đăng nhập nằm trong keychain. Lịch sử ghi từ trước khi Zode phân biệt
+các tài khoản này được vẽ trên biểu đồ của tài khoản thấy đầu tiên.
 
 ## Cửa sổ remote {#remote-windows}
 

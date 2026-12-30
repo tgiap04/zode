@@ -27,6 +27,7 @@ Restricted Mode prevents:
 - Project settings (`.zode/settings.json`) from being parsed and applied
 - Language servers from being installed and spawned
 - MCP servers from being installed and spawned
+- Tasks with a [worktree hook](./tasks.md#worktree-hooks) from running
 
 ## Configuring broad worktree trust
 

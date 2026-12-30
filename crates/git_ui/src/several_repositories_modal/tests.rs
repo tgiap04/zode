@@ -2,7 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fs::FakeFs;
-use git::status::{FileStatus, StatusCode, TrackedStatus};
+use git::repository::GitOperation;
+use git::status::{FileStatus, StatusCode, TrackedStatus, UnmergedStatus, UnmergedStatusCode};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 use util::path;
@@ -371,6 +372,7 @@ async fn a_checkout_moved_to_another_branch_meanwhile_is_left_alone(cx: &mut Tes
         branch: Some("feature".to_string()),
         message: "Add login".to_string(),
         take: Take::Tracked,
+        concludes: None,
     };
     fs.set_branch_name(&dot_git("web"), Some("other"));
     cx.run_until_parked();
@@ -436,4 +438,168 @@ async fn one_failed_push_stops_no_other_and_is_taken_up_again_without_a_second_c
 
     assert!(pushed(&fs, "api"));
     assert_eq!((commits(&fs, "api"), commits(&fs, "web")), (1, 1));
+}
+
+fn stop_in(fs: &FakeFs, name: &str, operation: GitOperation) {
+    fs.with_git_state(&dot_git(name), true, |state| {
+        state.operation = Some(operation)
+    })
+    .expect("the fake repository exists");
+}
+
+#[gpui::test]
+async fn a_commit_that_concludes_a_merge_is_asked_about(cx: &mut TestAppContext) {
+    let (fs, modal, cx) = open_modal([STAGED, STAGED], cx).await;
+    stop_in(&fs, "api", GitOperation::Merge);
+    cx.run_until_parked();
+
+    run(&modal, cx);
+    let (_, detail) = cx.pending_prompt().expect("the merge is asked about");
+    assert!(detail.contains("api (merge)"), "{detail}");
+    assert!(!detail.contains("web"), "{detail}");
+    assert_eq!((commits(&fs, "api"), commits(&fs, "web")), (0, 0));
+    modal.read_with(cx, |modal, cx| assert!(!modal.can_run(cx)));
+
+    cx.simulate_prompt_answer("Commit");
+    cx.run_until_parked();
+    assert_eq!((commits(&fs, "api"), commits(&fs, "web")), (1, 1));
+}
+
+#[gpui::test]
+async fn a_repository_stopped_part_way_can_be_left_out(cx: &mut TestAppContext) {
+    let (fs, modal, cx) = open_modal([STAGED, STAGED], cx).await;
+    stop_in(&fs, "api", GitOperation::CherryPick);
+    stop_in(&fs, "web", GitOperation::Revert);
+    cx.run_until_parked();
+
+    run(&modal, cx);
+    let (_, detail) = cx.pending_prompt().expect("both are asked about");
+    assert!(
+        detail.contains("api (cherry-pick), web (revert)"),
+        "{detail}"
+    );
+
+    cx.simulate_prompt_answer("Leave Out");
+    cx.run_until_parked();
+    assert_eq!((commits(&fs, "api"), commits(&fs, "web")), (0, 0));
+    modal.read_with(cx, |modal, cx| {
+        assert!(modal.rows.iter().all(|row| !row.chosen));
+        assert!(!modal.can_run(cx), "nothing is chosen");
+    });
+}
+
+#[gpui::test]
+async fn calling_off_the_question_commits_nothing(cx: &mut TestAppContext) {
+    let (fs, modal, cx) = open_modal([STAGED, STAGED], cx).await;
+    stop_in(&fs, "api", GitOperation::Merge);
+    cx.run_until_parked();
+
+    run(&modal, cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+
+    assert_eq!((commits(&fs, "api"), commits(&fs, "web")), (0, 0));
+    modal.read_with(cx, |modal, cx| {
+        assert!(modal.rows.iter().all(|row| row.chosen));
+        assert!(modal.can_run(cx));
+    });
+}
+
+/// A rebase goes on after a commit, and unresolved conflicts keep a repository
+/// from being committed at all.
+#[gpui::test]
+async fn what_a_commit_does_not_conclude_is_not_asked_about(cx: &mut TestAppContext) {
+    let conflicted = FileStatus::Unmerged(UnmergedStatus {
+        first_head: UnmergedStatusCode::Updated,
+        second_head: UnmergedStatusCode::Updated,
+    });
+    let (fs, modal, cx) = open_modal([STAGED, conflicted], cx).await;
+    stop_in(&fs, "api", GitOperation::Rebase);
+    stop_in(&fs, "web", GitOperation::Merge);
+    cx.run_until_parked();
+    modal.update(cx, |modal, _| modal.rows[1].chosen = true);
+
+    run(&modal, cx);
+
+    assert!(!cx.has_pending_prompt());
+    assert_eq!((commits(&fs, "api"), commits(&fs, "web")), (1, 0));
+    modal.read_with(cx, |modal, _| {
+        assert!(matches!(&modal.rows[1].progress, Progress::Failed(error)
+            if error.contains("files in conflict")));
+    });
+}
+
+#[gpui::test]
+async fn a_merge_that_starts_after_the_question_is_not_concluded(cx: &mut TestAppContext) {
+    let (fs, modal, cx) = open_modal([STAGED, STAGED], cx).await;
+    stop_in(&fs, "api", GitOperation::Merge);
+    cx.run_until_parked();
+
+    run(&modal, cx);
+    stop_in(&fs, "web", GitOperation::Merge);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Commit");
+    cx.run_until_parked();
+
+    assert_eq!((commits(&fs, "api"), commits(&fs, "web")), (1, 0));
+    modal.read_with(cx, |modal, _| {
+        assert!(matches!(&modal.rows[1].progress, Progress::Failed(error)
+            if error.contains("merge")));
+    });
+}
+
+/// An agent switches a checkout's branch while the question stands: the commit
+/// was asked for on the one it was on then.
+#[gpui::test]
+async fn a_branch_switched_while_the_question_stands_is_left_alone(cx: &mut TestAppContext) {
+    let (fs, modal, cx) = open_modal([STAGED, STAGED], cx).await;
+    stop_in(&fs, "api", GitOperation::Merge);
+    cx.run_until_parked();
+    modal.update(cx, |modal, _| modal.after = After::Push);
+
+    run(&modal, cx);
+    fs.set_branch_name(&dot_git("web"), Some("main"));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Commit");
+    cx.run_until_parked();
+
+    assert_eq!((commits(&fs, "api"), commits(&fs, "web")), (1, 0));
+    assert!(pushed(&fs, "api"), "the others go on");
+    let pushed_to_web = fs
+        .with_git_state(&dot_git("web"), false, |state| {
+            state.remote_refs.get("origin").map_or(0, |refs| refs.len())
+        })
+        .expect("the fake repository exists");
+    assert_eq!(pushed_to_web, 0);
+    modal.read_with(cx, |modal, _| {
+        assert!(
+            matches!(&modal.rows[1].progress, Progress::Failed(error)
+                if error.contains("main") && error.contains("feature")),
+            "{:?}",
+            modal.rows[1].progress
+        );
+    });
+}
+
+#[gpui::test]
+async fn a_merging_checkout_that_left_its_branch_meanwhile_is_left_alone(cx: &mut TestAppContext) {
+    let (fs, modal, cx) = open_modal([STAGED, STAGED], cx).await;
+    stop_in(&fs, "api", GitOperation::Merge);
+    cx.run_until_parked();
+
+    run(&modal, cx);
+    fs.set_branch_name(&dot_git("api"), None::<&str>);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Commit");
+    cx.run_until_parked();
+
+    assert_eq!((commits(&fs, "api"), commits(&fs, "web")), (0, 1));
+    modal.read_with(cx, |modal, _| {
+        assert!(
+            matches!(&modal.rows[0].progress, Progress::Failed(error)
+                if error.contains("feature")),
+            "{:?}",
+            modal.rows[0].progress
+        );
+    });
 }

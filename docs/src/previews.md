@@ -65,7 +65,7 @@ Good to know:
 - A change that would make the file open with another separator next time (a value full of semicolons in a comma-separated file, say) is written in quotes; when that is not enough it is refused, with a notice.
 - A file with more than 500 columns shows the first 500, with a notice. From 500 columns on, columns cannot be inserted from the table: open the file as text to add one.
 - In a tab-separated file, an empty last field written by the table is saved as `""`.
-- On a large file the table shows the old value for a moment after a change, and a move asked for in that moment is ignored.
+- A file larger than 1 MiB is read in the background, so the table shows the old value for a moment after a change. A change you make while it is catching up waits and is then made; a move key repeated while a move is still under way is ignored. If the file keeps changing underneath, is reloaded or the table is closed first, what waits is given up and a notice says why: "the file keeps changing", "the file was reloaded first" or "the table was closed first".
 - Rows and columns are moved from the menu or with the keys; they cannot be dragged.
 - A file that cannot be edited, such as one in a read-only project, shows the table without the editor and the menu.
 

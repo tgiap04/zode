@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use futures::FutureExt as _;
 use gpui::BackgroundExecutor;
 use http_client::{HttpClient, Method};
+use i18n::t;
 use issue_trackers::{Secret, header};
 use serde_json::{Value, json};
 use url::Url;
@@ -134,6 +135,19 @@ fn goes_on(headers: &http_client::http::HeaderMap, received: usize, seen: usize)
         }
 }
 
+/// Stands for the comments that are not listed: a row nobody wrote, at no
+/// time.
+fn comments_missing() -> Comment {
+    Comment {
+        id: "more-on-the-host".to_string(),
+        author: String::new(),
+        body: t("Some comments may be missing here. Open it in the browser to see them all.")
+            .to_string(),
+        created_at: String::new(),
+        place: None,
+    }
+}
+
 impl Gitea {
     /// Under `repos/{owner}/{repository}`.
     fn url(&self, project: &ProjectPath, rest: &[&str], query: &[(&str, &str)]) -> HostResult<Url> {
@@ -190,15 +204,18 @@ impl Gitea {
         Ok((found, true))
     }
 
-    async fn reviews_of(&self, project: &ProjectPath, number: u64) -> HostResult<Vec<Value>> {
-        let (reviews, _) = self
-            .whole_list(
-                project,
-                &["pulls", &number.to_string(), "reviews"],
-                |answer| Ok(self.api.items(answer)?.to_vec()),
-            )
-            .await?;
-        Ok(reviews)
+    /// The reviews, and whether there are more than are read.
+    async fn reviews_of(
+        &self,
+        project: &ProjectPath,
+        number: u64,
+    ) -> HostResult<(Vec<Value>, bool)> {
+        self.whole_list(
+            project,
+            &["pulls", &number.to_string(), "reviews"],
+            |answer| Ok(self.api.items(answer)?.to_vec()),
+        )
+        .await
     }
 
     /// A pull request, or an issue of the search that stands for one.
@@ -316,7 +333,8 @@ impl Gitea {
             self.api.get(repository_url),
             self.me(),
         );
-        let verdicts = verdicts(&reviews?);
+        let (reviews, reviews_cut_short) = reviews?;
+        let verdicts = verdicts(&reviews);
         let repository = repository?;
         let viewer = viewer?;
         let approvals = verdicts
@@ -354,9 +372,22 @@ impl Gitea {
             (pull_request["mergeable"] == json!(false))
                 .then(|| "It has conflicts, or is still being checked.".to_string())
         };
+        let count = (approvals > 0).then(|| format!("Approvals: {approvals}"));
+        let approvals = if reviews_cut_short {
+            let note = t(
+                "Not every review was read, so reviewers and approvals may be missing. Open it \
+                 in the browser to see them all.",
+            );
+            Some(match count {
+                Some(count) => format!("{count}. {note}"),
+                None => note.to_string(),
+            })
+        } else {
+            count
+        };
         Ok(ReviewDetail {
             approved_by_me,
-            approvals: (approvals > 0).then(|| format!("Approvals: {approvals}")),
+            approvals,
             reviewers,
             blocker,
             merge_methods: if open {
@@ -406,19 +437,18 @@ impl Gitea {
                 self.comment(comment, format!("comment-{id}"))
             })
             .collect();
-        let reviews = reviews?;
+        let (reviews, reviews_cut_short) = reviews?;
         for review in &reviews {
             if !text(&review["body"]).trim().is_empty() {
                 let id = review["id"].as_u64().unwrap_or_default();
                 comments.push(self.comment(review, format!("review-{id}")));
             }
         }
-        let with_lines = reviews
+        let mut with_lines = reviews
             .iter()
             .filter(|review| review["comments_count"].as_u64().unwrap_or(0) > 0)
-            .filter_map(|review| review["id"].as_u64())
-            .take(MAX_REVIEWS_READ_FOR_COMMENTS);
-        for review in with_lines {
+            .filter_map(|review| review["id"].as_u64());
+        for review in with_lines.by_ref().take(MAX_REVIEWS_READ_FOR_COMMENTS) {
             let url = self.url(
                 &project,
                 &[
@@ -436,6 +466,9 @@ impl Gitea {
             }));
         }
         comments.sort_by(|one, other| one.created_at.cmp(&other.created_at));
+        if reviews_cut_short || with_lines.next().is_some() {
+            comments.insert(0, comments_missing());
+        }
         Ok(Page {
             items: comments,
             next: None,
@@ -599,7 +632,8 @@ impl Gitea {
     async fn unapprove(&self, project: ProjectPath, number: u64) -> HostResult<()> {
         let (reviews, viewer) = futures::join!(self.reviews_of(&project, number), self.me());
         let viewer = viewer?;
-        let mine: Vec<u64> = reviews?
+        let (reviews, reviews_cut_short) = reviews?;
+        let mine: Vec<u64> = reviews
             .iter()
             .filter(|review| {
                 review["state"] == json!("APPROVED")
@@ -610,7 +644,11 @@ impl Gitea {
             .filter_map(|review| review["id"].as_u64())
             .collect();
         if mine.is_empty() {
-            return Err(invalid("There is no approval of yours to take back."));
+            return Err(invalid(if reviews_cut_short {
+                "None of the reviews read is your approval. Take it back in the browser."
+            } else {
+                "There is no approval of yours to take back."
+            }));
         }
         for review in mine {
             let url = self.url(

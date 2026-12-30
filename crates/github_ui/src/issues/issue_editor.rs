@@ -12,11 +12,11 @@ use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     SharedString, Subscription, Task, WeakEntity, Window,
 };
-use i18n::{mark, t, translate};
+use i18n::{mark, t, tr, translate};
 use language::LanguageRegistry;
 use workspace::{DismissDecision, ModalView};
 
-use crate::github_view::GithubContext;
+use crate::github_view::{DetailKey, GithubContext};
 use crate::github_view_session::{
     SessionStamp, is_live_session, report_if_revoked, session_ended_message,
 };
@@ -24,7 +24,17 @@ use crate::issues::IssueDetailView;
 use crate::issues::assignee_picker::{AssigneePicker, AssigneePickerEvent, AssigneeSource};
 use crate::issues::issue_actions::{ignored_fields, ignored_notice, target_line};
 use crate::issues::issue_list::IssueList;
+use crate::issues::sub_issue_section::unlinked_sub_issue_message;
 use crate::markdown_composer::{MarkdownComposer, PreviewSource};
+
+/// What a box says when its text did not go through: why, and, while an
+/// earlier try's answer is still unknown, that the text may be there already.
+pub(crate) fn beside_doubt(failure: String, in_doubt: Option<&str>) -> String {
+    match in_doubt {
+        Some(doubt) if doubt != failure => format!("{failure}\n{doubt}"),
+        _ => failure,
+    }
+}
 
 /// A multi-line editor for GitHub-flavoured markdown, highlighted when the
 /// Markdown grammar is loaded.
@@ -451,16 +461,47 @@ impl CreateIssueDialog {
                         this.created = true;
                         match &this.owner {
                             CreateIssueOwner::List(list) => {
-                                list.update(cx, |list, cx| list.insert_created(issue, notice, cx))
-                                    .ok();
+                                if let Some(list) = list.upgrade() {
+                                    list.update(cx, |list, cx| {
+                                        list.insert_created(issue, notice, cx)
+                                    });
+                                } else if let Some(notice) = notice {
+                                    let created = DetailKey {
+                                        repository: this.target.repository.clone(),
+                                        number: issue.number,
+                                    };
+                                    created.report_closed_tab_failure(&notice, cx);
+                                }
                             }
-                            CreateIssueOwner::SubIssueOf { detail, .. } => {
+                            CreateIssueOwner::SubIssueOf {
+                                detail,
+                                parent_number,
+                            } => {
                                 let linked = linked.unwrap_or(Ok(()));
-                                detail
-                                    .update(cx, |detail, cx| {
+                                if let Some(detail) = detail.upgrade() {
+                                    detail.update(cx, |detail, cx| {
                                         detail.sub_issue_created(issue, linked, notice, cx)
-                                    })
-                                    .ok();
+                                    });
+                                } else {
+                                    let parent = DetailKey {
+                                        repository: this.target.repository.clone(),
+                                        number: *parent_number,
+                                    };
+                                    if let Err(error) = linked {
+                                        report_if_revoked(&error, &this.target.session, cx);
+                                        let message =
+                                            unlinked_sub_issue_message(issue.number, &error);
+                                        parent.report_closed_tab_failure(&message, cx);
+                                    }
+                                    if let Some(notice) = notice {
+                                        let message = tr!(
+                                            "Created #{number}. {ignored}",
+                                            number = issue.number,
+                                            ignored = notice
+                                        );
+                                        parent.report_closed_tab_failure(&message, cx);
+                                    }
+                                }
                             }
                         }
                         cx.emit(DismissEvent);

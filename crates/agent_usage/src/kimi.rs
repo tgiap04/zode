@@ -11,7 +11,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::{
-    Failure, FailureKind, Outcome, Reading, kimi_config, kimi_reply,
+    Failure, FailureKind, Outcome, Reading, kimi_config, kimi_reply, retry_after,
     usage_account_key::{account_by, subject_of},
     usage_agents::Reach,
     usage_http::{self, NoReply},
@@ -157,6 +157,18 @@ async fn usage(reach: &Reach, url: &str, token: &str) -> Result<Outcome, Failure
                 "Kimi usage request unauthorized (HTTP {status})",
                 status
             )));
+        }
+        429 => {
+            let now = Utc::now();
+            let wait = reply
+                .retry_after
+                .as_deref()
+                .and_then(|value| retry_after::parse(value, now));
+            return Err(Failure::new(
+                FailureKind::RateLimited,
+                tr_message!("Kimi usage request failed (HTTP {status})", status),
+            )
+            .retry_after(wait, now));
         }
         _ => {
             return Err(unknown(tr_message!(

@@ -12,10 +12,15 @@ use crate::{
     CsvPreviewView, can_add_column,
     selection::CellPosition,
     table_writes::TableOperation,
+    targets::RecordTarget,
     types::{AnyColumn, DisplayRow},
 };
 
 pub(crate) struct TableContextMenu {
+    /// What the menu was opened on. The table can show a write of its own while it is open, and
+    /// takes these along.
+    pub target: RecordTarget,
+    pub column: Option<AnyColumn>,
     menu: Entity<ContextMenu>,
     position: Point<Pixels>,
     _subscription: Subscription,
@@ -139,9 +144,12 @@ impl CsvPreviewView {
                     continue;
                 };
                 let view = view.clone();
-                let target = target.clone();
                 menu = menu.entry(operation.label(), None, move |window, cx| {
                     view.update(cx, |this, cx| {
+                        let Some(context_menu) = this.context_menu.as_ref() else {
+                            return;
+                        };
+                        let (target, column) = (context_menu.target.clone(), context_menu.column);
                         this.perform(operation, &target, column, window, cx);
                     })
                     .log_err();
@@ -160,6 +168,8 @@ impl CsvPreviewView {
                 cx.notify();
             });
         self.context_menu = Some(TableContextMenu {
+            target,
+            column,
             menu,
             position,
             _subscription: subscription,

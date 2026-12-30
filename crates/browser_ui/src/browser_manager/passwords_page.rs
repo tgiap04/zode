@@ -1,8 +1,11 @@
+use std::time::Duration;
+
 use anyhow::{Context as _, Result};
 use browser_data::{CsvImport, Login, ProfileId, Vault, Zeroizing};
 use fs::Fs;
 use gpui::{
-    ClipboardItem, Context, Entity, PromptLevel, Render, SharedString, Subscription, Task, Window,
+    App, ClipboardItem, Context, Entity, Global, PromptLevel, Render, SharedString, Subscription,
+    Task, Window,
 };
 use i18n::{Message, mark, t, tr};
 use ui::{SwitchField, Tooltip, prelude::*};
@@ -22,6 +25,8 @@ use crate::{
 
 /// Far more than anyone has, and little enough to read whole.
 const MAX_CSV_BYTES: u64 = 20 * 1024 * 1024;
+/// How long a copied password stays on the clipboard.
+const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(60);
 
 pub(super) struct PasswordsPage {
     pub(super) profile: ProfileId,
@@ -247,6 +252,19 @@ impl PasswordsPage {
         .detach();
     }
 
+    pub(super) fn copy_password(&mut self, password: Zeroizing<String>, cx: &mut Context<Self>) {
+        // An earlier copy's take-back stays on its schedule when this write
+        // fails: that password may still be on the clipboard.
+        let item = ClipboardItem::new_string(password.to_string());
+        if let Err(error) = cx.write_secret_to_clipboard(item) {
+            self.fail(error.context(mark("The password could not be copied")), cx);
+            return;
+        }
+        self.problem = None;
+        take_back_later(password, cx);
+        cx.notify();
+    }
+
     fn render_login(&self, login: Login, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (to_copy, to_remove) = (login.password.clone(), login.clone());
         let name = if login.username.is_empty() {
@@ -268,14 +286,55 @@ impl PasswordsPage {
                     .icon_size(IconSize::Small)
                     .icon_color(Color::Muted)
                     .tooltip(Tooltip::text(t("Copy Password")))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(to_copy.to_string()))
-                    }),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.copy_password(to_copy.clone(), cx)),
+                    ),
                 )
                 .child(remove_button(&login.id).on_click(cx.listener(
                     move |this, _, window, cx| this.remove(to_remove.clone(), window, cx),
                 ))),
         )
+    }
+}
+
+/// The wait to take the password copied last off the clipboard. The app holds it,
+/// so that closing the window, as one does to go and paste, does not end it, and
+/// the next copy replaces it, so that the wait starts anew.
+struct CopiedPassword {
+    _take_back: Task<()>,
+}
+
+impl Global for CopiedPassword {}
+
+/// Takes `password` back off the clipboard once its time is up, or when the app
+/// quits, whichever comes first.
+fn take_back_later(password: Zeroizing<String>, cx: &mut App) {
+    let quit = cx.on_app_quit({
+        let password = password.clone();
+        move |cx| {
+            take_back(&password, cx);
+            std::future::ready(())
+        }
+    });
+    let waiting = cx.spawn(async move |cx| {
+        cx.background_executor().timer(CLIPBOARD_LIFETIME).await;
+        cx.update(|cx| take_back(&password, cx));
+        drop(quit);
+    });
+    cx.set_global(CopiedPassword {
+        _take_back: waiting,
+    });
+}
+
+/// Empties the clipboard only while it still holds exactly `password`: whatever
+/// was copied since is the user's.
+fn take_back(password: &str, cx: &mut App) {
+    let still_there = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .is_some_and(|text| text == password);
+    if still_there {
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
     }
 }
 

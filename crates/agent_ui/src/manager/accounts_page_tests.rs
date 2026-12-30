@@ -4,6 +4,7 @@
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;
 use settings::SettingsStore;
+use std::path::{Path, PathBuf};
 
 use super::*;
 
@@ -102,6 +103,81 @@ fn the_card_in_use_offers_a_reset_and_asks_first(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     assert!(cx.debug_bounds("accounts-use-reset-own:Codex").is_some());
+}
+
+const KEPT: &str = "Its sign-in and settings kept by Zode are deleted. Your sessions, and the \
+                    account itself, are not.";
+
+/// A Claude account under `directory` with its home set up as a launch sets it.
+fn account_with_home(directory: &Path) -> (Account, PathBuf) {
+    let account = Accounts::default().add(Provider::Claude, "work");
+    let home = accounts::home(directory, &account).expect("an id of ours");
+    accounts::prepare_home(Provider::Claude, &directory.join("own"), &home)
+        .expect("the home is set up");
+    (account, home)
+}
+
+/// What the question asked before `account` is removed says, which is then
+/// answered with no.
+fn asked_before_removing(
+    page: &Entity<AccountsPage>,
+    root: &Path,
+    account: &Account,
+    cx: &mut VisualTestContext,
+) -> String {
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.ask_to_remove(root.to_path_buf(), account.clone(), window, cx)
+        })
+    });
+    cx.run_until_parked();
+    let (_, detail) = cx.pending_prompt().expect("it asks first");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    detail
+}
+
+#[gpui::test]
+fn removing_an_account_names_what_only_it_has(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx);
+    let directory = tempfile::tempdir().expect("a temp dir");
+    let (account, home) = account_with_home(directory.path());
+    assert_eq!(
+        asked_before_removing(&page, directory.path(), &account, cx),
+        KEPT
+    );
+
+    for file in ["plans/plan.md", "history.jsonl", "file-history/a/1"] {
+        let path = home.join(file);
+        std::fs::create_dir_all(path.parent().expect("in the home")).expect("a folder");
+        std::fs::write(path, "x").expect("a file");
+    }
+    assert_eq!(
+        asked_before_removing(&page, directory.path(), &account, cx),
+        "Its sign-in and settings kept by Zode are deleted, and so is what only this account \
+         has, for good: file-history, history.jsonl, plans. What it shares with your own setup, \
+         and the account itself, are not."
+    );
+    assert!(home.exists(), "nothing goes until the answer is yes");
+}
+
+#[test]
+fn only_eight_of_what_goes_are_named() {
+    let own: Vec<String> = (0..10).map(|number| format!("entry-{number}")).collect();
+    let eight = "entry-0, entry-1, entry-2, entry-3, entry-4, entry-5, entry-6, entry-7";
+    let detail = removal_detail(&own[..8]);
+    assert!(
+        detail.contains(&format!("for good: {eight}. What")),
+        "{detail}"
+    );
+    let detail = removal_detail(&own);
+    assert!(
+        detail.contains(&format!("for good: {eight} and 2 more. What")),
+        "{detail}"
+    );
+    let detail = removal_detail(&own[..9]);
+    assert!(detail.contains("entry-7 and 1 more. What"), "{detail}");
+    assert_eq!(removal_detail(&[]), KEPT);
 }
 
 /// Zode can move to another account by itself while the page is open, and the

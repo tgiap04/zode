@@ -206,9 +206,15 @@ hại. Máy này tự kiểm tra, bất kể điện thoại nói gì.
   symlink không được hiện cũng không được ghi.
 - File, phần đã stage hay pull request không còn như điện thoại đã hiện thì
   được để nguyên, file đang có phần sửa chưa lưu trên máy này cũng vậy.
+- Commit lấy mọi thứ đã stage, nên commit từ điện thoại bị từ chối khi có thứ
+  đã stage mà điện thoại chưa được thấy: file nằm ngoài thư mục đang mở, file
+  riêng tư hay bị loại, hoặc file bị cắt khỏi một danh sách quá dài. File ngoài
+  thư mục, riêng tư hay bị loại do hook pre-commit stage cũng khiến commit bị từ
+  chối. Hãy commit trên máy này, hoặc unstage file đó ở đây trước.
 - Push chỉ đi tới đúng remote và nhánh điện thoại đã hiện, không bao giờ vào
   nhánh mà nhánh mới được tách ra.
-- Thay đổi nào chạy quá 10 phút thì bị dừng, và khi bạn quên thiết bị cũng vậy.
+- Thay đổi nào chạy quá 10 phút thì bị dừng, khi bạn quên thiết bị cũng vậy, và khi
+  remote control bị tắt hoặc bạn đăng xuất cũng thế.
 - Một thay đổi chỉ được làm một lần, kể cả khi nó đến hai lần.
 - Passphrase và đăng nhập không bao giờ được hỏi trên điện thoại, không token nào được gửi
   tới đó. Việc trên GitHub dùng tài khoản đã đăng nhập ở Zode này, đứng tên bạn.
@@ -224,11 +230,16 @@ không sửa được dự án thì đừng ghép đôi nó, hoặc để dự �
 | Không lưu đè lên file vừa đổi trên máy này                                 | `a_file_changed_on_the_computer_meanwhile_is_not_saved_over` (`crates/remote_control`)          |
 | Không bỏ thay đổi nào mà thiết bị chưa thấy                                | `nothing_is_discarded_that_the_device_did_not_see` (`crates/remote_control`)                    |
 | Không commit thứ gì mà thiết bị chưa thấy                                  | `nothing_is_committed_that_the_device_did_not_see` (`crates/remote_control`)                    |
+| Không commit khi có file ngoài thư mục đã stage                            | `nothing_is_committed_while_a_file_outside_the_folder_is_staged` (`crates/remote_control`)      |
+| Không commit khi có file riêng tư đã stage                                 | `nothing_is_committed_while_a_private_file_is_staged` (`crates/remote_control`)                 |
 | Push không vào nhánh mà nhánh mới tách ra từ đó                            | `a_push_never_goes_to_the_branch_a_new_one_was_made_from` (`crates/remote_control`)             |
 | Quên một thiết bị thì thay đổi nó đang chạy cũng dừng                      | `forgetting_a_device_ends_the_change_it_has_running` (`crates/remote_control`)                  |
 | Thay đổi mất câu trả lời vẫn được làm xong, được báo, và không làm hai lần | `a_change_whose_answer_is_lost_is_finished_told_and_never_made_twice` (`crates/remote_control`) |
 | Không review hay merge thứ mà thiết bị chưa thấy                           | `nothing_is_said_or_merged_about_what_the_device_did_not_see` (`crates/remote_control`)         |
 | Những gì git hỏi đều bị từ chối, phải trả lời trên máy tính                | `what_git_asks_for_is_refused_and_told_to_be_done_on_the_computer` (`crates/remote_control`)    |
+
+Những gì hook của chính repository sửa hoặc thêm trong thư mục đang mở được
+commit cùng, dù điện thoại chưa thấy.
 
 ### Nếu mất thiết bị
 

@@ -19,7 +19,9 @@ Zode không thấy bạn gõ gì trong đó.
 Mỗi tài khoản có một thư mục cấu hình riêng trong thư mục dữ liệu của Zode, được truyền
 cho CLI qua `CLAUDE_CONFIG_DIR` hoặc `CODEX_HOME`. Phiên, skill và các thư mục tương
 tự là liên kết tới thư mục của bạn, nên tài khoản nào cũng thấy cùng một lịch sử, còn
-file cài đặt được chép sang khi file của bạn đổi hoặc bị xoá. Những cài đặt chọn cách
+file cài đặt được chép sang khi file của bạn đổi hoặc bị xoá. Nếu bản chép trong thư mục
+của tài khoản đã bị sửa ở đó, Zode giữ nó lại thành `<name>.set-aside`
+(rồi `<name>.set-aside-2`, v.v.) trước khi thay, trừ khi nội dung đó đã được giữ lại rồi. Những cài đặt chọn cách
 đăng nhập, nhà cung cấp hoặc địa chỉ khác để gửi request thì không được chép. Phiên
 đăng nhập của riêng bạn không bao giờ bị đổi.
 
@@ -32,6 +34,10 @@ file cài đặt được chép sang khi file của bạn đổi hoặc bị xo�
   giới hạn cũng được chuyển; xem [Giới hạn mức dùng](#usage-limits).
 - Không xoá được tài khoản khi còn agent chạy dưới nó, trong tab hay chạy
   nền, hoặc khi còn terminal đang đăng nhập vào nó.
+- Xoá tài khoản Claude Code hoặc Codex còn xoá vĩnh viễn những gì chỉ thư mục của
+  tài khoản đó có, như `file-history`, `plans` hay `history.jsonl`. Câu hỏi xác nhận
+  liệt kê các mục đó, tối đa 8 mục rồi ghi còn bao nhiêu mục nữa. Những gì
+  tài khoản dùng chung với thiết lập của bạn được giữ nguyên.
 - Xoá một tài khoản Codex mà Codex lưu đăng nhập trong keyring của hệ thống thì
   Zode chạy thêm `codex logout` cho tài khoản đó. Nếu lệnh này lỗi, tài khoản vẫn
   bị xoá và mục trong keyring còn lại.
@@ -100,23 +106,42 @@ URL, một lệnh, một khối `mcpServers`, hoặc dòng `claude mcp add` từ
 hay bấm một cái để thêm máy chủ có sẵn trong mục **Well-known servers**. Có thể tắt
 một máy chủ cho tất cả hoặc cho từng agent.
 
+Máy chủ bạn thêm bằng cách dán URL hay lệnh được đặt tên theo đoạn chữ đó. Nếu đã
+có máy chủ khác mang tên ấy, máy chủ mới được thêm số vào sau. Tên do bạn tự đặt,
+trong khối `mcpServers` hoặc bằng `claude mcp add <name>`,
+thì thay máy chủ đang mang tên đó.
+
 Máy chủ khai trong cài đặt riêng của agent được giữ nguyên và vẫn hoạt động. Thay
 đổi áp dụng cho agent khởi chạy sau đó. Danh sách, kèm mọi khoá trong đó, được lưu dạng
 văn bản ở `agent_mcp_servers.json` trong thư mục cài đặt của Zode.
 
+Cấu hình máy chủ đưa cho mỗi tab agent nằm trong một thư mục riêng tư
+`zode-mcp-*` ở thư mục tạm, và bị xoá khi đóng tab. Thư mục mà một Zode bị
+tắt ngang để lại sẽ được xoá ở lần khởi động sau. Thư mục do các bản Zode cũ
+để lại thì vẫn còn, và bạn có thể tự xoá khi không có Zode nào
+đang chạy.
+
 Codex chỉ nhận máy chủ qua dòng lệnh, mà chương trình khác đọc được, nên Zode đưa
-cho nó các máy chủ chạy bằng lệnh qua một file riêng tư. Máy chủ ở xa thì không
-đưa theo cách đó được. Nó bị bỏ ra khỏi lần khởi chạy đó, và Zode báo cho bạn:
+cho nó các máy chủ chạy bằng lệnh qua một file riêng tư. Máy chủ ở xa có header
+cũng đi theo đường đó: Codex chạy `zode --run-mcp`, và chính lệnh này nói chuyện
+với máy chủ, nên cả header lẫn địa chỉ đều không nằm trên dòng lệnh
+hay trong biến môi trường của Codex. Zode gửi các yêu cầu đó theo cài đặt proxy của mình và
+từ chối chuyển hướng sang origin khác. Trong WSL, máy chủ như vậy bị bỏ ra khỏi lần
+khởi chạy đó, và Zode báo cho bạn. Nếu máy chủ như vậy từ chối một yêu cầu (401),
+agent được bảo hãy kiểm tra các header đã lưu cho nó, hoặc đăng nhập.
+
+Máy chủ ở xa không có header thì được ghi thẳng trên dòng lệnh của Codex. Nó bị bỏ ra,
+và Zode báo cho bạn:
 
 - khi địa chỉ có tên người dùng, mật khẩu hoặc bất cứ gì sau dấu `?`,
   là chỗ người ta đặt khoá
-- trong WSL, khi máy chủ có header
-- với Codex cài bằng npm trên Windows, khi địa chỉ hoặc tên header
-  có các ký tự như `&` hay `%`
+- với Codex cài bằng npm trên Windows, khi địa chỉ có các ký tự
+  như `&` hay `%`
 
 Zode không phân biệt được khoá nằm trong đường dẫn của
-địa chỉ, như `https://example.com/mcp/<key>`, với phần còn lại. Địa chỉ như
-vậy nằm trên dòng lệnh của Codex, chương trình khác trên máy đọc được.
+địa chỉ, như `https://example.com/mcp/<key>`, với phần còn lại. Địa chỉ của máy chủ
+không có header nằm trên dòng lệnh của Codex, chương trình khác trên máy
+đọc được.
 
 Codex không hỗ trợ máy chủ SSE.
 
@@ -173,14 +198,26 @@ dẫn đầy đủ của thư mục, chọn agent, rồi bấm **Install**
 ở những skill bạn muốn. Không có gì được cài cho tới khi bạn bấm, và không có gì
 trong repository được chạy.
 
+**Show Files** liệt kê những gì skill sẽ cài, kèm kích thước, và mở được bất kỳ file
+nào trong đó ở chế độ chỉ đọc. Mở một file thì cửa sổ đóng lại; mở lại **Skills** thì
+danh sách vẫn còn đó. Thứ được cài là đúng bản đã tải về và hiển thị, kể cả khi
+repository đã đổi sau đó. Nếu các file đã tải về bị đổi sau khi được liệt kê, **Install** từ chối cho tới khi bạn liệt kê lại, dù danh sách đang ẩn hay hiện.
+
 Repository lớn hơn 500 MB, hoặc tải quá hai phút, thì bị bỏ. Địa chỉ
 có tên người dùng, mật khẩu hoặc dấu `?` bị từ chối: hãy để việc đăng
 nhập cho credential helper của git.
 
-**Update** và **Remove** có cho các skill do Zode cài. Skill đã đổi
+**Update** và **Remove** có cho các skill do Zode cài. **Update** tải lại
+skill rồi cho xem commit cũ, commit mới và các file được thêm, bị sửa
+và bị xoá. Chưa bấm **Replace** thì chưa thay gì, còn nếu không có gì đổi
+thì Zode báo skill đã là bản mới nhất. Với skill cài từ thư mục, hoặc do bản
+Zode cũ hơn cài, không biết được phiên bản đã cài nên mọi file đều được liệt kê.
+Cập nhật áp dụng cho mọi agent đã cài skill đó; nếu một trong các bản ấy
+đã bị sửa thì không bản nào bị thay. Bản nào bạn gỡ trong lúc Zode đang hỏi thì không được đặt lại, và Zode nêu tên agent của nó. Skill đã đổi
 tên trong repository được cập nhật vào đúng thư mục đã cài. Skill bạn đã
 sửa thì không bị ghi đè hay xoá, skill trùng tên nhưng đến từ
-nơi khác cũng vậy.
+nơi khác cũng vậy. **Update** và **Remove** cũng từ chối khi thư mục của skill
+có `.git` hoặc bất cứ thứ gì khác không do Zode cài.
 
 ## Tokens & Cost
 
@@ -210,10 +247,13 @@ Một lệnh tuỳ chọn chạy trong dự án trước, và nếu nó lỗi th
 chạy bị bỏ. Agent mở trong một tab của dự án; dự án chưa mở sẽ được
 mở phía sau cửa sổ hiện tại.
 
+Prompt đầu tiên bắt đầu bằng `!` được gửi sau dòng chữ `Your task:`, với mọi
+agent, để không CLI nào hiểu nó là lệnh shell.
+
 **Model** và **Effort** khởi chạy CLI của agent với model hoặc mức effort khác
-với cài đặt bạn đã đặt cho nó. Hai ô này được kiểm tra khi lưu: Claude Code,
-Codex và Copilot CLI nhận cả hai, OpenCode 1 chỉ nhận model, các agent khác không
-nhận ô nào.
+với cài đặt bạn đã đặt cho nó. Hai ô này được kiểm tra khi lưu. Trong các agent
+mà [tự động hoá khởi chạy được](#automations), Claude Code và Codex nhận cả hai,
+các agent còn lại không nhận ô nào.
 
 Bật **A worktree for each run** thì mỗi agent làm việc trên một nhánh mới,
 đặt tên theo tự động hoá, trong một thư mục riêng, giống
@@ -232,11 +272,35 @@ không chạy, và tiếp quản khi cái đầu thoát.
 
 Khi đang có 16 agent do tự động hoá hoặc do agent khác khởi chạy, tự động hoá không khởi chạy thêm. Issue và pull request
 mới chờ lượt kiểm tra sau.
+Chỉ agent đang làm việc hoặc đang khởi động mới được tính, nên một agent đang rảnh
+làm việc trở lại có thể đẩy con số vượt quá 16.
 
-Agent khởi chạy kiểu này luôn hỏi xin quyền, kể cả trong checkout đã
-đặt bỏ qua câu hỏi và sau khi khởi động lại, cho tới khi bạn tắt câu hỏi
-trong tab đó. Vì vậy nó có thể dừng lại chờ bạn. Với trigger
-GitHub, hãy nhớ rằng ai mở được issue là quyết định được agent đọc gì.
+Agent do tự động hoá hoặc agent khác khởi chạy bắt buộc phải hỏi xin quyền, kể cả
+trong checkout đã đặt bỏ qua câu hỏi. Zode chỉ bắt được những agent sau phải hỏi:
+
+- **Claude Code** chạy ở chế độ quyền mặc định. Các quy tắc cho phép của riêng bạn
+  vẫn áp dụng.
+- **Codex** xin phê duyệt khi cần, trong sandbox chỉ đọc. Những gì sandbox đó
+  cho làm, và các lệnh quy tắc của bạn cho phép, vẫn chạy mà không hỏi.
+- **Gemini CLI** và **Qwen Code** chạy ở chế độ phê duyệt mặc định. Những gì bạn
+  đã cho phép sẵn trong đó vẫn chạy mà không hỏi.
+- **goose** chạy ở chế độ approve. Công cụ bạn đã đánh dấu "Always Allow" vẫn chạy.
+  Nó được bảo qua một biến môi trường, mà máy Windows kết nối qua SSH thì không
+  được truyền biến này, nên ở đó goose không được khởi chạy kiểu này.
+
+Mọi agent khác, trong đó có GitHub Copilot và OpenCode, không được khởi chạy kiểu
+này. Agent nào cũng vậy khi Zode không lưu được bản ghi rằng không ai trông nó.
+Tab, lịch sử chạy và câu trả lời cho agent đã yêu cầu đều nói rõ lý do.
+
+Cuộc trò chuyện khởi chạy kiểu này vẫn hỏi ở bất cứ nơi nào nó được mở lại: từ
+lịch sử chạy hay lịch sử phiên, trong bản fork, khi chuyển giao cho agent khác và
+sau khi khởi động lại, cho tới khi chính bạn tắt câu hỏi cho nó. Vì vậy nó có thể dừng lại
+chờ bạn. Với trigger GitHub, hãy nhớ rằng ai mở được issue là
+quyết định được agent đọc gì.
+
+Cuộc trò chuyện bạn tự mở với cùng agent, trong cùng thư mục, khi một lần chạy như
+vậy đang diễn ra cũng được xử lý y như thế cho tới khi bạn tắt câu hỏi cho nó,
+vì Zode không phân biệt được hai bên.
 
 Dưới mỗi tự động hoá là kết quả lần chạy gần nhất. **History** liệt kê các lần chạy,
 mới nhất trước, mỗi lần 20 dòng: chạy lúc nào, do đâu mà chạy, kết thúc ra sao, mất
@@ -303,13 +367,13 @@ agent nó khởi chạy. Zode truyền chúng cho CLI của agent đó dưới d
 chạy, và chúng đi theo tab trong suốt thời gian Zode còn mở. Task đang chờ cũng nhận
 đúng như vậy khi bắt đầu.
 
-| Agent          | Model     | Effort                                                                      |
-| -------------- | --------- | --------------------------------------------------------------------------- |
-| Claude Code    | `--model` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max`                         |
-| Codex          | `--model` | `-c model_reasoning_effort=`: từ `minimal` tới `max`, `ultra`, `persistent` |
-| GitHub Copilot | `--model` | `--effort`: `none`, `minimal`, và các mức của Claude Code                   |
-| OpenCode 1     | `--model` | không có                                                                    |
-| OpenCode 2     | không có  | không có                                                                    |
+| Agent       | Model     | Effort                                                                      |
+| ----------- | --------- | --------------------------------------------------------------------------- |
+| Claude Code | `--model` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max`                         |
+| Codex       | `--model` | `-c model_reasoning_effort=`: từ `minimal` tới `max`, `ultra`, `persistent` |
+| Gemini CLI  | không có  | không có                                                                    |
+| Qwen Code   | không có  | không có                                                                    |
+| goose       | không có  | không có                                                                    |
 
 Yêu cầu thứ mà CLI không có cờ thì bị từ chối, và không agent nào được khởi chạy.
 Tên model được truyền nguyên như đã viết, nên tên mà CLI hoặc tài khoản của bạn
@@ -341,8 +405,9 @@ tin thư mục mới không.
 worktree nó trong bảng **Branches**, để bạn biết nó làm tới đâu. Xem [Ghi
 chú và trạng thái](./git.md#notes-and-status).
 
-Mỗi agent khởi chạy kiểu này tiêu token riêng, và luôn hỏi xin quyền. Dành cho Claude Code, Codex, GitHub Copilot và
-OpenCode.
+Mỗi agent khởi chạy kiểu này tiêu token riêng và bắt buộc phải hỏi xin quyền,
+nên chỉ những agent [bắt được phải hỏi](#automations) mới được khởi chạy. Các công cụ này
+dành cho Claude Code, Codex, GitHub Copilot và OpenCode.
 
 ## Agent dùng simulator
 
@@ -427,7 +492,7 @@ Sau khi khởi động lại, agent vẫn đang chạy:
   để có lại.
 - hiển thị trạng thái đọc từ màn hình thay vì từ hook.
 - có thể mất các máy chủ MCP khi bắt đầu cuộc hội thoại mới, cho tới khi được khởi
-  động lại.
+  động lại. Lần khởi động sau khi Zode bị crash cũng vậy.
 
 Một phiên không được mở lần thứ hai khi agent ở tab khác hoặc chạy nền đang
 dùng nó, hoặc có thể đang dùng: hãy đóng tab đó, hoặc dừng agent ở trang

@@ -88,7 +88,10 @@ pub use environment::ProjectEnvironment;
 
 use futures::{
     StreamExt,
-    channel::mpsc::{self, UnboundedReceiver},
+    channel::{
+        mpsc::{self, UnboundedReceiver},
+        oneshot,
+    },
     future::{FutureExt as _, Shared, try_join_all},
 };
 pub use image_store::{ImageItem, ImageStore};
@@ -284,11 +287,121 @@ pub struct Project {
     worktree_rescans: HashMap<WorktreeId, Shared<Task<Result<(), Arc<anyhow::Error>>>>>,
 }
 
+/// What the server of `Project::test_remote_sending_file` sends when asked for a
+/// file, however far that is from the file asked for.
+#[cfg(feature = "test-support")]
+#[derive(Clone)]
+pub struct TestFileSend {
+    pub announced: u64,
+    pub chunks: Vec<Vec<u8>>,
+    /// Whether the request is answered once that is sent.
+    pub answers: bool,
+}
+
+/// Why a download with a limit failed: the file passed it.
+#[derive(Debug)]
+pub struct DownloadTooLarge {
+    /// What the sender announced, or what had arrived when the limit was passed.
+    pub size: u64,
+}
+
+impl std::fmt::Display for DownloadTooLarge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the file is at least {} bytes, over the limit of its download",
+            self.size
+        )
+    }
+}
+
+impl std::error::Error for DownloadTooLarge {}
+
+/// On the app's own executor, so that a test sees the file once it has run all
+/// there is to run.
+async fn write_download(
+    destination: PathBuf,
+    content: Vec<u8>,
+    cx: &AsyncApp,
+) -> std::io::Result<()> {
+    cx.background_spawn(async move { std::fs::write(destination, content) })
+        .await
+}
+
 struct DownloadingFile {
     destination_path: PathBuf,
     chunks: Vec<u8>,
     total_size: u64,
     file_id: Option<u64>, // Set when we receive the State message
+    limit: Option<SizeLimit>,
+}
+
+impl DownloadingFile {
+    fn is_over_limit(&self, size: u64) -> bool {
+        self.limit
+            .as_ref()
+            .is_some_and(|limit| size > limit.max_bytes)
+    }
+}
+
+struct SizeLimit {
+    max_bytes: u64,
+    /// Told the size that passed the limit. Otherwise it goes, untold, with its
+    /// download, once the file is written.
+    passed: oneshot::Sender<u64>,
+}
+
+/// Drops a download that passed its limit, and what had arrived of it.
+fn refuse_download(
+    files: &mut HashMap<(WorktreeId, String), DownloadingFile>,
+    key: &(WorktreeId, String),
+    size: u64,
+) {
+    if let Some(limit) = files.remove(key).and_then(|file| file.limit) {
+        // Nobody is left to tell once the download was given up.
+        limit.passed.send(size).ok();
+    }
+}
+
+/// How long a download with a limit is waited for once its request is answered.
+/// All was sent by then, so this only ends one that was sent short.
+const DOWNLOAD_TAKEN_IN_WITHIN: Duration = Duration::from_secs(5);
+
+/// Resolves as `request` does, and fails as soon as the file passes its limit,
+/// whether or not the request is answered by then.
+async fn within_limit(
+    request: impl Future<Output = Result<()>>,
+    passed: oneshot::Receiver<u64>,
+    cx: &AsyncApp,
+) -> Result<()> {
+    // Its own `is_terminated` is true once the sender is dropped untold, which
+    // `select!` would then never see.
+    let mut passed = passed.fuse();
+    let request = request.fuse();
+    futures::pin_mut!(request);
+    let before_answer = futures::select_biased! {
+        size = passed => Some(size),
+        answered = request => {
+            answered?;
+            None
+        }
+    };
+    let size = match before_answer {
+        Some(size) => {
+            if size.is_err() {
+                request.await?;
+            }
+            size
+        }
+        None => futures::select_biased! {
+            size = passed => size,
+            _ = cx.background_executor().timer(DOWNLOAD_TAKEN_IN_WITHIN).fuse() => return Ok(()),
+        },
+    };
+    match size {
+        Ok(size) => Err(DownloadTooLarge { size }.into()),
+        Err(oneshot::Canceled) => Ok(()),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1877,6 +1990,67 @@ impl Project {
         cx: &mut gpui::TestAppContext,
         server_cx: &mut gpui::TestAppContext,
     ) -> (Entity<Project>, Entity<()>) {
+        Self::test_remote_serving(fs, |_, _| {}, cx, server_cx).await
+    }
+
+    /// `test_remote`, whose server also answers a request for a file as `send`
+    /// says.
+    #[cfg(feature = "test-support")]
+    pub async fn test_remote_sending_file(
+        fs: Arc<dyn Fs>,
+        send: TestFileSend,
+        cx: &mut gpui::TestAppContext,
+        server_cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Project>, Entity<()>) {
+        let serve = move |server: &AnyProtoClient, keepalive: WeakEntity<()>| {
+            let session = server.clone();
+            server.add_request_handler(
+                keepalive,
+                move |_, envelope: TypedEnvelope<proto::DownloadFileByPath>, _| {
+                    let (session, send) = (session.clone(), send.clone());
+                    async move {
+                        use proto::create_file_for_peer::Variant;
+                        let request = envelope.payload;
+                        let message = |variant| proto::CreateFileForPeer {
+                            project_id: request.project_id,
+                            peer_id: Some(rpc::proto::REMOTE_SERVER_PEER_ID),
+                            variant: Some(variant),
+                        };
+                        session.send(message(Variant::State(proto::FileState {
+                            id: request.file_id,
+                            file: Some(proto::File {
+                                worktree_id: request.worktree_id,
+                                path: request.path.clone(),
+                                ..Default::default()
+                            }),
+                            content_size: send.announced,
+                        })))?;
+                        for data in send.chunks {
+                            session.send(message(Variant::Chunk(proto::FileChunk {
+                                file_id: request.file_id,
+                                data,
+                            })))?;
+                        }
+                        if !send.answers {
+                            std::future::pending::<()>().await;
+                        }
+                        Ok(proto::DownloadFileResponse {
+                            file_id: request.file_id,
+                        })
+                    }
+                },
+            );
+        };
+        Self::test_remote_serving(fs, serve, cx, server_cx).await
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn test_remote_serving(
+        fs: Arc<dyn Fs>,
+        serve: impl FnOnce(&AnyProtoClient, WeakEntity<()>),
+        cx: &mut gpui::TestAppContext,
+        server_cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Project>, Entity<()>) {
         use clock::FakeSystemClock;
 
         cx.update(|cx| {
@@ -1893,6 +2067,7 @@ impl Project {
             server_keepalive.downgrade(),
             |_, _: TypedEnvelope<proto::Ping>, _| async { Ok(proto::Ack {}) },
         );
+        serve(&server_session, server_keepalive.downgrade());
         drop(connect_guard);
         let remote_client = RemoteClient::connect_mock(options, cx).await;
         let client = cx.update(|cx| {
@@ -2975,11 +3150,40 @@ impl Project {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn downloads_under_way(&self) -> usize {
+        self.downloading_files.lock().len()
+    }
+
+    /// `download_file`, for a file of at most `max_bytes`: a larger one fails
+    /// with `DownloadTooLarge`, is not held and is not written.
+    pub fn download_file_up_to(
+        &mut self,
+        worktree_id: WorktreeId,
+        path: Arc<RelPath>,
+        destination_path: PathBuf,
+        max_bytes: u64,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.start_download(worktree_id, path, destination_path, Some(max_bytes), cx)
+    }
+
     pub fn download_file(
         &mut self,
         worktree_id: WorktreeId,
         path: Arc<RelPath>,
         destination_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        self.start_download(worktree_id, path, destination_path, None, cx)
+    }
+
+    fn start_download(
+        &mut self,
+        worktree_id: WorktreeId,
+        path: Arc<RelPath>,
+        destination_path: PathBuf,
+        max_bytes: Option<u64>,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         log::debug!(
@@ -3004,6 +3208,18 @@ impl Project {
         static NEXT_FILE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let file_id = NEXT_FILE_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
+        let (limit, passed) = match max_bytes {
+            Some(max_bytes) => {
+                let (sender, receiver) = oneshot::channel();
+                let limit = SizeLimit {
+                    max_bytes,
+                    passed: sender,
+                };
+                (Some(limit), Some(receiver))
+            }
+            None => (None, None),
+        };
+
         // Register BEFORE sending request to avoid race condition
         let key = (worktree_id, path_str.clone());
         log::debug!(
@@ -3018,6 +3234,7 @@ impl Project {
                 chunks: Vec::new(),
                 total_size: 0,
                 file_id: Some(file_id),
+                limit,
             },
         );
         log::debug!(
@@ -3025,20 +3242,26 @@ impl Project {
             path_str
         );
 
-        cx.spawn(async move |_this, _cx| {
-            log::debug!("download_file: sending request with file_id={}...", file_id);
-            let response = proto_client
-                .request(proto::DownloadFileByPath {
-                    project_id,
-                    worktree_id: worktree_id.to_proto(),
-                    path: path_str.clone(),
-                    file_id,
-                })
-                .await?;
+        cx.spawn(async move |_this, cx| {
+            let request = async move {
+                log::debug!("download_file: sending request with file_id={}...", file_id);
+                let response = proto_client
+                    .request(proto::DownloadFileByPath {
+                        project_id,
+                        worktree_id: worktree_id.to_proto(),
+                        path: path_str.clone(),
+                        file_id,
+                    })
+                    .await?;
 
-            log::debug!("download_file: got response, file_id={}", response.file_id);
-            // The file_id is set from the State message, we just confirm the request succeeded
-            Ok(())
+                log::debug!("download_file: got response, file_id={}", response.file_id);
+                // The file_id is set from the State message, we just confirm the request succeeded
+                anyhow::Ok(())
+            };
+            match passed {
+                Some(passed) => within_limit(request, passed, cx).await,
+                None => request.await,
+            }
         })
     }
 
@@ -6026,7 +6249,7 @@ impl Project {
                     let key = (worktree_id, path);
                     log::debug!("handle_create_file_for_peer: looking up key={:?}", key);
 
-                    let empty_file_destination: Option<PathBuf> = {
+                    let empty_file: Option<DownloadingFile> = {
                         let mut files = downloading_files.lock();
                         log::trace!(
                             "handle_create_file_for_peer: current downloading_files keys: {:?}",
@@ -6048,20 +6271,27 @@ impl Project {
                             );
                         }
 
-                        if state.content_size == 0 {
+                        if files
+                            .get(&key)
+                            .is_some_and(|file| file.is_over_limit(state.content_size))
+                        {
+                            refuse_download(&mut files, &key, state.content_size);
+                            None
+                        } else if state.content_size == 0 {
                             // No chunks will arrive for an empty file; write it now.
-                            files.remove(&key).map(|entry| entry.destination_path)
+                            files.remove(&key)
                         } else {
                             None
                         }
                     };
 
-                    if let Some(destination) = empty_file_destination {
+                    if let Some(empty_file) = &empty_file {
+                        let destination = &empty_file.destination_path;
                         log::debug!(
                             "handle_create_file_for_peer: writing empty file to {:?}",
                             destination
                         );
-                        match smol::fs::write(&destination, &[] as &[u8]).await {
+                        match write_download(destination.clone(), Vec::new(), &cx).await {
                             Ok(_) => log::info!(
                                 "handle_create_file_for_peer: successfully wrote file to {:?}",
                                 destination
@@ -6092,8 +6322,15 @@ impl Project {
                     let mut found_key: Option<(WorktreeId, String)> = None;
                     let mut write_data: Option<(PathBuf, Vec<u8>)> = None;
 
+                    let mut refused: Option<((WorktreeId, String), u64)> = None;
+
                     for (key, file_entry) in files.iter_mut() {
                         if file_entry.file_id == Some(chunk.file_id) {
+                            let received = (file_entry.chunks.len() + chunk.data.len()) as u64;
+                            if file_entry.is_over_limit(received) {
+                                refused = Some((key.clone(), received));
+                                break;
+                            }
                             file_entry.chunks.extend_from_slice(&chunk.data);
                             log::debug!(
                                 "handle_create_file_for_peer: accumulated {} bytes, total_size={}",
@@ -6112,6 +6349,9 @@ impl Project {
                             break;
                         }
                     }
+                    if let Some((key, received)) = refused {
+                        refuse_download(&mut files, &key, received);
+                    }
                     (found_key, write_data)
                 }; // MutexGuard is dropped here
 
@@ -6122,7 +6362,7 @@ impl Project {
                         content.len(),
                         destination
                     );
-                    match smol::fs::write(&destination, &content).await {
+                    match write_download(destination.clone(), content, &cx).await {
                         Ok(_) => log::info!(
                             "handle_create_file_for_peer: successfully wrote file to {:?}",
                             destination

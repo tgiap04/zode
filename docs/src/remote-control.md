@@ -179,8 +179,9 @@ status bar. It is read only, and empty while the status bar shows no usage.
 - A pull request that was checked out in Zode is pushed on the computer: the push
   has to go to the pull request's own branch, and Zode asks before it does.
 - What you discard or commit is what the phone showed. If a file or the staged
-  changes are different on A by then, or a file you discard has unsaved edits
-  there, nothing is done and the list is loaded again.
+  changes are different on A by then, or a file you stage, unstage or discard has unsaved edits
+  there, nothing is done and the list is loaded again. The phone cannot commit
+  while files it does not show are staged.
 - A change that takes long, such as a commit with a slow hook, can be stopped
   with **Stop**. A stops one by itself after 10 minutes. Look at the project
   before you do it again: part of it may have been done.

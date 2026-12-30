@@ -12,9 +12,13 @@ use crate::{
     CsvPreviewView,
     delimiter::{Delimiter, detect_delimiter},
     types::{DataRow, LineNumber, TableCell, TableLikeContent},
+    waiting::WaitingAction,
 };
 
 pub(crate) const REPARSE_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// How long a file may be to be parsed on the UI thread, which takes about 25 ms at this length.
+pub(crate) const PARSED_HERE_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct EditorState {
     pub editor: Entity<Editor>,
@@ -52,10 +56,15 @@ impl CsvPreviewView {
         wait_for_debounce: bool,
         cx: &mut Context<Self>,
     ) {
+        // What waits for the parse has one of its own, which goes on until the table is up to
+        // date and must not start over at every change to the file.
+        if self.waiting.is_running() {
+            return;
+        }
         self.parsing_task = Some(self.parse_csv_in_background(wait_for_debounce, cx));
     }
 
-    fn parse_csv_in_background(
+    pub(crate) fn parse_csv_in_background(
         &mut self,
         wait_for_debounce: bool,
         cx: &mut Context<Self>,
@@ -91,13 +100,19 @@ impl CsvPreviewView {
                 let instant = Instant::now();
                 let parsed_csv = cx
                     .background_spawn(async move {
-                        let contents =
-                            from_buffer(&buffer_snapshot, pinned_delimiter, extension.as_deref());
-                        // Made here, so that a filtered table costs the UI thread a search alone.
-                        if is_filtered {
-                            contents.search_texts();
-                        }
-                        contents
+                        off_ui_thread(|| {
+                            let contents = from_buffer(
+                                &buffer_snapshot,
+                                pinned_delimiter,
+                                extension.as_deref(),
+                            );
+                            // Made here, so that a filtered table costs the UI thread a search
+                            // alone.
+                            if is_filtered {
+                                contents.search_texts();
+                            }
+                            contents
+                        })
                     })
                     .await;
                 let parse_duration = instant.elapsed();
@@ -111,6 +126,12 @@ impl CsvPreviewView {
                     log::debug!("Parsed {} rows", parsed_csv.rows.len());
                     view.last_parse_end_time = Some(parse_end_time);
                     view.apply_contents(parsed_csv, cx);
+                    let is_overtaken = view.own_write.is_none()
+                        && view.history_step.is_none()
+                        && view.is_behind(cx);
+                    if is_overtaken && view.waiting.is_running() {
+                        view.note_overtaken(cx);
+                    }
                 })?;
             }
             Ok(())
@@ -119,7 +140,8 @@ impl CsvPreviewView {
 
     /// Parses what the table has just changed off the UI thread, without waiting out the
     /// debounce. Until that lands the table shows the text from before: whatever acts on it
-    /// meanwhile goes through a target taken from that text, and a write catches up first.
+    /// meanwhile goes through a target taken from that text, and a write catches up first, or
+    /// waits for the parse when the file is a large one.
     pub(crate) fn parse_own_change(&mut self, cx: &mut Context<Self>) {
         // Also covers the parse that the editor's own events are about to ask for.
         self.last_parse_end_time = None;
@@ -128,7 +150,8 @@ impl CsvPreviewView {
 
     /// What a parse needs, or `None` when the table already shows the buffer as it is. What the
     /// table wrote itself comes first and alone: it says which rows and columns it moved, which
-    /// nobody else's change does.
+    /// nobody else's change does. Undo and redo come next, as they are compared with what was
+    /// there before.
     fn unparsed_source(
         &self,
         cx: &Context<Self>,
@@ -140,13 +163,14 @@ impl CsvPreviewView {
         let is_current = self.engine.contents.source.as_ref().is_some_and(|source| {
             source.remote_id() == buffer.remote_id() && *source.version() == buffer.version()
         });
-        if is_current {
+        if is_current && !self.is_split_outdated {
             return None;
         }
 
-        let source = match &self.own_write {
-            Some(own_write) => own_write.source.clone(),
-            None => buffer.text_snapshot(),
+        let source = match (&self.own_write, &self.history_step) {
+            (Some(own_write), _) => own_write.source.clone(),
+            (None, Some(history_step)) => history_step.source.clone(),
+            (None, None) => buffer.text_snapshot(),
         };
         Some((source, self.pinned_delimiter, self.source_extension(cx)))
     }
@@ -157,9 +181,36 @@ impl CsvPreviewView {
         file.path().extension().map(str::to_string)
     }
 
-    /// Re-parses now if the buffer has moved on, so that byte ranges taken from the table are
-    /// ranges of the buffer as it is.
-    pub(crate) fn sync_contents(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn is_behind(&self, cx: &Context<Self>) -> bool {
+        self.unparsed_source(cx).is_some()
+    }
+
+    /// Whether the file is small enough to be parsed on the UI thread.
+    pub(crate) fn is_parsed_here(&self, cx: &Context<Self>) -> bool {
+        let limit = PARSED_HERE_BYTES;
+        #[cfg(test)]
+        let limit = self.parsed_here_bytes.unwrap_or(limit);
+        let buffer = self.editor_state().editor.read(cx).buffer().read(cx);
+        buffer
+            .as_singleton()
+            .is_none_or(|buffer| buffer.read(cx).len() <= limit)
+    }
+
+    /// Whether byte ranges taken from the table are ranges of the buffer as it is, once a small
+    /// file was parsed again to make them so. When they are not, what needs them has to wait; and
+    /// so it has while anything else waits, to be done in its turn.
+    pub(crate) fn catch_up(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.waiting.is_empty() {
+            return false;
+        }
+        if self.is_parsed_here(cx) {
+            self.sync_contents(cx);
+        }
+        !self.is_behind(cx)
+    }
+
+    /// Re-parses now if the buffer has moved on.
+    fn sync_contents(&mut self, cx: &mut Context<Self>) {
         while self.show_next_change(cx) {
             self.parsing_task = None;
         }
@@ -174,7 +225,15 @@ impl CsvPreviewView {
     ) {
         // Written while the columns still mean what they meant when the cell was opened.
         self.commit_edit(window, cx);
-        self.sync_contents(cx);
+        if self.waiting.is_empty() {
+            self.split_by(delimiter, cx);
+        } else {
+            self.wait_with(WaitingAction::PickDelimiter(delimiter), window, cx);
+        }
+    }
+
+    pub(crate) fn split_by(&mut self, delimiter: Option<Delimiter>, cx: &mut Context<Self>) {
+        self.catch_up(cx);
         self.chosen_delimiter = delimiter;
         self.pinned_delimiter = delimiter;
         // Column numbers stand for other values from here on.
@@ -183,14 +242,18 @@ impl CsvPreviewView {
         self.context_menu = None;
         self.engine.applied_sorting = None;
         self.engine.forget_added_rows();
-        // What is shown was split the old way, so the buffer counts as not parsed yet.
-        self.engine.contents.source = None;
-        self.sync_contents(cx);
+        // Where the table's own changes took a column says nothing about the new ones.
+        self.own_write = None;
+        self.history_step = None;
+        self.is_split_outdated = true;
+        if !self.catch_up(cx) {
+            self.parse_own_change(cx);
+        }
     }
 
     /// Has the table show what it wrote last, and nothing that anybody else wrote since.
     pub(crate) fn show_own_write(&mut self, cx: &mut Context<Self>) {
-        if self.own_write.is_some() {
+        if self.own_write.is_some() && self.waiting.is_empty() && self.is_parsed_here(cx) {
             self.show_next_change(cx);
             self.parse_csv_from_active_editor(true, cx);
         }
@@ -206,10 +269,17 @@ impl CsvPreviewView {
     }
 
     fn apply_contents(&mut self, contents: TableLikeContent, cx: &mut Context<Self>) {
-        let own_write = self.own_write.take_if(|own_write| {
-            let source = contents.source.as_ref();
-            source.is_some_and(|source| source.version() == own_write.source.version())
-        });
+        let is_of = |source: &BufferSnapshot| {
+            let parsed = contents.source.as_ref();
+            parsed.is_some_and(|parsed| parsed.version() == source.version())
+        };
+        let own_write = self.own_write.take_if(|own_write| is_of(&own_write.source));
+        let history_step = self
+            .history_step
+            .take_if(|history_step| is_of(&history_step.source));
+        self.is_split_outdated = false;
+        let sorted_before = history_step.as_ref().and_then(|_| self.sorted_columns());
+        let held_places = own_write.as_ref().map(|_| self.held_places());
         // Taken while the table still shows what they were made on.
         let selected = self.selected_target();
         let (selected_place, aimed_place) = (self.selected_place(), self.aimed_place());
@@ -219,6 +289,11 @@ impl CsvPreviewView {
         let previous = std::mem::replace(&mut self.engine.contents, contents);
         // Freeing the records of a large file takes long enough to be felt.
         cx.background_spawn(async move { drop(previous) }).detach();
+        if let Some((own_write, places)) = own_write.as_ref().zip(held_places) {
+            self.move_held_targets(places, own_write);
+        } else if history_step.as_ref().is_some_and(|step| step.is_alone) {
+            self.recognize_held_targets();
+        }
         self.sync_column_widths(cx);
         self.follow_added_rows(added_rows, own_write.as_ref(), cx);
         self.engine.edited_row = self
@@ -233,7 +308,8 @@ impl CsvPreviewView {
             let moved = |place| own_write.moved(place);
             let inserted = own_write
                 .inserted_cell()
-                .filter(|_| self.engine.is_filtered());
+                // An operation that had to wait does not take the user out of another cell.
+                .filter(|_| self.engine.is_filtered() && self.cell_editor.is_none());
             // Scrolled to: what was moved or added is what the user looks for.
             self.reveal_selection = own_write.is_move() || inserted.is_some();
             self.selected = inserted
@@ -247,9 +323,20 @@ impl CsvPreviewView {
                 .filter(|_| self.engine.contents.number_of_cols == column_count)
                 .and_then(|target| self.recognize_cell(&target));
         }
+        if let Some((history_step, sorted_before)) = history_step.zip(sorted_before) {
+            self.drop_sort_of_moved_column(&history_step, sorted_before);
+        }
         self.relocate_cell_editor(cx);
         cx.notify();
     }
+}
+
+/// Runs what a background task does. In a test that is the same thread as the UI's, so this is
+/// what tells the two apart there.
+pub(crate) fn off_ui_thread<T>(work: impl FnOnce() -> T) -> T {
+    #[cfg(test)]
+    let _background_work = crate::tests::BackgroundWork::begin();
+    work()
 }
 
 pub(crate) fn from_buffer(
@@ -290,6 +377,8 @@ pub(crate) fn from_buffer(
 ///
 /// A blank line is not a record. A quote opens a quoted section only at the start of a field.
 pub(crate) fn parse_csv_with_positions(text: &str, delimiter: char) -> Vec<ParsedRecord> {
+    #[cfg(test)]
+    crate::tests::note_parse(text.len());
     let start = if text.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {

@@ -24,8 +24,8 @@ use workspace::Workspace;
 use crate::{
     notebook::{CODE_BLOCK_INSET, GUTTER_WIDTH},
     outputs::{
-        COST_OF_OUTPUT, NotMarkdown, Output, OutputLimits, Refusal, UNREADABLE, beginning_of_text,
-        new_markdown,
+        COST_OF_OUTPUT, NotMarkdown, Output, OutputLimits, Refusal, UNREADABLE, append_to_stream,
+        beginning_of_text, new_markdown,
         plain::{self, ReadText, read_text},
     },
     repl_settings::ReplSettings,
@@ -1254,23 +1254,32 @@ impl CodeCell {
                 };
                 self.prepare_for_output();
                 // As Jupyter does, one output holds what arrives in a row on a stream.
-                match (self.outputs.last(), self.nbformat_outputs.last_mut()) {
+                match (self.outputs.last_mut(), self.nbformat_outputs.last_mut()) {
                     (
-                        Some(Output::Stream { content }),
+                        Some(output),
                         Some(nbformat::v4::Output::Stream {
                             name: last_name,
                             text,
                         }),
-                    ) if last_name == name => {
-                        text.0.push_str(&stream.text);
-                        content.update(cx, |content, cx| content.append_text(&stream.text, cx));
+                    ) if last_name == name && output.is_stream() => {
+                        if append_to_stream(&mut text.0, &stream.text) {
+                            output.note_dropped_beginning();
+                        }
+                        if let Some(content) = output.terminal() {
+                            content.update(cx, |content, cx| content.append_text(&stream.text, cx));
+                        }
                     }
                     _ => {
+                        let mut text = String::new();
+                        let is_beginning_dropped = append_to_stream(&mut text, &stream.text);
                         let output = nbformat::v4::Output::Stream {
                             name: name.to_string(),
-                            text: nbformat::v4::MultilineString(stream.text.clone()),
+                            text: nbformat::v4::MultilineString(text),
                         };
                         self.push_output(output, None, window, cx);
+                        if is_beginning_dropped && let Some(output) = self.outputs.last_mut() {
+                            output.note_dropped_beginning();
+                        }
                     }
                 }
                 true

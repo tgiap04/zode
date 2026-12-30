@@ -190,6 +190,8 @@ The **Stack** card names the open pull request this one is based on (the one who
 
 Every change to a pull request is sent once. If GitHub's answer is lost and Zode cannot tell whether the change was made, it says so and reads the pull request again; it sends nothing else from the tab's buttons until that read succeeds. Press **Reload** if it did not.
 
+Closing an issue or pull request tab does not cancel a comment or a change that is already being sent. If it then fails, a notification names the repository and the number. Signing in again does not replace a tab while it is still sending something. Replies and comments you have typed are kept when you open it again, along with the warning when one of them may already have been posted.
+
 ## Safety
 
 Issue and pull request text is written by other people, so Zode draws it with care:

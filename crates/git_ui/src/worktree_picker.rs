@@ -415,17 +415,15 @@ impl WorktreePickerDelegate {
 
         let branch = worktree.branch_name().map(str::to_string);
         let worktrees = self.all_worktrees.to_vec();
-        let detail = checkout_deletion::confirm_detail(&label, &path, branch.as_deref(), &plan);
-        let choices = checkout_deletion::confirm_choices(&plan, branch.is_some());
-        let buttons = checkout_deletion::prompt_buttons(&choices);
-
-        let prompt = window.prompt(
-            gpui::PromptLevel::Warning,
-            t("Delete this worktree?"),
-            Some(&detail),
-            &buttons,
-            cx,
-        );
+        let pending = checkout_deletion::PendingDelete {
+            repository: repo.clone(),
+            project: self.project.clone(),
+            path: path.clone(),
+            label,
+            listed_branch: branch,
+            other_live_worktrees,
+            plan,
+        };
 
         // Read while `window` is still held synchronously: a `WindowHandle`
         // downcast off `&Window` fails once inside this same window's own
@@ -434,20 +432,35 @@ impl WorktreePickerDelegate {
         let window_handle = window.window_handle().downcast::<MultiWorkspace>();
 
         cx.spawn_in(window, async move |picker, cx| {
-            let Some(choice) = checkout_deletion::choice_for(&choices, prompt.await.ok()) else {
-                return Ok(());
+            let agreed = match pending.ask(cx).await {
+                Ok(Some(agreed)) => agreed,
+                Ok(None) => return Ok(()),
+                Err(error) => {
+                    log::error!("Failed to keep the worktree's commits: {error:#}");
+                    if let Some(workspace) = workspace.upgrade() {
+                        cx.update(|_window, cx| {
+                            show_error_toast(workspace, "update-ref", error, cx)
+                        })?;
+                    }
+                    return Ok(());
+                }
             };
+            let choice = agreed.choice;
 
             let may_go =
                 crate::delete_hook::before_removal(&workspace, &repo, &path, &worktrees, cx).await;
             let result = match may_go {
                 Ok(None) => return Ok(()),
-                Ok(Some(_removal)) => {
-                    repo.update(cx, |repo, _| repo.remove_worktree(path.clone(), false))
-                        .await?
-                }
+                Ok(Some(_removal)) => match pending.make_way(&agreed, cx).await {
+                    Ok(()) => {
+                        repo.update(cx, |repo, _| repo.remove_worktree(path.clone(), false))
+                            .await?
+                    }
+                    Err(error) => Err(error),
+                },
                 Err(refusal) => Err(refusal),
             };
+            let plan = pending.plan;
 
             if let Err(error) = result {
                 log::error!("Failed to remove worktree: {}", error);
@@ -470,7 +483,7 @@ impl WorktreePickerDelegate {
             // still checked out anywhere, and `-d` keeps one holding commits
             // that are not merged, so nothing here can lose work.
             if choice.delete_branch
-                && let Some(branch) = branch
+                && let checkout_deletion::CheckoutHead::Branch(branch) = agreed.head
             {
                 let deleted = repo
                     .update(cx, |repo, _| repo.delete_branch(false, branch.clone()))
@@ -506,8 +519,8 @@ impl WorktreePickerDelegate {
                     })
                     .unwrap_or_default();
 
-                // See `checkout_menu`: the worktree is already gone, and an
-                // agent outliving the wait keeps only its sessions.
+                // See `checkout_menu`: an agent started since the removal and
+                // outliving the wait keeps only its sessions.
                 let exited = cx.update(|_window, cx| {
                     checkout_deletion::stop_agents_and_wait(&tabs, &plan.targets, cx)
                 })?;
@@ -1408,6 +1421,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use super::*;
+    use crate::branch_panel::checkout_deletion::fakes::live_agent_in;
     use gpui::{AnyView, TestAppContext, VisualTestContext};
     use project::FakeFs;
     use serde_json::json;
@@ -1913,7 +1927,8 @@ mod tests {
             targets: Vec::new(),
             total_bytes: 0,
         };
-        let expected = checkout_deletion::confirm_detail("wt-a", &path, Some("wt-a"), &empty_plan);
+        let head = checkout_deletion::CheckoutHead::Branch("wt-a".to_string());
+        let expected = checkout_deletion::confirm_detail("wt-a", &path, &head, &empty_plan, 0);
         assert_eq!(detail, expected);
 
         cx.simulate_prompt_answer("Cancel");
@@ -2028,6 +2043,124 @@ mod tests {
             );
         }
         branches(&fs)
+    }
+
+    /// Opens the delete question for the `wt-a` of `add_worktree_on_its_own_branch`.
+    fn ask_to_delete_wt_a(
+        worktree_picker: &Entity<WorktreePicker>,
+        cx: &mut VisualTestContext,
+    ) -> String {
+        worktree_picker.update_in(cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                WorktreePickerDelegate::reload_worktrees(picker, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let ix = worktree_match_index(worktree_picker, &added_worktree_path("wt-a"), cx);
+        worktree_picker.update_in(cx, |worktree_picker, window, cx| {
+            worktree_picker.picker.update(cx, |picker, cx| {
+                picker.delegate.delete_worktree(ix, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (_, detail) = cx.pending_prompt().expect("the delete must prompt");
+        detail
+    }
+
+    async fn the_picker_stops_the_agent_before_the_removal(
+        button: &str,
+        with_sessions: bool,
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let (fs, project, worktree_picker, mut cx) = init_picker_test(cx).await;
+        let cx = &mut cx;
+        add_worktree_on_its_own_branch(&fs).await;
+        let path = added_worktree_path("wt-a");
+        if with_sessions {
+            let store = cx.update(|_, cx| agent_ui::SessionStore::for_project(&project, cx));
+            cx.run_until_parked();
+            store.update(cx, |store, cx| {
+                store.set_index_for_test(
+                    vec![agent_sessions::SessionSummary {
+                        id: "inside".into(),
+                        agent: agent_sessions::AgentKind::Claude,
+                        title: "inside".to_string(),
+                        preview: String::new(),
+                        preview_speaker: None,
+                        log_path: Some(path.join("inside.jsonl")),
+                        cwd: path.clone(),
+                        branch: None,
+                        model: None,
+                        updated_at: std::time::SystemTime::UNIX_EPOCH,
+                        log_bytes: 1024,
+                    }],
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        }
+        let mut agent = live_agent_in(fs.clone(), &path, cx).await;
+
+        let detail = ask_to_delete_wt_a(&worktree_picker, cx);
+        assert!(
+            detail.contains("Any agent still running in this worktree will be stopped first."),
+            "{detail}"
+        );
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+        assert!(agent.was_told_to_stop(), "{button}");
+        assert!(
+            fs::Fs::is_dir(fs.as_ref(), &path).await,
+            "Git is not asked to remove it while the agent still runs"
+        );
+
+        agent.exit(cx);
+        assert!(!fs::Fs::is_dir(fs.as_ref(), &path).await, "{button}");
+    }
+
+    #[gpui::test]
+    async fn deleting_only_the_picked_worktree_stops_its_agent_first(cx: &mut TestAppContext) {
+        the_picker_stops_the_agent_before_the_removal("Delete Worktree Only", false, cx).await;
+    }
+
+    #[gpui::test]
+    async fn deleting_the_picked_branch_too_stops_the_agent_first(cx: &mut TestAppContext) {
+        the_picker_stops_the_agent_before_the_removal("Delete Worktree and Branch", false, cx)
+            .await;
+    }
+
+    #[gpui::test]
+    async fn deleting_the_picked_sessions_too_stops_the_agent_first(cx: &mut TestAppContext) {
+        the_picker_stops_the_agent_before_the_removal("Delete Worktree and Sessions", true, cx)
+            .await;
+    }
+
+    /// The picker's list says which branch a worktree had; the question asks
+    /// Git what it has now.
+    #[gpui::test]
+    async fn the_picker_names_commits_only_a_detached_head_holds(cx: &mut TestAppContext) {
+        let (fs, _project, worktree_picker, mut cx) = init_picker_test(cx).await;
+        let cx = &mut cx;
+        add_worktree_on_its_own_branch(&fs).await;
+        fs.insert_file(
+            path!("/dir/.git/worktrees/wt-a/HEAD"),
+            b"abc1234abc1234abc1234abc1234abc1234abc12".to_vec(),
+        )
+        .await;
+        fs.with_git_state(&added_worktree_path("wt-a").join(".git"), false, |state| {
+            state.commits_left_behind = 2;
+        })
+        .expect("the worktree has a git directory");
+
+        let detail = ask_to_delete_wt_a(&worktree_picker, cx);
+        assert!(
+            detail.contains("No branch or tag holds the last 2 commits up to abc1234:"),
+            "{detail}"
+        );
+        cx.simulate_prompt_answer("Create Branch detached-abc1234");
+        cx.run_until_parked();
+        assert!(!fs::Fs::is_dir(fs.as_ref(), &added_worktree_path("wt-a")).await);
     }
 
     #[gpui::test]

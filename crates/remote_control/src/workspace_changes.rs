@@ -9,7 +9,11 @@
 //! git asks somebody for -- a passphrase, a sign-in -- is refused here: it is
 //! for the person at the computer, and is never passed on to the device.
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 use fs::{Fs, MTime};
@@ -27,7 +31,7 @@ use remote_relay_protocol::{
     workspace_error,
 };
 use sha2::{Digest as _, Sha256};
-use util::ResultExt as _;
+use util::{ResultExt as _, rel_path::RelPath};
 use worktree::Worktree;
 
 use crate::{
@@ -145,7 +149,13 @@ pub(crate) async fn list(
         };
         file.version = staged.version_of(&path, on_disk.as_ref());
     }
-    reply.staged_version = staged.version;
+    reply.staged_version = if staged.is_all_listed(shown, &reply.files) {
+        staged.version
+    } else {
+        // Nothing is committed by this listing: something staged is not in it,
+        // if only because the folder had not heard of it yet.
+        hashed(&[staged.version.as_bytes(), b"not all listed"])
+    };
     reply
 }
 
@@ -243,24 +253,41 @@ fn repo_paths<'a>(entries: impl IntoIterator<Item = &'a StatusEntry>) -> Vec<Rep
 }
 
 pub(crate) async fn stage(
+    project: &Entity<Project>,
     shown: &ShownRepository,
     paths: &[String],
     stage: bool,
     cx: &mut AsyncApp,
 ) -> Result<(), BrowseError> {
-    let entries = cx.update(|cx| find_all(shown, paths, cx))?;
-    let paths = repo_paths(&entries);
+    // A path that is no change here is refused without waiting for a turn.
+    cx.update(|cx| find_all(shown, paths, cx))?;
+    // A job the repository was given runs whether or not anyone still waits for
+    // it, so it is given this one only once nothing is ahead: a change stopped
+    // while it waits leaves the index alone.
     shown
         .repository
-        .update(cx, |repository, cx| {
+        .update(cx, |repository, _| {
+            repository.send_job(None, |_, _| async {})
+        })
+        .await
+        .map_err(|_| refused(&anyhow::anyhow!("git was stopped")))?;
+    // Looked at in the same turn that stages, which saves what is unsaved first.
+    cx.update(|cx| {
+        let entries = find_all(shown, paths, cx)?;
+        for entry in &entries {
+            refuse_unsaved(project, shown, &entry.repo_path, cx)?;
+        }
+        let paths = repo_paths(&entries);
+        Ok::<_, BrowseError>(shown.repository.update(cx, |repository, cx| {
             if stage {
                 repository.stage_entries(paths, cx)
             } else {
                 repository.unstage_entries(paths, cx)
             }
-        })
-        .await
-        .map_err(|error| refused(&error))
+        }))
+    })?
+    .await
+    .map_err(|error| refused(&error))
 }
 
 /// What is staged, as git has it now.
@@ -299,6 +326,8 @@ impl Staged {
                 "--no-renames",
                 "--no-relative",
                 "--no-ext-diff",
+                // A commit takes a submodule the repository says to overlook.
+                "--ignore-submodules=none",
             ]),
         )?;
         let text = String::from_utf8_lossy(&staged);
@@ -310,6 +339,24 @@ impl Staged {
         Ok(Self {
             files,
             version: hashed(&[&branch.stdout, &commit.stdout, &staged]),
+        })
+    }
+
+    /// Whether every staged file is one of `listed`, the changes of `shown`.
+    fn is_all_listed(&self, shown: &ShownRepository, listed: &[ChangedFile]) -> bool {
+        let listed: HashSet<&str> = listed.iter().map(|file| file.path.as_str()).collect();
+        self.files.keys().all(|path| {
+            RelPath::unix(path)
+                .ok()
+                .and_then(|path| path.strip_prefix(&shown.scope).ok())
+                .is_some_and(|inside| listed.contains(inside.as_unix_str()))
+        })
+    }
+
+    /// Whether a device may be told of every staged file.
+    fn may_all_be_shown(&self, shown: &ShownRepository) -> bool {
+        self.files.keys().all(|path| {
+            RelPath::unix(path).is_ok_and(|path| (shown.shows)(&RepoPath::from_rel_path(path)))
         })
     }
 
@@ -493,6 +540,16 @@ async fn discard_in_turn(
     Ok(())
 }
 
+/// A commit takes the whole index, so it is not made for a device that would
+/// not know all of what it takes.
+fn staged_unshown() -> BrowseError {
+    BrowseError::new(
+        workspace_error::REFUSED,
+        "Files are staged that are not shown here. Commit them on the computer, \
+         or unstage them there first.",
+    )
+}
+
 pub(crate) async fn commit(
     git: Git,
     shown: &ShownRepository,
@@ -533,11 +590,17 @@ pub(crate) async fn commit(
         ));
     }
     let message = message.to_string();
-    git.in_turn(&shown.repository, "git commit", cx, async move |writing| {
+    let repository = shown.repository.clone();
+    let shown = shown.clone();
+    git.in_turn(&repository, "git commit", cx, async move |writing| {
         // As late as can be: an agent may be staging while the person reads.
         let staged = Staged::read(&writing.git)
             .await
             .map_err(|error| refused(&error))?;
+        let listed = writing.cx.clone().update(|cx| cached(&shown, cx).files);
+        if !staged.is_all_listed(&shown, &listed) {
+            return Err(staged_unshown());
+        }
         if staged.version != staged_version {
             return Err(changed_since("what is staged changed since it was listed"));
         }
@@ -545,6 +608,13 @@ pub(crate) async fn commit(
         writing
             .run(&["hook", "run", "--ignore-missing", "pre-commit"])
             .await?;
+        // A hook runs for as long as it likes, and may stage more meanwhile.
+        let staged = Staged::read(&writing.git)
+            .await
+            .map_err(|error| refused(&error))?;
+        if !staged.may_all_be_shown(&shown) {
+            return Err(staged_unshown());
+        }
         writing
             .run(&[
                 "commit",

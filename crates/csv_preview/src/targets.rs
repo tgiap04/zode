@@ -37,6 +37,7 @@ pub(crate) struct RecordTarget {
     delimiter: Delimiter,
 }
 
+#[derive(Clone)]
 pub(crate) struct CellTarget {
     pub record: RecordTarget,
     pub column: AnyColumn,
@@ -73,6 +74,10 @@ impl CsvPreviewView {
 
     /// From now on the columns must mean the same, whatever is changed in the file.
     pub(crate) fn pin_delimiter(&mut self) {
+        // The delimiter picked last is not the one of what is shown yet.
+        if self.is_split_outdated {
+            return;
+        }
         self.pinned_delimiter = Some(self.engine.contents.delimiter);
     }
 
@@ -144,11 +149,13 @@ impl CsvPreviewView {
         self.recognize_cell(&self.aim.as_ref()?.target)
     }
 
-    /// Ends the aim, with the table brought up to date.
+    /// Ends the aim, with the table brought up to date. A large file is left as it is shown:
+    /// what is done to the target finds it again, and what the table still has to show of its
+    /// own takes it along.
     pub(crate) fn resolve_aim(&mut self, cx: &mut Context<Self>) -> Option<CellTarget> {
         self.aim.as_ref()?;
         self.pin_delimiter();
-        self.sync_contents(cx);
+        self.catch_up(cx);
         self.aim.take().map(|aim| aim.target)
     }
 

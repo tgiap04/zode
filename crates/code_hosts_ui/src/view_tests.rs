@@ -5,11 +5,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use code_hosts::{
-    ChangedFile, CodeHost, Connection, FakeHost, FileChange, FileDiff, HostError, HostKind,
-    ReviewScope, ReviewState, Secret, Service, keychain_url,
+    ChangedFile, CodeHost, Comment, Connection, FakeHost, FileChange, FileDiff, HostError,
+    HostKind, ReviewScope, ReviewState, Secret, Service, keychain_url,
 };
 use fs::FakeFs;
-use gpui::{App, Entity, TestAppContext, VisualTestContext, Window};
+use github_ui::RemoteMarkdown;
+use gpui::{App, AppContext as _, Entity, TestAppContext, VisualTestContext, Window};
 use issue_trackers::test_http::{Keychain, SECRET};
 use project::Project;
 use serde_json::json;
@@ -21,7 +22,7 @@ use workspace::{MultiWorkspace, Workspace};
 use crate::connections::{CodeHostEnvironment, Connections, STORE_KEY};
 use crate::create_review::CreateReviewModal;
 use crate::review_files::Diff;
-use crate::review_view::ReviewView;
+use crate::review_view::{ReviewView, ShownComment};
 use crate::reviews_view::ReviewsView;
 use crate::{OpenReviews, has_connections};
 
@@ -774,4 +775,35 @@ async fn a_review_already_open_for_the_branch_is_shown_not_made_again(cx: &mut T
     assert_eq!(harness.count("create_review"), 0);
     assert!(!harness.pushed());
     assert_eq!(review_tabs(&workspace, cx).len(), 1);
+}
+
+/// A host marks a list it did not read whole with a row that nobody wrote at
+/// no time. It is a note of its own, not somebody's comment.
+#[gpui::test]
+async fn a_cut_list_of_comments_says_so_in_a_note(cx: &mut TestAppContext) {
+    let (harness, workspace, cx) = init(cx).await;
+    harness.fake.add_review(1, "First");
+    connect(cx).await;
+    let view = open_tab(&workspace, cx);
+    let review = open_review(&workspace, &view, 1, cx);
+    let row = |author: &str, created_at: &str, cx: &mut VisualTestContext| {
+        review.update(cx, |review, cx| {
+            let body = cx.new(|cx| RemoteMarkdown::new("Some of it", cx));
+            let comment = Comment {
+                id: format!("row-{author}"),
+                author: author.to_string(),
+                body: "Some of it".to_string(),
+                created_at: created_at.to_string(),
+                place: None,
+            };
+            review.comments.insert(0, ShownComment { comment, body });
+            cx.notify();
+        });
+        draw(cx);
+    };
+
+    row("Sam", "2026-12-01T09:00:00Z", cx);
+    assert!(cx.debug_bounds("review-comments-note").is_none());
+    row("", "", cx);
+    assert!(cx.debug_bounds("review-comments-note").is_some());
 }

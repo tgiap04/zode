@@ -69,7 +69,8 @@ pub struct OwnedReadHalf(Arc<UnixSocket>);
 
 impl Read for OwnedReadHalf {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-        self.0.recv(buf)
+        // Never wrapped in `Async`, unlike `UnixStream`, so the socket blocks.
+        self.0.recv_blocking(buf)
     }
 }
 
@@ -82,5 +83,48 @@ impl Write for OwnedWriteHalf {
 
     fn flush(&mut self) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        sync::mpsc,
+        time::Duration,
+    };
+
+    use crate::{UnixListener, UnixStream};
+
+    /// The lost wake-up needs the peer to close just as a read is posted, which
+    /// one connection in a few hundred manages.
+    #[test]
+    fn a_blocked_read_half_sees_every_hang_up() {
+        let dir = tempfile::tempdir().unwrap();
+        for connection in 0..3000 {
+            let path = dir.path().join(format!("{connection}.sock"));
+            let listener = UnixListener::bind(&path).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 8];
+                let len = stream.read(&mut request).unwrap();
+                stream.write_all(&request[..len]).unwrap();
+            });
+            let (mut reader, mut writer) = UnixStream::connect(&path).unwrap().into_split();
+            let sender = std::thread::spawn(move || writer.write_all(b"ping").map(|()| writer));
+            let (ended_tx, ended) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut answer = Vec::new();
+                let result = reader.read_to_end(&mut answer).map(|_| answer);
+                ended_tx.send(result).ok();
+            });
+
+            let answer = ended
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("connection {connection}: the read never ended"));
+            assert_eq!(answer.unwrap(), b"ping", "connection {connection}");
+            sender.join().unwrap().unwrap();
+            server.join().unwrap();
+        }
     }
 }

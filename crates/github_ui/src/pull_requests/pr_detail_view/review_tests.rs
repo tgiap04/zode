@@ -1,17 +1,21 @@
 use std::sync::Arc;
 
 use github::{
-    Comment, FakeGithubBackend, FakeWrite, GithubError, ReactionContent, ReactionCount, Reactions,
-    ReviewThread, fake_review_thread, fake_review_thread_comment,
+    ChangedFile, Comment, FakeGithubBackend, FakeWrite, FileChange, GithubError, ReactionContent,
+    ReactionCount, Reactions, ReviewThread, ViewedState, fake_review_thread,
+    fake_review_thread_comment,
 };
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Context, Entity, Modifiers, TestAppContext, VisualTestContext, Window};
 use workspace::Workspace;
 
 use super::PullRequestDetailView;
 use super::review_threads_render::thread_place;
-use crate::github_view_session::end_test_session;
+use crate::github_view_session::{
+    SessionAccount, SessionStamp, end_test_session, hold_session, release_session,
+};
 use crate::issues::issues_test_support::{init, repository, workspace_window};
-use crate::pull_requests::pull_request_tests::{details, open};
+use crate::pull_requests::open_pull_request_detail;
+use crate::pull_requests::pull_request_tests::{close_the_tab_after, details, notice, open, said};
 
 const HEART: ReactionContent = ReactionContent::Heart;
 
@@ -657,4 +661,410 @@ async fn every_kind_of_thread_draws(cx: &mut TestAppContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert!(height("github-review-thread-resolved", cx) > folded);
+}
+
+/// Does `write` in `view`'s tab and, in the same turn, opens its pull request
+/// again under another sign-in, as "Reopen" does once the first one is over.
+fn reopen_under_a_new_sign_in_after(
+    workspace: &Entity<Workspace>,
+    view: &Entity<PullRequestDetailView>,
+    fake: &Arc<FakeGithubBackend>,
+    cx: &mut VisualTestContext,
+    write: impl FnOnce(&mut PullRequestDetailView, &mut Window, &mut Context<PullRequestDetailView>),
+) -> Entity<PullRequestDetailView> {
+    let again = workspace.update_in(cx, |workspace, window, cx| {
+        view.update(cx, |view, cx| write(view, window, cx));
+        let account = SessionAccount {
+            login: "hubot".into(),
+            token: None,
+        };
+        let session = SessionStamp::new(view.entity_id(), account);
+        end_test_session(cx);
+        hold_session(view.entity_id(), session.clone(), cx);
+        let key = view.read(cx).key.clone();
+        open_pull_request_detail(workspace, fake.clone(), session, key, window, cx)
+    });
+    cx.run_until_parked();
+    again
+}
+
+/// A reply that does not get through once the sign-in ended is still in its
+/// box, in the old tab and then in the one that replaces it.
+#[gpui::test]
+async fn a_tab_whose_reply_is_on_its_way_is_not_replaced(cx: &mut TestAppContext) {
+    let fake = Arc::new(fake_with(vec![thread("PRRT_1")]));
+    let (workspace, view, cx) = opened(&fake, cx).await;
+    write_reply(&view, "PRRT_1", "A long answer", cx);
+    fake.set_failure(Some(refusal()));
+    let release = fake.hold_next_review_write();
+    send_reply(&view, "PRRT_1", cx);
+    fake.set_failure(None);
+    cx.run_until_parked();
+
+    let kept = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+    assert_eq!(kept, view, "the reply is still on its way");
+    release.send(()).expect("still waiting");
+    cx.run_until_parked();
+    assert!(thread_error(&view, "PRRT_1", cx).is_some());
+
+    let again = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+    assert_ne!(again, view, "nothing is on its way any more");
+    assert_eq!(
+        reply_box(&again, "PRRT_1", cx),
+        ("A long answer".to_string(), true)
+    );
+}
+
+/// The reply goes through, and what was typed after it was sent is the start
+/// of another.
+#[gpui::test]
+async fn what_is_typed_beside_a_reply_on_its_way_outlasts_the_tab(cx: &mut TestAppContext) {
+    let fake = Arc::new(fake_with(vec![thread("PRRT_1")]));
+    let (workspace, view, cx) = opened(&fake, cx).await;
+    write_reply(&view, "PRRT_1", "Fixed", cx);
+    let release = fake.hold_next_review_write();
+    send_reply(&view, "PRRT_1", cx);
+    cx.run_until_parked();
+    write_reply(&view, "PRRT_1", "Fixed. And another thing", cx);
+
+    let kept = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+    assert_eq!(kept, view, "the reply is still on its way");
+    release.send(()).expect("still waiting");
+    cx.run_until_parked();
+
+    let again = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+    assert_ne!(again, view);
+    assert_eq!(
+        reply_box(&again, "PRRT_1", cx),
+        ("Fixed. And another thing".to_string(), true)
+    );
+    assert_eq!(comments_of(&again, "PRRT_1", cx).len(), 2);
+}
+
+#[gpui::test]
+async fn reply_drafts_outlast_a_change_of_the_sign_in(cx: &mut TestAppContext) {
+    let fake = Arc::new(fake_with(vec![
+        thread("PRRT_1"),
+        thread_from("PRRT_2", "2026-11-01T00:00:00Z", true),
+    ]));
+    let (workspace, view, cx) = opened(&fake, cx).await;
+    write_reply(&view, "PRRT_1", "Half a reply", cx);
+    view.update(cx, |view, cx| view.toggle_review_thread("PRRT_2", cx));
+    write_reply(&view, "PRRT_2", "Put aside", cx);
+    view.update(cx, |view, cx| view.close_reply("PRRT_2", cx));
+
+    let again = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+
+    assert_ne!(again, view, "nothing is on its way");
+    assert_eq!(
+        reply_box(&again, "PRRT_1", cx),
+        ("Half a reply".to_string(), true)
+    );
+    assert_eq!(
+        reply_box(&again, "PRRT_2", cx),
+        ("Put aside".to_string(), false),
+        "a closed box keeps its text for when it opens again"
+    );
+    let folded = shown_threads(&again, cx)
+        .into_iter()
+        .find(|(id, _)| id == "PRRT_2")
+        .map(|(_, folded)| folded);
+    assert_eq!(folded, Some(false), "the thread stays open over its draft");
+    comments_of(&again, "PRRT_2", cx);
+    send_reply(&again, "PRRT_1", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        fake.writes(),
+        [FakeWrite::ReplyToReviewThread(
+            "PRRT_1".to_string(),
+            "Half a reply".to_string()
+        )]
+    );
+}
+
+/// Pull request 7 with a second comment, a thread and a changed file, so
+/// that every kind of write is offered.
+fn fake_with_every_write() -> FakeGithubBackend {
+    let mut details = details(7);
+    details.pull_request.is_draft = false;
+    details.files = vec![ChangedFile {
+        path: "src/lib.rs".to_string(),
+        additions: 1,
+        deletions: 0,
+        change: FileChange::Modified,
+        viewed: ViewedState::Unviewed,
+    }];
+    fake_with(vec![thread("PRRT_1")])
+        .with_pull_request_details(&repository(), details)
+        .with_comment(&repository(), 7, comment(2))
+        .with_reactions("IC_2", hearts_by_others(1))
+}
+
+async fn a_tab_is_kept_while(
+    cx: &mut TestAppContext,
+    write: impl FnOnce(&mut PullRequestDetailView, &mut Window, &mut Context<PullRequestDetailView>),
+) {
+    let fake = Arc::new(fake_with_every_write());
+    let (workspace, view, cx) = opened(&fake, cx).await;
+
+    let again = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, write);
+    assert_eq!(again, view, "the write is still on its way");
+    assert_eq!(fake.writes().len(), 1, "{:?}", fake.writes());
+
+    let again = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+    assert_ne!(again, view, "answered, nothing is waited for");
+}
+
+#[gpui::test]
+async fn a_tab_whose_reaction_is_on_its_way_is_not_replaced(cx: &mut TestAppContext) {
+    a_tab_is_kept_while(cx, |view, _, cx| view.toggle_reaction("IC_1", HEART, cx)).await;
+}
+
+#[gpui::test]
+async fn a_tab_marking_a_file_viewed_is_not_replaced(cx: &mut TestAppContext) {
+    a_tab_is_kept_while(cx, |view, _, cx| {
+        view.set_file_viewed("src/lib.rs", true, cx)
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn a_tab_resolving_a_thread_is_not_replaced(cx: &mut TestAppContext) {
+    a_tab_is_kept_while(cx, |view, _, cx| {
+        view.set_review_thread_resolved("PRRT_1", true, cx)
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn a_tab_changing_the_pull_requests_state_is_not_replaced(cx: &mut TestAppContext) {
+    a_tab_is_kept_while(cx, |view, _, cx| view.convert_to_draft(cx)).await;
+}
+
+/// A refusal shown in the tab before it closed is not said again, but the
+/// same words about a reaction still on its way are.
+#[gpui::test]
+async fn closing_the_tab_does_not_drop_a_reaction_on_its_way(cx: &mut TestAppContext) {
+    let fake = Arc::new(fake_with_every_write());
+    let (workspace, view, cx) = opened(&fake, cx).await;
+    fake.set_failure(Some(refusal()));
+    toggle_heart(&view, "IC_1", cx);
+    cx.run_until_parked();
+    assert!(reaction_error(&view, "IC_1", cx).is_some());
+    let release = fake.hold_next_review_write();
+
+    let closed = close_the_tab_after(&workspace, view, cx, |view, _, cx| {
+        view.toggle_reaction("IC_2", HEART, cx)
+    });
+    fake.set_failure(None);
+    cx.run_until_parked();
+    assert!(
+        closed.upgrade().is_some(),
+        "the reaction is still on its way"
+    );
+    release.send(()).expect("still waiting");
+    cx.run_until_parked();
+
+    assert_eq!(
+        said(&workspace, cx),
+        [notice(format!(
+            "octo/repo#7: Could not add the reaction: {}",
+            refusal()
+        ))]
+    );
+    assert!(closed.upgrade().is_none());
+}
+
+#[gpui::test]
+async fn what_a_closed_tab_could_not_mark_viewed_is_said(cx: &mut TestAppContext) {
+    let fake = Arc::new(fake_with_every_write());
+    let (workspace, view, cx) = opened(&fake, cx).await;
+    fake.set_failure(Some(refusal()));
+    let release = fake.hold_next_review_write();
+
+    let closed = close_the_tab_after(&workspace, view, cx, |view, _, cx| {
+        view.set_file_viewed("src/lib.rs", true, cx)
+    });
+    cx.run_until_parked();
+    assert!(closed.upgrade().is_some(), "the mark is still on its way");
+    release.send(()).expect("still waiting");
+    cx.run_until_parked();
+
+    assert_eq!(
+        said(&workspace, cx),
+        [notice(format!(
+            "octo/repo#7: Could not mark the file: {}",
+            refusal()
+        ))]
+    );
+    assert!(closed.upgrade().is_none());
+}
+
+fn lost_answer() -> GithubError {
+    GithubError::OutcomeUnknown {
+        message: "no answer".to_string(),
+    }
+}
+
+/// Sent again from the new tab without a word, a reply GitHub may have all
+/// the same would be posted twice.
+#[gpui::test]
+async fn a_reply_that_may_have_been_posted_says_so_in_the_new_tab_too(cx: &mut TestAppContext) {
+    let fake = Arc::new(fake_with(vec![thread("PRRT_1"), thread("PRRT_2")]));
+    let (workspace, view, cx) = opened(&fake, cx).await;
+    for (thread_id, failure) in [("PRRT_1", lost_answer()), ("PRRT_2", refusal())] {
+        write_reply(&view, thread_id, "A long answer", cx);
+        fake.set_failure(Some(failure));
+        send_reply(&view, thread_id, cx);
+        cx.run_until_parked();
+    }
+    fake.set_failure(None);
+    let warning = thread_error(&view, "PRRT_1", cx).expect("the reason is shown");
+    assert!(warning.contains("may already have applied"), "{warning}");
+    // Pressed again once signed out, the warning is off the screen but no
+    // less true.
+    cx.update(|_, cx| end_test_session(cx));
+    send_reply(&view, "PRRT_1", cx);
+
+    let again = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+    assert_ne!(again, view);
+    assert_eq!(thread_error(&again, "PRRT_1", cx), Some(warning.clone()));
+    assert_eq!(
+        thread_error(&again, "PRRT_2", cx),
+        None,
+        "a refused reply was not posted"
+    );
+
+    cx.update(|_, cx| release_session(view.entity_id(), cx));
+    let third = reopen_under_a_new_sign_in_after(&workspace, &again, &fake, cx, |_, _, _| {});
+    assert_ne!(third, again);
+    assert_eq!(thread_error(&third, "PRRT_1", cx), Some(warning));
+
+    send_reply(&third, "PRRT_1", cx);
+    cx.run_until_parked();
+    assert_eq!(thread_error(&third, "PRRT_1", cx), None, "sent after all");
+}
+
+#[gpui::test]
+async fn a_comment_that_may_have_been_posted_says_so_in_the_new_tab_too(cx: &mut TestAppContext) {
+    for (failure, is_in_doubt) in [(lost_answer(), true), (refusal(), false)] {
+        let fake = Arc::new(fake_with(Vec::new()));
+        let (workspace, view, cx) = opened(&fake, cx).await;
+        fake.set_failure(Some(failure));
+        view.update_in(cx, |view, window, cx| {
+            let editor = view.comment_editor(window, cx);
+            editor.update(cx, |editor, cx| editor.set_text("On my way", window, cx));
+            view.send_comment(window, cx);
+        });
+        cx.run_until_parked();
+        fake.set_failure(None);
+        let shown = view.read_with(cx, |view, _| view.comment_error().map(str::to_string));
+        assert!(shown.is_some());
+
+        let again = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+        assert_ne!(again, view);
+        assert_eq!(
+            again.read_with(cx, |view, _| view.comment_error().map(str::to_string)),
+            shown.filter(|_| is_in_doubt)
+        );
+    }
+}
+
+/// How the second try of a send whose first answer was lost goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retry {
+    Refused,
+    SignedOut,
+    Sent,
+}
+
+/// Only GitHub having the text settles whether the lost first try posted it.
+#[gpui::test]
+async fn a_replys_doubt_outlasts_a_retry_that_does_not_go_through(cx: &mut TestAppContext) {
+    for retry in [Retry::Refused, Retry::SignedOut, Retry::Sent] {
+        let fake = Arc::new(fake_with(vec![thread("PRRT_1")]));
+        let (workspace, view, cx) = opened(&fake, cx).await;
+        write_reply(&view, "PRRT_1", "A long answer", cx);
+        fake.set_failure(Some(lost_answer()));
+        send_reply(&view, "PRRT_1", cx);
+        cx.run_until_parked();
+        let warning = thread_error(&view, "PRRT_1", cx).expect("the reason is shown");
+        fake.set_failure((retry == Retry::Refused).then(refusal));
+        if retry == Retry::SignedOut {
+            cx.update(|_, cx| end_test_session(cx));
+        }
+        send_reply(&view, "PRRT_1", cx);
+        cx.run_until_parked();
+        fake.set_failure(None);
+        if retry == Retry::Sent {
+            write_reply(&view, "PRRT_1", "Another thought", cx);
+        }
+        let shown = thread_error(&view, "PRRT_1", cx);
+
+        let again = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+        assert_ne!(again, view);
+        assert_eq!(
+            thread_error(&again, "PRRT_1", cx),
+            (retry != Retry::Sent).then(|| warning.clone()),
+            "{retry:?}"
+        );
+        assert_says_both(retry, shown, &warning);
+    }
+}
+
+#[gpui::test]
+async fn a_comments_doubt_outlasts_a_retry_that_does_not_go_through(cx: &mut TestAppContext) {
+    for retry in [Retry::Refused, Retry::SignedOut, Retry::Sent] {
+        let fake = Arc::new(fake_with(Vec::new()));
+        let (workspace, view, cx) = opened(&fake, cx).await;
+        let comment_error = |view: &Entity<PullRequestDetailView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.comment_error().map(str::to_string))
+        };
+        let type_comment = |text: &str, cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                let editor = view.comment_editor(window, cx);
+                editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
+            });
+        };
+        let send = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| view.send_comment(window, cx));
+            cx.run_until_parked();
+        };
+        type_comment("On my way", cx);
+        fake.set_failure(Some(lost_answer()));
+        send(cx);
+        let warning = comment_error(&view, cx).expect("the reason is shown");
+        fake.set_failure((retry == Retry::Refused).then(refusal));
+        if retry == Retry::SignedOut {
+            cx.update(|_, cx| end_test_session(cx));
+        }
+        send(cx);
+        fake.set_failure(None);
+        if retry == Retry::Sent {
+            type_comment("Another thought", cx);
+        }
+        let shown = comment_error(&view, cx);
+
+        let again = reopen_under_a_new_sign_in_after(&workspace, &view, &fake, cx, |_, _, _| {});
+        assert_ne!(again, view);
+        assert_eq!(
+            comment_error(&again, cx),
+            (retry != Retry::Sent).then(|| warning.clone()),
+            "{retry:?}"
+        );
+        assert_says_both(retry, shown, &warning);
+    }
+}
+
+/// The tab the retry was made in says why it failed and, beside that, that
+/// the text may be there already.
+fn assert_says_both(retry: Retry, shown: Option<String>, warning: &str) {
+    let reason = match retry {
+        Retry::Refused => "Resource not accessible",
+        Retry::SignedOut => "reopen",
+        Retry::Sent => return assert_eq!(shown, None),
+    };
+    let shown = shown.expect("the reason is shown");
+    assert!(shown.contains(reason), "{shown}");
+    assert!(shown.contains(warning), "{shown}");
 }

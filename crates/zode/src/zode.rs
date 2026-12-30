@@ -2266,7 +2266,7 @@ fn open_settings_file(
 mod tests {
     use super::*;
     use assets::Assets;
-    use collections::{BTreeSet, HashSet};
+    use collections::HashSet;
     use editor::{
         DisplayPoint, Editor, MultiBufferOffset, SelectionEffects, display_map::DisplayRow,
     };
@@ -5195,6 +5195,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn test_command_names_are_translated(cx: &mut TestAppContext) {
+        use collections::BTreeSet;
+
         // For people who work on Zode.
         const IN_ENGLISH: &[&str] = &[
             "dev",

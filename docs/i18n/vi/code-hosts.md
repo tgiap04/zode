@@ -48,7 +48,7 @@ Bạn cũng có thể gõ một dự án khác rồi nhấn Enter: `group/projec
 
 Danh sách hiện các review đang mở, đã merge hoặc đã đóng: của mọi người, của bạn, hoặc đang chờ bạn review. **Load More** tải trang tiếp theo.
 
-Tab của một review gồm mô tả và bình luận, trạng thái, nhánh, người review và lượt duyệt, kết quả kiểm tra hoặc pipeline kèm liên kết, và các tệp thay đổi cùng diff.
+Tab của một review gồm mô tả và bình luận, trạng thái, nhánh, người review và lượt duyệt, kết quả kiểm tra hoặc pipeline kèm liên kết, và các tệp thay đổi cùng diff. Trên Gitea và Forgejo, Zode đọc tối đa 300 review, và bình luận theo dòng của 30 review trong số đó; khi còn nhiều hơn, tab cho biết có thể thiếu bình luận, người review hoặc lượt duyệt. Trên Bitbucket, Gitea và Forgejo, danh sách kiểm tra cho biết khi còn nhiều mục kiểm tra hơn số đang hiện.
 
 - **Approve** và **Merge** áp dụng cho đúng commit bạn đang xem. Nếu có commit mới đến sau đó thì không có gì được gửi: bấm **Reload**, đọc phần mới rồi làm lại.
 - **Merge** chỉ đưa ra những cách dự án cho phép và hỏi lại trước khi merge. **Close** cũng hỏi lại.

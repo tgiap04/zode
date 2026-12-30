@@ -9,6 +9,7 @@ use code_hosts::{
     ProjectPath, ReviewDetail,
 };
 use editor::Editor;
+use github_ui::{RemoteMarkdown, open_remote_link};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel,
     SharedString, Task, Window,
@@ -19,7 +20,6 @@ use workspace::Workspace;
 use workspace::item::Item;
 
 use crate::connections::Connections;
-use crate::remote_markdown::RemoteMarkdown;
 use crate::review_files::ReviewFiles;
 
 const DISCONNECTED: &str = mark("This connection was disconnected.");
@@ -456,7 +456,7 @@ impl ReviewView {
 
     pub(crate) fn open_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         // The host wrote it, so it is checked like a link in a comment.
-        crate::remote_markdown::open_link(&Default::default(), url, window, cx);
+        open_remote_link(&Default::default(), url, window, cx);
     }
 }
 

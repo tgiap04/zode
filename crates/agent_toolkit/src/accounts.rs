@@ -9,6 +9,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
+    fs::File,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
@@ -21,6 +23,7 @@ use i18n::{mark, tr_message};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+use util::ResultExt as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -238,13 +241,17 @@ pub fn conflicting_variables(
         .collect()
 }
 
+/// Where Zode notes what it copied into an account's home.
+const COPIED_FILE: &str = ".zode-copied.json";
+
 /// Gives the account its home and brings what it shares with the user's own
 /// home up to date. Safe to call before every launch.
 ///
 /// Directories are linked, so both sides see one set of sessions and skills.
 /// Files are copied when the user's own changed since the last copy, because a
 /// CLI saves a file by replacing it, which breaks a link; what the CLI wrote
-/// to the account's copy in the meantime stays until then.
+/// to the account's copy in the meantime stays until then, and is then set
+/// aside beside it.
 pub fn prepare_home(provider: Provider, source: &Path, home: &Path) -> Result<()> {
     std::fs::create_dir_all(home)?;
     #[cfg(unix)]
@@ -265,9 +272,13 @@ pub fn prepare_home(provider: Provider, source: &Path, home: &Path) -> Result<()
         link_directory(&shared, &home.join(name))?;
     }
 
-    let copied_path = home.join(".zode-copied.json");
+    let copied_path = home.join(COPIED_FILE);
     let mut copied: BTreeMap<String, String> = crate::store::load(&copied_path)?;
     for name in provider.shared_files() {
+        // What was last written to the account's copy, beside the hash of the
+        // user's file it came from. An older Zode carries it along.
+        let written = format!("written/{name}");
+        let target = home.join(name);
         let contents = match std::fs::read(source.join(name)) {
             Ok(contents) => contents,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -275,14 +286,26 @@ pub fn prepare_home(provider: Provider, source: &Path, home: &Path) -> Result<()
                 // here. A file that was never copied is the account's own.
                 // Moved and not deleted: the CLI may have added to it since.
                 if copied.remove(*name).is_some() {
-                    set_aside(&home.join(name))?;
+                    copied.remove(&written);
+                    set_aside(&target)?;
+                    match std::fs::remove_file(&target) {
+                        Err(error) if error.kind() != ErrorKind::NotFound => {
+                            log::warn!(
+                                "{} was set aside and cannot be removed: {error}",
+                                target.display()
+                            );
+                            return Err(error).with_context(|| {
+                                tr_message!("moving {path} aside", path = target.display())
+                            });
+                        }
+                        _ => {}
+                    }
                 }
                 continue;
             }
             Err(error) => return Err(error).with_context(|| tr_message!("reading {name}", name)),
         };
-        let hash = format!("{:x}", Sha256::digest(&contents));
-        let target = home.join(name);
+        let hash = digest(&contents);
         if copied.get(*name) == Some(&hash) && target.exists() {
             continue;
         }
@@ -291,10 +314,20 @@ pub fn prepare_home(provider: Provider, source: &Path, home: &Path) -> Result<()
             "config.toml" => without_codex_sign_in(&contents)?,
             _ => contents,
         };
+        match std::fs::read(&target) {
+            Ok(current) => {
+                if current != contents && copied.get(&written) != Some(&digest(&current)) {
+                    set_aside(&target)?;
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| tr_message!("reading {name}", name)),
+        }
         // In one step: a CLI starting now must not read half of it.
-        let mut written = tempfile::NamedTempFile::new_in(home)?;
-        std::io::Write::write_all(&mut written, &contents)?;
-        crate::store::replace(written, &target)?;
+        let mut file = tempfile::NamedTempFile::new_in(home)?;
+        file.write_all(&contents)?;
+        crate::store::replace(file, &target)?;
+        copied.insert(written, digest(&contents));
         copied.insert(name.to_string(), hash);
     }
     crate::store::save(&copied_path, &copied)?;
@@ -306,14 +339,54 @@ pub fn prepare_home(provider: Provider, source: &Path, home: &Path) -> Result<()
     Ok(())
 }
 
+fn digest(contents: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(contents))
+}
+
+/// Copies the file at `path`, if there is one, beside itself under a name that
+/// is free, so that what was set aside before is kept too. What one of those
+/// copies holds already is not written again: a launch that then could not
+/// remove or replace the file is followed by one that sets it aside again.
 fn set_aside(path: &Path) -> Result<()> {
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(".set-aside");
-    match std::fs::rename(path, &aside) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error).with_context(|| tr_message!("moving {path} aside", path = path.display()))
+    let failed = || tr_message!("moving {path} aside", path = path.display());
+    let contents = match std::fs::read(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(failed),
+    };
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    // Some of these hold keys.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut number = 1;
+    loop {
+        let mut aside = path.as_os_str().to_owned();
+        aside.push(".set-aside");
+        if number > 1 {
+            aside.push(format!("-{number}"));
         }
-        _ => Ok(()),
+        match options.open(&aside) {
+            Ok(mut file) => {
+                return file
+                    .write_all(&contents)
+                    .and_then(|()| file.sync_all())
+                    .with_context(failed);
+            }
+            // A file there was set aside before. Anything else is in the way.
+            Err(error)
+                if error.kind() == ErrorKind::AlreadyExists && Path::new(&aside).is_file() =>
+            {
+                if std::fs::read(&aside).is_ok_and(|kept| kept == contents) {
+                    return Ok(());
+                }
+                number += 1;
+            }
+            Err(error) => return Err(error).with_context(failed),
+        }
     }
 }
 
@@ -527,6 +600,51 @@ pub fn delete_home(root: &Path, account: &Account) -> Result<()> {
     }
     std::fs::remove_dir_all(root.join(&account.id))?;
     Ok(())
+}
+
+/// What [`delete_home`] deletes for good that only the home of `account` holds,
+/// by name and in order: not a link, whose folder stays, nor the sign-in, nor
+/// what Zode put there and nothing has changed since.
+pub fn own_entries(root: &Path, account: &Account) -> Result<Vec<String>> {
+    let home = home(root, account)?;
+    let entries = match std::fs::read_dir(&home) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    // Without it a copy cannot be told from the account's own file, and is named.
+    let copied: BTreeMap<String, String> = crate::store::load(&home.join(COPIED_FILE))
+        .log_err()
+        .unwrap_or_default();
+    // With what a CLI keeps who is signed in.
+    let sign_in: &[&str] = match account.provider {
+        Provider::Claude => &[".credentials.json", ".claude.json"],
+        Provider::Codex => &["auth.json"],
+    };
+    let mut own = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == COPIED_FILE || sign_in.contains(&name.as_str()) {
+            continue;
+        }
+        if account.provider.shared_files().contains(&name.as_str()) {
+            let written = copied
+                .get(&format!("written/{name}"))
+                .or_else(|| copied.get(&name));
+            let is_as_copied = std::fs::read(entry.path())
+                .is_ok_and(|contents| written == Some(&digest(&contents)));
+            if is_as_copied {
+                continue;
+            }
+        }
+        own.push(name);
+    }
+    own.sort();
+    Ok(own)
 }
 
 /// Has Codex forget the sign-in of `account` where it keeps it in the system's
@@ -804,6 +922,74 @@ mod tests {
         assert!(homes.accounts.selected(Provider::Codex).is_none());
         assert!(homes.accounts.selected.is_empty());
         delete_home(&homes.root, &homes.account).unwrap();
+    }
+
+    #[test]
+    fn what_only_the_account_has_is_named_and_what_is_shared_is_not() {
+        let homes = homes(Provider::Claude);
+        write(&homes.own.join("projects/p/old.jsonl"), "keep");
+        write(
+            &homes.own.join("settings.json"),
+            r#"{"theme":"dark","apiKeyHelper":"x"}"#,
+        );
+        write(&homes.own.join("CLAUDE.md"), "mine");
+        let home = home(&homes.root, &homes.account).unwrap();
+        let own = || own_entries(&homes.root, &homes.account).unwrap();
+        assert!(own().is_empty(), "there is no home yet");
+
+        prepare_home(Provider::Claude, &homes.own, &home).unwrap();
+        write(&home.join(".credentials.json"), "secret");
+        write(&home.join(".claude.json"), "{}");
+        assert_eq!(
+            own(),
+            Vec::<String>::new(),
+            "links, untouched copies, the sign-in and Zode's own file"
+        );
+
+        write(&home.join("plans/plan.md"), "p");
+        write(&home.join("history.jsonl"), "h");
+        write(&home.join("file-history/a/1"), "f");
+        assert_eq!(own(), ["file-history", "history.jsonl", "plans"]);
+
+        write(&home.join("CLAUDE.md"), "changed under the account");
+        assert_eq!(
+            own(),
+            ["CLAUDE.md", "file-history", "history.jsonl", "plans"]
+        );
+    }
+
+    #[test]
+    fn a_folder_under_a_shared_name_that_is_no_link_is_the_accounts_own() {
+        let homes = homes(Provider::Codex);
+        let home = home(&homes.root, &homes.account).unwrap();
+        write(&home.join("sessions/2026/a.jsonl"), "only here");
+        write(&home.join("memories/m.md"), "m");
+        write(&home.join("config.toml"), "model = \"x\"\n");
+        write(&home.join("auth.json"), "{}");
+
+        assert_eq!(
+            own_entries(&homes.root, &homes.account).unwrap(),
+            ["config.toml", "memories", "sessions"],
+            "a config Zode never copied there is the account's own"
+        );
+    }
+
+    #[test]
+    fn deleting_an_account_reaches_nothing_through_a_link() {
+        let homes = homes(Provider::Claude);
+        write(&homes.own.join("projects/p/old.jsonl"), "keep");
+        write(&homes.own.join("elsewhere/precious.txt"), "keep");
+        let home = home(&homes.root, &homes.account).unwrap();
+        prepare_home(Provider::Claude, &homes.own, &home).unwrap();
+        write(&home.join("plans/plan.md"), "p");
+        // One further down, inside what is deleted whole.
+        create_link(&homes.own.join("elsewhere"), &home.join("plans/linked")).unwrap();
+        assert!(home.join("plans/linked/precious.txt").exists());
+
+        delete_home(&homes.root, &homes.account).unwrap();
+        assert!(!homes.root.join(&homes.account.id).exists());
+        assert_eq!(contents(&homes.own.join("projects/p/old.jsonl")), "keep");
+        assert_eq!(contents(&homes.own.join("elsewhere/precious.txt")), "keep");
     }
 
     #[test]
@@ -1144,6 +1330,181 @@ mod tests {
         write(&home.join("hooks.json"), "the account's");
         prepare_home(Provider::Codex, &homes.own, &home).unwrap();
         assert!(home.join("hooks.json").exists(), "that one is not a copy");
+    }
+
+    fn contents(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_else(|error| format!("unreadable: {error}"))
+    }
+
+    fn set_asides(home: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(home)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".set-aside"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn what_the_cli_wrote_to_the_accounts_copy_is_set_aside_before_it_is_replaced() {
+        let homes = homes(Provider::Codex);
+        let own = homes.own.join("config.toml");
+        write(&own, "model = \"a\"\n");
+        let home = home(&homes.root, &homes.account).unwrap();
+        prepare_home(Provider::Codex, &homes.own, &home).unwrap();
+        let by_the_cli = "model = \"a\"\n[projects.p]\ntrust_level = \"trusted\"\n";
+        write(&home.join("config.toml"), by_the_cli);
+        write(&own, "model = \"b\"\n");
+
+        prepare_home(Provider::Codex, &homes.own, &home).unwrap();
+        assert_eq!(contents(&home.join("config.toml")), "model = \"b\"\n");
+        assert_eq!(set_asides(&home), ["config.toml.set-aside"]);
+        assert_eq!(contents(&home.join("config.toml.set-aside")), by_the_cli);
+    }
+
+    #[test]
+    fn a_copy_nothing_touched_is_replaced_with_nothing_set_aside() {
+        let homes = homes(Provider::Claude);
+        let own = homes.own.join("settings.json");
+        let home = home(&homes.root, &homes.account).unwrap();
+        for theme in ["a", "b", "c"] {
+            // Written otherwise than the copy is, which is not the source's text.
+            write(&own, &format!("{{\"theme\":\"{theme}\"}}"));
+            prepare_home(Provider::Claude, &homes.own, &home).unwrap();
+            assert!(contents(&home.join("settings.json")).contains(theme));
+        }
+        assert_eq!(set_asides(&home), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_file_the_account_had_before_the_users_own_is_set_aside() {
+        let homes = homes(Provider::Codex);
+        let home = home(&homes.root, &homes.account).unwrap();
+        prepare_home(Provider::Codex, &homes.own, &home).unwrap();
+        write(&home.join("AGENTS.md"), "the account's");
+        write(&homes.own.join("AGENTS.md"), "the user's");
+
+        prepare_home(Provider::Codex, &homes.own, &home).unwrap();
+        assert_eq!(contents(&home.join("AGENTS.md")), "the user's");
+        assert_eq!(contents(&home.join("AGENTS.md.set-aside")), "the account's");
+    }
+
+    #[test]
+    fn each_file_set_aside_is_kept() {
+        let homes = homes(Provider::Codex);
+        let own = homes.own.join("AGENTS.md");
+        write(&own, "one");
+        let home = home(&homes.root, &homes.account).unwrap();
+        let prepare = || prepare_home(Provider::Codex, &homes.own, &home).unwrap();
+        prepare();
+        let copy = home.join("AGENTS.md");
+        // Replaced twice, and then taken away twice.
+        for (edited, own_now) in [("first", "two"), ("second", "three")] {
+            write(&copy, edited);
+            write(&own, own_now);
+            prepare();
+        }
+        for edited in ["third", "fourth"] {
+            write(&copy, edited);
+            std::fs::remove_file(&own).unwrap();
+            prepare();
+            assert!(!copy.exists());
+            write(&own, edited);
+            prepare();
+        }
+
+        for (name, expected) in [
+            ("AGENTS.md.set-aside", "first"),
+            ("AGENTS.md.set-aside-2", "second"),
+            ("AGENTS.md.set-aside-3", "third"),
+            ("AGENTS.md.set-aside-4", "fourth"),
+        ] {
+            assert_eq!(contents(&home.join(name)), expected, "{name}");
+        }
+        assert_eq!(set_asides(&home).len(), 4);
+    }
+
+    #[test]
+    fn what_was_set_aside_already_is_not_written_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("AGENTS.md");
+        for text in ["one", "one", "two", "one", "two"] {
+            write(&file, text);
+            set_aside(&file).unwrap();
+        }
+        assert_eq!(
+            set_asides(directory.path()),
+            ["AGENTS.md.set-aside", "AGENTS.md.set-aside-2"]
+        );
+        assert_eq!(
+            contents(&directory.path().join("AGENTS.md.set-aside")),
+            "one"
+        );
+        assert_eq!(
+            contents(&directory.path().join("AGENTS.md.set-aside-2")),
+            "two"
+        );
+    }
+
+    /// A CLI that holds its settings open lets them be read, not removed.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_open_is_set_aside_once_however_often_it_is_tried() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const SHARE_READING_ONLY: u32 = 1;
+
+        let homes = homes(Provider::Codex);
+        let own = homes.own.join("AGENTS.md");
+        write(&own, "one");
+        let home = home(&homes.root, &homes.account).unwrap();
+        prepare_home(Provider::Codex, &homes.own, &home).unwrap();
+        let copy = home.join("AGENTS.md");
+        write(&copy, "the account's");
+        std::fs::remove_file(&own).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READING_ONLY)
+            .open(&copy)
+            .unwrap();
+
+        for _ in 0..3 {
+            assert!(prepare_home(Provider::Codex, &homes.own, &home).is_err());
+        }
+        assert_eq!(set_asides(&home), ["AGENTS.md.set-aside"]);
+
+        drop(held);
+        prepare_home(Provider::Codex, &homes.own, &home).unwrap();
+        assert!(!copy.exists());
+        assert_eq!(set_asides(&home), ["AGENTS.md.set-aside"]);
+        assert_eq!(contents(&home.join("AGENTS.md.set-aside")), "the account's");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_set_aside_is_left_as_it_is() {
+        let homes = homes(Provider::Codex);
+        let own = homes.own.join("AGENTS.md");
+        write(&own, "one");
+        let home = home(&homes.root, &homes.account).unwrap();
+        prepare_home(Provider::Codex, &homes.own, &home).unwrap();
+        let copy = home.join("AGENTS.md");
+        let aside = home.join("AGENTS.md.set-aside");
+        std::fs::create_dir(&aside).unwrap();
+        write(&copy, "the account's");
+
+        write(&own, "two");
+        assert!(prepare_home(Provider::Codex, &homes.own, &home).is_err());
+        assert_eq!(contents(&copy), "the account's");
+
+        std::fs::remove_file(&own).unwrap();
+        assert!(prepare_home(Provider::Codex, &homes.own, &home).is_err());
+        assert_eq!(contents(&copy), "the account's");
+
+        // Nothing was forgotten by the failures.
+        std::fs::remove_dir(&aside).unwrap();
+        prepare_home(Provider::Codex, &homes.own, &home).unwrap();
+        assert!(!copy.exists());
+        assert_eq!(contents(&aside), "the account's");
     }
 
     /// A `codex` that notes the home it was given, or never ends.

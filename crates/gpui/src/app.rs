@@ -1407,6 +1407,14 @@ impl App {
         self.platform.try_write_to_clipboard(item)
     }
 
+    /// Writes a secret, such as a password, to the platform clipboard,
+    /// returning the platform's error when the write fails. Where the platform
+    /// can, the secret stays out of the clipboard's history and is not sent to
+    /// the user's other devices.
+    pub fn write_secret_to_clipboard(&self, item: ClipboardItem) -> Result<()> {
+        self.platform.write_secret_to_clipboard(item)
+    }
+
     /// Reads data from the primary selection buffer.
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

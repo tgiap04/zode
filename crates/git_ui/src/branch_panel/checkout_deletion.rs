@@ -1,9 +1,8 @@
-//! Decides which agent sessions deleting a checkout would take, and what the
-//! confirmation says about it. Nothing here deletes anything -- these are the
-//! two pure questions a delete needs answered before it asks, kept apart from
-//! the wiring that actually removes the worktree and stops its agent tabs so
-//! that destructive code can be reviewed separately from the rule that
-//! decides what it reaches.
+//! Decides which agent sessions deleting a checkout would take, what the
+//! confirmation says about it, and what has to be done before Git is told to
+//! remove it, the same from the branch panel and from the worktree picker.
+//! Nothing here removes anything -- that is kept apart, so that destructive
+//! code can be reviewed separately from the rules that decide what it reaches.
 //!
 //! ## The rule that governs this file
 //!
@@ -48,8 +47,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_sessions::{AgentKind, SessionIndex, SessionProvider};
-use gpui::{App, Entity, PromptButton, Task, WeakEntity, Window};
-use i18n::{mark, t, tr, translate};
+use agent_ui::{BackgroundAgents, is_inside};
+use anyhow::{Context as _, Result, anyhow, bail};
+use git::{Oid, repository::Worktree as GitWorktree};
+use gpui::{
+    App, AppContext as _, AsyncWindowContext, Entity, PromptButton, PromptLevel, SharedString,
+    Task, WeakEntity, Window,
+};
+use i18n::{error_text, mark, t, tr, tr_message, tr_plural, translate};
+use project::{Project, git_store::Repository};
+use remote::same_remote_connection_identity;
 use util::ResultExt as _;
 use workspace::Workspace;
 use workspace::pane::SaveIntent;
@@ -60,6 +67,16 @@ use workspace::pane::SaveIntent;
 /// session-history panel has and a checkout confirmation does not. A
 /// checkout's scope is the worktree being removed, stated plainly instead.
 const WORKTREE_SCOPE: &str = mark("Every session that ran in this worktree goes.");
+
+/// Said before every removal: `git worktree remove` takes what Git ignores
+/// without asking.
+pub(crate) const IGNORED_FILES_GO: &str = mark(
+    "Files Git ignores in a removed worktree, such as a copied .env or local databases, are \
+     deleted with it.",
+);
+
+const AGENTS_ARE_STOPPED: &str =
+    mark("Any agent still running in this worktree will be stopped first.");
 
 /// Where a project's agent sessions are, which decides who may plan -- and
 /// who carries out -- the deletion of a checkout's sessions.
@@ -162,64 +179,133 @@ pub(crate) fn checkout_session_plan(
     }
 }
 
-/// Today's confirmation body, for a worktree deletion that reaches no
-/// sessions. Kept as its own function -- and its text copied verbatim from
-/// `checkout_menu`'s existing prompt rather than retyped -- so a plan holding
-/// nothing produces exactly the sentence a user already sees today.
+/// What removing the worktree does, for a deletion that reaches no sessions.
 ///
 /// A worktree on a branch says so by name: the branch outlives the worktree
 /// unless the reader takes it too, and a branch left behind is what makes
 /// creating a worktree of the same name fail later.
-fn checkout_removal_detail(label: &str, path: &Path, branch: Option<&str>) -> String {
-    match branch {
-        None => tr!(
-            "{label}\n\nThe worktree at {path} will be removed. Its branch and its commits stay.",
-            label,
-            path = path.display()
-        ),
-        Some(branch) => tr!(
+fn checkout_removal_detail(label: &str, path: &Path, head: &CheckoutHead) -> String {
+    let path = path.display();
+    let removal = match head {
+        CheckoutHead::Branch(branch) => tr!(
             "{label}\n\nThe worktree at {path} will be removed. Its branch {branch} stays unless you \
              delete it too; it is kept anyway while it holds commits not yet merged \
              into its upstream or the current branch.",
             label,
-            path = path.display(),
+            path,
             branch
         ),
-    }
+        CheckoutHead::DetachedAndHeld => tr!(
+            "{label}\n\nThe worktree at {path} will be removed. No branch is checked out in it, \
+             and no commit is lost with it.",
+            label,
+            path
+        ),
+        CheckoutHead::DetachedWithCommits {
+            commit,
+            count,
+            problem,
+            new_branch,
+        } => {
+            let problem = problem.as_deref().unwrap_or_default();
+            let mut removal = match (count, commit) {
+                (Some(count), Some(commit)) => tr_plural!(
+                    *count,
+                    "{label}\n\nThe worktree at {path} will be removed. No branch or tag holds the \
+                     last commit up to {head}: it goes with it, and Git deletes it after a while.",
+                    "{label}\n\nThe worktree at {path} will be removed. No branch or tag holds the \
+                     last {count} commits up to {head}: they go with it, and Git deletes them \
+                     after a while.",
+                    label,
+                    path,
+                    head = short_commit(commit)
+                ),
+                (_, Some(commit)) => tr!(
+                    "{label}\n\nThe worktree at {path} will be removed. Zode could not check \
+                     whether a branch or tag holds its commits up to {head}{problem}: any that \
+                     none holds go with it.",
+                    label,
+                    path,
+                    head = short_commit(commit),
+                    problem
+                ),
+                (_, None) => tr!(
+                    "{label}\n\nThe worktree at {path} will be removed. Zode could not check \
+                     whether a branch or tag holds its commits{problem}: any that none holds go \
+                     with it.",
+                    label,
+                    path,
+                    problem
+                ),
+            };
+            if let Some(branch) = new_branch {
+                removal.push_str("\n\n");
+                removal.push_str(&tr!(
+                    "Create Branch {branch} keeps them on a branch, then removes the worktree.",
+                    branch
+                ));
+            }
+            removal
+        }
+    };
+    format!("{removal}\n\n{}", translate(IGNORED_FILES_GO))
+}
+
+fn short_commit(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
 }
 
 /// The confirmation body for deleting the checkout at `path` (labelled
-/// `label`, on `branch` if it has one), given what `plan` would additionally
-/// take.
+/// `label`), standing on `head`, given what `plan` would additionally take and
+/// how many agents are at work in it.
 ///
-/// An empty plan returns [`checkout_removal_detail`] unchanged -- there is
-/// nothing new to say. A non-empty plan appends `agent_ui::delete_all_detail`
-/// (which already separates the recoverable trash count from opencode's
-/// unrecoverable own-store count and reports the byte total, worded against
-/// [`WORKTREE_SCOPE`]) plus one line naming the running agents this delete
-/// stops, so the prompt does not describe only the git half of what pressing
-/// the button does.
+/// A non-empty plan appends `agent_ui::delete_all_detail` (which already
+/// separates the recoverable trash count from opencode's unrecoverable
+/// own-store count and reports the byte total, worded against
+/// [`WORKTREE_SCOPE`]), and a running agent the line saying it is stopped,
+/// whatever sessions go.
 pub(crate) fn confirm_detail(
     label: &str,
     path: &Path,
-    branch: Option<&str>,
+    head: &CheckoutHead,
     plan: &agent_ui::DeleteAll,
+    live_agents: usize,
 ) -> String {
-    let removal = checkout_removal_detail(label, path, branch);
-    if plan.is_empty() {
-        return removal;
+    let mut detail = checkout_removal_detail(label, path, head);
+    if !plan.is_empty() {
+        let sessions = agent_ui::delete_all_detail(
+            plan.trashed(),
+            plan.commanded(),
+            plan.total_bytes,
+            translate(WORKTREE_SCOPE),
+        );
+        detail = format!("{detail}\n\n{sessions}");
     }
-    let sessions = agent_ui::delete_all_detail(
-        plan.trashed(),
-        plan.commanded(),
-        plan.total_bytes,
-        translate(WORKTREE_SCOPE),
-    );
-    tr!(
-        "{removal}\n\n{sessions}\n\nAny agent still running in this worktree will be stopped first.",
-        removal,
-        sessions
-    )
+    if live_agents > 0 {
+        detail = format!("{detail}\n\n{}", translate(AGENTS_ARE_STOPPED));
+    }
+    detail
+}
+
+const AGENT_DID_NOT_STOP: &str =
+    mark("The worktree was not removed: an agent running in it did not stop.");
+
+/// One value for each agent the host runs in `agents`' checkout, true when a
+/// tab shows it.
+pub(super) async fn kept_agents(
+    agents: &BackgroundAgents,
+    cx: &mut AsyncWindowContext,
+) -> Result<Vec<bool>> {
+    let attached = cx.update(|_, cx| agents.attached(cx))?;
+    attached.await.map_err(kept_agents_unreached)
+}
+
+fn kept_agents_unreached(error: anyhow::Error) -> anyhow::Error {
+    anyhow!(tr_message!(
+        "The worktree was not removed: the agents running in the background could not be \
+         reached: {error}",
+        error = format!("{error:#}")
+    ))
 }
 
 /// What a button in the delete-worktree prompt takes besides the worktree.
@@ -227,6 +313,36 @@ pub(crate) fn confirm_detail(
 pub(crate) struct DeleteChoice {
     pub(crate) take_sessions: bool,
     pub(crate) delete_branch: bool,
+    pub(crate) keep_commits: bool,
+}
+
+/// What a checkout's HEAD stands on, which decides what the delete question
+/// says about its commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CheckoutHead {
+    Branch(String),
+    /// Detached, with every commit held by something that stays.
+    DetachedAndHeld,
+    /// Detached, with commits that may go with the checkout.
+    DetachedWithCommits {
+        commit: Option<String>,
+        /// `None` when it could not be counted.
+        count: Option<usize>,
+        problem: Option<String>,
+        /// The branch offered to keep them on, which no branch is called yet.
+        new_branch: Option<String>,
+    },
+}
+
+impl CheckoutHead {
+    /// The commit and the number of commits that would go with the checkout.
+    /// The rest only words the question.
+    fn at_stake(&self) -> Option<(Option<&str>, Option<usize>)> {
+        match self {
+            Self::DetachedWithCommits { commit, count, .. } => Some((commit.as_deref(), *count)),
+            Self::Branch(_) | Self::DetachedAndHeld => None,
+        }
+    }
 }
 
 /// The prompt's buttons, each paired with what pressing it decides; `None` is
@@ -237,14 +353,17 @@ pub(crate) struct DeleteChoice {
 /// are added. With nothing to take besides the worktree, it is today's
 /// `["Delete", "Cancel"]`. Each extra -- sessions, a branch -- adds the route
 /// that takes it, and "Delete Worktree Only" stays so keeping both is never
-/// reachable only through Cancel.
+/// reachable only through Cancel. A detached HEAD that alone holds commits adds
+/// the route that puts them on a branch first.
 pub(crate) fn confirm_choices(
     plan: &agent_ui::DeleteAll,
-    has_branch: bool,
-) -> Vec<(&'static str, Option<DeleteChoice>)> {
+    head: &CheckoutHead,
+) -> Vec<(SharedString, Option<DeleteChoice>)> {
+    let has_branch = matches!(head, CheckoutHead::Branch(_));
     let worktree_only = DeleteChoice {
         take_sessions: false,
         delete_branch: false,
+        keep_commits: false,
     };
     let with_sessions = DeleteChoice {
         take_sessions: true,
@@ -257,6 +376,7 @@ pub(crate) fn confirm_choices(
     let everything = DeleteChoice {
         take_sessions: true,
         delete_branch: true,
+        ..worktree_only
     };
     let mut choices = match (plan.is_empty(), has_branch) {
         (true, false) => vec![(t("Delete"), Some(worktree_only))],
@@ -276,21 +396,41 @@ pub(crate) fn confirm_choices(
         ],
     };
     choices.push((t("Cancel"), None));
+    let mut choices: Vec<(SharedString, Option<DeleteChoice>)> = choices
+        .into_iter()
+        .map(|(label, choice)| (label.into(), choice))
+        .collect();
+    if let CheckoutHead::DetachedWithCommits {
+        new_branch: Some(branch),
+        ..
+    } = head
+    {
+        let keep = DeleteChoice {
+            keep_commits: true,
+            ..worktree_only
+        };
+        choices.insert(
+            0,
+            (tr!("Create Branch {branch}", branch).into(), Some(keep)),
+        );
+    }
     choices
 }
 
 /// The buttons of a prompt from its choices, the last of which is always Cancel.
 /// Escape takes the button that is marked so, whatever language it is written in.
-pub(crate) fn prompt_buttons<Choice>(choices: &[(&'static str, Choice)]) -> Vec<PromptButton> {
+pub(crate) fn prompt_buttons<Label: Clone + Into<SharedString>, Choice>(
+    choices: &[(Label, Choice)],
+) -> Vec<PromptButton> {
     let last = choices.len().saturating_sub(1);
     choices
         .iter()
         .enumerate()
         .map(|(index, (label, _))| {
             if index == last {
-                PromptButton::cancel(*label)
+                PromptButton::cancel(label.clone())
             } else {
-                PromptButton::new(*label)
+                PromptButton::new(label.clone())
             }
         })
         .collect()
@@ -299,7 +439,7 @@ pub(crate) fn prompt_buttons<Choice>(choices: &[(&'static str, Choice)]) -> Vec<
 /// Reads the prompt's answer against the very list it was built from. A
 /// dismissed prompt, or an index past the end, is Cancel.
 pub(crate) fn choice_for(
-    choices: &[(&'static str, Option<DeleteChoice>)],
+    choices: &[(SharedString, Option<DeleteChoice>)],
     answer: Option<usize>,
 ) -> Option<DeleteChoice> {
     answer
@@ -307,18 +447,388 @@ pub(crate) fn choice_for(
         .and_then(|(_, choice)| *choice)
 }
 
+/// A delete of one checkout, from the question to the moment Git is told to
+/// remove it.
+pub(crate) struct PendingDelete {
+    pub(crate) repository: Entity<Repository>,
+    pub(crate) project: Entity<Project>,
+    pub(crate) path: PathBuf,
+    pub(crate) label: String,
+    /// The branch in the list the delete was asked from, for a checkout Git
+    /// does not list.
+    pub(crate) listed_branch: Option<String>,
+    pub(crate) other_live_worktrees: Vec<PathBuf>,
+    pub(crate) plan: agent_ui::DeleteAll,
+}
+
+/// What the user agreed to, and what the checkout stood on when they did.
+pub(crate) struct Agreed {
+    pub(crate) choice: DeleteChoice,
+    pub(crate) head: CheckoutHead,
+}
+
+impl PendingDelete {
+    /// Asks whether to delete the checkout, and makes the branch when that is
+    /// the answer. `None` for Cancel.
+    pub(crate) async fn ask(&self, cx: &mut AsyncWindowContext) -> Result<Option<Agreed>> {
+        // What was last asked about, whether it said agents would be stopped,
+        // and the answer.
+        let mut answered: Option<(CheckoutHead, bool, DeleteChoice)> = None;
+        loop {
+            let head = self.head(cx).await;
+            let live_agents = self.live_agents(cx).await?;
+            // Asked again when commits were made, or an agent started, while
+            // the question was open.
+            if let Some((asked, warned, choice)) = answered.take()
+                && asked == head
+                && (warned || live_agents == 0)
+            {
+                return Ok(Some(Agreed { choice, head }));
+            }
+            let detail = confirm_detail(&self.label, &self.path, &head, &self.plan, live_agents);
+            let choices = confirm_choices(&self.plan, &head);
+            let prompt = cx.update(|window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    t("Delete this worktree?"),
+                    Some(&detail),
+                    &prompt_buttons(&choices),
+                    cx,
+                )
+            })?;
+            let Some(choice) = choice_for(&choices, prompt.await.ok()) else {
+                return Ok(None);
+            };
+            if choice.keep_commits
+                && let CheckoutHead::DetachedWithCommits {
+                    commit: Some(commit),
+                    new_branch: Some(branch),
+                    ..
+                } = &head
+            {
+                // The name was free when the question was put, which can be
+                // hours ago, and `update_ref` moves a branch that has it.
+                let branches = self
+                    .repository
+                    .update(cx, |repository, _| repository.branches())
+                    .await??;
+                if branches.iter().any(|existing| existing.name() == branch) {
+                    bail!(tr_message!(
+                        "The worktree was not removed: a branch called {branch} was made while \
+                         the question was open. Remove the worktree again.",
+                        branch
+                    ));
+                }
+                let is_local = cx.update(|_, cx| self.project.read(cx).is_local())?;
+                self.repository
+                    .update(cx, |repository, _| {
+                        let ref_name = format!("refs/heads/{branch}");
+                        if is_local {
+                            // An old value of zeros: only if there is no such ref,
+                            // whoever may have made one since the list was read.
+                            let no_ref = "0".repeat(commit.len());
+                            repository.update_ref_from(ref_name, commit.clone(), no_ref)
+                        } else {
+                            // The request to a remote host carries no old value.
+                            repository.update_ref(ref_name, commit.clone())
+                        }
+                    })
+                    .await??;
+                let now = self.head(cx).await;
+                let moved_on = matches!(
+                    &now,
+                    CheckoutHead::DetachedWithCommits { commit: now, .. }
+                        if now.as_ref() != Some(commit)
+                );
+                if !moved_on {
+                    return Ok(Some(Agreed { choice, head: now }));
+                }
+                continue;
+            }
+            answered = Some((head, live_agents > 0, choice));
+        }
+    }
+
+    /// What has to happen between the delete tasks and Git: the agents in the
+    /// checkout are ended, and what was committed until then is looked at.
+    pub(crate) async fn make_way(
+        &self,
+        agreed: &Agreed,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        let tabs = cx.update(|_, cx| {
+            agent_tabs_rooted_in(&self.project, &self.path, &self.other_live_worktrees, cx)
+        })?;
+        let background = cx.update(|_, cx| self.background_agents(cx))?;
+        let has_kept_agents = match &background {
+            Some(agents) => !kept_agents(agents, cx).await?.is_empty(),
+            None => false,
+        };
+        if !tabs.is_empty() || has_kept_agents || agreed.choice.take_sessions {
+            // Ending them for a removal Git refuses would gain nothing.
+            let checked = self
+                .repository
+                .update(cx, |repository, _| {
+                    repository.check_worktree_removal(self.path.clone())
+                })
+                .await?;
+            match checked {
+                Ok(Some(refusal)) => bail!(refusal),
+                Ok(None) => {}
+                Err(error) => log::warn!(
+                    "could not check whether Git would remove {}: {error:#}",
+                    self.path.display()
+                ),
+            }
+            let targets: &[agent_ui::DeleteTarget] = if agreed.choice.take_sessions {
+                &self.plan.targets
+            } else {
+                &[]
+            };
+            let exited = cx.update(|_, cx| stop_agents_and_wait(&tabs, targets, cx))?;
+            if !exited.await {
+                bail!(AGENT_DID_NOT_STOP);
+            }
+            // Those with no tab left to stop them.
+            if let Some(background) = &background {
+                let ended = cx.update(|_, cx| background.end(cx))?;
+                if !ended.await.map_err(kept_agents_unreached)? {
+                    bail!(AGENT_DID_NOT_STOP);
+                }
+            }
+        }
+        let head = self.head(cx).await;
+        if let Some(at_stake) = head.at_stake()
+            && agreed.head.at_stake() != Some(at_stake)
+        {
+            bail!(mark(
+                "The worktree was not removed: its HEAD moved while it was being deleted. Delete \
+                 it again."
+            ));
+        }
+        Ok(())
+    }
+
+    /// How many agents the question is to say will be stopped: those at work
+    /// in a tab, and those kept running with none.
+    async fn live_agents(&self, cx: &mut AsyncWindowContext) -> Result<usize> {
+        let working = cx.update(|_, cx| {
+            agent_tabs_rooted_in(&self.project, &self.path, &self.other_live_worktrees, cx)
+                .iter()
+                .filter(|(_, view)| view.read(cx).is_working(cx))
+                .count()
+        })?;
+        let without_a_tab = match cx.update(|_, cx| self.background_agents(cx))? {
+            // The delete itself refuses, and says why, while they cannot be asked.
+            Some(agents) => kept_agents(&agents, cx)
+                .await
+                .log_err()
+                .unwrap_or_default()
+                .iter()
+                .filter(|shown| !**shown)
+                .count(),
+            None => 0,
+        };
+        Ok(working + without_a_tab)
+    }
+
+    /// The agents the agent host runs in the checkout, which are of this machine.
+    fn background_agents(&self, cx: &App) -> Option<BackgroundAgents> {
+        self.project
+            .read(cx)
+            .is_local()
+            .then(|| BackgroundAgents::in_checkout(self.path.clone(), &self.other_live_worktrees))
+    }
+
+    /// Asked of Git each time: the list the delete was asked from can be behind
+    /// what an agent has done since.
+    async fn head(&self, cx: &mut AsyncWindowContext) -> CheckoutHead {
+        let listed = self
+            .repository
+            .update(cx, |repository, _| repository.worktrees())
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|worktrees| worktrees);
+        let unchecked = |problem: Option<String>| CheckoutHead::DetachedWithCommits {
+            commit: None,
+            count: None,
+            problem,
+            new_branch: None,
+        };
+        let worktrees = match listed {
+            Ok(worktrees) => worktrees,
+            Err(error) => return unchecked(Some(format!(" ({})", error_text(&error)))),
+        };
+        let Some(worktree) = worktrees.iter().find(|worktree| worktree.path == self.path) else {
+            return self
+                .listed_branch
+                .clone()
+                .map_or_else(|| unchecked(None), CheckoutHead::Branch);
+        };
+        if let Some(branch) = worktree.branch_name() {
+            return CheckoutHead::Branch(branch.to_string());
+        }
+        let commit = worktree.sha.to_string();
+        let (count, problem) = match self.commits_held_only_here(&worktrees, cx).await {
+            Ok(Some(0)) => return CheckoutHead::DetachedAndHeld,
+            Ok(count) => (count, None),
+            Err(error) => (None, Some(format!(" ({})", error_text(&error)))),
+        };
+        let new_branch = self.free_branch_name(&commit, cx).await;
+        CheckoutHead::DetachedWithCommits {
+            commit: Some(commit),
+            count,
+            problem,
+            new_branch,
+        }
+    }
+
+    /// How many commits only the checkout's own HEAD holds. `None` where it
+    /// cannot be counted: the checkout is on another machine.
+    async fn commits_held_only_here(
+        &self,
+        worktrees: &[GitWorktree],
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Option<usize>> {
+        let Some(fs) = self.project.read_with(cx, |project, _| {
+            project.is_local().then(|| project.fs().clone())
+        }) else {
+            return Ok(None);
+        };
+        // What another checkout stands on does not go with this one.
+        let others = || {
+            worktrees
+                .iter()
+                .filter(|worktree| worktree.path != self.path)
+        };
+        let elsewhere: Oid = others()
+            .find(|worktree| worktree.is_main)
+            .or_else(|| others().next())
+            .context("no other checkout to compare with")?
+            .sha
+            .parse()?;
+        cx.background_spawn(commits_left_behind_in(fs, self.path.clone(), elsewhere))
+            .await
+            .map(Some)
+    }
+
+    /// A branch name for `commit` that no branch has yet, `None` when the
+    /// branches cannot be read: an existing one is never moved.
+    async fn free_branch_name(&self, commit: &str, cx: &mut AsyncWindowContext) -> Option<String> {
+        let branches = self
+            .repository
+            .update(cx, |repository, _| repository.branches())
+            .await
+            .log_err()?
+            .log_err()?;
+        let taken: HashSet<&str> = branches.iter().map(|branch| branch.name()).collect();
+        let name = format!("detached-{}", short_commit(commit));
+        std::iter::once(name.clone())
+            .chain((2..).map(|number| format!("{name}-{number}")))
+            .find(|candidate| !taken.contains(candidate.as_str()))
+    }
+}
+
+/// Asked of a repository opened on the checkout itself: the project holds none
+/// for it, and another checkout's would answer about its own HEAD.
+async fn commits_left_behind_in(
+    fs: Arc<dyn fs::Fs>,
+    checkout: PathBuf,
+    elsewhere: Oid,
+) -> Result<usize> {
+    let repository = fs.open_repo(&checkout.join(".git"), Some(Path::new("git")))?;
+    repository.commits_left_behind(elsewhere).await
+}
+
+/// Every agent tab of any window of `project`'s machine whose agent is in
+/// `worktree` and not in a worktree nested inside it, running or not.
+pub(crate) fn agent_tabs_rooted_in(
+    project: &Entity<Project>,
+    worktree: &Path,
+    other_live_worktrees: &[PathBuf],
+    cx: &App,
+) -> Vec<(Entity<Workspace>, Entity<agent_ui::AgentView>)> {
+    let nested: Vec<&PathBuf> = other_live_worktrees
+        .iter()
+        .filter(|other| is_inside(other, worktree))
+        .collect();
+    agent_ui::all_agent_tabs(cx)
+        .into_iter()
+        .filter_map(|view| {
+            let workspace = view.read(cx).workspace().upgrade()?;
+            let is_there = is_on_same_machine(project, workspace.read(cx).project(), cx)
+                && is_agent_in(&view, workspace.read(cx), worktree, &nested, cx);
+            is_there.then_some((workspace, view))
+        })
+        .collect()
+}
+
+/// Whether a path names the same folder for both projects.
+pub(super) fn is_on_same_machine(
+    project: &Entity<Project>,
+    other: &Entity<Project>,
+    cx: &App,
+) -> bool {
+    if project == other {
+        return true;
+    }
+    let (project, other) = (project.read(cx), other.read(cx));
+    // A guest's folders are on a collaborator's machine, whichever that is.
+    !project.is_via_collab()
+        && !other.is_via_collab()
+        && same_remote_connection_identity(
+            project.remote_connection_options(cx).as_ref(),
+            other.remote_connection_options(cx).as_ref(),
+        )
+}
+
+/// Whether the agent of `view` is in `checkout` and not in a checkout nested in
+/// it, by where its process is or where it was started. A tab with no process
+/// tells neither, and counts for its workspace's folders.
+fn is_agent_in(
+    view: &Entity<agent_ui::AgentView>,
+    workspace: &Workspace,
+    checkout: &Path,
+    nested: &[&PathBuf],
+    cx: &App,
+) -> bool {
+    let terminal = view
+        .read(cx)
+        .terminal()
+        .map(|terminal| terminal.read(cx).terminal().read(cx));
+    let mut folders: Vec<PathBuf> = terminal
+        .into_iter()
+        .flat_map(|terminal| {
+            let started_in = terminal
+                .task()
+                .and_then(|task| task.spawned_task.cwd.clone());
+            [terminal.working_directory(), started_in]
+        })
+        .flatten()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .collect();
+    if folders.is_empty() {
+        folders = workspace
+            .root_paths(cx)
+            .iter()
+            .map(|root| root.to_path_buf())
+            .collect();
+    }
+    folders.iter().any(|folder| {
+        is_inside(folder, checkout) && !nested.iter().any(|other| is_inside(folder, other))
+    })
+}
+
 /// Every agent tab this window can reach that is running in `worktree`,
 /// paired with the workspace that owns it -- `Workspace::pane_for` is
 /// per-workspace, so [`close_agent_tabs`] needs to know which workspace's
 /// panes to search, not just which view to close.
 ///
-/// A tab's checkout is its workspace's root: `AgentView::open_tracked` takes
-/// no working directory of its own, so an agent runs in whatever directory
-/// its workspace's project is rooted at -- the same rule `agents_by_checkout`
-/// already encodes (`data.rs`: *"A running agent has no other checkout it
-/// could be editing"*). So this walks workspaces, not tabs, from two sources,
-/// de-duplicated by entity: `panel_workspace` (the workspace the branch panel
-/// itself belongs to) and whatever `other_reachable_workspaces` the caller
+/// A tab counts by where its agent is, as [`is_agent_in`] tells it, and only
+/// on the machine of `panel_workspace`'s project, whose checkout this is. The
+/// workspaces walked come from two sources, de-duplicated by entity:
+/// `panel_workspace` (the workspace the branch panel itself belongs to) and
+/// whatever `other_reachable_workspaces` the caller
 /// passes -- in practice `MultiWorkspace::retained_workspaces()`, the
 /// checkouts this window has open but is not currently showing.
 ///
@@ -342,28 +852,23 @@ pub(crate) fn agent_tabs_in(
     other_reachable_workspaces: &[Entity<Workspace>],
     cx: &App,
 ) -> Vec<(Entity<Workspace>, Entity<agent_ui::AgentView>)> {
-    let mut candidates: Vec<Entity<Workspace>> = Vec::new();
-    if let Some(workspace) = panel_workspace.upgrade() {
-        candidates.push(workspace);
-    }
-    candidates.extend(other_reachable_workspaces.iter().cloned());
+    let Some(panel_workspace) = panel_workspace.upgrade() else {
+        return Vec::new();
+    };
+    let project = panel_workspace.read(cx).project();
 
-    let mut seen = HashSet::with_capacity(candidates.len());
+    let mut seen = HashSet::with_capacity(other_reachable_workspaces.len() + 1);
     let mut tabs = Vec::new();
-    for workspace in candidates {
-        if !seen.insert(workspace.entity_id()) {
-            continue;
-        }
-        let rooted_here = workspace
-            .read(cx)
-            .root_paths(cx)
-            .iter()
-            .any(|root| root.starts_with(worktree));
-        if !rooted_here {
+    for workspace in std::iter::once(&panel_workspace).chain(other_reachable_workspaces) {
+        if !seen.insert(workspace.entity_id())
+            || !is_on_same_machine(project, workspace.read(cx).project(), cx)
+        {
             continue;
         }
         for view in workspace.read(cx).items_of_type::<agent_ui::AgentView>(cx) {
-            tabs.push((workspace.clone(), view));
+            if is_agent_in(&view, workspace.read(cx), worktree, &[], cx) {
+                tabs.push((workspace.clone(), view));
+            }
         }
     }
     tabs
@@ -462,7 +967,7 @@ mod tests {
             Path::new("/repo/wt-a"),
             &[],
         );
-        let choices = confirm_choices(&plan, true);
+        let choices = confirm_choices(&plan, &on_branch("feature"));
         let buttons = prompt_buttons(&choices);
         let cancels: Vec<bool> = buttons.iter().map(PromptButton::is_cancel).collect();
         assert_eq!(cancels, [false, false, true]);
@@ -528,7 +1033,54 @@ mod tests {
     }
 
     use agent_sessions::SessionSummary;
+    use gpui::TestAppContext;
     use std::time::SystemTime;
+
+    async fn git(directory: &Path, arguments: &[&str]) -> String {
+        let output = util::command::new_command("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(arguments)
+            .current_dir(directory)
+            .output()
+            .await
+            .expect("running git");
+        assert!(output.status.success(), "git {arguments:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// Against Git itself: the fake answers with a number it was handed.
+    #[gpui::test]
+    async fn a_detached_worktrees_own_commits_are_counted_by_git(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let main = directory.path().join("main");
+        let tree = directory.path().join("tree");
+        std::fs::create_dir(&main).expect("the main checkout");
+        git(&main, &["init", "-q"]).await;
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]).await;
+        let address = tree.to_string_lossy().into_owned();
+        git(&main, &["worktree", "add", "-q", "--detach", &address]).await;
+        let elsewhere: Oid = git(&main, &["rev-parse", "HEAD"])
+            .await
+            .parse()
+            .expect("a commit");
+        let fs: Arc<dyn fs::Fs> = Arc::new(fs::RealFs::new(None, cx.executor()));
+
+        let at_first = commits_left_behind_in(fs.clone(), tree.clone(), elsewhere).await;
+        assert_eq!(at_first.expect("counted"), 0);
+
+        git(&tree, &["commit", "-q", "--allow-empty", "-m", "only here"]).await;
+        git(&tree, &["commit", "-q", "--allow-empty", "-m", "and here"]).await;
+        let with_commits = commits_left_behind_in(fs, tree.clone(), elsewhere).await;
+        assert_eq!(with_commits.expect("counted"), 2);
+    }
 
     /// A Claude session: `deletion()` reports `Trash` only when `log_path` is
     /// set, `Nothing` otherwise -- so this builder controls that shape by
@@ -600,16 +1152,141 @@ mod tests {
             targets: Vec::new(),
             total_bytes: 0,
         };
-        let detail = confirm_detail("wt-a", Path::new("/repo/wt-a"), None, &plan);
+        let detail = detail_for(&CheckoutHead::DetachedAndHeld, &plan, 0);
         assert_eq!(
             detail,
-            "wt-a\n\nThe worktree at /repo/wt-a will be removed. Its branch and its commits stay."
+            format!(
+                "wt-a\n\nThe worktree at /repo/wt-a will be removed. No branch is checked out \
+                 in it, and no commit is lost with it.\n\n{IGNORED}"
+            )
         );
-        assert_eq!(labels(&confirm_choices(&plan, false)), ["Delete", "Cancel"]);
+        assert_eq!(
+            labels(&confirm_choices(&plan, &CheckoutHead::DetachedAndHeld)),
+            ["Delete", "Cancel"]
+        );
     }
 
-    fn labels(choices: &[(&'static str, Option<DeleteChoice>)]) -> Vec<&'static str> {
-        choices.iter().map(|(label, _)| *label).collect()
+    const IGNORED: &str = "Files Git ignores in a removed worktree, such as a copied .env or \
+                           local databases, are deleted with it.";
+    const STOPPED_FIRST: &str = "Any agent still running in this worktree will be stopped first.";
+
+    fn on_branch(branch: &str) -> CheckoutHead {
+        CheckoutHead::Branch(branch.to_string())
+    }
+
+    fn detached_with(count: Option<usize>, commit: Option<&str>) -> CheckoutHead {
+        CheckoutHead::DetachedWithCommits {
+            commit: commit.map(str::to_string),
+            count,
+            problem: None,
+            new_branch: commit.map(|_| "detached-abc1234".to_string()),
+        }
+    }
+
+    fn detail_for(head: &CheckoutHead, plan: &agent_ui::DeleteAll, live_agents: usize) -> String {
+        confirm_detail("wt-a", Path::new("/repo/wt-a"), head, plan, live_agents)
+    }
+
+    fn no_sessions() -> agent_ui::DeleteAll {
+        agent_ui::DeleteAll {
+            targets: Vec::new(),
+            total_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn a_branch_keeps_its_wording_and_ignored_files_are_said_to_go() {
+        let detail = detail_for(&on_branch("feature"), &no_sessions(), 0);
+        assert_eq!(
+            detail,
+            format!(
+                "wt-a\n\nThe worktree at /repo/wt-a will be removed. Its branch feature stays \
+                 unless you delete it too; it is kept anyway while it holds commits not yet \
+                 merged into its upstream or the current branch.\n\n{IGNORED}"
+            )
+        );
+    }
+
+    #[test]
+    fn commits_only_a_detached_head_holds_are_named_and_offered_a_branch() {
+        let head = detached_with(Some(2), Some("abc1234def"));
+        let detail = detail_for(&head, &no_sessions(), 0);
+        assert!(
+            detail.contains("No branch or tag holds the last 2 commits up to abc1234:"),
+            "{detail}"
+        );
+        assert!(!detail.contains("commits stay"), "{detail}");
+        assert!(
+            detail.contains("Create Branch detached-abc1234 keeps them on a branch"),
+            "{detail}"
+        );
+        assert!(detail.contains(IGNORED), "{detail}");
+
+        let choices = confirm_choices(&no_sessions(), &head);
+        assert_eq!(
+            labels(&choices),
+            ["Create Branch detached-abc1234", "Delete", "Cancel"]
+        );
+        assert_eq!(
+            choice_for(&choices, Some(0)),
+            Some(DeleteChoice {
+                take_sessions: false,
+                delete_branch: false,
+                keep_commits: true,
+            })
+        );
+    }
+
+    #[test]
+    fn one_commit_is_said_as_one() {
+        let detail = detail_for(
+            &detached_with(Some(1), Some("abc1234def")),
+            &no_sessions(),
+            0,
+        );
+        assert!(
+            detail.contains("No branch or tag holds the last commit up to abc1234:"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn commits_that_cannot_be_counted_are_not_said_to_stay() {
+        let head = detached_with(None, Some("abc1234def"));
+        let detail = detail_for(&head, &no_sessions(), 0);
+        assert!(detail.contains("could not check"), "{detail}");
+        assert!(detail.contains("up to abc1234"), "{detail}");
+        assert_eq!(
+            labels(&confirm_choices(&no_sessions(), &head))[0],
+            "Create Branch detached-abc1234"
+        );
+
+        let nameless = detached_with(None, None);
+        let detail = detail_for(&nameless, &no_sessions(), 0);
+        assert!(detail.contains("could not check"), "{detail}");
+        assert!(!detail.contains("Create Branch"), "{detail}");
+        assert_eq!(
+            labels(&confirm_choices(&no_sessions(), &nameless)),
+            ["Delete", "Cancel"],
+            "there is no commit to make a branch at"
+        );
+    }
+
+    /// The sentence follows the agents that run, not the sessions that go.
+    #[test]
+    fn a_running_agent_is_said_to_be_stopped_whatever_sessions_go() {
+        let index = SessionIndex::new(vec![claude_session("a", "/repo/wt-a")]);
+        let with_sessions = plan_session_deletion(&index, Path::new("/repo/wt-a"), &[]);
+        for plan in [no_sessions(), with_sessions] {
+            let running = detail_for(&on_branch("feature"), &plan, 1);
+            assert!(running.contains(STOPPED_FIRST), "{running}");
+            let idle = detail_for(&on_branch("feature"), &plan, 0);
+            assert!(!idle.contains("agent"), "{idle}");
+        }
+    }
+
+    fn labels(choices: &[(SharedString, Option<DeleteChoice>)]) -> Vec<&str> {
+        choices.iter().map(|(label, _)| label.as_ref()).collect()
     }
 
     /// A worktree on a branch names it, and offers to take it: without that
@@ -621,10 +1298,10 @@ mod tests {
             targets: Vec::new(),
             total_bytes: 0,
         };
-        let detail = confirm_detail("wt-a", Path::new("/repo/wt-a"), Some("feature"), &plan);
+        let detail = detail_for(&on_branch("feature"), &plan, 0);
         assert!(detail.contains("Its branch feature stays unless you delete it too"));
 
-        let choices = confirm_choices(&plan, true);
+        let choices = confirm_choices(&plan, &on_branch("feature"));
         assert_eq!(
             labels(&choices),
             [
@@ -637,14 +1314,16 @@ mod tests {
             choice_for(&choices, Some(0)),
             Some(DeleteChoice {
                 take_sessions: false,
-                delete_branch: true
+                delete_branch: true,
+                keep_commits: false
             })
         );
         assert_eq!(
             choice_for(&choices, Some(1)),
             Some(DeleteChoice {
                 take_sessions: false,
-                delete_branch: false
+                delete_branch: false,
+                keep_commits: false
             })
         );
         assert_eq!(choice_for(&choices, Some(2)), None);
@@ -657,10 +1336,10 @@ mod tests {
     fn sessions_and_a_branch_each_keep_their_own_route() {
         let index = SessionIndex::new(vec![claude_session("a", "/repo/wt-a")]);
         let plan = plan_session_deletion(&index, Path::new("/repo/wt-a"), &[]);
-        let choices = confirm_choices(&plan, true);
+        let choices = confirm_choices(&plan, &on_branch("feature"));
         for (label, choice) in &choices {
             let Some(choice) = choice else {
-                assert_eq!(*label, "Cancel");
+                assert_eq!(label.as_ref(), "Cancel");
                 continue;
             };
             assert_eq!(
@@ -674,18 +1353,20 @@ mod tests {
                 "{label} must take the branch exactly when it says so"
             );
         }
-        assert_eq!(choices.last().map(|(label, _)| *label), Some("Cancel"));
+        assert_eq!(
+            choices.last().map(|(label, _)| label.as_ref()),
+            Some("Cancel")
+        );
     }
 
     #[test]
     fn a_plan_holding_only_trashed_sessions_says_they_are_recoverable() {
         let index = SessionIndex::new(vec![claude_session("a", "/repo/wt-a")]);
         let plan = plan_session_deletion(&index, Path::new("/repo/wt-a"), &[]);
-        let detail = confirm_detail("wt-a", Path::new("/repo/wt-a"), None, &plan);
+        let detail = detail_for(&CheckoutHead::DetachedAndHeld, &plan, 0);
         assert!(detail.contains("will move to the trash"));
         assert!(detail.contains("can be recovered from there"));
         assert!(detail.contains(WORKTREE_SCOPE));
-        assert!(detail.contains("stopped first"));
         assert!(!detail.contains("cannot be undone"));
     }
 
@@ -693,7 +1374,7 @@ mod tests {
     fn a_plan_holding_an_opencode_session_says_it_cannot_be_undone() {
         let index = SessionIndex::new(vec![opencode_session("a", "/repo/wt-a")]);
         let plan = plan_session_deletion(&index, Path::new("/repo/wt-a"), &[]);
-        let detail = confirm_detail("wt-a", Path::new("/repo/wt-a"), None, &plan);
+        let detail = detail_for(&CheckoutHead::DetachedAndHeld, &plan, 0);
         assert!(detail.contains("their agents' own"));
         assert!(detail.contains("This cannot be undone."));
         assert!(detail.contains(WORKTREE_SCOPE));
@@ -706,7 +1387,7 @@ mod tests {
             opencode_session("commanded", "/repo/wt-a"),
         ]);
         let plan = plan_session_deletion(&index, Path::new("/repo/wt-a"), &[]);
-        let detail = confirm_detail("wt-a", Path::new("/repo/wt-a"), None, &plan);
+        let detail = detail_for(&CheckoutHead::DetachedAndHeld, &plan, 0);
         assert!(detail.contains("1 session will move to the trash"));
         assert!(detail.contains("1 session will be deleted from their"));
         assert!(detail.contains("This cannot be undone."));
@@ -721,7 +1402,7 @@ mod tests {
         ]);
         let plan = plan_session_deletion(&index, Path::new("/repo/wt-a"), &[]);
         assert_eq!(plan.total_bytes, 2048);
-        let detail = confirm_detail("wt-a", Path::new("/repo/wt-a"), None, &plan);
+        let detail = detail_for(&CheckoutHead::DetachedAndHeld, &plan, 0);
         assert!(detail.contains("2 sessions will move to the trash (2 KB)"));
     }
 
@@ -730,13 +1411,208 @@ mod tests {
         let index = SessionIndex::new(vec![claude_session("a", "/repo/wt-a")]);
         let plan = plan_session_deletion(&index, Path::new("/repo/wt-a"), &[]);
         assert_eq!(
-            labels(&confirm_choices(&plan, false)),
+            labels(&confirm_choices(&plan, &CheckoutHead::DetachedAndHeld)),
             [
                 "Delete Worktree and Sessions",
                 "Delete Worktree Only",
                 "Cancel"
             ]
         );
+    }
+}
+
+/// Processes with nothing behind them: the test says when they exit, and sees
+/// whether they were told to.
+#[cfg(test)]
+pub(crate) mod fakes {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+    use gpui::{AppContext as _, Entity, VisualTestContext};
+    use terminal::terminal_settings::{AlternateScroll, CursorShape};
+    use terminal_view::TerminalView;
+    use workspace::Workspace;
+
+    pub(crate) struct FakeProcess {
+        terminal: Entity<terminal::Terminal>,
+        commands: UnboundedReceiver<terminal::RemoteTerminalCommand>,
+    }
+
+    impl FakeProcess {
+        pub(crate) fn was_told_to_stop(&mut self) -> bool {
+            let mut stopped = false;
+            while let Ok(command) = self.commands.try_recv() {
+                stopped |= matches!(command, terminal::RemoteTerminalCommand::Close);
+            }
+            stopped
+        }
+
+        pub(crate) fn exit(&self, cx: &mut VisualTestContext) {
+            self.terminal.update(cx, |terminal, cx| {
+                terminal.remote_process_exited(Some(0), cx)
+            });
+            cx.run_until_parked();
+            // The wait for an exit looks again on a timer.
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.run_until_parked();
+        }
+    }
+
+    /// A terminal not yet shown anywhere, running `task` when there is one.
+    /// `directory` is where its process works on this machine; without one it
+    /// is a terminal of a remote host, which cannot be asked.
+    fn terminal_in(
+        workspace: &Entity<Workspace>,
+        directory: Option<&Path>,
+        task: Option<task::SpawnInTerminal>,
+        cx: &mut VisualTestContext,
+    ) -> (Entity<TerminalView>, FakeProcess) {
+        let (commands, received) = unbounded();
+        let directory = directory.map(PathBuf::from);
+        workspace.update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().downgrade();
+            let weak_workspace = workspace.weak_handle();
+            let (completion_tx, completion_rx) = smol::channel::unbounded();
+            let terminal = cx.new(|cx| {
+                terminal::TerminalBuilder::new_remote_backed(
+                    commands,
+                    terminal::RemoteBackedOptions {
+                        task: task.map(|spawned_task| terminal::TaskState {
+                            status: terminal::TaskStatus::Running,
+                            completion_rx,
+                            spawned_task,
+                        }),
+                        completion_tx: Some(completion_tx),
+                        title_override: None,
+                        local_process: directory.map(|directory| terminal::LocalProcess {
+                            working_directory: Some(directory),
+                            ..Default::default()
+                        }),
+                    },
+                    CursorShape::default(),
+                    AlternateScroll::On,
+                    None,
+                    0,
+                    cx.background_executor(),
+                    util::paths::PathStyle::local(),
+                )
+                .expect("a terminal with nothing behind it builds")
+                .subscribe(cx)
+            });
+            let process = FakeProcess {
+                terminal: terminal.clone(),
+                commands: received,
+            };
+            let view =
+                cx.new(|cx| TerminalView::new(terminal, weak_workspace, None, project, window, cx));
+            (view, process)
+        })
+    }
+
+    fn show_terminal(
+        workspace: &Entity<Workspace>,
+        view: Entity<TerminalView>,
+        cx: &mut VisualTestContext,
+    ) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(view), None, false, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// A terminal tab of `workspace` with a shell-like process in `directory`.
+    pub(crate) fn open_terminal(
+        workspace: &Entity<Workspace>,
+        directory: &Path,
+        cx: &mut VisualTestContext,
+    ) -> FakeProcess {
+        let task = Some(task::SpawnInTerminal::default());
+        let (view, process) = terminal_in(workspace, Some(directory), task, cx);
+        show_terminal(workspace, view, cx);
+        process
+    }
+
+    /// A terminal tab of `workspace` on a remote host: a shell Zode started in
+    /// no folder it named, or `task`.
+    pub(crate) fn open_remote_terminal(
+        workspace: &Entity<Workspace>,
+        task: Option<task::SpawnInTerminal>,
+        cx: &mut VisualTestContext,
+    ) -> FakeProcess {
+        let process = open_mirror(workspace, task, cx);
+        process.terminal.update(cx, |terminal, _| {
+            terminal.set_started_on_host(None);
+        });
+        process
+    }
+
+    /// A terminal tab of `workspace` with a shell Zode started in `folder` of a
+    /// remote host.
+    pub(crate) fn open_remote_shell_in(
+        workspace: &Entity<Workspace>,
+        folder: &Path,
+        cx: &mut VisualTestContext,
+    ) -> FakeProcess {
+        let process = open_mirror(workspace, None, cx);
+        process.terminal.update(cx, |terminal, _| {
+            terminal.set_started_on_host(Some(folder.to_path_buf()));
+        });
+        process
+    }
+
+    /// A terminal tab of `workspace` showing a terminal of another computer.
+    pub(crate) fn open_mirror(
+        workspace: &Entity<Workspace>,
+        task: Option<task::SpawnInTerminal>,
+        cx: &mut VisualTestContext,
+    ) -> FakeProcess {
+        let (view, process) = terminal_in(workspace, None, task, cx);
+        show_terminal(workspace, view, cx);
+        process
+    }
+
+    /// An agent tab at work in a window of its own on `project`.
+    pub(crate) fn live_agent_over(
+        project: Entity<project::Project>,
+        directory: Option<&Path>,
+        task: task::SpawnInTerminal,
+        cx: &mut VisualTestContext,
+    ) -> (Entity<Workspace>, FakeProcess) {
+        let (workspace, other) = cx
+            .cx
+            .add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let (view, process) = terminal_in(&workspace, directory, Some(task), other);
+        let tab = workspace.update_in(other, |workspace, window, cx| {
+            let project = workspace.project().clone();
+            let weak_workspace = workspace.weak_handle();
+            let tab = cx.new(|cx| {
+                agent_ui::AgentView::test_new(
+                    project::AgentId::new(project::CLAUDE_CODE_AGENT_ID.to_string()),
+                    zode_actions::agent::AgentViewMode::Terminal,
+                    project,
+                    weak_workspace,
+                    agent_ui::SessionOrigin::new(agent_ui::SessionIntent::Untracked, None),
+                    cx,
+                )
+            });
+            workspace.add_item_to_active_pane(Box::new(tab.clone()), None, true, window, cx);
+            tab
+        });
+        tab.update(other, |tab, cx| tab.simulate_terminal(view, cx));
+        other.run_until_parked();
+        (workspace, process)
+    }
+
+    /// An agent at work in a window of its own on `checkout`.
+    pub(crate) async fn live_agent_in(
+        fs: Arc<fs::FakeFs>,
+        checkout: &Path,
+        cx: &mut VisualTestContext,
+    ) -> FakeProcess {
+        let project = project::Project::test(fs, [checkout], &mut cx.cx).await;
+        live_agent_over(project, Some(checkout), Default::default(), cx).1
     }
 }
 

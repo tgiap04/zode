@@ -11,7 +11,7 @@ use std::{
 use futures::{
     FutureExt as _,
     channel::oneshot,
-    future::{Either, Shared, pending, ready, select},
+    future::{Either, Shared, ready, select},
 };
 use remote_relay_protocol::{MAX_OPERATION_LEN, WorkspaceChange, error_code, workspace_error};
 
@@ -27,8 +27,8 @@ pub(crate) type WriteOutcome = Result<Option<String>, BrowseError>;
 enum Write {
     Running {
         outcome: Shared<oneshot::Receiver<WriteOutcome>>,
-        /// Taken when the write is asked to stop. Dropping it stops nothing:
-        /// a write outlives the session it came in, and this ledger too.
+        /// Taken when the write is asked to stop. Dropping it, with the ledger,
+        /// stops the write too: nobody could ask it to any more.
         stop: Option<oneshot::Sender<()>>,
     },
     Finished(WriteOutcome),
@@ -76,16 +76,13 @@ impl Started {
         deadline: impl Future<Output = ()>,
     ) {
         let Self { finished, stopped } = self;
-        let stopped = async {
-            if stopped.await.is_err() {
-                pending::<()>().await;
-            }
-        };
         let (stopped, deadline) = (pin!(stopped), pin!(deadline));
+        // Over once it is asked to stop, or once nobody could ask it to.
         let over = select(stopped, deadline);
-        let outcome = match select(pin!(making), over).await {
-            Either::Left((outcome, _)) => outcome,
-            Either::Right(_) => Err(given_up()),
+        // Looked at first, so that nothing more of the change is done after.
+        let outcome = match select(over, pin!(making)).await {
+            Either::Left(_) => Err(given_up()),
+            Either::Right((outcome, _)) => outcome,
         };
         if let Err(error) = &outcome {
             log::info!("a change for a device was not made: {}", error.code);
@@ -143,12 +140,14 @@ fn given_up() -> BrowseError {
 
 impl WriteLedger {
     /// Lets `change` start unless the device named it before, or has another
-    /// one running in the same place.
+    /// one running in the same place. A change that has no place, its folder
+    /// not being open here, is refused and nothing of it is kept; one that is
+    /// sent again is answered even so.
     pub(crate) fn admit(
         &mut self,
         device: &str,
         operation: &str,
-        place: String,
+        place: Result<String, BrowseError>,
         root: &str,
         change: &WorkspaceChange,
     ) -> Result<Admission, BrowseError> {
@@ -171,6 +170,7 @@ impl WriteLedger {
                 ))
             };
         }
+        let place = place?;
         if writes
             .0
             .iter()
@@ -200,6 +200,15 @@ impl WriteLedger {
             },
         });
         Ok(Admission::Start(Started { finished, stopped }))
+    }
+
+    /// Asks every change still running to stop. What was asked for is still
+    /// remembered, so one that has yet to stop keeps the next out of its place.
+    pub(crate) fn stop_all(&mut self) {
+        self.0
+            .values_mut()
+            .flat_map(|writes| writes.0.iter_mut())
+            .for_each(Remembered::stop);
     }
 
     /// Asks the change the device named to stop, if it is still running.

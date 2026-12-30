@@ -5,7 +5,8 @@
 //! with it. A change is carried out in a task of its own, held by nobody, so a
 //! device that drops off halfway does not leave half a commit; what it came to
 //! is kept in the ledger for when it asks again. It ends when it is done, when
-//! the device says to stop it, when the device is forgotten, or at a deadline.
+//! the device says to stop it, when the device is forgotten, when remote
+//! control stops here, or at a deadline.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

@@ -405,6 +405,8 @@ async fn the_toggle_action_shows_the_panel_without_aborting(cx: &mut TestAppCont
 struct TestProvider {
     deletions: collections::HashMap<Arc<str>, Deletion>,
     still_present: collections::HashSet<Arc<str>>,
+    /// The sessions that were opened over more than one folder.
+    spanning: collections::HashSet<Arc<str>>,
 }
 
 impl agent_sessions::SessionProvider for TestProvider {
@@ -453,6 +455,10 @@ impl agent_sessions::SessionProvider for TestProvider {
             .cloned()
             .unwrap_or(Deletion::Nothing)
     }
+
+    fn spans_several_folders(&self, session: &SessionSummary) -> bool {
+        self.spanning.contains(&session.id)
+    }
 }
 
 /// Opens a workspace with the history panel docked, focused and drawn.
@@ -485,6 +491,7 @@ async fn panel_with(
         TestProvider {
             deletions,
             still_present: collections::HashSet::default(),
+            spanning: collections::HashSet::default(),
         },
         fs,
         cx,
@@ -619,6 +626,97 @@ async fn deleting_all_takes_this_projects_sessions_and_no_others(cx: &mut TestAp
         vec!["elsewhere".to_string()],
         "the other project's session must survive in the shared index"
     );
+}
+
+/// A project whose history holds the given sessions, each with a transcript of
+/// its own, the ones in `spanning` opened over several folders.
+async fn panel_with_spanning(
+    ids: &[&str],
+    spanning: &[&str],
+    fs: &Arc<FakeFs>,
+    cx: &mut TestAppContext,
+) -> (Entity<AgentHistoryPanel>, VisualTestContext) {
+    init_test(cx);
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let mut deletions = collections::HashMap::default();
+    for id in ids {
+        let log = PathBuf::from(format!("/logs/{id}.jsonl"));
+        fs.insert_tree("/logs", json!({ format!("{id}.jsonl"): "" }))
+            .await;
+        deletions.insert(Arc::from(*id), Deletion::Trash(vec![log]));
+    }
+    panel_with_provider(
+        &["/root"],
+        ids.iter().map(|id| session(id, "/root", id, 300)).collect(),
+        TestProvider {
+            deletions,
+            still_present: collections::HashSet::default(),
+            spanning: spanning.iter().map(|id| Arc::from(*id)).collect(),
+        },
+        fs.clone(),
+        cx,
+    )
+    .await
+}
+
+#[gpui::test]
+async fn deleting_all_leaves_a_conversation_over_several_folders_and_says_so(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(cx.executor());
+    let (panel, mut cx) =
+        panel_with_spanning(&["one", "two", "shared"], &["shared"], &fs, cx).await;
+
+    click_delete_all(&mut cx);
+    let prompt = cx.pending_prompt().expect("a delete must confirm first");
+    assert!(prompt.1.contains("2 sessions"), "got: {}", prompt.1);
+    assert!(
+        prompt
+            .1
+            .contains("1 conversation stays: it also belongs to another folder"),
+        "got: {}",
+        prompt.1
+    );
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+
+    assert_eq!(trashed_names(&fs), ["one.jsonl", "two.jsonl"]);
+    assert_eq!(remaining_ids(&panel, &mut cx), ["shared"]);
+}
+
+#[gpui::test]
+async fn deleting_all_of_nothing_but_shared_conversations_says_why_they_stay(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(cx.executor());
+    let (panel, mut cx) = panel_with_spanning(&["one", "two"], &["one", "two"], &fs, cx).await;
+
+    click_delete_all(&mut cx);
+    let prompt = cx.pending_prompt().expect("the button says something");
+    assert_eq!(prompt.0, "Nothing left to delete");
+    assert!(
+        prompt.1.contains("2 conversations stay: they also belong"),
+        "got: {}",
+        prompt.1
+    );
+    cx.simulate_prompt_answer("Ok");
+    cx.run_until_parked();
+    assert_eq!(remaining_ids(&panel, &mut cx).len(), 2);
+}
+
+#[gpui::test]
+async fn deleting_all_says_nothing_of_shared_conversations_where_there_are_none(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(cx.executor());
+    let (panel, mut cx) = panel_with_spanning(&["one", "two"], &[], &fs, cx).await;
+
+    click_delete_all(&mut cx);
+    let prompt = cx.pending_prompt().expect("a delete must confirm first");
+    assert!(!prompt.1.contains("stay"), "got: {}", prompt.1);
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert_eq!(remaining_ids(&panel, &mut cx), Vec::<String>::new());
 }
 
 /// A Claude session only has a sidecar directory when it ran subagents, yet
@@ -1097,6 +1195,7 @@ async fn a_mixed_bulk_plan_warns_it_is_not_fully_recoverable(cx: &mut TestAppCon
     let provider = TestProvider {
         deletions,
         still_present: collections::HashSet::default(),
+        spanning: collections::HashSet::default(),
     };
 
     let (panel, mut cx) = panel_with_provider(
@@ -2539,6 +2638,45 @@ async fn a_remote_projects_sweep_asks_its_host_for_each_session_and_trashes_noth
     );
 }
 
+/// Whether an Antigravity conversation spans several folders is in the host's
+/// own store, so on a remote project none of them is taken on a guess.
+#[gpui::test]
+async fn deleting_all_of_a_remote_project_leaves_what_may_span_several_folders(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let (rig, mut cx) = remote_rig(Some(Vec::new()), cx, server_cx).await;
+    rig.project.update(&mut cx, |project, cx| {
+        project.add_test_remote_worktree("/home/u/p", cx);
+    });
+    let panel = rig.workspace.update_in(&mut cx, |workspace, window, cx| {
+        cx.new(|cx| AgentHistoryPanel::new(workspace, window, cx))
+    });
+    cx.run_until_parked();
+    let listed = [("own", AgentKind::Codex), ("maybe", AgentKind::Antigravity)]
+        .map(|(id, agent)| SessionSummary {
+            agent,
+            ..session(id, "/home/u/p", id, 300)
+        })
+        .to_vec();
+    panel.update_in(&mut cx, |panel, window, cx| {
+        panel
+            .store
+            .update(cx, |store, cx| store.set_index_for_test(listed, cx));
+        panel.delete_all(window, cx);
+    });
+
+    let prompt = cx.pending_prompt().expect("a delete must confirm first");
+    assert!(
+        prompt.1.contains("1 conversation stays"),
+        "got: {}",
+        prompt.1
+    );
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert_eq!(deletes_seen(&rig), [(AgentKind::Codex, "own".to_string())]);
+}
+
 /// Whether a remote session may be resumed is the server's to say: its folder
 /// is a path there, and this machine has none of it.
 #[gpui::test]
@@ -3104,6 +3242,7 @@ async fn a_trash_delete_waits_for_an_untracked_tab_of_its_agent_to_close(cx: &mu
         .into_iter()
         .collect(),
         still_present: collections::HashSet::default(),
+        spanning: collections::HashSet::default(),
     });
 
     cx.update(|window, cx| {

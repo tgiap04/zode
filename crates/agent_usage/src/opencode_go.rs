@@ -229,7 +229,12 @@ async fn answer(reach: &Reach, handed: &Handed, key: Option<Secret>) -> Outcome 
     let workspace = &handed.options.opencode_go_workspace_id;
     match opencode_go_console::usage(reach, &cookie, workspace).await {
         Outcome::Windows(reading) => Outcome::Windows(reading),
-        failed => by_key.unwrap_or(failed),
+        failed => match (by_key, failed) {
+            (Some(Outcome::Keep(by_key)), Outcome::Keep(by_console)) => {
+                Outcome::Keep(by_key.keeping_wait(Some(by_console)))
+            }
+            (by_key, by_console) => by_key.unwrap_or(by_console),
+        },
     }
 }
 

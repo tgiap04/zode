@@ -1,19 +1,21 @@
-//! Markdown that others wrote, drawn the way the GitHub tab draws it: no HTML,
-//! no image fetched or decoded, only http(s) links, and a question before a
-//! link whose text names another host.
+//! Markdown that others wrote somewhere else (a code host, an issue tracker),
+//! drawn the way the GitHub tab draws it: no HTML, no image fetched or decoded,
+//! only http(s) links, and a question before a link whose text names another
+//! host.
 
 use std::collections::HashMap;
 
-use github_ui::{
-    LinkTarget, classify_link, github_markdown_options, link_texts, reveal_hidden_characters,
-    shown_host_mismatch,
-};
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, PromptLevel, Render, Window};
 use i18n::{t, tr};
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use url::Url;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
+
+use crate::github_markdown::{
+    LinkTarget, classify_link, github_markdown_options, link_texts, shown_host_mismatch,
+};
+use crate::untrusted_text::reveal_hidden_characters;
 
 pub struct RemoteMarkdown {
     markdown: Entity<Markdown>,
@@ -36,13 +38,13 @@ impl RemoteMarkdown {
     }
 
     pub fn open_link(&self, destination: &str, window: &mut Window, cx: &mut Context<Self>) {
-        open_link(&self.link_texts, destination, window, cx);
+        open_remote_link(&self.link_texts, destination, window, cx);
     }
 }
 
 /// Opens `destination` in the browser, unless it is not a web address or its
 /// text in `texts` shows another one.
-pub(crate) fn open_link(
+pub fn open_remote_link(
     texts: &HashMap<String, Vec<String>>,
     destination: &str,
     window: &mut Window,
@@ -54,7 +56,7 @@ pub(crate) fn open_link(
         LinkTarget::Issue(_) | LinkTarget::PullRequest(_) => Url::parse(destination.trim()).ok(),
     };
     let Some(url) = url else {
-        log::warn!("not opening a tracker link that is not http(s)");
+        log::warn!("not opening a link in remote text that is not http(s)");
         let Some(workspace) = Workspace::for_window(window, cx) else {
             return;
         };

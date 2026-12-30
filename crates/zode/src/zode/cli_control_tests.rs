@@ -390,10 +390,20 @@ async fn terminals_are_listed_read_and_typed_into(cx: &mut TestAppContext) {
     let sent = ask(&app_state, send("ls -a", false), cx).await.json();
     assert_eq!(sent, json!({ "id": id, "submitted": false }));
     assert_eq!(typed(&terminal, cx), "ls -a");
-    ask(&app_state, send("ls", true), cx).await.json();
-    assert_eq!(typed(&terminal, cx), "ls\r");
-    ask(&app_state, send("", true), cx).await.json();
-    assert_eq!(typed(&terminal, cx), "\r");
+    if cfg!(windows) {
+        // What runs in a terminal cannot be told there, so Enter is never
+        // pressed.
+        for text in ["ls", ""] {
+            let reply = ask(&app_state, send(text, true), cx).await;
+            assert!(reply.error().contains("cannot tell what runs"), "{reply:?}");
+            assert_eq!(typed(&terminal, cx), "", "not even the text");
+        }
+    } else {
+        ask(&app_state, send("ls", true), cx).await.json();
+        assert_eq!(typed(&terminal, cx), "ls\r");
+        ask(&app_state, send("", true), cx).await.json();
+        assert_eq!(typed(&terminal, cx), "\r");
+    }
 
     let reply = ask(&app_state, send("a\nb", false), cx).await;
     assert!(reply.error().contains("--enter"), "{reply:?}");

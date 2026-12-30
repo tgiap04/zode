@@ -112,11 +112,16 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
 }
 
 /// Reads the file, has it changed and writes it back, unless `change` fails.
-/// Gives the contents as they now are. Blocking.
+/// Gives the contents as they now are. Other processes are held off by a lock
+/// on the file's sibling `.lock`, which `change` must therefore not take.
+/// Blocking.
 pub fn update<T: Serialize + DeserializeOwned + Default>(
     path: &Path,
     change: impl FnOnce(&mut T) -> Result<()>,
 ) -> Result<T> {
+    // The other processes first: waiting for one must not hold up the other
+    // files of this one, and both locks are always taken in this order.
+    let _locked = lock(&path.with_extension("lock"))?;
     let _exclusive = exclusive();
     let mut value = load(path)?;
     change(&mut value)?;
@@ -152,6 +157,28 @@ mod tests {
         let mut list = load::<Vec<u32>>(&path).unwrap();
         list.sort_unstable();
         assert_eq!(list, (0..8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_file_being_changed_is_locked_against_other_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("list.json");
+        let lock_file = path.with_extension("lock");
+        let is_free = || try_lock(&lock_file).unwrap().is_some();
+        let mut was_free = true;
+        update(&path, |list: &mut Vec<u32>| {
+            was_free = is_free();
+            list.push(1);
+            Ok(())
+        })
+        .unwrap();
+        assert!(!was_free, "another process could have changed it");
+        assert!(is_free());
+
+        let failed = update(&path, |_: &mut Vec<u32>| anyhow::bail!("no"));
+        assert!(failed.is_err());
+        assert!(is_free());
+        assert_eq!(load::<Vec<u32>>(&path).unwrap(), [1]);
     }
 
     #[cfg(windows)]

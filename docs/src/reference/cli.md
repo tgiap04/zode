@@ -255,7 +255,7 @@ Ids belong to a tab for as long as it lives, and are not given to another while 
 
 `zode agent send` leaves you in the tab you are in. A notice tells you that text is waiting, with a button that takes you there.
 
-`zode agent start --prompt` sends the prompt as soon as the agent is ready for it. An agent started that way asks before it acts, even in a checkout where you turned that off.
+`zode agent start --prompt` sends the prompt as soon as the agent is ready for it. An agent started that way asks before it acts, even in a checkout where you turned that off. So only Claude Code, Codex, Gemini CLI, Qwen Code and goose are [started this way](../managing-agents.md#automations); the others are refused with the reason. A prompt that starts with `!` is sent after the words `Your task:`, for every agent. Without `--prompt` none of this applies.
 
 ### What Is Refused
 
@@ -288,7 +288,7 @@ A command that fails prints why on standard error and exits with `1`, with or wi
 
 ### When Zode Does Not Answer
 
-These commands never start Zode. It has to be running, and a command fails if Zode says nothing for 10 seconds. A Zode older than the `zode` command cannot answer them; update it. On macOS, a development build that is not packaged as `Zode.app` cannot be reached, and `--user-data-dir` is refused: macOS passes the command to whichever Zode is running, so it could reach the wrong one.
+These commands never start Zode. It has to be running, and a command fails if Zode says nothing for 10 seconds. A Zode older than the `zode` command cannot answer them; update it. On macOS, a development build that is not packaged as `Zode.app` cannot be reached. On macOS and on Windows `--user-data-dir` is refused: the command could reach a Zode that uses another user data directory.
 
 In a project opened over SSH, give `--cwd` and `--repo` as paths on the remote machine. Terminals in the floating window are not listed.
 

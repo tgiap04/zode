@@ -1514,13 +1514,17 @@ async fn forward_until_closed(server: SignedInServer, cx: &mut AsyncApp) -> Resu
                 &user_agent,
             )?)
         };
-        let access = SharedSignIns::new(
-            zode_credentials_provider::global(cx),
-            http_client.clone(),
-            agent_toolkit::mcp_servers::sign_in_locks(),
-        )
-        .access(&address, &cx.to_async());
-        let server = RemoteServer::new(http_client, address, &server.headers, Some(access))?;
+        // With a sign-in asked for, the user's `Authorization` header would give
+        // way to it.
+        let access = (!server.without_sign_in).then(|| {
+            SharedSignIns::new(
+                zode_credentials_provider::global(cx),
+                http_client.clone(),
+                agent_toolkit::mcp_servers::sign_in_locks(),
+            )
+            .access(&address, &cx.to_async())
+        });
+        let server = RemoteServer::new(http_client, address, &server.headers, access)?;
         anyhow::Ok((server, cx.background_executor().clone()))
     })?;
 

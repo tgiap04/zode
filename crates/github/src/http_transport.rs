@@ -520,9 +520,7 @@ impl Transport {
                         retry_after,
                     }
                 } else {
-                    let error =
-                        rest::error_for_response(answer.status, &answer.headers, &answer.body);
-                    failed_write(error, retry_after)
+                    failed_write(error_for_write(&answer), retry_after)
                 }
             })
             .await
@@ -556,7 +554,12 @@ impl Transport {
                     Err(error) => return failed_write(error, None),
                 };
                 let retry_after = rest::retry_after(&answer.headers);
-                match graphql_data(&answer, crate::graphql::Partial::Refuse) {
+                let data = if answer.status >= 500 {
+                    Err(error_for_write(&answer))
+                } else {
+                    graphql_data(&answer, crate::graphql::Partial::Refuse)
+                };
+                match data {
                     Ok(data) => WriteOutcome {
                         result: Ok(data),
                         retry_after,
@@ -607,6 +610,17 @@ fn graphql_data(answer: &Answer, partial: crate::graphql::Partial) -> GithubResu
             }),
         error => error,
     })
+}
+
+/// The error for a write that GitHub answered without a success. A server
+/// error can come after the change was made: told only that the answer could
+/// not be read, the user sends the comment again and it is posted twice.
+fn error_for_write(answer: &Answer) -> GithubError {
+    if answer.status >= 500 {
+        let cause = format!("GitHub answered HTTP {}", answer.status);
+        return Access::Write.lost_answer(&cause, false);
+    }
+    rest::error_for_response(answer.status, &answer.headers, &answer.body)
 }
 
 /// A failed write holds the next one back for as long as GitHub asked, or for

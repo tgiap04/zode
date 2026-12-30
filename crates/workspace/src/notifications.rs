@@ -13,7 +13,9 @@ use settings::Settings;
 use theme_settings::ThemeSettings;
 
 use std::ops::Deref;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
+#[cfg(not(test))]
+use std::sync::LazyLock;
 use std::{any::TypeId, time::Duration};
 use ui::design_metrics::overlay;
 use ui::{CopyButton, Tooltip, prelude::*};
@@ -986,11 +988,35 @@ pub mod simple_message_notification {
     }
 }
 
+#[cfg(not(test))]
 static GLOBAL_APP_NOTIFICATIONS: LazyLock<Mutex<AppNotifications>> = LazyLock::new(|| {
     Mutex::new(AppNotifications {
         app_notifications: Vec::new(),
     })
 });
+
+/// The tests of this crate run side by side in one process, each an app of its
+/// own on a thread of its own. One store for all of them would hand what one
+/// test shows across its app to the workspaces another makes meanwhile.
+#[cfg(test)]
+static GLOBAL_APP_NOTIFICATIONS: OfThisTest = OfThisTest;
+
+#[cfg(test)]
+struct OfThisTest;
+
+#[cfg(test)]
+impl OfThisTest {
+    fn lock(&self) -> parking_lot::MutexGuard<'static, AppNotifications> {
+        thread_local! {
+            static NOTIFICATIONS: &'static Mutex<AppNotifications> =
+                Box::leak(Box::new(Mutex::new(AppNotifications {
+                    app_notifications: Vec::new(),
+                })));
+        }
+        let notifications: &'static Mutex<AppNotifications> = NOTIFICATIONS.with(|kept| *kept);
+        notifications.lock()
+    }
+}
 
 /// Stores app notifications so that they can be shown in new workspaces.
 struct AppNotifications {
@@ -1494,6 +1520,35 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(11));
         cx.run_until_parked();
         assert_eq!(count(cx), 0, "gone after 10 s");
+    }
+
+    /// Tests run side by side in one process, each an app of its own: what one
+    /// shows across its app must not turn up in the workspaces of another.
+    #[gpui::test]
+    async fn test_an_app_notification_stays_in_its_own_app(cx: &mut TestAppContext) {
+        init_test(cx);
+        std::thread::spawn(|| {
+            struct Elsewhere;
+            GLOBAL_APP_NOTIFICATIONS.lock().insert(
+                NotificationId::unique::<Elsewhere>(),
+                Arc::new(|cx: &mut Context<Workspace>| {
+                    cx.new(|cx| {
+                        simple_message_notification::MessageNotification::new("Elsewhere", cx)
+                    })
+                    .into()
+                }),
+            );
+        })
+        .join()
+        .expect("the other test's thread");
+
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        cx.run_until_parked();
+        let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+        assert_eq!(shown, 0);
     }
 
     #[gpui::test]

@@ -117,11 +117,11 @@ impl McpPage {
     }
 
     /// Changes the list, forgets the sign-ins nothing in it uses any more, and
-    /// then does `then`.
-    fn change(
+    /// then does `then` with what `change` gave.
+    fn change<T: Default + Send + 'static>(
         &mut self,
-        change: impl FnOnce(&mut Vec<McpServer>) + Send + 'static,
-        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        change: impl FnOnce(&mut Vec<McpServer>) -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let list = self.files.list.clone();
@@ -129,21 +129,22 @@ impl McpPage {
             cx,
             move || {
                 let mut unused = Vec::new();
+                let mut given = T::default();
                 let servers =
                     agent_toolkit::store::update(&list, |servers: &mut Vec<McpServer>| {
                         let before = servers.clone();
-                        change(servers);
+                        given = change(servers);
                         unused = no_longer_signed_in(&before, servers);
                         Ok(())
                     })?;
-                Ok((servers, unused))
+                Ok((servers, unused, given))
             },
-            |page, (servers, unused), cx| {
+            |page, (servers, unused, given), cx| {
                 page.servers = servers;
                 for address in unused {
                     page.forget(address, |_, _| {}, cx);
                 }
-                then(page, cx);
+                then(page, given, cx);
             },
         );
     }
@@ -186,16 +187,33 @@ impl McpPage {
         cx: &mut Context<Self>,
     ) {
         let addresses: Vec<Url> = added.iter().filter_map(address).collect();
-        for server in &added {
-            self.activities.remove(&server.name);
-        }
         self.change(
-            move |servers| add(servers, added),
-            move |page, cx| {
+            move |servers| {
+                let before = servers.clone();
+                add(servers, added);
+                // The names written, which need not be those `added` came with.
+                servers
+                    .iter()
+                    .filter(|server| !before.contains(server))
+                    .map(|server| server.name.clone())
+                    .collect::<Vec<_>>()
+            },
+            move |page, written, cx| {
+                // What went on under these names was about what was there before.
+                for name in written {
+                    page.activities.remove(&name);
+                }
                 let names: Vec<String> = page
                     .servers
                     .iter()
                     .filter(|server| address(server).is_some_and(|url| addresses.contains(&url)))
+                    // A check would take the place of a sign-in, and give it up.
+                    .filter(|server| {
+                        !matches!(
+                            page.activities.get(&server.name),
+                            Some(Activity::SigningIn(_))
+                        )
+                    })
                     .map(|server| server.name.clone())
                     .collect();
                 for name in names {
@@ -227,7 +245,7 @@ impl McpPage {
                 page.activities.remove(&name);
                 page.change(
                     move |servers| servers.retain(|server| server.name != name),
-                    |_, _| {},
+                    |_, (), _| {},
                     cx,
                 );
             })
@@ -248,7 +266,7 @@ impl McpPage {
                     edit(server);
                 }
             },
-            |_, _| {},
+            |_, (), _| {},
             cx,
         );
     }
@@ -336,7 +354,7 @@ impl McpPage {
                     }
                 }
             },
-            move |page, cx| page.check(name, cx),
+            move |page, (), cx| page.check(name, cx),
             cx,
         );
     }
@@ -360,7 +378,7 @@ impl McpPage {
                             }
                         }
                     },
-                    |_, _| {},
+                    |_, (), _| {},
                     cx,
                 );
             },

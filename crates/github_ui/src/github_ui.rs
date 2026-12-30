@@ -21,6 +21,7 @@ mod markdown_format;
 mod measured_width;
 mod projects;
 mod pull_requests;
+mod remote_markdown;
 mod repo_picker;
 mod rows_in_view;
 mod sign_in;
@@ -62,6 +63,7 @@ pub use pull_requests::{
     default_branch_name, matching_remote, merge_availability, open_pull_request_detail,
     run_checkout, validate_branch_name,
 };
+pub use remote_markdown::{RemoteMarkdown, open_remote_link};
 pub use repo_picker::NO_REPOSITORY_EXPLANATION;
 pub use rows_in_view::rows_in_view;
 pub use sign_in::{BackendFactory, GithubEnvironment, TokenStorage, session_token};

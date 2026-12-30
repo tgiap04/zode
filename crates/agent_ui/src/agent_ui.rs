@@ -53,6 +53,7 @@ pub use agent_view::{
 pub use checkout_notes::{
     CheckoutNotes, CheckoutNotesStore, LinkedIssue, MAX_NOTE_CHARACTERS, WorkStatus,
 };
+pub use hosted::{BackgroundAgents, is_inside};
 pub use permission_bypass::{BypassHost, PermissionBypassStore};
 pub use session_handoff::{continue_in_agent, open_with_draft};
 pub use session_history::{
@@ -81,6 +82,11 @@ pub fn start_automations(cx: &mut App) {
 
 pub fn init(cx: &mut App) {
     account_launch::separate::list_their_sessions();
+    // What a Zode that was killed left of its agents' MCP config, keys and all.
+    cx.background_spawn(async {
+        agent_browser_launch::delete_abandoned_config_directories(&std::env::temp_dir())
+    })
+    .detach();
 
     // The agent is an item of the editor's panes, so the workspace's own
     // item-restore machinery is what brings a tab back — the same path an editor,

@@ -4,11 +4,12 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use agent_toolkit::accounts::{self, Accounts, Provider};
-use gpui::{App, AppContext as _, Context, Entity, SharedString, Task};
+use chrono::{DateTime, Utc};
+use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use project::AgentId;
 use util::ResultExt as _;
 
@@ -18,14 +19,18 @@ use crate::{
     usage_agents::LocalAgent,
     usage_cache::UsageCache,
     usage_parts::{Part, READS_THIS_MACHINE},
+    usage_reading::AccountKey,
     usage_readings::{ReadingPoint, Series, window_key, window_tag},
     usage_readings_store::{Place, ReadingLog, ReadingsFile},
+    usage_sign_in,
 };
 
 /// What an account that cannot be told apart from others goes by: a remote
-/// host's sign-in, and an agent that has one only.
+/// host's sign-in, and an agent that names none.
 const DEFAULT_ACCOUNT: &str = "default";
 const THIS_MACHINE: &str = "local";
+/// The most of what an account's sign-ins said that is remembered.
+const MAX_SIGN_INS_SAID: usize = 8;
 
 /// One window's history, as it is drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +52,75 @@ pub struct ReadingSeries {
 /// A good read, noted before its part is taken up.
 pub(super) struct GoodRead {
     source: usize,
-    account: String,
+    account: Told,
+}
+
+/// What a good read is told from those of other accounts by.
+enum Told {
+    /// What the history calls the account already.
+    Name(String),
+    /// What an agent's sign-in said of the account, and the first thing of it,
+    /// to be hashed before it is written down.
+    SignIn { account: AccountKey, mark: u64 },
+}
+
+/// The account each agent's readings are named for in this run.
+#[derive(Default)]
+struct NamedSignIns(HashMap<AgentId, NamedSignIn>);
+
+impl Global for NamedSignIns {}
+
+struct NamedSignIn {
+    mark: u64,
+    /// What reads of this account said of it, the latest last and one for each
+    /// most telling thing, so that what one said stays known when a later one
+    /// says less.
+    said: Vec<AccountKey>,
+}
+
+impl NamedSignIn {
+    fn is_of(&self, account: &AccountKey) -> bool {
+        self.said.iter().any(|said| said.is_same(account))
+    }
+
+    fn take_in(&mut self, account: AccountKey) {
+        self.said
+            .retain(|said| said.most_telling() != account.most_telling());
+        self.said.push(account);
+        let excess = self.said.len().saturating_sub(MAX_SIGN_INS_SAID);
+        self.said.drain(..excess);
+    }
+}
+
+impl NamedSignIns {
+    /// The mark `agent`'s readings of `account` already go by. A sign-in can
+    /// leave out at one read what it said at another, which is not another
+    /// account. No two accounts are joined by this: [`AccountKey::is_same`]
+    /// compares the first thing both sign-ins say, and an id or a token is one
+    /// account's alone.
+    fn mark_of(&self, agent: &AgentId, account: &AccountKey) -> Option<u64> {
+        let named = self.0.get(agent)?;
+        named.is_of(account).then_some(named.mark)
+    }
+
+    /// [`Self::mark_of`], with what `account` says kept for the reads to come.
+    /// One not known yet is named by its `first` mark.
+    fn name(&mut self, agent: &AgentId, account: AccountKey, first: u64) -> u64 {
+        match self.0.get_mut(agent) {
+            Some(named) if named.is_of(&account) => {
+                named.take_in(account);
+                named.mark
+            }
+            _ => {
+                let named = NamedSignIn {
+                    mark: first,
+                    said: vec![account],
+                };
+                self.0.insert(agent.clone(), named);
+                first
+            }
+        }
+    }
 }
 
 impl AgentUsageStore {
@@ -63,16 +136,19 @@ impl AgentUsageStore {
             } => (project::CODEX_AGENT_ID, outcome, Some(sign_in)),
             Part::Local(agent, outcome) => (agent.row().id, outcome, None),
         };
-        if !matches!(outcome, Outcome::Windows(_)) {
+        let Outcome::Windows(reading) = outcome else {
             return None;
-        }
-        let account = match sign_in {
-            // Another machine's sign-in cannot be looked at from here.
-            Some(sign_in) if !self.speaks_for_another_machine() => {
-                sign_in.as_ref()?.history_account()?.to_string()
-            }
-            _ => DEFAULT_ACCOUNT.to_string(),
         };
+        let told = match sign_in {
+            // Another machine's sign-in cannot be looked at from here.
+            _ if self.speaks_for_another_machine() => None,
+            Some(sign_in) => Some(Told::Name(sign_in.as_ref()?.history_account()?.to_string())),
+            None => reading.account.and_then(|account| {
+                let mark = account.most_telling()?;
+                Some(Told::SignIn { account, mark })
+            }),
+        };
+        let account = told.unwrap_or_else(|| Told::Name(DEFAULT_ACCOUNT.to_string()));
         let source = self
             .sources
             .iter()
@@ -81,10 +157,35 @@ impl AgentUsageStore {
     }
 
     pub(super) fn record_read(&mut self, read: GoodRead, cx: &mut Context<Self>) {
-        if let Some(source) = self.sources.get(read.source) {
-            let (agent, windows) = (source.agent.clone(), source.windows.clone());
-            self.record_history(&agent, &read.account, &windows, cx);
-        }
+        let Some(source) = self.sources.get(read.source) else {
+            return;
+        };
+        let (agent, windows) = (source.agent.clone(), source.windows.clone());
+        let mark = match read.account {
+            Told::Name(account) => {
+                return self.record_history(&agent, &account, &windows, cx);
+            }
+            Told::SignIn { account, mark } => cx
+                .default_global::<NamedSignIns>()
+                .name(&agent, account, mark),
+        };
+        let Some(numbers) = self.cache.as_ref().map(|cache| cache.file.clone()) else {
+            return;
+        };
+        let now = self.now(cx);
+        // The key is read from disk, or made there.
+        let account = cx.background_spawn(async move { hashed_mark(mark, &numbers) });
+        cx.spawn(async move |this, cx| {
+            // Without the key nobody can be told apart, so the read is left out.
+            let Some(account) = account.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.record_history_at(&agent, &account, &windows, now, cx);
+            })
+            .log_err();
+        })
+        .detach();
     }
 
     /// Adds `windows`, just read of `account`, to the history.
@@ -93,6 +194,19 @@ impl AgentUsageStore {
         agent: &AgentId,
         account: &str,
         windows: &[UsageWindow],
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now(cx);
+        self.record_history_at(agent, account, windows, now, cx);
+    }
+
+    /// [`Self::record_history`] for windows that were read at `now`.
+    fn record_history_at(
+        &mut self,
+        agent: &AgentId,
+        account: &str,
+        windows: &[UsageWindow],
+        now: DateTime<Utc>,
         cx: &mut Context<Self>,
     ) {
         let Some(history) = self.history.clone() else {
@@ -104,7 +218,7 @@ impl AgentUsageStore {
             } => (Some(connection.to_string()), Some(label.clone())),
             UsageHost::ThisMachine | UsageHost::Unreachable => (None, None),
         };
-        let now = self.now(cx).timestamp();
+        let now = now.timestamp();
         history.update(cx, |history, cx| {
             let mut seen = HashSet::new();
             for window in windows {
@@ -125,6 +239,34 @@ impl AgentUsageStore {
             }
         });
     }
+}
+
+/// The name a sign-in's first mark goes by in the history. Blocking.
+fn hashed_mark(mark: u64, numbers: &Path) -> Option<String> {
+    usage_sign_in::hashed(&mark.to_string(), numbers)
+}
+
+/// The mark of each agent's sign-in at its last good read on this machine.
+fn signed_in_now(cx: &App) -> Vec<(AgentId, u64)> {
+    let Some(store) = cx.try_global::<GlobalAgentUsageStore>() else {
+        return Vec::new();
+    };
+    let store = store.0.read(cx);
+    if store.speaks_for_another_machine() {
+        return Vec::new();
+    }
+    let named = cx.try_global::<NamedSignIns>();
+    store
+        .sources
+        .iter()
+        .filter_map(|source| {
+            let account = source.account?;
+            let mark = named
+                .and_then(|named| named.mark_of(&source.agent, &account))
+                .or_else(|| account.most_telling())?;
+            Some((source.agent.clone(), mark))
+        })
+        .collect()
 }
 
 /// The history of this app and what tells its accounts apart.
@@ -149,8 +291,9 @@ pub fn readings(cx: &mut App) -> Task<Vec<ReadingSeries>> {
     let Some((cache, history)) = history_of_the_app(cx) else {
         return Task::ready(Vec::new());
     };
+    let signed_in = signed_in_now(cx);
     let kept = history.read(cx).snapshot(cx);
-    cx.background_spawn(async move { named(kept.await, &cache) })
+    cx.background_spawn(async move { named(kept.await, &cache, &signed_in) })
 }
 
 /// Drops the history of the account that was kept in `home`, and reads afresh
@@ -207,9 +350,108 @@ fn account_labels(cache: &UsageCache) -> HashMap<(&'static str, String), (usize,
     labels
 }
 
+/// Whether the agent keeps a list of accounts that Zode can name.
+fn has_accounts(agent: &str) -> bool {
+    agent == project::CLAUDE_CODE_AGENT_ID || agent == project::CODEX_AGENT_ID
+}
+
+/// The accounts of an agent that keeps no list of them, as its series on this
+/// machine tell of them.
+struct Seen {
+    /// The oldest point of any account, and whose it is.
+    first: (i64, String),
+    /// The newest point of any account, and whose it is.
+    last: (i64, String),
+}
+
+fn accounts_seen(kept: &BTreeMap<String, Series>) -> HashMap<String, Seen> {
+    let mut seen = HashMap::<String, Seen>::new();
+    for (name, series) in kept {
+        let mut parts = name.split('|');
+        let (Some(THIS_MACHINE), Some(agent), Some(account)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if has_accounts(agent) || account == DEFAULT_ACCOUNT {
+            continue;
+        }
+        let (Some(oldest), Some(newest)) = (series.points.first(), series.points.last()) else {
+            continue;
+        };
+        let first = (oldest.0, account.to_string());
+        let last = (newest.0, account.to_string());
+        match seen.get_mut(agent) {
+            Some(seen) => {
+                if first < seen.first {
+                    seen.first = first;
+                }
+                if last > seen.last {
+                    seen.last = last;
+                }
+            }
+            None => {
+                seen.insert(agent.to_string(), Seen { first, last });
+            }
+        }
+    }
+    seen
+}
+
+/// Draws what was noted under the default account before an agent's accounts
+/// were told apart as the start of the series of the one seen first, so that a
+/// chart goes on unbroken. `kept` is a copy: the file is left as it is.
+fn join_default(kept: &mut BTreeMap<String, Series>, seen: &HashMap<String, Seen>) {
+    let joined: Vec<(String, String)> = kept
+        .keys()
+        .filter_map(|name| {
+            let mut parts = name.split('|');
+            let (Some(THIS_MACHINE), Some(agent), Some(DEFAULT_ACCOUNT), Some(window)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return None;
+            };
+            let first = &seen.get(agent)?.first.1;
+            let onto = format!("{THIS_MACHINE}|{agent}|{first}|{window}");
+            Some((name.clone(), onto))
+        })
+        .collect();
+    for (name, onto) in joined {
+        let Some(before) = kept.remove(&name) else {
+            continue;
+        };
+        let series = kept.entry(onto).or_default();
+        if series.tag.is_empty() {
+            series.tag = before.tag;
+        }
+        for point in before.points {
+            series.add_in_order(point);
+        }
+    }
+}
+
 /// `kept` as it is shown: this machine first, the agents in the menu's order and
-/// each agent's accounts in the list's. Blocking.
-fn named(kept: BTreeMap<String, Series>, cache: &UsageCache) -> Vec<ReadingSeries> {
+/// each agent's accounts in the list's. `signed_in` is what each agent's sign-in
+/// said at its last read. Blocking.
+fn named(
+    mut kept: BTreeMap<String, Series>,
+    cache: &UsageCache,
+    signed_in: &[(AgentId, u64)],
+) -> Vec<ReadingSeries> {
+    let seen = accounts_seen(&kept);
+    join_default(&mut kept, &seen);
+    // Where nothing has been read in this run, the account read last is taken
+    // to be the one signed in.
+    let in_use: HashMap<&str, String> = seen
+        .iter()
+        .filter_map(|(agent, seen)| {
+            let account = match signed_in.iter().find(|(id, _)| id.as_ref() == agent) {
+                Some((_, mark)) => hashed_mark(*mark, &cache.file)?,
+                None => seen.last.1.clone(),
+            };
+            Some((agent.as_str(), account))
+        })
+        .collect();
     let labels = account_labels(cache);
     let agents: Vec<(&str, &str)> = [
         (project::CLAUDE_CODE_AGENT_ID, "Claude"),
@@ -225,14 +467,18 @@ fn named(kept: BTreeMap<String, Series>, cache: &UsageCache) -> Vec<ReadingSerie
             let (host, agent, account) = (parts.next()?, parts.next()?, parts.next()?);
             let position = agents.iter().position(|(id, _)| *id == agent)?;
             let (id, agent_name) = *agents.get(position)?;
-            let has_accounts = id == project::CLAUDE_CODE_AGENT_ID || id == project::CODEX_AGENT_ID;
+            // An account is "another sign-in" where it is neither one Zode can
+            // name nor, for an agent with no list, the one signed in.
             let (order, label) = match labels.get(&(id, account.to_string())) {
                 Some((order, label)) if host == THIS_MACHINE => (*order, Some(label.clone())),
-                _ => (
-                    usize::MAX,
-                    (has_accounts && host == THIS_MACHINE)
-                        .then(|| i18n::t("Another sign-in").into()),
-                ),
+                _ => {
+                    let is_another = host == THIS_MACHINE
+                        && (has_accounts(id)
+                            || in_use.get(id).is_some_and(|in_use| in_use != account));
+                    let order = if is_another { usize::MAX } else { 0 };
+                    let label = is_another.then(|| i18n::t("Another sign-in").into());
+                    (order, label)
+                }
             };
             let shown = ReadingSeries {
                 agent: agent_name.into(),

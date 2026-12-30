@@ -8,7 +8,6 @@ mod connect_form;
 mod connections;
 mod create_review;
 mod projects;
-mod remote_markdown;
 mod review_files;
 mod review_view;
 mod review_view_render;

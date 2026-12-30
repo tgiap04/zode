@@ -114,6 +114,13 @@ pub enum ExternalAgentSource {
     Builtin,
 }
 
+/// What a CLI is started with so that it asks: see [`BuiltinAgent::ask_first`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AskFirst {
+    pub args: &'static [&'static str],
+    pub env: &'static [(&'static str, &'static str)],
+}
+
 /// An agent that ships with the editor.
 ///
 /// Everything here is what running the agent as a terminal session needs, and
@@ -138,6 +145,13 @@ pub struct BuiltinAgent {
     /// until somebody has decided what its auto-approve posture is. The
     /// values below are not equivalent to each other -- see the ones that say so.
     pub bypass_flag: Option<&'static str>,
+    /// What makes this CLI ask before it acts even when the user's own settings
+    /// for it say not to, or `None` if nothing is known to. An agent nobody
+    /// watches is started with it, and not started at all without it.
+    ///
+    /// No `Default`, for the reason above, and never a guess: a wrong value
+    /// starts an agent that acts on a stranger's text without asking.
+    pub ask_first: Option<AskFirst>,
     /// How this CLI answers one prompt and exits, or `None` for an agent this
     /// editor never asks for a one-off answer. No `Default` either, for the
     /// same reason: an agent nobody has checked would run with its tools on.
@@ -201,6 +215,13 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://claude.ai/install.sh | bash",
         install_windows: "irm https://claude.ai/install.ps1 | iex",
         bypass_flag: Some("--dangerously-skip-permissions"),
+        // Run with 2.1.358, which refuses a mode it does not know; before 2.1.200
+        // the only spelling was `default`. It outranks `permissions.defaultMode`;
+        // tools the user allowed by a rule still run unasked.
+        ask_first: Some(AskFirst {
+            args: &["--permission-mode", "default"],
+            env: &[],
+        }),
         print_mode: Some(CLAUDE_CODE_PRINT_MODE),
         update_command: Some("claude update"),
         launch_args: &[],
@@ -217,6 +238,20 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // the workspace-write sandbox, which is the nearest thing to what the
         // other four do, since none of them has a sandbox to drop.
         bypass_flag: Some("--approve-for-me"),
+        // Run with 0.165.0. They outrank `approval_policy` and the sandbox mode of
+        // the user's config; what a read-only sandbox permits, and commands the
+        // user's own rules allow, still run unasked.
+        ask_first: Some(AskFirst {
+            args: &[
+                "--ask-for-approval",
+                "on-request",
+                "--sandbox",
+                "read-only",
+                "-c",
+                "approvals_reviewer=user",
+            ],
+            env: &[],
+        }),
         print_mode: Some(CODEX_PRINT_MODE),
         update_command: Some("codex update"),
         launch_args: &[],
@@ -229,6 +264,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
         install_windows: "irm https://antigravity.google/cli/install.ps1 | iex",
         bypass_flag: Some("--dangerously-skip-permissions"),
+        // Only a settings file makes `agy` ask, and nobody checked what it does to
+        // an interactive start.
+        ask_first: None,
         print_mode: Some(ANTIGRAVITY_PRINT_MODE),
         update_command: Some("agy update"),
         launch_args: &[],
@@ -241,6 +279,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://gh.io/copilot-install | bash",
         install_windows: "winget install GitHub.Copilot",
         bypass_flag: Some("--allow-all"),
+        // Copilot asks by default, but takes no argument that outranks the
+        // approvals the user saved.
+        ask_first: None,
         print_mode: Some(COPILOT_PRINT_MODE),
         update_command: Some("copilot update"),
         launch_args: &[],
@@ -259,6 +300,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // table: `--auto` auto-approves everything *except* what the user has
         // explicitly denied, so a deny-list still holds under it.
         bypass_flag: Some("--auto"),
+        // `OPENCODE_PERMISSION` is documented for opencode 1.x only, and nobody
+        // checked that it outranks the user's config.
+        ask_first: None,
         print_mode: Some(OPENCODE_PRINT_MODE),
         update_command: Some("opencode upgrade"),
         launch_args: &[],
@@ -273,6 +317,9 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // The interactive `droid` takes no autonomy flag (0.137): its levels
         // belong to `droid exec` and to the TUI's own mode switch.
         bypass_flag: None,
+        // Only a settings file makes `droid` ask, and nobody checked what it does
+        // to an interactive start.
+        ask_first: None,
         print_mode: Some(DROID_PRINT_MODE),
         update_command: Some("droid update"),
         launch_args: &[],
@@ -286,6 +333,8 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_windows: "npm install -g @earendil-works/pi-coding-agent",
         // Pi never asks before it acts, so there is nothing to bypass.
         bypass_flag: None,
+        // Pi never asks, whatever it is started with.
+        ask_first: None,
         print_mode: Some(PI_PRINT_MODE),
         update_command: Some("pi update self"),
         launch_args: &[],
@@ -301,6 +350,11 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "npm install -g @google/gemini-cli",
         install_windows: "npm install -g @google/gemini-cli",
         bypass_flag: Some("--yolo"),
+        // From Gemini CLI's docs, not run. The user's own policy rules still apply.
+        ask_first: Some(AskFirst {
+            args: &["--approval-mode", "default"],
+            env: &[],
+        }),
         print_mode: None,
         // Gemini CLI has no update command: it updates itself, or through the
         // package manager that installed it, which this editor cannot tell.
@@ -319,6 +373,8 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // Like opencode's `--auto`, not the others' posture: `--force` runs
         // every command "unless explicitly denied", so a deny rule still holds.
         bypass_flag: Some("--force"),
+        // Unknown: Cursor's docs could not be read.
+        ask_first: None,
         print_mode: None,
         update_command: Some("cursor-agent update"),
         launch_args: &[],
@@ -333,6 +389,8 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // Amp's `--help` lists no such flag, only the `amp.dangerouslyAllowAll`
         // setting, which this editor does not write.
         bypass_flag: None,
+        // Amp never asks, whatever it is started with.
+        ask_first: None,
         print_mode: None,
         update_command: Some("amp update"),
         launch_args: &[],
@@ -348,6 +406,12 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         // own config or the environment, and its default mode already acts
         // without asking.
         bypass_flag: None,
+        // From goose's docs, not run: the environment outranks its config. A tool
+        // the user marked "Always Allow" still runs unasked.
+        ask_first: Some(AskFirst {
+            args: &[],
+            env: &[("GOOSE_MODE", "approve")],
+        }),
         print_mode: None,
         update_command: Some("goose update"),
         // A bare `goose` opens `goose configure`; the chat is `goose session`.
@@ -361,6 +425,11 @@ pub const BUILTIN_AGENTS: &[BuiltinAgent] = &[
         install_unix: "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash",
         install_windows: "irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex",
         bypass_flag: Some("--yolo"),
+        // From Qwen Code's docs, not run. Tools the user allowed still run unasked.
+        ask_first: Some(AskFirst {
+            args: &["--approval-mode", "default"],
+            env: &[],
+        }),
         print_mode: None,
         // Before 0.20 `qwen update` was read as a prompt; 0.30 lists the command.
         update_command: Some("qwen update"),
@@ -2868,6 +2937,60 @@ mod tests {
                  no such flag, say so here rather than leaving it undecided",
                 agent.id
             );
+        }
+    }
+
+    /// A wrong value here starts an agent on a stranger's text that does not
+    /// ask, so every one is pinned, and so is that there is none.
+    #[test]
+    fn every_known_agent_has_a_decided_way_of_being_made_to_ask() {
+        type Decision = (
+            &'static [&'static str],
+            &'static [(&'static str, &'static str)],
+        );
+        let decided: &[(&str, Decision)] = &[
+            (
+                CLAUDE_CODE_AGENT_ID,
+                (&["--permission-mode", "default"], &[]),
+            ),
+            (
+                CODEX_AGENT_ID,
+                (
+                    &[
+                        "--ask-for-approval",
+                        "on-request",
+                        "--sandbox",
+                        "read-only",
+                        "-c",
+                        "approvals_reviewer=user",
+                    ],
+                    &[],
+                ),
+            ),
+            (GEMINI_AGENT_ID, (&["--approval-mode", "default"], &[])),
+            (QWEN_CODE_AGENT_ID, (&["--approval-mode", "default"], &[])),
+            (GOOSE_AGENT_ID, (&[], &[("GOOSE_MODE", "approve")])),
+        ];
+        for agent in crate::more_agents::known_agents() {
+            let expected = decided
+                .iter()
+                .find(|(id, _)| *id == agent.id)
+                .map(|(_, (args, env))| AskFirst { args, env });
+            assert_eq!(agent.ask_first, expected, "{}", agent.id);
+        }
+        for (id, _) in decided {
+            assert!(builtin_agent(id).is_some(), "{id} is not an agent");
+        }
+    }
+
+    /// The two would contradict each other on one command line.
+    #[test]
+    fn what_makes_an_agent_ask_is_never_what_stops_it_asking() {
+        for agent in crate::more_agents::known_agents() {
+            let (Some(ask_first), Some(bypass_flag)) = (agent.ask_first, agent.bypass_flag) else {
+                continue;
+            };
+            assert!(!ask_first.args.contains(&bypass_flag), "{}", agent.id);
         }
     }
 

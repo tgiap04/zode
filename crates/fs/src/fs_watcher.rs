@@ -671,10 +671,12 @@ mod tests {
     ) -> Vec<String> {
         let mut received = Vec::new();
         for (event, callbacks) in state.dispatches_for(event) {
+            // The paths here are written with `/` on every system, and what is
+            // joined to one takes the system's separator.
             let event_paths = event
                 .paths
                 .iter()
-                .map(|path| path.display().to_string())
+                .map(|path| path.display().to_string().replace('\\', "/"))
                 .collect::<Vec<_>>()
                 .join(" ");
             for callback in callbacks {

@@ -71,7 +71,9 @@ conversation list and the files named after it, together with the subagent
 conversations it ran. If `agy` has the conversation open, or is writing to that
 list at the time, the delete stops, changes nothing, and says so. **Neither can
 be undone.** A bulk delete says so explicitly whenever the sweep includes an
-opencode or Antigravity session.
+opencode or Antigravity session. **Delete all sessions for this project** leaves
+conversations that also belong to another folder, or where Zode cannot tell
+whether they do, and the question says how many.
 
 Deleting a session that is running in an open tab stops its agent and closes the
 tab first, then waits for the agent to exit, so it cannot write the session back.
@@ -94,8 +96,9 @@ somewhere else.
 
 The filter button narrows the list by agent, by when the session was last
 active, and by whether a tab is showing it. The search box finds words in what
-was said. Click a row to read the last few things you and the agent said;
-reading starts nothing.
+was said. One search reads at most 64 MB of a session and 512 MB in all, tool
+output included, so in a larger history some sessions are not searched. Click a
+row to read the last few things you and the agent said; reading starts nothing.
 
 ## Other CLIs
 

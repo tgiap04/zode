@@ -226,6 +226,19 @@ async fn run(
 }
 
 fn terminals_of(workspace: &Workspace, task: &TaskId, cx: &App) -> Vec<Entity<Terminal>> {
+    terminals_in(workspace, cx)
+        .into_iter()
+        .filter(|terminal| {
+            terminal
+                .read(cx)
+                .task()
+                .is_some_and(|state| &state.spawned_task.id == task)
+        })
+        .collect()
+}
+
+/// The terminals in the workspace's panes and in its terminal panel.
+pub(crate) fn terminals_in(workspace: &Workspace, cx: &App) -> Vec<Entity<Terminal>> {
     let docked = workspace
         .panel::<TerminalPanel>(cx)
         .map(|panel| {
@@ -248,12 +261,6 @@ fn terminals_of(workspace: &Workspace, task: &TaskId, cx: &App) -> Vec<Entity<Te
                 .collect::<Vec<_>>()
         })
         .map(|view| view.read(cx).terminal().clone())
-        .filter(|terminal| {
-            terminal
-                .read(cx)
-                .task()
-                .is_some_and(|state| &state.spawned_task.id == task)
-        })
         .collect()
 }
 
@@ -328,7 +335,10 @@ async fn ask(detail: &str, cx: &mut AsyncWindowContext) -> bool {
 #[cfg(test)]
 pub(crate) mod fake_tasks {
     use std::cell::{Cell, RefCell};
+    #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt as _;
     use std::process::ExitStatus;
     use std::rc::Rc;
 
@@ -361,10 +371,19 @@ pub(crate) mod fake_tasks {
         ) -> Task<Option<anyhow::Result<ExitStatus>>> {
             self.spawned.borrow_mut().push(task);
             match self.run.get() {
-                Run::Ends(code) => Task::ready(Some(Ok(ExitStatus::from_raw(code << 8)))),
+                Run::Ends(code) => Task::ready(Some(Ok(exit_status(code)))),
                 Run::Never => cx.background_executor().spawn(std::future::pending()),
             }
         }
+    }
+
+    fn exit_status(code: i32) -> ExitStatus {
+        // Unix keeps the exit code in the second byte of the raw status.
+        #[cfg(unix)]
+        let status = ExitStatus::from_raw(code << 8);
+        #[cfg(windows)]
+        let status = ExitStatus::from_raw(code as u32);
+        status
     }
 
     impl Tasks {

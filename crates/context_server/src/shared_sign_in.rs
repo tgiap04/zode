@@ -22,7 +22,10 @@ use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
-use crate::oauth::{self, OAuthDiscovery, OAuthSession, TokenRefused, WwwAuthenticate};
+use crate::{
+    oauth::{self, OAuthDiscovery, OAuthSession, TokenRefused, WwwAuthenticate},
+    sign_in_parts,
+};
 
 /// The one name items are kept under. Linux keeps an item for each address and
 /// name together.
@@ -244,8 +247,7 @@ impl SharedSignIns {
         // A renewal under way would otherwise put it back.
         let _lock = self.lock(address, cx).await?;
         let told = self.tell_of_change(address, cx).await;
-        self.credentials
-            .delete_credentials(&credentials_key(address), cx)
+        sign_in_parts::delete(self.credentials.as_ref(), &credentials_key(address), cx)
             .await
             .context("The sign-in could not be deleted from the system's credential store")?;
         told.context("The sign-in is deleted, but agents that are running can still use it")
@@ -285,17 +287,20 @@ impl SharedSignIns {
 
     async fn save(&self, address: &Url, session: &OAuthSession, cx: &AsyncApp) -> Result<()> {
         let session = serde_json::to_vec(session)?;
-        self.credentials
-            .write_credentials(&credentials_key(address), USERNAME, &session, cx)
-            .await
-            .context("The sign-in could not be saved to the system's credential store")
+        sign_in_parts::write(
+            self.credentials.as_ref(),
+            &credentials_key(address),
+            USERNAME,
+            &session,
+            cx,
+        )
+        .await
+        .context("The sign-in could not be saved to the system's credential store")
     }
 
     async fn load(&self, address: &Url, cx: &AsyncApp) -> Result<Option<OAuthSession>> {
-        let Some((_, session)) = self
-            .credentials
-            .read_credentials(&credentials_key(address), cx)
-            .await?
+        let Some(session) =
+            sign_in_parts::read(self.credentials.as_ref(), &credentials_key(address), cx).await?
         else {
             return Ok(None);
         };

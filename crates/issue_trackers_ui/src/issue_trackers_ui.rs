@@ -11,7 +11,6 @@ mod issue_view;
 mod issue_view_render;
 mod issues_view;
 mod issues_view_render;
-mod remote_markdown;
 
 use gpui::{App, AppContext as _, Context, Entity, Window, actions};
 use workspace::Workspace;

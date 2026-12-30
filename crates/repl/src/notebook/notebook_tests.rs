@@ -2239,6 +2239,80 @@ fn printed(text: &str) -> JupyterMessage {
     .into()
 }
 
+/// The text of each output of the first cell, as a save writes it.
+fn kept_texts(notebook: &mut TestNotebook<'_>) -> Vec<String> {
+    let cell = serde_json::to_value(&notebook.cells()[0]).expect("a cell serializes");
+    cell["outputs"]
+        .as_array()
+        .expect("a code cell has outputs")
+        .iter()
+        .map(|output| match &output["text"] {
+            serde_json::Value::Array(lines) => {
+                lines.iter().filter_map(|line| line.as_str()).collect()
+            }
+            text => text.as_str().unwrap_or_default().to_string(),
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn test_a_stream_that_does_not_end_keeps_its_end(cx: &mut TestAppContext) {
+    const DROPPED: &str = "The beginning of this output was dropped, as it is too long to keep.";
+    const LIMIT: usize = 8 * 1024 * 1024;
+
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    let request = notebook.run(0, &mut requests);
+    let chunk = "a line of the log\n".repeat(64 * 1024);
+
+    notebook.reply(&request, printed("the first line\n"));
+    for _ in 0..7 {
+        notebook.reply(&request, printed(&chunk));
+    }
+    let shown = notebook.shown_outputs(0);
+    assert!(!shown[0].starts_with(DROPPED), "nothing was dropped yet");
+    assert!(kept_texts(&mut notebook)[0].starts_with("the first line\n"));
+
+    for _ in 0..2 {
+        notebook.reply(&request, printed(&chunk));
+    }
+    notebook.reply(&request, printed("the result\n"));
+
+    let kept = kept_texts(&mut notebook);
+    assert_eq!(kept.len(), 1, "what arrives in a row is one output");
+    assert!(kept[0].len() <= LIMIT, "{}", kept[0].len());
+    assert!(!kept[0].contains("the first line"));
+    assert!(kept[0].starts_with("a line of the log\n"));
+    assert!(kept[0].ends_with("a line of the log\nthe result\n"));
+    let shown = notebook.shown_outputs(0);
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].starts_with(DROPPED), "{:?}", &shown[0][..80]);
+    assert!(shown[0].ends_with("the result"));
+    assert_eq!(shown[0].matches(DROPPED).count(), 1);
+}
+
+#[gpui::test]
+async fn test_one_very_long_reply_keeps_its_end(cx: &mut TestAppContext) {
+    const DROPPED: &str = "The beginning of this output was dropped, as it is too long to keep.";
+    const LIMIT: usize = 8 * 1024 * 1024;
+
+    let mut notebook = open_notebook(&three_cells(), cx).await;
+    let mut requests = start_fake_kernel(&mut notebook);
+    let request = notebook.run(0, &mut requests);
+    let text = "a line of the log\n".repeat(LIMIT / 16) + "the result\n";
+
+    notebook.reply(&request, printed(&text));
+    notebook.reply(&request, printed("and more\n"));
+
+    let kept = kept_texts(&mut notebook);
+    assert_eq!(kept.len(), 1, "what arrives in a row is one output");
+    assert!(kept[0].len() <= LIMIT, "{}", kept[0].len());
+    assert!(kept[0].ends_with("the result\nand more\n"));
+    let shown = notebook.shown_outputs(0);
+    assert!(shown[0].starts_with(DROPPED), "{:?}", &shown[0][..80]);
+    assert!(shown[0].ends_with("and more"));
+}
+
 fn displayed(text: &str, display_id: Option<&str>) -> JupyterMessage {
     let mut display = DisplayData::from(vec![MediaType::Plain(text.to_string())]);
     display.transient = display_id.map(|display_id| Transient {

@@ -295,7 +295,7 @@ pub fn main(socket: &str) {
     use std::io::{self, Read, Write};
     use std::process::exit;
 
-    let mut stream = match UnixStream::connect(socket) {
+    let stream = match UnixStream::connect(socket) {
         Ok(stream) => stream,
         Err(err) => {
             eprintln!("Error connecting to socket {}: {}", socket, err);
@@ -317,20 +317,76 @@ pub fn main(socket: &str) {
         buffer.push(b'\0');
     }
 
-    if let Err(err) = stream.write_all(&buffer) {
-        eprintln!("Error writing to socket: {}", err);
-        exit(1);
-    }
-
-    let mut response = Vec::new();
-    if let Err(err) = stream.read_to_end(&mut response) {
-        eprintln!("Error reading from socket: {}", err);
-        exit(1);
-    }
+    let response = match exchange(stream, &buffer) {
+        Ok(response) => response,
+        Err(err) => {
+            eprintln!("{}", err);
+            exit(1);
+        }
+    };
 
     if let Err(err) = io::stdout().write_all(&response) {
         eprintln!("Error writing to stdout: {}", err);
         exit(1);
+    }
+}
+
+/// Sends `request` and reads the answer until the other side closes.
+fn exchange(stream: net::UnixStream, request: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, Read, Write};
+
+    // On Windows a blocking read of the whole stream can sleep through the
+    // other side's close; the read half waits in a way that cannot.
+    #[cfg(target_os = "windows")]
+    let (mut reader, mut writer) = stream.into_split();
+    #[cfg(not(target_os = "windows"))]
+    let (mut reader, mut writer) = (&stream, &stream);
+    writer
+        .write_all(request)
+        .map_err(|err| Error::new(err.kind(), format!("Error writing to socket: {err}")))?;
+    let mut response = Vec::new();
+    reader
+        .read_to_end(&mut response)
+        .map_err(|err| Error::new(err.kind(), format!("Error reading from socket: {err}")))?;
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        sync::mpsc,
+        time::Duration,
+    };
+
+    use net::{UnixListener, UnixStream};
+
+    /// On Windows a read posted just as the other side closes could sleep for
+    /// good, which one connection in a few hundred manages.
+    #[test]
+    fn the_helper_reads_every_answer_to_its_end() {
+        let directory = tempfile::tempdir().unwrap();
+        for connection in 0..3000 {
+            let path = directory.path().join(format!("{connection}.sock"));
+            let listener = UnixListener::bind(&path).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 8];
+                let length = stream.read(&mut request).unwrap();
+                stream.write_all(&request[..length]).unwrap();
+            });
+            let stream = UnixStream::connect(&path).unwrap();
+            let (ended_tx, ended) = mpsc::channel();
+            std::thread::spawn(move || {
+                ended_tx.send(super::exchange(stream, b"secret\0")).ok();
+            });
+
+            let answer = ended
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("connection {connection}: the read never ended"));
+            assert_eq!(answer.unwrap(), b"secret\0", "connection {connection}");
+            server.join().unwrap();
+        }
     }
 }
 

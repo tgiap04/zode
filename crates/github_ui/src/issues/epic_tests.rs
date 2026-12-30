@@ -8,10 +8,12 @@ use github::{
 };
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use workspace::Workspace;
+use workspace::notifications::NotificationId;
 
 use crate::github_view::DetailKey;
 use crate::github_view_session::test_session;
 use crate::issues::epic_tree::{ChildrenLoad, ListEntry, progress_label};
+use crate::issues::issue_actions::ignored_notice;
 use crate::issues::issue_editor::CreateIssueDialog;
 use crate::issues::issue_type_picker::type_choices;
 use crate::issues::issues_test_support::{context, init, repository, workspace_window};
@@ -789,5 +791,109 @@ async fn parent_child_and_plain_rows_line_up(cx: &mut TestAppContext) {
         child.left() - parent.left(),
         parent.size.width + gpui::px(ui::design_metrics::github::ISSUE_ROW_GAP),
         "one step in: under the parent's title"
+    );
+}
+
+/// The dialog outlives the tab it was opened from, and then has nowhere in
+/// it to say that the issue it created did not become a sub-issue.
+#[gpui::test]
+async fn a_sub_issue_the_dialog_could_not_add_is_said_once_the_tab_is_closed(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    // One short of GitHub's most, so that the dialog still opens.
+    let fake = (100..199).fold(
+        FakeGithubBackend::new()
+            .with_issue(&repository(), fake_issue(1, "Epic"))
+            .with_issue(&repository(), fake_issue(4, "Fourth")),
+        |fake, number| fake.with_sub_issue(&repository(), 1, fake_issue(number, "Filler")),
+    );
+    let fake = Arc::new(fake);
+    let view = open_detail(&workspace, fake.clone(), 1, cx);
+    view.update_in(cx, |view, window, cx| view.create_sub_issue(window, cx));
+    cx.run_until_parked();
+    let dialog = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<CreateIssueDialog>(cx)
+        })
+        .expect("the New issue dialog is open");
+    let title: Entity<Editor> = dialog.read_with(cx, |dialog, _| dialog.title.clone());
+    title.update_in(cx, |editor, window, cx| {
+        editor.set_text("A step", window, cx)
+    });
+    // Someone else takes the last place while the dialog is being filled in.
+    fake.add_sub_issue(&repository(), 1, fake_issue(4, "Fourth").id)
+        .now_or_never()
+        .expect("the fake answers at once")
+        .expect("added");
+
+    let closed = view.downgrade();
+    workspace.update_in(cx, move |workspace, window, cx| {
+        dialog.update(cx, |dialog, cx| dialog.submit(cx));
+        let pane = workspace.pane_for(&view).expect("the tab is in a pane");
+        pane.update(cx, |pane, cx| {
+            pane.remove_item(view.entity_id(), false, false, window, cx)
+        });
+    });
+    cx.update(|_, _| {});
+    assert!(closed.upgrade().is_none(), "the closed tab is let go");
+    cx.run_until_parked();
+
+    let full = GithubError::Rejected {
+        message: "Parent cannot have more than 100 sub-issues".to_string(),
+    };
+    let message = format!(
+        "octo/repo#1: Created #5, but could not add it as a sub-issue: {}",
+        sub_issue_write_error(&full)
+    );
+    let said = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
+    assert_eq!(said, [NotificationId::named(message.into())]);
+}
+
+/// Linked all the same, the new sub-issue lacks what GitHub dropped from it,
+/// and the tab that would have said so is gone.
+#[gpui::test]
+async fn what_github_ignored_on_a_new_sub_issue_is_said_once_the_tab_is_closed(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(epic_fake());
+    let view = open_detail(&workspace, fake.clone(), 1, cx);
+    view.update_in(cx, |view, window, cx| view.create_sub_issue(window, cx));
+    cx.run_until_parked();
+    let dialog = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<CreateIssueDialog>(cx)
+        })
+        .expect("the New issue dialog is open");
+    let title: Entity<Editor> = dialog.read_with(cx, |dialog, _| dialog.title.clone());
+    title.update_in(cx, |editor, window, cx| {
+        editor.set_text("A step", window, cx)
+    });
+    // No such milestone: GitHub creates the issue without it.
+    dialog.update(cx, |dialog, cx| dialog.set_milestone(Some(99), cx));
+
+    let closed = view.downgrade();
+    workspace.update_in(cx, move |workspace, window, cx| {
+        dialog.update(cx, |dialog, cx| dialog.submit(cx));
+        let pane = workspace.pane_for(&view).expect("the tab is in a pane");
+        pane.update(cx, |pane, cx| {
+            pane.remove_item(view.entity_id(), false, false, window, cx)
+        });
+    });
+    cx.update(|_, _| {});
+    assert!(closed.upgrade().is_none(), "the closed tab is let go");
+    cx.run_until_parked();
+
+    let ignored =
+        ignored_notice(&["milestone"], "octocat", &repository()).expect("something was ignored");
+    let said = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
+    assert_eq!(
+        said,
+        [NotificationId::named(
+            format!("octo/repo#1: Created #6. {ignored}").into()
+        )]
     );
 }

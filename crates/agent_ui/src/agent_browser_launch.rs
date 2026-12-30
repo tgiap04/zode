@@ -10,10 +10,12 @@ use gpui::{App, BackgroundExecutor, Context, SharedString, Task, WeakEntity, Win
 use project::{Project, agent_server_store::AgentId};
 use remote::{RemoteConnectionOptions, WslConnectionOptions};
 use std::{
+    fs::File,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
+use util::ResultExt as _;
 use workspace::{AgentBrowserToolsServer, AgentDeviceTab, AgentDeviceTools, Workspace};
 
 /// The first word that parses as a version decides: the CLI may print its
@@ -136,7 +138,7 @@ pub(crate) struct McpServers {
 /// its config was written to.
 pub(crate) struct McpKeepAlive {
     _servers: Vec<AgentBrowserToolsServer>,
-    _config_dir: tempfile::TempDir,
+    _config_dir: ConfigDirectory,
 }
 
 /// Waits for Zode's servers and writes the config the agent reads them and the
@@ -222,18 +224,121 @@ pub(crate) async fn connect_mcp_servers(
     ))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// What a test that calls `init` has swept in place of the real temporary
+    /// folder, which is the developer's own.
+    static SWEPT_IN_TESTS: std::cell::RefCell<Option<PathBuf>> = Default::default();
+}
+
+const DIRECTORY_PREFIX: &str = "zode-mcp-";
+/// Locked for as long as the directory it is in is in use, and written to once
+/// it is locked.
+const IN_USE_FILE: &str = "zode-in-use.lock";
+
+struct ConfigDirectory {
+    // Before the directory, so that it is closed by the time that is removed.
+    _in_use: Option<File>,
+    directory: tempfile::TempDir,
+}
+
+impl ConfigDirectory {
+    fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+/// What a test has swept when it is asked to sweep the real temporary folder:
+/// nothing, unless it named a folder of its own.
+#[cfg(any(test, feature = "test-support"))]
+fn swept_in_tests(temporary: &Path) -> Option<PathBuf> {
+    if temporary == std::env::temp_dir() {
+        SWEPT_IN_TESTS.with_borrow(Clone::clone)
+    } else {
+        Some(temporary.to_path_buf())
+    }
+}
+
+/// Removes the MCP config directories in `temporary`, keys and all, whose Zode
+/// ended without removing them. One whose owner cannot be told is left. Blocking.
+pub(crate) fn delete_abandoned_config_directories(temporary: &Path) {
+    // Tests call `init`, which passes the real temporary folder.
+    #[cfg(any(test, feature = "test-support"))]
+    let Some(temporary) = &swept_in_tests(temporary) else {
+        return;
+    };
+    let entries = match std::fs::read_dir(temporary) {
+        Ok(entries) => entries,
+        Err(error) => {
+            log::warn!(
+                "looking for old MCP config in {}: {error}",
+                temporary.display()
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let is_ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(DIRECTORY_PREFIX))
+            // The entry's own type: a link to a directory is none.
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let path = entry.path();
+        if is_ours
+            && is_abandoned(&path)
+            && let Err(error) = std::fs::remove_dir_all(&path)
+            // Another Zode starting now may have been first.
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("removing old MCP config {}: {error}", path.display());
+        }
+    }
+}
+
+/// Whether the Zode that made `directory` is gone: the lock it took is free.
+fn is_abandoned(directory: &Path) -> bool {
+    let in_use = directory.join(IN_USE_FILE);
+    if !std::fs::symlink_metadata(&in_use).is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    // Never created here: a directory without one is to stay without one.
+    let Ok(file) = File::options().read(true).write(true).open(&in_use) else {
+        return false;
+    };
+    // It is empty from being made until it has been locked.
+    file.try_lock().is_ok() && file.metadata().is_ok_and(|metadata| metadata.len() > 0)
+}
+
+fn mark_in_use(directory: &Path) -> anyhow::Result<File> {
+    let file = agent_toolkit::store::lock(&directory.join(IN_USE_FILE))?;
+    std::io::Write::write_all(&mut &file, b"in use")?;
+    Ok(file)
+}
+
 /// A temporary directory of this user's only: their servers come with keys.
 /// Windows and macOS keep each user's temporary files apart. Linux has one
 /// `/tmp` for all, and `tempfile` leaves the mode to the umask unless told.
-fn private_directory() -> std::io::Result<tempfile::TempDir> {
+fn private_directory() -> std::io::Result<ConfigDirectory> {
+    private_directory_in(&std::env::temp_dir())
+}
+
+fn private_directory_in(temporary: &Path) -> std::io::Result<ConfigDirectory> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix("zode-mcp-");
+    builder.prefix(DIRECTORY_PREFIX);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    builder.tempdir()
+    let directory = builder.tempdir_in(temporary)?;
+    // Without the lock the agent has its servers all the same; only a Zode that
+    // is killed leaves the directory behind.
+    let in_use = mark_in_use(directory.path()).log_err();
+    Ok(ConfigDirectory {
+        _in_use: in_use,
+        directory,
+    })
 }
 
 fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
@@ -518,6 +623,116 @@ mod tests {
         executor.advance_clock(CONNECT_TIMEOUT + Duration::from_secs(1));
         cx.run_until_parked();
         assert!(launch.await, "the agent starts, without tools");
+    }
+
+    /// A folder as a Zode that was killed leaves it.
+    fn left_behind(temporary: &Path) -> PathBuf {
+        let ConfigDirectory { _in_use, directory } = private_directory_in(temporary).unwrap();
+        std::fs::write(directory.path().join("claude-mcp.json"), "a key").unwrap();
+        drop(_in_use);
+        directory.keep()
+    }
+
+    #[test]
+    fn only_folders_no_running_zode_holds_are_removed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let temporary = temporary.path();
+        let abandoned = left_behind(temporary);
+        let in_use = private_directory_in(temporary).unwrap();
+
+        // One of a Zode that keeps no lock file, or not this code's at all.
+        let without_lock = temporary.join("zode-mcp-without-lock");
+        std::fs::create_dir(&without_lock).unwrap();
+        std::fs::write(without_lock.join("claude-mcp.json"), "a key").unwrap();
+        // Made, and not locked yet.
+        let being_made = temporary.join("zode-mcp-being-made");
+        std::fs::create_dir(&being_made).unwrap();
+        std::fs::write(being_made.join(IN_USE_FILE), "").unwrap();
+
+        let renamed = |name: &str, parent: &Path| {
+            std::fs::create_dir_all(parent).unwrap();
+            let to = parent.join(name);
+            std::fs::rename(left_behind(temporary), &to).unwrap();
+            to
+        };
+        let another_prefix = renamed("zode-one-off-mcp", temporary);
+        let further_down = renamed("zode-mcp-nested", &temporary.join("someone-elses"));
+        let file = temporary.join("zode-mcp-file");
+        std::fs::write(&file, "").unwrap();
+
+        delete_abandoned_config_directories(temporary);
+
+        assert!(!abandoned.exists(), "no Zode holds it");
+        assert!(in_use.path().exists(), "a running Zode holds it");
+        for kept in [
+            &without_lock,
+            &being_made,
+            &another_prefix,
+            &further_down,
+            &file,
+        ] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
+        assert!(without_lock.join("claude-mcp.json").exists());
+        assert!(
+            !without_lock.join(IN_USE_FILE).exists(),
+            "judging leaves no trace"
+        );
+
+        let path = in_use.path().to_path_buf();
+        drop(in_use);
+        assert!(!path.exists(), "the keys in it go with the tab");
+    }
+
+    #[cfg(unix)]
+    fn link_folder(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::disallowed_methods, reason = "a test may block")]
+    fn link_folder(target: &Path, link: &Path) {
+        // A junction, unlike a symbolic link, needs no privilege.
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    #[test]
+    fn a_link_is_not_followed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = left_behind(elsewhere.path());
+        let link = temporary.path().join("zode-mcp-link");
+        link_folder(&target, &link);
+
+        delete_abandoned_config_directories(temporary.path());
+
+        assert!(target.join("claude-mcp.json").exists());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+    }
+
+    #[gpui::test]
+    async fn starting_zode_removes_what_a_killed_one_left(cx: &mut gpui::TestAppContext) {
+        let temporary = tempfile::tempdir().unwrap();
+        let abandoned = left_behind(temporary.path());
+        SWEPT_IN_TESTS.set(Some(temporary.path().to_path_buf()));
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            crate::init(cx);
+        });
+        cx.run_until_parked();
+        SWEPT_IN_TESTS.set(None);
+        assert!(!abandoned.exists());
+        // What every other test that calls `init` gets.
+        assert_eq!(swept_in_tests(&std::env::temp_dir()), None);
     }
 
     #[cfg(unix)]

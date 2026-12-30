@@ -1,9 +1,9 @@
 //! Every change the table makes to the source editor's buffer, and what is said when one is
 //! not made.
 
-use std::{fmt, slice::from_ref};
+use std::fmt;
 
-use gpui::{ClipboardItem, Context, ElementId, Window};
+use gpui::{App, ClipboardItem, Context, ElementId, EntityId, Window};
 use i18n::{t, tr};
 use text::BufferSnapshot;
 use util::ResultExt as _;
@@ -11,15 +11,17 @@ use workspace::{Toast, item::ItemEvent, notifications::NotificationId};
 
 use crate::{
     CsvPreviewView, can_add_column,
-    delimiter::is_tsv,
+    delimiter::{Delimiter, is_tsv},
     editing::{
-        Side, TextEdit, delete_column_edits, delete_row_edit, insert_column_edits, insert_row_edit,
-        keeps_delimiter, write_cell_edit, write_quoted_cell_edit,
+        Side, TextEdit, delete_column_edits, delete_row_edit, first_that_keeps_delimiter,
+        insert_column_edits, insert_row_edit, is_split_alike, write_cell_edit,
+        write_quoted_cell_edit,
     },
     moving::{move_row_edits, swap_column_edits},
     parser::ParsedRecord,
     targets::{CellTarget, RecordTarget},
     types::{AnyColumn, DataRow, DisplayRow},
+    waiting::WaitingAction,
 };
 
 /// How much of a value that was not written is shown; all of it can be copied.
@@ -35,6 +37,9 @@ pub(crate) enum WriteFailure {
     UnterminatedQuote,
     DelimiterWouldChange,
     RowsSorted,
+    KeepsChanging,
+    Reloaded,
+    TableClosed,
 }
 
 impl fmt::Display for WriteFailure {
@@ -49,6 +54,9 @@ impl fmt::Display for WriteFailure {
                 t("the file would then be opened with another delimiter")
             }
             WriteFailure::RowsSorted => t("rows cannot be moved while the table is sorted"),
+            WriteFailure::KeepsChanging => t("the file keeps changing"),
+            WriteFailure::Reloaded => t("the file was reloaded first"),
+            WriteFailure::TableClosed => t("the table was closed first"),
         })
     }
 }
@@ -73,8 +81,94 @@ pub(crate) enum TableOperation {
 pub(crate) struct OwnWrite {
     /// The buffer right after the write.
     pub source: BufferSnapshot,
-    /// `None` when it was one cell, which moves nothing.
-    change: Option<Change>,
+    effect: WriteEffect,
+}
+
+/// What a write does to the table, told by where things were before it.
+pub(crate) enum WriteEffect {
+    /// One cell, which moves nothing.
+    Cell {
+        record_index: usize,
+        column: AnyColumn,
+        value: String,
+    },
+    Operation(Change),
+}
+
+/// Something to be written, with where.
+#[derive(Clone)]
+pub(crate) enum TableChange {
+    Cell {
+        target: CellTarget,
+        value: String,
+        /// Whether the user typed the value, and so gets it back if it cannot be written.
+        is_typed: bool,
+    },
+    Operation {
+        operation: TableOperation,
+        target: RecordTarget,
+        column: Option<AnyColumn>,
+    },
+}
+
+impl TableChange {
+    pub(crate) fn into_typed_value(self) -> Option<String> {
+        match self {
+            TableChange::Cell {
+                value,
+                is_typed: true,
+                ..
+            } => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn target_mut(&mut self) -> (&mut RecordTarget, Option<&mut AnyColumn>) {
+        match self {
+            TableChange::Cell { target, .. } => (&mut target.record, Some(&mut target.column)),
+            TableChange::Operation { target, column, .. } => (target, column.as_mut()),
+        }
+    }
+
+    /// Whether it is about its column. An operation on a row only remembers the one it was asked
+    /// for from.
+    pub(crate) fn needs_column(&self) -> bool {
+        match self {
+            TableChange::Cell { .. } => true,
+            TableChange::Operation { operation, .. } => operation.moves_columns(),
+        }
+    }
+
+    fn is_move(&self) -> bool {
+        match self {
+            TableChange::Cell { .. } => false,
+            TableChange::Operation { operation, .. } => operation.is_move(),
+        }
+    }
+}
+
+/// Edits that make a change to the table's text, the best first: the first that leaves the file
+/// split the way it is gets made.
+struct PlannedChange {
+    candidates: Vec<Vec<TextEdit>>,
+    effect: WriteEffect,
+}
+
+/// A planned change to a large file, which has to be parsed to tell whether it stays split the
+/// way it is.
+pub(crate) struct DelimiterCheck {
+    pub source: BufferSnapshot,
+    pub candidates: Vec<Vec<TextEdit>>,
+    pub delimiter: Delimiter,
+    pub extension: Option<String>,
+    pub effect: WriteEffect,
+}
+
+pub(crate) enum Attempt {
+    Made,
+    /// The file already reads that way.
+    Needless,
+    NeedsCheck(DelimiterCheck),
 }
 
 /// An operation on rows or columns, and where it was done.
@@ -88,21 +182,48 @@ pub(crate) struct Change {
 }
 
 impl OwnWrite {
+    fn change(&self) -> Option<Change> {
+        match self.effect {
+            WriteEffect::Cell { .. } => None,
+            WriteEffect::Operation(change) => Some(change),
+        }
+    }
+
+    /// The value written into `column` of the record at `record_index`, if that is what it was.
+    fn value_of(&self, record_index: usize, column: AnyColumn) -> Option<&str> {
+        match &self.effect {
+            WriteEffect::Cell {
+                record_index: written_record,
+                column: written_column,
+                value,
+            } if *written_record == record_index && *written_column == column => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Where the write took `column`.
+    pub(crate) fn moved_column(&self, column: AnyColumn) -> Option<AnyColumn> {
+        let Some(change) = self.change() else {
+            return Some(column);
+        };
+        change
+            .operation
+            .moved_column(change.column, column.0)
+            .map(AnyColumn)
+    }
+
     /// Where the write took the cell that was in `column` of the record at `record_index`.
     pub(crate) fn moved(
         &self,
         (record_index, column): (usize, AnyColumn),
     ) -> Option<(usize, AnyColumn)> {
-        let column = match self.change {
-            Some(change) => change.operation.moved_column(change.column, column.0)?,
-            None => column.0,
-        };
-        Some((self.moved_record(record_index)?, AnyColumn(column)))
+        let column = self.moved_column(column)?;
+        Some((self.moved_record(record_index)?, column))
     }
 
     /// Where the write took the record at `record_index`.
     pub(crate) fn moved_record(&self, record_index: usize) -> Option<usize> {
-        let Some(change) = self.change else {
+        let Some(change) = self.change() else {
             return Some(record_index);
         };
         change
@@ -112,7 +233,7 @@ impl OwnWrite {
 
     /// The row the write added, at the column it was asked for from.
     pub(crate) fn inserted_cell(&self) -> Option<(usize, AnyColumn)> {
-        let change = self.change?;
+        let change = self.change()?;
         let record_index = match change.operation {
             TableOperation::InsertRowAbove => change.record_index,
             TableOperation::InsertRowBelow => change.record_index + 1,
@@ -122,9 +243,8 @@ impl OwnWrite {
     }
 
     pub(crate) fn is_move(&self) -> bool {
-        self.change.is_some_and(|change| {
-            change.operation.moves_rows() || change.operation.is_column_move()
-        })
+        self.change()
+            .is_some_and(|change| change.operation.is_move())
     }
 }
 
@@ -170,6 +290,10 @@ impl TableOperation {
         )
     }
 
+    fn is_move(self) -> bool {
+        self.moves_rows() || self.is_column_move()
+    }
+
     fn is_column_move(self) -> bool {
         matches!(
             self,
@@ -207,6 +331,11 @@ impl CsvPreviewView {
     pub(crate) fn is_writable(&self, cx: &Context<Self>) -> bool {
         let editor = self.editor_state().editor.read(cx);
         editor.buffer().read(cx).is_singleton() && !editor.read_only(cx)
+    }
+
+    pub(crate) fn buffer_snapshot(&self, cx: &Context<Self>) -> Option<BufferSnapshot> {
+        let buffer = self.editor_state().editor.read(cx).buffer().read(cx);
+        Some(buffer.as_singleton()?.read(cx).text_snapshot())
     }
 
     pub(crate) fn display_row_of_record(&self, record_index: usize) -> Option<DisplayRow> {
@@ -259,8 +388,19 @@ impl CsvPreviewView {
             return;
         }
         // Showing the last write here would parse the whole file on this thread at every repeat
-        // of a held key, so a move asked for before the table has caught up is dropped.
-        if self.own_write.is_some() {
+        // of a held key, so a move asked for before the table has caught up is dropped. A large
+        // file takes long enough to show that only the repeats are.
+        let is_repeated = if self.is_parsed_here(cx) {
+            self.own_write.is_some()
+        } else {
+            self.own_write.as_ref().is_some_and(OwnWrite::is_move)
+                || self
+                    .waiting
+                    .latest_changes()
+                    .flatten()
+                    .any(TableChange::is_move)
+        };
+        if is_repeated {
             return;
         }
         let Some(cell) = self.selected else {
@@ -291,56 +431,163 @@ impl CsvPreviewView {
         self.perform(operation, &target, Some(cell.column), window, cx);
     }
 
-    fn require_writable(&self, cx: &Context<Self>) -> Result<(), WriteFailure> {
+    pub(crate) fn require_writable(&self, cx: &Context<Self>) -> Result<(), WriteFailure> {
         self.is_writable(cx)
             .then_some(())
             .ok_or(WriteFailure::ReadOnly)
     }
 
-    /// Writes `value` into the targeted cell of the buffer as it is now.
-    pub(crate) fn write_cell(
+    /// Makes the change to the buffer as it is now, or has it wait until the table shows that.
+    /// One that waits and is then refused is reported by itself.
+    pub(crate) fn write(
         &mut self,
-        target: &CellTarget,
-        value: &str,
+        change: TableChange,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), WriteFailure> {
         self.require_writable(cx)?;
-        self.sync_contents(cx);
+        let is_made = self.catch_up(cx)
+            && match self.attempt(&change, window, cx)? {
+                Attempt::Made | Attempt::Needless => true,
+                Attempt::NeedsCheck(_) => false,
+            };
+        if !is_made {
+            self.wait_with(WaitingAction::Change(change), window, cx);
+        }
+        Ok(())
+    }
+
+    /// Makes the change, for a table that shows the buffer as it is.
+    pub(crate) fn attempt(
+        &mut self,
+        change: &TableChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Attempt, WriteFailure> {
+        self.require_writable(cx)?;
+        let extension = self.source_extension(cx);
+        let planned = match change {
+            TableChange::Cell { target, value, .. } => self.plan_cell(target, value)?,
+            TableChange::Operation {
+                operation,
+                target,
+                column,
+            } => Some(self.plan_operation(*operation, target, *column, extension.as_deref())?),
+        };
+        let Some(PlannedChange {
+            mut candidates,
+            effect,
+        }) = planned
+        else {
+            return Ok(Attempt::Needless);
+        };
+
+        let contents = &self.engine.contents;
+        let delimiter = contents.delimiter;
+        let source = contents.source.as_ref().ok_or(WriteFailure::RowGone)?;
+        let text = source.text();
+        let edits = if self.is_parsed_here(cx) {
+            first_that_keeps_delimiter(&text, candidates, delimiter, extension.as_deref())
+                .ok_or(WriteFailure::DelimiterWouldChange)?
+        } else if candidates
+            .first()
+            .is_some_and(|edits| is_split_alike(&text, edits, delimiter, extension.as_deref()))
+        {
+            candidates.swap_remove(0)
+        } else {
+            return Ok(Attempt::NeedsCheck(DelimiterCheck {
+                source: source.clone(),
+                candidates,
+                delimiter,
+                extension,
+                effect,
+            }));
+        };
+        self.make_change(edits, effect, window, cx);
+        Ok(Attempt::Made)
+    }
+
+    pub(crate) fn make_change(
+        &mut self,
+        edits: Vec<TextEdit>,
+        effect: WriteEffect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let WriteEffect::Operation(change) = effect {
+            self.shift_sorting(change.operation, change.column);
+        }
+        self.apply_edits(edits, effect, window, cx);
+    }
+
+    /// `None` when there is nothing to write.
+    fn plan_cell(
+        &self,
+        target: &CellTarget,
+        value: &str,
+    ) -> Result<Option<PlannedChange>, WriteFailure> {
         let record_index = match self.find_cell(target) {
             Ok(record_index) => record_index,
             // Nothing is lost when somebody else has already written the same.
-            Err(_) if self.already_written(target, value) => return Ok(()),
+            Err(_) if self.already_written(target, value) => return Ok(None),
             Err(failure) => return Err(failure),
         };
         let contents = &self.engine.contents;
-        if contents
+        let column = target.column.0;
+        let record = contents
             .records
             .get(record_index)
-            .is_some_and(|record| record.unterminated)
-        {
+            .ok_or(WriteFailure::RowGone)?;
+        let field = record.fields.get(column);
+        // What was asked for on what the table showed can be there by the time it is written.
+        if field.map_or("", |field| field.value.as_ref()) == value {
+            return Ok(None);
+        }
+        if record.unterminated {
             return Err(WriteFailure::UnterminatedQuote);
         }
-        let extension = self.source_extension(cx);
-        let text = contents
-            .source
-            .as_ref()
-            .ok_or(WriteFailure::RowGone)?
-            .text();
         let (records, delimiter) = (&contents.records, contents.delimiter);
-        let keeps = |edit: &TextEdit| {
-            keeps_delimiter(&text, from_ref(edit), delimiter, extension.as_deref())
-        };
-        let column = target.column.0;
-        let mut edit = write_cell_edit(records, record_index, column, value, delimiter)
+        let edit = write_cell_edit(records, record_index, column, value, delimiter)
             .ok_or(WriteFailure::UnterminatedQuote)?;
-        if !keeps(&edit) {
-            edit = write_quoted_cell_edit(records, record_index, column, value, delimiter)
-                .filter(keeps)
-                .ok_or(WriteFailure::DelimiterWouldChange)?;
+        let quoted = write_quoted_cell_edit(records, record_index, column, value, delimiter);
+        Ok(Some(PlannedChange {
+            candidates: [Some(edit), quoted]
+                .into_iter()
+                .flatten()
+                .map(|edit| vec![edit])
+                .collect(),
+            effect: WriteEffect::Cell {
+                record_index,
+                column: target.column,
+                value: value.to_string(),
+            },
+        }))
+    }
+
+    /// Whether the table still has something of its own to show or to do.
+    pub(crate) fn has_unshown_changes(&self) -> bool {
+        self.own_write.is_some()
+            || self.history_step.is_some()
+            || self.is_split_outdated
+            || !self.waiting.is_empty()
+    }
+
+    /// The value the table was told to write into a cell and does not show there yet. `None` too
+    /// when an undo or a redo leaves it in doubt.
+    pub(crate) fn unshown_value(&self, record_index: usize, column: AnyColumn) -> Option<String> {
+        for change in self.waiting.latest_changes() {
+            if let TableChange::Cell { target, value, .. } = change?
+                && target.column == column
+                && self.find_cell(target) == Ok(record_index)
+            {
+                return Some(value.clone());
+            }
         }
-        self.apply_edits(vec![edit], None, window, cx);
-        Ok(())
+        if self.history_step.is_some() {
+            return None;
+        }
+        let value = self.own_write.as_ref()?.value_of(record_index, column)?;
+        Some(value.to_string())
     }
 
     pub(crate) fn clear_selected_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -349,13 +596,20 @@ impl CsvPreviewView {
         let Some(cell) = self.selected else {
             return;
         };
-        if self.cell_value(cell).is_empty() {
+        // A cell that still shows as empty can have a value on its way.
+        let is_shown = self.is_parsed_here(cx) || !self.is_behind(cx);
+        if is_shown && self.waiting.is_empty() && self.cell_value(cell).is_empty() {
             return;
         }
         let Some(target) = self.cell_target(cell) else {
             return;
         };
-        if let Err(failure) = self.write_cell(&target, "", window, cx) {
+        let change = TableChange::Cell {
+            target,
+            value: String::new(),
+            is_typed: false,
+        };
+        if let Err(failure) = self.write(change, window, cx) {
             self.report_unwritten(failure, None, cx);
         }
     }
@@ -367,13 +621,23 @@ impl CsvPreviewView {
         typed: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.show_unwritten(failure, typed, cx.entity_id(), cx);
+    }
+
+    pub(crate) fn show_unwritten(
+        &mut self,
+        failure: WriteFailure,
+        typed: Option<String>,
+        view: EntityId,
+        cx: &mut App,
+    ) {
         log::warn!("The table did not write a change: {failure}");
         let toast = match typed {
             Some(typed) => {
                 // Each value gets a notice of its own: replacing one would lose what it holds.
                 self.unwritten_values += 1;
                 let id = NotificationId::composite::<UnwrittenChange>(ElementId::Name(
-                    format!("{}-{}", cx.entity_id(), self.unwritten_values).into(),
+                    format!("{view}-{}", self.unwritten_values).into(),
                 ));
                 let shown = util::truncate_and_trailoff(&typed, SHOWN_VALUE_CHARACTERS);
                 Toast::new(
@@ -411,43 +675,41 @@ impl CsvPreviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(failure) = self.require_writable(cx) {
-            self.report_unwritten(failure, None, cx);
-            return;
-        }
-        self.sync_contents(cx);
-        if operation.moves_rows() && self.engine.applied_sorting.is_some() {
-            self.report_unwritten(WriteFailure::RowsSorted, None, cx);
-            return;
-        }
-        let found = self.find_record(target).and_then(|record_index| {
-            if operation.moves_columns() {
-                self.require_same_columns(target)?;
-            }
-            Ok(record_index)
-        });
-        let record_index = match found {
-            Ok(record_index) => record_index,
-            Err(failure) => {
-                self.report_unwritten(failure, None, cx);
-                return;
-            }
+        let change = TableChange::Operation {
+            operation,
+            target: target.clone(),
+            column,
         };
+        if let Err(failure) = self.write(change, window, cx) {
+            self.report_unwritten(failure, None, cx);
+        }
+    }
+
+    fn plan_operation(
+        &self,
+        operation: TableOperation,
+        target: &RecordTarget,
+        column: Option<AnyColumn>,
+        extension: Option<&str>,
+    ) -> Result<PlannedChange, WriteFailure> {
+        if operation.moves_rows() && self.engine.applied_sorting.is_some() {
+            return Err(WriteFailure::RowsSorted);
+        }
+        let record_index = self.find_record(target)?;
+        if operation.moves_columns() {
+            self.require_same_columns(target)?;
+        }
         let destination =
             self.move_destination(operation, record_index, column.map_or(0, |column| column.0));
         let row_destination = destination
             .filter(|_| operation.moves_rows())
             .unwrap_or(record_index);
-        let extension = self.source_extension(cx);
-        let is_tsv = is_tsv(extension.as_deref());
+        let is_tsv = is_tsv(extension);
         let contents = &self.engine.contents;
-        let Some(source) = contents.source.as_ref() else {
-            return;
-        };
+        let source = contents.source.as_ref().ok_or(WriteFailure::RowGone)?;
         let records = &contents.records;
         if operation.reaches_unclosed_quote(records, record_index.max(row_destination)) {
-            self.report_unwritten(WriteFailure::UnterminatedQuote, None, cx);
-            return;
+            return Err(WriteFailure::UnterminatedQuote);
         }
         let (delimiter, column_count) = (contents.delimiter, contents.number_of_cols);
         let column = column.map(|column| column.0);
@@ -485,35 +747,28 @@ impl CsvPreviewView {
         };
         if edits.is_empty() {
             // The menu offers only what can be done, so the file is no longer what it was then.
-            let failure = if operation.moves_columns() {
+            return Err(if operation.moves_columns() {
                 WriteFailure::ColumnsChanged
             } else {
                 WriteFailure::RowChanged
-            };
-            self.report_unwritten(failure, None, cx);
-            return;
+            });
         }
-        if !keeps_delimiter(&text, &edits, delimiter, extension.as_deref()) {
-            self.report_unwritten(WriteFailure::DelimiterWouldChange, None, cx);
-            return;
-        }
-
-        let column = column.unwrap_or(0);
-        self.shift_sorting(operation, column);
-        let change = Change {
-            operation,
-            record_index,
-            column,
-            destination: row_destination,
-        };
-        self.apply_edits(edits, Some(change), window, cx);
+        Ok(PlannedChange {
+            candidates: vec![edits],
+            effect: WriteEffect::Operation(Change {
+                operation,
+                record_index,
+                column: column.unwrap_or(0),
+                destination: row_destination,
+            }),
+        })
     }
 
     /// Applies the edits to the source buffer, which the table shows as it is, as one undo step.
     fn apply_edits(
         &mut self,
         edits: Vec<TextEdit>,
-        change: Option<Change>,
+        effect: WriteEffect,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -530,16 +785,14 @@ impl CsvPreviewView {
             });
             editor.finalize_last_transaction(cx);
         });
-        let buffer = self.editor_state().editor.read(cx).buffer().read(cx);
-        self.own_write = buffer
-            .as_singleton()
-            .map(|buffer| buffer.read(cx).text_snapshot())
+        self.own_write = self
+            .buffer_snapshot(cx)
             // A write that left the buffer alone moved nothing either.
             .filter(|source| {
                 let shown = self.engine.contents.source.as_ref();
                 shown.is_none_or(|shown| shown.version() != source.version())
             })
-            .map(|source| OwnWrite { source, change });
+            .map(|source| OwnWrite { source, effect });
         self.parse_own_change(cx);
         cx.emit(ItemEvent::Edit);
         cx.emit(ItemEvent::UpdateTab);

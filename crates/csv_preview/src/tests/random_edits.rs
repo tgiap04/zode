@@ -582,10 +582,26 @@ fn pick_from_the_menu(
 
 #[gpui::test]
 async fn no_write_lands_on_another_of_many_identical_rows(cx: &mut TestAppContext) {
+    let tally = edit_identical_rows(open_preview("random.csv", "id,b,c\n", cx).await);
+    assert!(tally.not_opened >= 10, "too few of some: {tally:?}");
+}
+
+#[gpui::test]
+async fn no_write_to_a_large_file_lands_on_another_of_many_identical_rows(cx: &mut TestAppContext) {
+    let mut preview = open_preview("random.csv", "id,b,c\n", cx).await;
+    preview.treat_as_large();
+    let tally = edit_identical_rows(preview);
+    assert_eq!(
+        tally.not_opened, 0,
+        "a cell opens on what is shown: {tally:?}"
+    );
+}
+
+fn edit_identical_rows(preview: Preview) -> Tally {
     const SEEDS: u64 = 60;
     const STEPS: usize = 8;
     let mut run = Run {
-        preview: open_preview("random.csv", "id,b,c\n", cx).await,
+        preview,
         sheet: Sheet {
             byte_order_mark: false,
             rows: Vec::new(),
@@ -637,7 +653,6 @@ async fn no_write_lands_on_another_of_many_identical_rows(cx: &mut TestAppContex
 
     let counts = [
         tally.typed,
-        tally.not_opened,
         tally.cleared,
         tally.nothing_cleared,
         tally.operated,
@@ -648,4 +663,5 @@ async fn no_write_lands_on_another_of_many_identical_rows(cx: &mut TestAppContex
         counts.iter().all(|count| *count >= 10),
         "too few of some: {tally:?}"
     );
+    tally
 }

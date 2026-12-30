@@ -105,9 +105,9 @@ An agent tab started in a local or WSL project gets Zode's browser tools over MC
 | `browser_set_viewport`     | Shows the page at a [device size](#device-sizes)                                                  |
 | `browser_close`            | Closes the agent's current tab, unless it holds design notes you have not sent                    |
 
-The two lists keep their newest entries, at most 200 of them, and say when they were cut. With the `browser.devtools_capture` setting off, Zode records neither, and the two tools say so.
+The two lists keep their newest entries, at most 200 of them, and say when they were cut. With the `browser.devtools_capture` setting off, Zode records neither, and the two tools say so. The addresses in them have their secrets masked, as [the history](#the-toolbar) does.
 
-The tools reach only the tabs the agent opened with `browser_open`; your own tabs are never touched. They use the profile that new tabs in the project use, with its cookies, so a site you signed in to in Zode is signed in for the agent too: an agent running without permission prompts can act on that site as you. Page text the agent reads is the page's, not yours, and may try to steer it.
+The tools reach only the tabs the agent opened with `browser_open`; your own tabs are never touched. They use the profile that new tabs in the project use, with its cookies, so a site you signed in to in Zode is signed in for the agent too: an agent running without permission prompts can act on that site as you. Page text the agent reads is the page's, not yours, and may try to steer it. Zode marks text taken from a page as page content when it hands it to the agent.
 
 Claude Code, Codex, Copilot and opencode get the tools; Antigravity has no way to take an MCP server for one session and does not. The agent asks before its first use of each tool, as it does for any MCP tool, unless it runs without permission prompts. Check that the tools are there with `/mcp` in Claude Code, where the server is called `zode`.
 
@@ -129,7 +129,7 @@ Back, forward, reload (stop while loading), the address bar, the preview size, d
 
 As you type, the address bar suggests up to eight pages your tab's [profile](#profiles) has been to, by their title and address, those visited most and most lately first. Press `up` or `down` to pick one and `enter` to go there, or click it. `escape` closes the list. With nothing picked, `enter` goes by what you typed.
 
-A page counts as visited once the tab has stayed on it for a second. A page that then changes its address without loading anew adds one more entry, at its latest address. Each profile keeps its last 2,000 pages in a file on your computer, at most 200 of them from one site. Pages in a tab an agent opened are not kept. **Clear browsing data** deletes the history.
+A page counts as visited once the tab has stayed on it for a second. A page that then changes its address without loading anew adds one more entry, at its latest address. Each profile keeps its last 2,000 pages in a file on your computer, at most 200 of them from one site. Pages in a tab an agent opened are not kept. **Clear browsing data** deletes the history. An address is kept without its secrets. A user name and password in front of the host are removed. The values of parameters that only ever hold secrets, such as a token, a password, a secret or a signature, become `***`. The values of `code`, `key`, `state`, `nonce`, `auth`, `session`, `sessionid` and `sid` do so only when they are 16 characters or longer. The same holds after a `#`, hash routes included. A page title that is itself an address, as a page with no title of its own may be given, is masked the same way. A suggestion that had such a value opens with `***` in its place. Addresses kept by an earlier version are masked the same way when the history is read, and are saved masked at the next change.
 
 | Action                | macOS                                 | Linux, Windows               |
 | --------------------- | ------------------------------------- | ---------------------------- |
@@ -182,13 +182,13 @@ Zode can offer to save the passwords you sign in with, and fill them in from the
 }
 ```
 
-Passwords are kept encrypted on this computer, each profile apart, with the key in your system's keychain. A password is filled in only when you pick it, and only on the site it was saved for. Agents have no tool to read the saved ones, but one can read what is on a page it opened, a filled-in field included.
+Passwords are kept encrypted on this computer, each profile apart, with the key in your system's keychain. A password is filled in only when you pick it, and only on the site it was saved for. Agents have no tool to read the saved ones, but one can read what is on a page it opened, a filled-in field included. A copied password is cleared from the clipboard after a minute, or when you quit Zode, unless you have copied something else since. On Windows it is also kept out of the clipboard history and is not sent to your other devices.
 
 **Passwords** in the manager window lists them, copies one, adds one by hand, and imports the CSV file that browsers and password managers export. Delete that file afterwards: it is not encrypted.
 
 ### Extensions
 
-On Windows and Linux a profile can have Chrome extensions, such as React DevTools. In **Extensions**, paste a link to one in the Chrome Web Store, or choose the folder of one you are building. Zode lists every site it can read, what else it can do and what it may ask for later before you add it.
+On Windows and Linux a profile can have Chrome extensions, such as React DevTools. In **Extensions**, paste a link to one in the Chrome Web Store, or choose the folder of one you are building. Zode lists every site it can read, what else it can do and what it may ask for later before you add it. When adding it would replace an extension already installed in the profile, the offer names that one and its version, and the new one takes over what the old one kept.
 
 The extensions button in the toolbar lists the ones in use and opens their page or options. Extensions do not update by themselves; add one again to get its newest version. Parts of Chrome that Zode does not have, such as an extension's own toolbar popup, open as a page, and an extension that depends on them may not work.
 
@@ -208,7 +208,7 @@ Good to know:
 - A tab that plays audio or video is not [released while hidden](#memory), so that it does not stop.
 - A file the engine cannot show stays in its tab with a message saying so. It is not saved to your downloads folder.
 - A file's tab shows that file only: a link or a dropped file does not take it to another file on your machine.
-- In a remote project the file is copied to your machine first, which takes a moment. Files over 100 MiB are refused, and so is a fourth file while three are still being copied. The copy is deleted when the tab is closed, and such a tab is not reopened after a restart.
+- In a remote project the file is copied to your machine first, which takes a moment. Files over 100 MiB are refused, and so is a fourth file while three are still being copied. The limit also stops a file that grew after the project listed it. The copy is deleted when the tab is closed, and such a tab is not reopened after a restart.
 - If the connection to the remote machine is lost, a copy that is under way stops and the tab says why. Open the file again once you are reconnected.
 - A guest in a shared project gets the file as before, not in a browser tab.
 - Renaming or moving the file leaves its tab on the old path.

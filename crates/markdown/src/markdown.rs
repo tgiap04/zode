@@ -2571,8 +2571,18 @@ impl TableState {
     }
 }
 
+/// Divs inside each other that one text may draw. Laying out, painting and
+/// dropping recurse for each, and a text from a code host or an issue tracker can
+/// nest as deep as its length allows: on a thread with a stack of 2 MiB an
+/// unoptimized build overflows between 300 and 400 of them. Twenty lists inside
+/// each other take 62.
+pub(crate) const MAX_DIV_DEPTH: usize = 64;
+
 struct MarkdownElementBuilder {
     div_stack: Vec<AnyDiv>,
+    /// Divs asked for below [`MAX_DIV_DEPTH`] and not yet closed. What they
+    /// hold is drawn in the deepest div there is.
+    divs_drawn_flat: usize,
     rendered_lines: Vec<RenderedLine>,
     pending_line: PendingLine,
     rendered_links: Vec<RenderedLink>,
@@ -2611,6 +2621,7 @@ impl MarkdownElementBuilder {
                 base_div.style().refine(container_style);
                 base_div.debug_selector(|| "inner".into()).into()
             }],
+            divs_drawn_flat: 0,
             rendered_lines: Vec::new(),
             pending_line: PendingLine::default(),
             rendered_links: Vec::new(),
@@ -2644,8 +2655,18 @@ impl MarkdownElementBuilder {
     }
 
     fn push_div(&mut self, div: impl Into<AnyDiv>, range: &Range<usize>, markdown_end: usize) {
-        let mut div = div.into();
         self.flush_text();
+        if self.div_stack.len() >= MAX_DIV_DEPTH {
+            self.divs_drawn_flat += 1;
+            return;
+        }
+        let mut div = if self.div_stack.len() + 1 == MAX_DIV_DEPTH {
+            // The deepest div may get every block below it: a plain one puts
+            // them under each other, which the row of a list item would not.
+            AnyDiv::from(gpui::div().flex_1().min_w_0())
+        } else {
+            div.into()
+        };
 
         if range.start == 0 {
             // Remove the top margin on the first element.
@@ -2686,6 +2707,9 @@ impl MarkdownElementBuilder {
 
     fn modify_current_div(&mut self, f: impl FnOnce(AnyDiv) -> AnyDiv) {
         self.flush_text();
+        if self.divs_drawn_flat > 0 {
+            return;
+        }
         if let Some(div) = self.div_stack.pop() {
             self.div_stack.push(f(div));
         }
@@ -2722,6 +2746,10 @@ impl MarkdownElementBuilder {
 
     fn pop_div(&mut self) {
         self.flush_text();
+        if self.divs_drawn_flat > 0 {
+            self.divs_drawn_flat -= 1;
+            return;
+        }
         let div = self.div_stack.pop().unwrap().into_any_element();
         self.div_stack.last_mut().unwrap().extend(iter::once(div));
     }
@@ -3621,6 +3649,71 @@ mod tests {
         );
         assert_eq!(checkbox_cells[0].trim(), "[x]");
         assert_eq!(checkbox_cells[1].trim(), "[ ]");
+    }
+
+    /// More levels than a stack of any size the app runs on can recurse through.
+    const FAR_TOO_DEEP: usize = 10_000;
+
+    fn text_drawn(markdown: &str, options: MarkdownOptions, cx: &mut TestAppContext) -> String {
+        render_markdown_with_options(markdown, None, options, cx).text_for_range(0..markdown.len())
+    }
+
+    #[gpui::test]
+    fn test_quotes_far_too_deep_are_drawn(cx: &mut TestAppContext) {
+        let markdown = ">".repeat(FAR_TOO_DEEP) + " deepest";
+        let text = text_drawn(&markdown, MarkdownOptions::default(), cx);
+        assert_eq!(text, "deepest");
+    }
+
+    #[gpui::test]
+    fn test_lists_far_too_deep_are_drawn(cx: &mut TestAppContext) {
+        let markdown = "- ".repeat(FAR_TOO_DEEP) + "deepest";
+        let text = text_drawn(&markdown, MarkdownOptions::default(), cx);
+        assert_eq!(text, "deepest");
+    }
+
+    #[gpui::test]
+    fn test_footnotes_in_lists_far_too_deep_are_drawn(cx: &mut TestAppContext) {
+        let markdown = "- [^a]:\n".repeat(FAR_TOO_DEEP / 4) + "deepest";
+        let text = text_drawn(&markdown, MarkdownOptions::default(), cx);
+        assert!(text.ends_with("deepest"), "{text:?}");
+    }
+
+    #[gpui::test]
+    fn test_html_far_too_deep_is_drawn(cx: &mut TestAppContext) {
+        let options = MarkdownOptions {
+            parse_html: true,
+            ..Default::default()
+        };
+        for (open, close) in [
+            ("<blockquote>", "</blockquote>"),
+            ("<ul><li>", "</li></ul>"),
+        ] {
+            // A tenth of the others: reading HTML takes the square of its depth.
+            let levels = FAR_TOO_DEEP / 10;
+            let markdown = open.repeat(levels) + "deepest" + &close.repeat(levels);
+            let text = text_drawn(&markdown, options, cx);
+            assert_eq!(text, "deepest", "{open}");
+        }
+    }
+
+    #[gpui::test]
+    fn test_nesting_that_people_write_keeps_its_levels(cx: &mut TestAppContext) {
+        // Twenty lists inside each other, which is twice what a careful outline has.
+        let markdown = (0..20)
+            .map(|level| format!("{}- level {level}\n", "  ".repeat(level)))
+            .collect::<String>();
+        let rendered = render_markdown(&markdown, cx);
+        let left_edges = rendered
+            .lines
+            .iter()
+            .map(|line| line.layout.bounds().left())
+            .collect::<Vec<_>>();
+        assert_eq!(left_edges.len(), 20);
+        assert!(
+            left_edges.windows(2).all(|pair| pair[0] < pair[1]),
+            "each level is further in than the one before: {left_edges:?}"
+        );
     }
 
     #[gpui::test]

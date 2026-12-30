@@ -1747,6 +1747,11 @@ mod permission_bypass {
 /// left to a follow-up once that feature gate is wired in, and to the manual
 /// pass this plan already calls for.
 mod confirm_delete_checkout {
+    use crate::branch_panel::checkout_deletion::agent_tabs_in;
+    use crate::branch_panel::checkout_deletion::fakes::{
+        live_agent_in, live_agent_over, open_mirror, open_remote_shell_in, open_remote_terminal,
+        open_terminal,
+    };
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::SystemTime;
@@ -1760,6 +1765,997 @@ mod confirm_delete_checkout {
     use super::panel_over_a_repo;
 
     const TARGET: &str = "/repos/zode-wt-a";
+    const WORKTREE_GIT_DIR: &str = "/repos/zode/.git/worktrees/wt-a";
+    const HEAD_COMMIT: &str = "abc1234abc1234abc1234abc1234abc1234abc12";
+    const LATER_COMMIT: &str = "def5678def5678def5678def5678def5678def56";
+    const IGNORED: &str = "Files Git ignores in a removed worktree, such as a copied .env or \
+                           local databases, are deleted with it.";
+    const STOPPED_FIRST: &str = "Any agent still running in this worktree will be stopped first.";
+
+    /// What is asked about `TARGET` where Git lists no such worktree.
+    fn unlisted_detail() -> String {
+        format!(
+            "wt-a\n\nThe worktree at {TARGET} will be removed. Zode could not check whether a \
+             branch or tag holds its commits: any that none holds go with it.\n\n{IGNORED}"
+        )
+    }
+
+    /// Leaves `TARGET` with its HEAD detached at `commit`, of which `held_only_there`
+    /// commits are held by nothing else.
+    async fn detach_target(fs: &Arc<fs::FakeFs>, commit: &str, held_only_there: usize) {
+        fs.insert_file(
+            std::path::Path::new(WORKTREE_GIT_DIR).join("HEAD"),
+            commit.as_bytes().to_vec(),
+        )
+        .await;
+        fs.with_git_state(&PathBuf::from(TARGET).join(".git"), false, |state| {
+            state.commits_left_behind = held_only_there;
+        })
+        .expect("the worktree has a git directory");
+    }
+
+    fn commit_of_branch(fs: &Arc<fs::FakeFs>, branch: &str) -> Option<String> {
+        fs.with_git_state("/repos/zode/.git".as_ref(), false, |state| {
+            state.refs.get(&format!("refs/heads/{branch}")).cloned()
+        })
+        .expect("the repository has git state")
+    }
+
+    fn ask_to_delete(
+        panel: &gpui::Entity<BranchPanel>,
+        id: RepositoryId,
+        cx: &mut VisualTestContext,
+    ) -> Option<String> {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_delete_checkout(id, PathBuf::from(TARGET), "wt-a".into(), window, cx);
+        });
+        cx.run_until_parked();
+        cx.pending_prompt().map(|(_, detail)| detail)
+    }
+
+    fn answer(button: &str, cx: &mut VisualTestContext) {
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+    }
+
+    async fn target_is_there(fs: &Arc<fs::FakeFs>) -> bool {
+        fs::Fs::is_dir(fs.as_ref(), std::path::Path::new(TARGET)).await
+    }
+
+    #[gpui::test]
+    async fn commits_only_a_detached_checkout_holds_are_kept_on_a_branch(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        detach_target(&fs, HEAD_COMMIT, 2).await;
+
+        let detail = ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        assert!(
+            detail.contains("No branch or tag holds the last 2 commits up to abc1234:"),
+            "{detail}"
+        );
+        assert!(!detail.contains("commits stay"), "{detail}");
+        answer("Create Branch detached-abc1234", cx);
+
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(
+            commit_of_branch(&fs, "detached-abc1234").as_deref(),
+            Some(HEAD_COMMIT)
+        );
+        assert!(!target_is_there(&fs).await, "then the worktree goes");
+    }
+
+    #[gpui::test]
+    async fn a_detached_checkout_with_nothing_of_its_own_claims_no_branch(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        detach_target(&fs, HEAD_COMMIT, 0).await;
+
+        let detail = ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        assert_eq!(
+            detail,
+            format!(
+                "wt-a\n\nThe worktree at {TARGET} will be removed. No branch is checked out in \
+                 it, and no commit is lost with it.\n\n{IGNORED}"
+            )
+        );
+        answer("Delete", cx);
+        assert!(!target_is_there(&fs).await);
+    }
+
+    #[gpui::test]
+    async fn commits_that_cannot_be_counted_are_offered_a_branch(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        detach_target(&fs, HEAD_COMMIT, 0).await;
+        // Without it Git cannot be asked anything in the worktree.
+        fs::Fs::remove_file(
+            fs.as_ref(),
+            &PathBuf::from(TARGET).join(".git"),
+            Default::default(),
+        )
+        .await
+        .expect("the worktree has a .git file");
+
+        let detail = ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        assert!(detail.contains("could not check"), "{detail}");
+        assert!(detail.contains("up to abc1234"), "{detail}");
+        answer("Create Branch detached-abc1234", cx);
+        assert_eq!(
+            commit_of_branch(&fs, "detached-abc1234").as_deref(),
+            Some(HEAD_COMMIT)
+        );
+    }
+
+    /// An agent goes on committing while the question stands.
+    #[gpui::test]
+    async fn commits_made_while_the_question_stands_are_asked_about(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        detach_target(&fs, HEAD_COMMIT, 0).await;
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+
+        detach_target(&fs, LATER_COMMIT, 1).await;
+        answer("Delete", cx);
+        let (_, detail) = cx.pending_prompt().expect("asked about the new commit too");
+        assert!(
+            detail.contains("No branch or tag holds the last commit up to def5678:"),
+            "{detail}"
+        );
+        assert!(target_is_there(&fs).await);
+        answer("Cancel", cx);
+        assert!(target_is_there(&fs).await);
+    }
+
+    /// The agent is stopped on the way, and may have committed until then.
+    #[gpui::test]
+    async fn commits_made_before_the_agent_stopped_keep_the_worktree(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        detach_target(&fs, HEAD_COMMIT, 0).await;
+        let mut agent = live_agent_in(fs.clone(), TARGET.as_ref(), cx).await;
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        answer("Delete", cx);
+        assert!(agent.was_told_to_stop());
+
+        detach_target(&fs, LATER_COMMIT, 1).await;
+        agent.exit(cx);
+        assert!(target_is_there(&fs).await);
+    }
+
+    async fn a_live_agent_is_stopped_before_the_removal(
+        button: &str,
+        with_sessions: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        if with_sessions {
+            stock_sessions_inside_target(&panel, cx);
+        }
+        let mut agent = live_agent_in(fs.clone(), TARGET.as_ref(), cx).await;
+
+        let detail = ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        assert!(detail.contains(STOPPED_FIRST), "{detail}");
+        answer(button, cx);
+        assert!(agent.was_told_to_stop(), "{button}");
+        assert!(
+            target_is_there(&fs).await,
+            "Git is not asked to remove it while the agent still runs"
+        );
+
+        agent.exit(cx);
+        assert!(!target_is_there(&fs).await, "{button}");
+    }
+
+    #[gpui::test]
+    async fn deleting_the_worktree_only_stops_its_agent_first(cx: &mut TestAppContext) {
+        a_live_agent_is_stopped_before_the_removal("Delete Worktree Only", false, cx).await;
+    }
+
+    #[gpui::test]
+    async fn deleting_with_the_branch_stops_the_agent_first(cx: &mut TestAppContext) {
+        a_live_agent_is_stopped_before_the_removal("Delete Worktree and Branch", false, cx).await;
+    }
+
+    #[gpui::test]
+    async fn deleting_with_the_sessions_stops_the_agent_first(cx: &mut TestAppContext) {
+        a_live_agent_is_stopped_before_the_removal("Delete Worktree and Sessions", true, cx).await;
+    }
+
+    #[gpui::test]
+    async fn an_agent_that_does_not_stop_keeps_the_worktree(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let mut agent = live_agent_in(fs.clone(), TARGET.as_ref(), cx).await;
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        answer("Delete Worktree and Branch", cx);
+        assert!(agent.was_told_to_stop());
+
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(120));
+        cx.run_until_parked();
+        assert!(target_is_there(&fs).await);
+        assert!(commit_of_branch(&fs, "wt-a").is_some());
+    }
+
+    /// Stopping an agent for a removal Git refuses would cost its work and
+    /// gain nothing.
+    #[gpui::test]
+    async fn an_agent_is_left_running_when_git_would_keep_the_worktree(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let mut agent = live_agent_in(fs.clone(), TARGET.as_ref(), cx).await;
+        fs.with_git_state("/repos/zode/.git".as_ref(), false, |state| {
+            state
+                .worktree_removal_refusals
+                .insert(PathBuf::from(TARGET), "contains modified files".into());
+        })
+        .expect("the repository has git state");
+
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        answer("Delete Worktree Only", cx);
+        assert!(!agent.was_told_to_stop());
+        assert!(target_is_there(&fs).await);
+    }
+
+    #[gpui::test]
+    async fn cleaning_up_leaves_a_worktree_with_a_terminal_in_it(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let workspace = panel
+            .read_with(cx, |panel, _| panel.workspace.upgrade())
+            .expect("the window is open");
+        let _shell = open_terminal(&workspace, &PathBuf::from(TARGET).join("src"), cx);
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.pending_prompt().is_none(),
+            "nothing is offered for removal: {:?}",
+            cx.pending_prompt()
+        );
+        assert!(target_is_there(&fs).await);
+    }
+
+    /// A task that ran in the checkout and ended leaves its tab, which holds
+    /// nothing there any more.
+    #[gpui::test]
+    async fn a_finished_task_does_not_keep_a_worktree_in_use(cx: &mut TestAppContext) {
+        let (panel, id, _fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let workspace = panel
+            .read_with(cx, |panel, _| panel.workspace.upgrade())
+            .expect("the window is open");
+        open_terminal(&workspace, TARGET.as_ref(), cx).exit(cx);
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "it is still offered");
+        answer("Cancel", cx);
+    }
+
+    /// The delete tasks and the question after them take a while, in which
+    /// somebody can go back to the worktree.
+    #[gpui::test]
+    async fn cleaning_up_keeps_a_worktree_entered_during_its_delete_tasks(cx: &mut TestAppContext) {
+        use crate::delete_hook::fake_tasks::{Run, TASKS_JSON, Tasks};
+
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        fs.insert_tree(
+            "/repos/zode/.zode",
+            serde_json::json!({ "tasks.json": TASKS_JSON }),
+        )
+        .await;
+        cx.run_until_parked();
+        let workspace = panel
+            .read_with(cx, |panel, _| panel.workspace.upgrade())
+            .expect("the window is open");
+        let provider = Tasks::new(Run::Ends(1));
+        workspace.update(cx, |workspace, _| workspace.set_terminal_provider(provider));
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        answer("Remove 1 Worktree", cx);
+        let (title, _) = cx.pending_prompt().expect("the task failed");
+        assert_eq!(title, "Remove the worktree anyway?");
+        let _shell = open_terminal(&workspace, TARGET.as_ref(), cx);
+        answer("Remove Anyway", cx);
+
+        assert!(target_is_there(&fs).await, "it stays");
+        let told = workspace.read_with(cx, |workspace, _| {
+            workspace.notification_ids().contains(
+                &workspace::notifications::NotificationId::unique::<
+                    crate::branch_panel::stale_worktrees::StaleWorktree,
+                >(),
+            )
+        });
+        assert!(told, "and is named to the user");
+    }
+
+    /// The workspace whose window holds `panel`.
+    fn workspace_of(
+        panel: &gpui::Entity<BranchPanel>,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Entity<workspace::Workspace> {
+        panel
+            .read_with(cx, |panel, _| panel.workspace.upgrade())
+            .expect("the window is open")
+    }
+
+    /// Asks for the clean-up and says whether any worktree was offered.
+    fn clean_up_offers_something(
+        panel: &gpui::Entity<BranchPanel>,
+        id: RepositoryId,
+        cx: &mut VisualTestContext,
+    ) -> bool {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.confirm_clean_up_worktrees(id, window, cx);
+        });
+        cx.run_until_parked();
+        cx.has_pending_prompt()
+    }
+
+    fn task_started_in(folder: Option<&str>) -> task::SpawnInTerminal {
+        task::SpawnInTerminal {
+            cwd: folder.map(PathBuf::from),
+            ..Default::default()
+        }
+    }
+
+    /// A second worktree with nothing done in it for a month, which the clean-up
+    /// offers beside `TARGET`.
+    async fn add_idle_worktree(
+        panel: &gpui::Entity<BranchPanel>,
+        fs: &Arc<fs::FakeFs>,
+        path: &str,
+        branch: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        make_branch(fs, branch, "deadbeef");
+        fs.add_linked_worktree_for_repo(
+            "/repos/zode/.git".as_ref(),
+            true,
+            git::repository::Worktree {
+                path: PathBuf::from(path),
+                ref_name: Some(format!("refs/heads/{branch}").into()),
+                sha: "deadbeef".into(),
+                is_main: false,
+                is_bare: false,
+                is_prunable: false,
+            },
+        )
+        .await;
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            panel.stale = true;
+            panel.refresh_if_stale(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_remote_shell_holds_the_worktree_it_was_started_in(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        add_idle_worktree(&panel, &fs, "/repos/zode-wt-b", "wt-b", cx).await;
+        let workspace = workspace_of(&panel, cx);
+        let _elsewhere = open_remote_shell_in(&workspace, "/repos/zode".as_ref(), cx);
+        let _inside = open_remote_shell_in(&workspace, &PathBuf::from(TARGET).join("src"), cx);
+
+        assert!(clean_up_offers_something(&panel, id, cx));
+        let (_, detail) = cx.pending_prompt().expect("the other worktree is offered");
+        assert!(detail.contains("\u{2022} wt-b"), "{detail}");
+        assert!(!detail.contains("\u{2022} wt-a"), "{detail}");
+    }
+
+    #[gpui::test]
+    async fn a_mirror_of_another_computers_terminal_holds_no_worktree(cx: &mut TestAppContext) {
+        let (panel, id, _fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let workspace = workspace_of(&panel, cx);
+        let _mirror = open_mirror(&workspace, None, cx);
+
+        assert!(clean_up_offers_something(&panel, id, cx));
+    }
+
+    /// The agent host's stand-in, holding agents that no tab shows.
+    fn background_agents(
+        agents: &[(&str, bool)],
+        cx: &mut VisualTestContext,
+    ) -> Arc<std::sync::Mutex<Vec<(PathBuf, bool)>>> {
+        let agents = agents
+            .iter()
+            .map(|(folder, ends)| (PathBuf::from(folder), *ends))
+            .collect();
+        cx.update(|_, cx| agent_ui::BackgroundAgents::stand_in(agents, cx))
+    }
+
+    fn folders_of(running: &std::sync::Mutex<Vec<(PathBuf, bool)>>) -> Vec<PathBuf> {
+        running
+            .lock()
+            .expect("no test panicked holding it")
+            .iter()
+            .map(|(folder, _)| folder.clone())
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn an_agent_kept_running_without_a_tab_is_ended_with_its_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        add_idle_worktree(&panel, &fs, "/repos/zode-wt-a/nested", "nested", cx).await;
+        let running = background_agents(
+            &[
+                ("/repos/zode-wt-a/src", true),
+                ("/repos/zode-wt-a/nested", true),
+                ("/repos/zode", true),
+            ],
+            cx,
+        );
+
+        let detail = ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        assert!(detail.contains(STOPPED_FIRST), "{detail}");
+        answer("Delete Worktree Only", cx);
+
+        assert!(!target_is_there(&fs).await);
+        assert_eq!(
+            folders_of(&running),
+            [
+                PathBuf::from("/repos/zode-wt-a/nested"),
+                PathBuf::from("/repos/zode")
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn a_kept_agent_that_does_not_stop_keeps_the_worktree(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let running = background_agents(&[(TARGET, false)], cx);
+
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        answer("Delete Worktree Only", cx);
+
+        assert!(target_is_there(&fs).await);
+        assert_eq!(folders_of(&running).len(), 1);
+    }
+
+    #[gpui::test]
+    async fn cleaning_up_leaves_a_worktree_a_kept_agent_works_in(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let running = background_agents(&[(TARGET, true)], cx);
+
+        assert!(
+            !clean_up_offers_something(&panel, id, cx),
+            "{:?}",
+            cx.pending_prompt()
+        );
+        assert!(target_is_there(&fs).await);
+        assert_eq!(folders_of(&running).len(), 1, "cleaning up ends nobody");
+    }
+
+    #[gpui::test]
+    async fn a_kept_agent_started_during_the_clean_up_question_keeps_the_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+
+        assert!(clean_up_offers_something(&panel, id, cx));
+        let running = background_agents(&[(TARGET, true)], cx);
+        answer("Remove 1 Worktree", cx);
+
+        assert!(target_is_there(&fs).await);
+        assert_eq!(folders_of(&running).len(), 1, "cleaning up ends nobody");
+    }
+
+    /// The list of branches is what was read before another process made one.
+    #[gpui::test]
+    async fn a_branch_made_between_the_second_look_and_the_write_is_not_moved(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        detach_target(&fs, HEAD_COMMIT, 2).await;
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+
+        // In the refs alone, which the fake's list of branches does not read.
+        fs.with_git_state("/repos/zode/.git".as_ref(), false, |state| {
+            state.refs.insert(
+                "refs/heads/detached-abc1234".to_string(),
+                LATER_COMMIT.to_string(),
+            );
+        })
+        .expect("the repository has git state");
+        answer("Create Branch detached-abc1234", cx);
+
+        assert_eq!(
+            commit_of_branch(&fs, "detached-abc1234").as_deref(),
+            Some(LATER_COMMIT)
+        );
+        assert!(target_is_there(&fs).await);
+        assert!(!cx.has_pending_prompt());
+    }
+
+    /// Nothing tells where a shell on a remote host is that was started in no
+    /// folder Zode named, so it may be anywhere.
+    #[gpui::test]
+    async fn cleaning_up_offers_nothing_while_a_remote_shell_is_open(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let workspace = workspace_of(&panel, cx);
+        let _shell = open_remote_terminal(&workspace, None, cx);
+
+        assert!(
+            !clean_up_offers_something(&panel, id, cx),
+            "{:?}",
+            cx.pending_prompt()
+        );
+        assert!(target_is_there(&fs).await);
+        let told = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+        assert_eq!(told, 1, "and the user is told why");
+    }
+
+    #[gpui::test]
+    async fn a_remote_task_is_where_it_was_started(cx: &mut TestAppContext) {
+        let (panel, id, _fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let workspace = workspace_of(&panel, cx);
+
+        let _elsewhere =
+            open_remote_terminal(&workspace, Some(task_started_in(Some("/repos/zode"))), cx);
+        assert!(clean_up_offers_something(&panel, id, cx));
+        answer("Cancel", cx);
+
+        let inside = PathBuf::from(TARGET).join("src");
+        let _inside = open_remote_terminal(&workspace, Some(task_started_in(inside.to_str())), cx);
+        assert!(
+            !clean_up_offers_something(&panel, id, cx),
+            "{:?}",
+            cx.pending_prompt()
+        );
+    }
+
+    #[gpui::test]
+    async fn a_remote_task_with_no_known_folder_may_be_anywhere(cx: &mut TestAppContext) {
+        let (panel, id, _fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let workspace = workspace_of(&panel, cx);
+
+        for folder in [None, Some("~/zode")] {
+            let task = open_remote_terminal(&workspace, Some(task_started_in(folder)), cx);
+            assert!(!clean_up_offers_something(&panel, id, cx), "{folder:?}");
+            task.exit(cx);
+        }
+        assert!(
+            clean_up_offers_something(&panel, id, cx),
+            "a task that ended holds nothing"
+        );
+        answer("Cancel", cx);
+    }
+
+    /// A terminal of unknown folder counts for the worktrees of its own project
+    /// only, and for those of any window on this repository.
+    #[gpui::test]
+    async fn a_remote_shell_of_another_window_counts_for_its_own_repository(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        fs.insert_tree("/repos/other", serde_json::json!({ "file.txt": "" }))
+            .await;
+        for (root, shares_the_repository) in [("/repos/other", false), ("/repos/zode", true)] {
+            let project = project::Project::test(fs.clone(), [root.as_ref()], &mut cx.cx).await;
+            let (multi_workspace, other) = cx.cx.add_window_view(|window, cx| {
+                workspace::MultiWorkspace::test_new(project, window, cx)
+            });
+            let workspace = multi_workspace.read_with(other, |multi_workspace, _| {
+                multi_workspace.workspace().clone()
+            });
+            let _shell = open_remote_terminal(&workspace, None, other);
+
+            assert_eq!(
+                clean_up_offers_something(&panel, id, cx),
+                !shares_the_repository,
+                "{root}"
+            );
+            if !shares_the_repository {
+                answer("Cancel", cx);
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_remote_shell_opened_during_the_question_keeps_the_worktree(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let workspace = workspace_of(&panel, cx);
+
+        assert!(clean_up_offers_something(&panel, id, cx));
+        let _shell = open_remote_terminal(&workspace, None, cx);
+        answer("Remove 1 Worktree", cx);
+        assert!(target_is_there(&fs).await);
+    }
+
+    #[gpui::test]
+    async fn a_branch_made_while_the_question_stands_is_not_moved(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        detach_target(&fs, HEAD_COMMIT, 2).await;
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+
+        make_branch(&fs, "detached-abc1234", LATER_COMMIT);
+        answer("Create Branch detached-abc1234", cx);
+
+        assert_eq!(
+            commit_of_branch(&fs, "detached-abc1234").as_deref(),
+            Some(LATER_COMMIT),
+            "the branch keeps its own commits"
+        );
+        assert!(target_is_there(&fs).await);
+        assert!(!cx.has_pending_prompt());
+        let told = workspace_of(&panel, cx).read_with(cx, |workspace, cx| {
+            workspace
+                .toast_layer()
+                .read(cx)
+                .active_toast::<notifications::status_toast::StatusToast>()
+                .map(|toast| toast.read(cx).text().to_string())
+        });
+        assert!(
+            told.as_ref()
+                .is_some_and(|told| told.contains("update-ref failed") && !told.contains("git git")),
+            "and the user is told: {told:?}"
+        );
+    }
+
+    fn make_branch(fs: &Arc<fs::FakeFs>, branch: &str, commit: &str) {
+        fs.with_git_state("/repos/zode/.git".as_ref(), true, |state| {
+            state.branches.insert(branch.to_string());
+            state
+                .refs
+                .insert(format!("refs/heads/{branch}"), commit.to_string());
+        })
+        .expect("the repository has git state");
+    }
+
+    /// Only the offered name differs afterwards: the same commits are lost.
+    #[gpui::test]
+    async fn a_branch_name_taken_while_the_agent_stops_does_not_keep_the_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        detach_target(&fs, HEAD_COMMIT, 2).await;
+        let mut agent = live_agent_in(fs.clone(), TARGET.as_ref(), cx).await;
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        answer("Delete", cx);
+        assert!(agent.was_told_to_stop());
+
+        make_branch(&fs, "detached-abc1234", LATER_COMMIT);
+        agent.exit(cx);
+        assert!(!target_is_there(&fs).await);
+    }
+
+    #[gpui::test]
+    async fn more_commits_at_stake_after_the_agent_stopped_keep_the_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        detach_target(&fs, HEAD_COMMIT, 2).await;
+        let mut agent = live_agent_in(fs.clone(), TARGET.as_ref(), cx).await;
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        answer("Delete", cx);
+        assert!(agent.was_told_to_stop());
+
+        detach_target(&fs, HEAD_COMMIT, 3).await;
+        agent.exit(cx);
+        assert!(target_is_there(&fs).await);
+    }
+
+    fn tabs_of_the_checkout(
+        panel_workspace: &gpui::Entity<workspace::Workspace>,
+        other: &gpui::Entity<workspace::Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        cx.update(|_, cx| {
+            agent_tabs_in(
+                TARGET.as_ref(),
+                &panel_workspace.downgrade(),
+                std::slice::from_ref(other),
+                cx,
+            )
+            .len()
+        })
+    }
+
+    #[gpui::test]
+    async fn an_agent_working_in_another_root_is_left_running(cx: &mut TestAppContext) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        fs.insert_tree("/repos/other", serde_json::json!({ "file.txt": "" }))
+            .await;
+        let project = project::Project::test(
+            fs.clone(),
+            [TARGET.as_ref(), "/repos/other".as_ref()],
+            &mut cx.cx,
+        )
+        .await;
+        let (other_workspace, mut agent) = live_agent_over(
+            project,
+            Some("/repos/other".as_ref()),
+            task_started_in(Some("/repos/other")),
+            cx,
+        );
+        let panel_workspace = workspace_of(&panel, cx);
+        assert_eq!(
+            tabs_of_the_checkout(&panel_workspace, &other_workspace, cx),
+            0,
+            "nor is its tab closed afterwards"
+        );
+
+        let detail = ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        assert!(!detail.contains(STOPPED_FIRST), "{detail}");
+        answer("Delete Worktree Only", cx);
+        assert!(!agent.was_told_to_stop());
+        assert!(!target_is_there(&fs).await);
+    }
+
+    /// A session resumed from elsewhere runs where it ran before.
+    #[gpui::test]
+    async fn an_agent_of_another_project_working_in_the_worktree_is_stopped(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        fs.insert_tree("/repos/other", serde_json::json!({ "file.txt": "" }))
+            .await;
+        let project =
+            project::Project::test(fs.clone(), ["/repos/other".as_ref()], &mut cx.cx).await;
+        let (_workspace, mut agent) = live_agent_over(
+            project,
+            Some(TARGET.as_ref()),
+            task_started_in(Some(TARGET)),
+            cx,
+        );
+
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        answer("Delete Worktree Only", cx);
+        assert!(agent.was_told_to_stop());
+        assert!(target_is_there(&fs).await, "it has not ended yet");
+        agent.exit(cx);
+        assert!(!target_is_there(&fs).await);
+    }
+
+    /// What a remote host says of a repository at `/repos/zode`, in which
+    /// `TARGET` is a detached worktree, and what it is told to write there.
+    #[derive(Clone, Default)]
+    struct HostRepository {
+        branches: Arc<std::sync::Mutex<Vec<&'static str>>>,
+        /// The refs it was told to write and the worktrees to remove.
+        written: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    /// A remote host's project rooted at the path `TARGET` has here, with
+    /// `repository` when the host is to have one.
+    async fn project_on_another_machine(
+        repository: Option<HostRepository>,
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) -> (gpui::Entity<project::Project>, gpui::Entity<()>) {
+        // Sets up what a connection needs on both sides, and lends a client
+        // that no workspace has registered its handlers on.
+        let fs = fs::FakeFs::new(cx.background_executor.clone());
+        let (lender, _) = project::Project::test_remote(fs.clone(), cx, server_cx).await;
+        let (client, user_store, languages) = lender.read_with(cx, |project, _| {
+            (
+                project.client(),
+                project.user_store(),
+                project.languages().clone(),
+            )
+        });
+        let node_runtime = cx.update(workspace::AppState::test).node_runtime.clone();
+
+        let (options, server, connect_guard) = remote::RemoteClient::fake_server(cx, server_cx);
+        let keepalive = gpui::AppContext::new(server_cx, |_| ());
+        server.add_request_handler(
+            keepalive.downgrade(),
+            |_, _: proto::TypedEnvelope<proto::Ping>, _| async { Ok(proto::Ack {}) },
+        );
+        server.add_request_handler(
+            keepalive.downgrade(),
+            |_, envelope: proto::TypedEnvelope<proto::AddWorktree>, _| async move {
+                Ok(proto::AddWorktreeResponse {
+                    worktree_id: 1,
+                    canonicalized_path: envelope.payload.path,
+                    root_repo_common_dir: None,
+                })
+            },
+        );
+        drop(connect_guard);
+        let connection = remote::RemoteClient::connect_mock(options, cx).await;
+        let project = cx.update(|cx| {
+            project::Project::remote(
+                connection,
+                client,
+                node_runtime,
+                user_store,
+                languages,
+                fs,
+                false,
+                cx,
+            )
+        });
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(TARGET, true, cx)
+            })
+            .await
+            .expect("the host adds the folder");
+        if let Some(repository) = repository {
+            server.add_request_handler(keepalive.downgrade(), {
+                let branches = repository.branches.clone();
+                move |_, _: proto::TypedEnvelope<proto::GitGetBranches>, _| {
+                    let branches = branches
+                        .lock()
+                        .expect("no test panicked holding it")
+                        .iter()
+                        .map(|name| proto::Branch {
+                            is_head: *name == "main",
+                            ref_name: format!("refs/heads/{name}"),
+                            unix_timestamp: None,
+                            upstream: None,
+                            most_recent_commit: None,
+                        })
+                        .collect();
+                    async move { Ok(proto::GitBranchesResponse { branches }) }
+                }
+            });
+            server.add_request_handler(
+                keepalive.downgrade(),
+                |_, _: proto::TypedEnvelope<proto::GitGetWorktrees>, _| async {
+                    let worktree = |path: &str, branch: &str, sha: &str| proto::Worktree {
+                        path: path.to_string(),
+                        ref_name: branch.to_string(),
+                        sha: sha.to_string(),
+                        is_main: path != TARGET,
+                        is_bare: false,
+                        is_prunable: false,
+                    };
+                    Ok(proto::GitWorktreesResponse {
+                        worktrees: vec![
+                            worktree("/repos/zode", "refs/heads/main", LATER_COMMIT),
+                            worktree(TARGET, "", HEAD_COMMIT),
+                        ],
+                    })
+                },
+            );
+            server.add_request_handler(keepalive.downgrade(), {
+                let written = repository.written.clone();
+                move |_, envelope: proto::TypedEnvelope<proto::GitEditRef>, _| {
+                    written
+                        .lock()
+                        .expect("no test panicked holding it")
+                        .push(envelope.payload.ref_name);
+                    async { Ok(proto::Ack {}) }
+                }
+            });
+            server.add_request_handler(keepalive.downgrade(), {
+                let written = repository.written.clone();
+                move |_, envelope: proto::TypedEnvelope<proto::GitRemoveWorktree>, _| {
+                    written
+                        .lock()
+                        .expect("no test panicked holding it")
+                        .push(envelope.payload.path);
+                    async { Ok(proto::Ack {}) }
+                }
+            });
+            server
+                .send(proto::UpdateRepository {
+                    project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                    id: 1,
+                    abs_path: "/repos/zode".into(),
+                    is_last_update: true,
+                    ..Default::default()
+                })
+                .expect("the host tells of its repository");
+        }
+        (project, keepalive)
+    }
+
+    /// Windows takes either case for the same folder, and a resumed agent keeps
+    /// the one it was given.
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn an_agent_is_matched_to_its_worktree_however_the_folder_is_cased(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        add_idle_worktree(&panel, &fs, "/repos/zode-wt-a/nested", "nested", cx).await;
+        fs.insert_tree("/repos/other", serde_json::json!({ "file.txt": "" }))
+            .await;
+        let project =
+            project::Project::test(fs.clone(), ["/repos/other".as_ref()], &mut cx.cx).await;
+        let nested_project =
+            project::Project::test(fs.clone(), ["/repos/other".as_ref()], &mut cx.cx).await;
+        let there = "/Repos/Zode-WT-A";
+        let (_workspace, mut agent) = live_agent_over(
+            project,
+            Some(there.as_ref()),
+            task_started_in(Some(there)),
+            cx,
+        );
+        let below = "/Repos/Zode-WT-A/Nested";
+        let (_nested_workspace, mut nested_agent) = live_agent_over(
+            nested_project,
+            Some(below.as_ref()),
+            task_started_in(Some(below)),
+            cx,
+        );
+
+        let detail = ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        assert!(detail.contains(STOPPED_FIRST), "{detail}");
+        answer("Delete Worktree Only", cx);
+        assert!(agent.was_told_to_stop());
+        assert!(!nested_agent.was_told_to_stop());
+    }
+
+    /// The request to a remote host carries no old value, so only the second
+    /// reading of the branches keeps one made meanwhile where it is.
+    #[gpui::test]
+    async fn a_branch_made_on_a_remote_host_while_the_question_stands_is_not_moved(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        super::init_test(cx);
+        let repository = HostRepository::default();
+        repository
+            .branches
+            .lock()
+            .expect("no test panicked holding it")
+            .push("main");
+        let (project, _keepalive) =
+            project_on_another_machine(Some(repository.clone()), cx, server_cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| workspace::Workspace::test_new(project, window, cx));
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            BranchPanel::new(workspace, window, cx)
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            panel.stale = true;
+            panel.refresh_if_stale(cx);
+        });
+        cx.run_until_parked();
+        let id = panel.read_with(cx, |panel, _| panel.repos[0].id);
+
+        ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        repository
+            .branches
+            .lock()
+            .expect("no test panicked holding it")
+            .push("detached-abc1234");
+        answer("Create Branch detached-abc1234", cx);
+
+        assert_eq!(
+            *repository
+                .written
+                .lock()
+                .expect("no test panicked holding it"),
+            Vec::<String>::new(),
+            "nothing is written or removed on the host"
+        );
+        assert!(!cx.has_pending_prompt());
+    }
+
+    #[gpui::test]
+    async fn an_agent_on_another_machine_is_left_running(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let (panel, id, fs, cx) = panel_with_a_worktree_on_an_old_commit(None, cx).await;
+        let (project, _keepalive) = project_on_another_machine(None, &mut cx.cx, server_cx).await;
+        let (other_workspace, mut agent) =
+            live_agent_over(project, None, task_started_in(Some(TARGET)), cx);
+        let panel_workspace = workspace_of(&panel, cx);
+        assert_eq!(
+            other_workspace.read_with(cx, |workspace, cx| workspace.root_paths(cx).len()),
+            1,
+            "the fixture's root is the same path as the local worktree"
+        );
+        assert_eq!(
+            tabs_of_the_checkout(&panel_workspace, &other_workspace, cx),
+            0
+        );
+
+        let detail = ask_to_delete(&panel, id, cx).expect("the delete must prompt");
+        assert!(!detail.contains(STOPPED_FIRST), "{detail}");
+        answer("Delete Worktree Only", cx);
+        assert!(!agent.was_told_to_stop());
+        assert!(!target_is_there(&fs).await);
+    }
 
     /// A panel over a real (fake) repository, with its `repos` populated so
     /// `confirm_delete_checkout`'s own `self.repository(id, cx)` lookup and
@@ -2167,12 +3163,7 @@ mod confirm_delete_checkout {
         cx.run_until_parked();
 
         let (_, detail) = cx.pending_prompt().expect("the delete must prompt");
-        assert_eq!(
-            detail,
-            format!(
-                "wt-a\n\nThe worktree at {TARGET} will be removed. Its branch and its commits stay."
-            )
-        );
+        assert_eq!(detail, unlisted_detail());
         cx.simulate_prompt_answer("Delete");
         cx.run_until_parked();
     }
@@ -2382,9 +3373,7 @@ mod confirm_delete_checkout {
         let (_, detail) = cx.pending_prompt().expect("the delete must prompt");
         assert_eq!(
             detail,
-            format!(
-                "wt-a\n\nThe worktree at {TARGET} will be removed. Its branch and its commits stay."
-            ),
+            unlisted_detail(),
             "the local sessions that share the path must not be offered"
         );
         cx.simulate_prompt_answer("Cancel");

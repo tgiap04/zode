@@ -7,7 +7,7 @@ use std::{borrow::Cow, rc::Rc};
 use alacritty_terminal::grid::Scroll;
 
 use super::*;
-use crate::outputs::limits::end_of_text;
+use crate::outputs::limits::{append_to_stream, end_of_text};
 
 /// The most lines that can be scrolled back over. Each takes 3 KB.
 const MAX_SCROLLED_LINES: usize = 10_000;
@@ -88,7 +88,7 @@ impl Printed {
     pub(super) fn append(&mut self, text: &str) {
         // Text that is read from elsewhere has been added to there.
         if let Text::Held(held) = &mut self.text {
-            held.push_str(text);
+            append_to_stream(held, text);
         }
         if let Some(history) = &mut self.history {
             history.append(text);
@@ -238,5 +238,32 @@ fn erase(shown: &mut Vec<char>, column: usize, parameter: Option<char>) {
             .for_each(|character| *character = ' '),
         Some('2') => shown.clear(),
         _ => shown.truncate(column),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outputs::limits::MAX_STREAM_TEXT_LENGTH;
+
+    #[gpui::test]
+    fn test_printed_text_held_by_a_terminal_stops_growing(cx: &mut gpui::TestAppContext) {
+        let mut printed = Printed::new("the first line\n");
+        let chunk = "a line of the log\n".repeat(64 * 1024);
+        for _ in 0..10 {
+            printed.append(&chunk);
+        }
+        printed.append("the result\n");
+
+        assert!(
+            printed.held_bytes() <= MAX_STREAM_TEXT_LENGTH,
+            "{}",
+            printed.held_bytes()
+        );
+        cx.update(|cx| {
+            let text = printed.text(cx);
+            assert!(text.starts_with("a line of the log\n"));
+            assert!(text.ends_with("the result\n"));
+        });
     }
 }

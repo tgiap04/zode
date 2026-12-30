@@ -13,7 +13,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use i18n::tr_message;
+use i18n::{mark, tr_message};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -60,8 +60,104 @@ pub struct Candidate {
 pub struct Record {
     pub source: String,
     pub subpath: String,
+    /// The commit of the Git checkout the files came from. `None` for a folder,
+    /// and for what an earlier Zode installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     /// Of the files as installed, to notice edits made since.
     pub hash: String,
+}
+
+/// Where skills are being installed from.
+#[derive(Clone, Copy, Debug)]
+pub struct Origin<'a> {
+    /// The checkout, or the folder, the candidates were found in.
+    pub root: &'a Path,
+    pub source: &'a str,
+    pub commit: Option<&'a str>,
+}
+
+/// One of the files installing a skill would write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Relative to the skill's folder, with `/` between the parts.
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// What installing a skill would write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listing {
+    pub files: Vec<Entry>,
+    /// Given back to [`install`], so that only this is installed.
+    pub hash: String,
+}
+
+/// The files an update would add, replace and delete.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// What an update would do to one agent's copy of a skill.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replacement {
+    pub agent: String,
+    /// The commit this copy was installed from.
+    pub commit: Option<String>,
+    pub changes: Changes,
+    hash: String,
+    was_there: bool,
+}
+
+/// An update of one skill, worked out and not yet done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatePlan {
+    /// The folder it is installed in.
+    pub name: String,
+    /// The commit it would be updated to.
+    pub commit: Option<String>,
+    /// Every file that would be installed.
+    pub files: Vec<String>,
+    pub copies: Vec<Replacement>,
+    pub subpath: String,
+    source: String,
+    hash: String,
+}
+
+impl UpdatePlan {
+    pub fn is_up_to_date(&self) -> bool {
+        self.copies
+            .iter()
+            .all(|copy| copy.changes == Changes::default())
+    }
+}
+
+/// What installing the skill at `subpath` of `root` would write. Reading it
+/// runs nothing and writes nothing.
+pub fn list(root: &Path, subpath: &str) -> Result<Listing> {
+    let files = read_files(&subfolder(root, subpath)?)?;
+    Ok(Listing {
+        hash: hash_of(&files),
+        files: files
+            .into_iter()
+            .map(|(path, file)| Entry {
+                path,
+                bytes: file.contents.len() as u64,
+            })
+            .collect(),
+    })
+}
+
+/// The contents of one of the files [`list`] gives.
+pub fn read_file(root: &Path, subpath: &str, path: &str) -> Result<Vec<u8>> {
+    // By name among what would be installed, so no path leads anywhere else.
+    let file = read_files(&subfolder(root, subpath)?)?
+        .remove(path)
+        .with_context(|| tr_message!("{path} is not a file of this skill", path))?;
+    Ok(file.contents)
 }
 
 /// What Zode installed: by agent, then by folder name.
@@ -166,6 +262,15 @@ fn read_header(skill: &Path) -> Option<(Option<String>, String)> {
     Some((name, description))
 }
 
+/// [`read_header`] for a skill that is not the user's yet: through a link it
+/// would read a file from anywhere on the machine.
+fn header_of_a_stranger(skill: &Path) -> Option<(Option<String>, String)> {
+    if std::fs::symlink_metadata(skill.join("SKILL.md")).is_ok_and(|file| file.is_symlink()) {
+        return Some((None, String::new()));
+    }
+    read_header(skill)
+}
+
 /// What to give `git clone`, from what people paste: `owner/repo`, a GitHub
 /// page, or any https or ssh address. A leading `-` would be read as an option
 /// and `ext::` runs a program, so only the forms below pass.
@@ -256,15 +361,10 @@ pub fn find(root: &Path) -> Vec<Candidate> {
             walk.skip_current_dir();
             continue;
         }
-        let Some((name, description)) = read_header(entry.path()) else {
+        let Some((name, description)) = header_of_a_stranger(entry.path()) else {
             continue;
         };
-        let relative = entry.path().strip_prefix(root).unwrap_or(entry.path());
-        let subpath = relative
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
+        let subpath = slashed(entry.path().strip_prefix(root).unwrap_or(entry.path()));
         let folder = entry.file_name().to_string_lossy().into_owned();
         found.push(Candidate {
             name: name.unwrap_or(folder),
@@ -301,20 +401,30 @@ fn folder_name(candidate: &Candidate) -> Result<String> {
     Ok(name.to_string())
 }
 
-/// Copies one skill from `root`, a checkout of `source`, into every folder in
-/// `agents`. Checks them all before writing to any.
+/// Copies one skill from `origin` into every folder in `agents`. Checks them
+/// all before writing to any. `shown` is the [`Listing::hash`] of what the user
+/// was shown: anything else is not installed.
 pub fn install(
     home: &Path,
-    root: &Path,
-    source: &str,
+    origin: Origin,
     candidate: &Candidate,
+    shown: Option<&str>,
     agents: &BTreeSet<String>,
     records: &mut Records,
 ) -> Result<()> {
+    let Origin {
+        root,
+        source,
+        commit,
+    } = origin;
     ensure!(!agents.is_empty(), "Choose at least one agent");
     let from = subfolder(root, &candidate.subpath)?;
     let files = read_files(&from)?;
     let hash = hash_of(&files);
+    ensure!(
+        shown.is_none_or(|shown| shown == hash),
+        mark("The files changed after they were shown; look at them again")
+    );
     let name = folder_name(candidate)?;
     let mut targets = Vec::new();
     for agent in agents {
@@ -339,6 +449,7 @@ pub fn install(
             Record {
                 source: source.to_string(),
                 subpath: candidate.subpath.clone(),
+                commit: commit.map(str::to_string),
                 hash: hash.clone(),
             },
         );
@@ -346,33 +457,147 @@ pub fn install(
     Ok(())
 }
 
-/// Puts the skill Zode installed as `name` in place anew from `root`, a new
-/// checkout of where it came from. It stays in its folder when it goes by
-/// another name there now: beside it, the old one would go on being used.
-pub fn update(
+/// Works out what updating the skill installed as `name` from `origin`, a new
+/// checkout of where it came from, would do to every agent's copy of it, and
+/// changes nothing.
+pub fn plan_update(
     home: &Path,
-    root: &Path,
+    origin: Origin,
     agent: &str,
     name: &str,
-    records: &mut Records,
-) -> Result<()> {
+    records: &Records,
+) -> Result<UpdatePlan> {
     let record = records
         .0
-        .get_mut(agent)
-        .and_then(|records| records.get_mut(name))
+        .get(agent)
+        .and_then(|records| records.get(name))
         .with_context(|| format!("{name} was not installed by Zode"))?;
     ensure!(is_plain(name), "{name:?} is not a folder name");
-    let from = subfolder(root, &record.subpath)?;
+    let from = subfolder(origin.root, &record.subpath)?;
     ensure!(
         from.join("SKILL.md").is_file(),
         "{name} is no longer in its repository"
     );
     let files = read_files(&from)?;
-    let target = folder(home, agent)?.join(name);
-    check_replaceable(&target, Some(record))?;
-    replace(&target, &files)?;
-    record.hash = hash_of(&files);
-    Ok(())
+
+    let mut copies = Vec::new();
+    for (holder, label, _) in SKILL_FOLDERS {
+        let Some(copy) = records
+            .0
+            .get(*holder)
+            .and_then(|records| records.get(name))
+            .filter(|copy| copy.source == record.source && copy.subpath == record.subpath)
+        else {
+            continue;
+        };
+        let target = folder(home, holder)?.join(name);
+        let is_there = std::fs::symlink_metadata(&target).is_ok();
+        // One the user deleted is not put back, unless this is the one asked for.
+        if !is_there && *holder != agent {
+            continue;
+        }
+        let installed = check_replaceable(&target, Some(copy));
+        let installed = if *holder == agent {
+            installed?
+        } else {
+            installed.with_context(|| label.to_string())?
+        };
+        copies.push(Replacement {
+            agent: holder.to_string(),
+            commit: copy.commit.clone(),
+            changes: changes(&installed, &files),
+            hash: copy.hash.clone(),
+            was_there: is_there,
+        });
+    }
+    Ok(UpdatePlan {
+        name: name.to_string(),
+        commit: origin.commit.map(str::to_string),
+        copies,
+        subpath: record.subpath.clone(),
+        source: record.source.clone(),
+        hash: hash_of(&files),
+        files: files.into_keys().collect(),
+    })
+}
+
+/// Does what `plan` says, from the checkout it was worked out from, and nothing
+/// when that or an installed copy is no longer as it was then. A skill stays in
+/// its folder when it goes by another name there now: beside it, the old one
+/// would go on being used. A copy removed since the plan was made is left out
+/// of it, and the ids of the agents that had one are what is returned.
+pub fn update(
+    home: &Path,
+    root: &Path,
+    plan: &UpdatePlan,
+    records: &mut Records,
+) -> Result<Vec<String>> {
+    let files = read_files(&subfolder(root, &plan.subpath)?)?;
+    ensure!(
+        hash_of(&files) == plan.hash,
+        mark("The files changed after they were shown; look at them again")
+    );
+    let name = &plan.name;
+    let mut targets = Vec::new();
+    let mut removed = Vec::new();
+    for copy in &plan.copies {
+        let target = folder(home, &copy.agent)?.join(name);
+        // Removed while the question was open. One that was gone already when
+        // it was asked is the copy the update was asked for, to be put back.
+        // Only "not found" says so: any other answer is left to fail below.
+        let is_gone = std::fs::symlink_metadata(&target)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        if copy.was_there && is_gone {
+            removed.push(copy.agent.clone());
+            continue;
+        }
+        let record = records
+            .0
+            .get(&copy.agent)
+            .and_then(|records| records.get(name))
+            .filter(|record| {
+                record.source == plan.source
+                    && record.subpath == plan.subpath
+                    && record.hash == copy.hash
+            })
+            .with_context(|| {
+                tr_message!(
+                    "{name} changed after this was shown; press Update again",
+                    name
+                )
+            })?;
+        check_replaceable(&target, Some(record))?;
+        targets.push((&copy.agent, target));
+    }
+    for (agent, target) in targets {
+        replace(&target, &files)?;
+        if let Some(record) = records
+            .0
+            .get_mut(agent)
+            .and_then(|records| records.get_mut(name))
+        {
+            record.commit = plan.commit.clone();
+            record.hash = plan.hash.clone();
+        }
+    }
+    Ok(removed)
+}
+
+fn changes(installed: &Files, new: &Files) -> Changes {
+    let mut changes = Changes::default();
+    for (name, file) in new {
+        match installed.get(name) {
+            None => changes.added.push(name.clone()),
+            Some(old) if old != file => changes.changed.push(name.clone()),
+            Some(_) => {}
+        }
+    }
+    changes.removed = installed
+        .keys()
+        .filter(|name| !new.contains_key(*name))
+        .cloned()
+        .collect();
+    changes
 }
 
 /// Removes a skill Zode installed.
@@ -408,27 +633,75 @@ fn subfolder(root: &Path, subpath: &str) -> Result<PathBuf> {
             .all(|part| matches!(part, Component::Normal(_))),
         "{subpath:?} leads out of the repository"
     );
-    Ok(root.join(relative))
+    let mut folder = root.to_path_buf();
+    for part in relative.components() {
+        folder.push(part);
+        // A folder on this machine can hold one, and it can lead anywhere.
+        ensure!(
+            !std::fs::symlink_metadata(&folder).is_ok_and(|entry| entry.is_symlink()),
+            tr_message!("{subpath} is a link, which is not installed", subpath)
+        );
+    }
+    Ok(folder)
 }
 
-fn check_replaceable(target: &Path, record: Option<&Record>) -> Result<()> {
+/// The files at `target`, when it may be written over or deleted: nothing
+/// there, or only what Zode installed, as it installed it.
+fn check_replaceable(target: &Path, record: Option<&Record>) -> Result<Files> {
     let Ok(metadata) = std::fs::symlink_metadata(target) else {
-        return Ok(());
+        return Ok(Files::new());
     };
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let Some(record) = record.filter(|_| metadata.is_dir()) else {
         bail!("{name} is already there and was not installed by Zode");
     };
     let files = read_files(target)?;
+    if let Some(entry) = unhashed(target, &files)? {
+        bail!(tr_message!(
+            "{name} holds {entry}, which Zode did not install; move it away first",
+            name,
+            entry
+        ));
+    }
     ensure!(
         hash_of(&files) == record.hash,
         "{name} was edited since it was installed; move your changes away first"
     );
-    Ok(())
+    Ok(files)
+}
+
+/// What the hash does not see and deleting `target` would take along: Git
+/// history, and folders that no installed file is in.
+fn unhashed(target: &Path, files: &Files) -> Result<Option<String>> {
+    let folders: BTreeSet<&str> = files
+        .keys()
+        .flat_map(|file| file.match_indices('/').map(|(end, _)| &file[..end]))
+        .collect();
+    for entry in walkdir::WalkDir::new(target)
+        .min_depth(1)
+        .sort_by_file_name()
+    {
+        let entry = entry?;
+        let relative = slashed(entry.path().strip_prefix(target)?);
+        if entry.file_name() == ".git"
+            || entry.file_type().is_dir() && !folders.contains(relative.as_str())
+        {
+            return Ok(Some(relative));
+        }
+    }
+    Ok(None)
+}
+
+fn slashed(path: &Path) -> String {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 type Files = BTreeMap<String, SkillFile>;
 
+#[derive(PartialEq)]
 struct SkillFile {
     contents: Vec<u8>,
     /// A script a skill has its agent run. Windows has no such mark.
@@ -450,13 +723,7 @@ fn read_files(root: &Path) -> Result<Files> {
         if kind.is_dir() {
             continue;
         }
-        let relative = entry
-            .path()
-            .strip_prefix(root)?
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
+        let relative = slashed(entry.path().strip_prefix(root)?);
         ensure!(
             kind.is_file(),
             "{relative} is a link, which is not installed"
@@ -589,15 +856,62 @@ mod tests {
 
     impl Setup {
         fn install(&mut self, ids: &[&str]) -> Result<()> {
+            self.install_shown(ids, None, None)
+        }
+
+        fn install_shown(
+            &mut self,
+            ids: &[&str],
+            commit: Option<&str>,
+            shown: Option<&str>,
+        ) -> Result<()> {
             let candidate = find(&self.repo).remove(0);
+            let origin = Origin {
+                root: &self.repo,
+                source: "me/repo",
+                commit,
+            };
             install(
                 &self.home,
-                &self.repo,
-                "me/repo",
+                origin,
                 &candidate,
+                shown,
                 &agents(ids),
                 &mut self.records,
             )
+        }
+
+        fn plan(&self, commit: &str) -> Result<UpdatePlan> {
+            let origin = Origin {
+                root: &self.repo,
+                source: "me/repo",
+                commit: Some(commit),
+            };
+            plan_update(
+                &self.home,
+                origin,
+                "claude-acp",
+                "review-code",
+                &self.records,
+            )
+        }
+
+        fn apply(&mut self, plan: &UpdatePlan) -> Result<()> {
+            update(&self.home, &self.repo, plan, &mut self.records).map(drop)
+        }
+
+        fn update(&mut self) -> Result<()> {
+            let plan = self.plan("next")?;
+            self.apply(&plan)
+        }
+
+        fn file(&self, agent: &str, path: &str) -> String {
+            let folder = folder(&self.home, agent).unwrap().join("review-code");
+            std::fs::read_to_string(folder.join(path)).unwrap_or_default()
+        }
+
+        fn commit(&self, agent: &str) -> Option<&str> {
+            self.records.0[agent]["review-code"].commit.as_deref()
         }
 
         fn script(&self) -> PathBuf {
@@ -667,6 +981,7 @@ mod tests {
             Record {
                 source: String::new(),
                 subpath: String::new(),
+                commit: None,
                 hash: String::new(),
             },
         );
@@ -797,18 +1112,9 @@ mod tests {
             &HEADER.replace("Review Code", "Something Else"),
         );
         write(&setup.repo.join("skills/review/scripts/run.sh"), "v2");
-        let mut update = || {
-            update(
-                &setup.home,
-                &setup.repo,
-                "claude-acp",
-                "review-code",
-                &mut setup.records,
-            )
-        };
-        update().unwrap();
+        setup.update().unwrap();
         // The record followed, so that the next one is not taken for an edit.
-        update().unwrap();
+        setup.update().unwrap();
         let skills = installed(&setup.home, &setup.records);
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0].name, "Something Else");
@@ -824,15 +1130,324 @@ mod tests {
     }
 
     fn update_error(setup: &mut Setup) -> String {
-        update(
-            &setup.home,
-            &setup.repo,
-            "claude-acp",
-            "review-code",
-            &mut setup.records,
-        )
-        .unwrap_err()
-        .to_string()
+        setup.update().unwrap_err().to_string()
+    }
+
+    /// A link to a folder, which on Windows needs no privilege as a junction.
+    #[allow(clippy::disallowed_methods, reason = "a test may block")]
+    fn link(to: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        assert!(
+            util::command::new_std_command("cmd.exe")
+                .args(["/C", "mklink", "/J"])
+                // `mklink` takes a `/` for the start of an option.
+                .args([at, to].map(|path| path.components().collect::<PathBuf>()))
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    fn names(files: &[&str]) -> Vec<String> {
+        files.iter().map(|file| file.to_string()).collect()
+    }
+
+    #[test]
+    fn a_skill_can_be_read_before_it_is_installed_and_nothing_beside_it() {
+        let setup = setup();
+        let outside = setup.repo.join("skills/secret.txt");
+        write(&outside, "secret");
+        let listing = list(&setup.repo, "skills/review").unwrap();
+        let listed: Vec<_> = listing
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.bytes))
+            .collect();
+        assert_eq!(
+            listed,
+            [("SKILL.md", HEADER.len() as u64), ("scripts/run.sh", 2)]
+        );
+        let read = |path: &str| read_file(&setup.repo, "skills/review", path);
+        assert_eq!(read("scripts/run.sh").unwrap(), b"v1");
+        let absolute = outside.to_string_lossy();
+        for path in [
+            "../secret.txt",
+            absolute.as_ref(),
+            "scripts/../../secret.txt",
+        ] {
+            assert!(read(path).is_err(), "{path}");
+        }
+        assert!(list(&setup.repo, "..").is_err());
+        assert!(!setup.home.exists(), "looking installs nothing");
+    }
+
+    #[test]
+    fn a_link_leads_neither_a_listing_nor_a_read_out_of_a_skill() {
+        let setup = setup();
+        let outside = setup._dir.path().join("outside");
+        write(&outside.join("SKILL.md"), "---\nname: other\n---\n");
+        write(&outside.join("key"), "secret");
+        // The folder of a skill, or one on the way to it.
+        link(&outside, &setup.repo.join("skills/linked"));
+        link(&setup.repo.join("skills"), &setup.repo.join("way"));
+        for subpath in ["skills/linked", "way/review"] {
+            let error = list(&setup.repo, subpath).expect_err(subpath);
+            assert!(error.to_string().contains("is a link"), "{error}");
+            assert!(read_file(&setup.repo, subpath, "SKILL.md").is_err());
+        }
+        // One inside a skill.
+        link(&outside, &setup.repo.join("skills/review/notes"));
+        let error = list(&setup.repo, "skills/review").expect_err("a link inside");
+        assert!(error.to_string().contains("is a link"), "{error}");
+        assert!(read_file(&setup.repo, "skills/review", "notes/key").is_err());
+    }
+
+    #[test]
+    fn only_what_was_shown_is_installed() {
+        let mut setup = setup();
+        let shown = list(&setup.repo, "skills/review").unwrap().hash;
+        write(
+            &setup.repo.join("skills/review/scripts/run.sh"),
+            "not shown",
+        );
+        let error = setup.install_shown(&["claude-acp"], None, Some(&shown));
+        assert!(error.is_err());
+        assert!(!setup.script().exists());
+        assert!(setup.records.0.is_empty());
+
+        let shown = list(&setup.repo, "skills/review").unwrap().hash;
+        setup
+            .install_shown(&["claude-acp"], None, Some(&shown))
+            .unwrap();
+        assert_eq!(setup.file("claude-acp", "scripts/run.sh"), "not shown");
+    }
+
+    #[test]
+    fn a_record_holds_the_commit_and_an_older_one_loads_as_it_was() {
+        let mut setup = setup();
+        setup
+            .install_shown(&["claude-acp"], Some("abc123"), None)
+            .unwrap();
+        assert_eq!(setup.commit("claude-acp"), Some("abc123"));
+
+        let path = setup.home.join("agent_skills.json");
+        let old = r#"{"claude-acp":{"review-code":{"source":"me/repo","subpath":"skills/review","hash":"0f"}}}"#;
+        write(&path, old);
+        let records: Records = crate::store::load(&path).unwrap();
+        assert_eq!(records.0["claude-acp"]["review-code"].commit, None);
+        crate::store::save(&path, &records).unwrap();
+        let saved: serde_json::Value = crate::store::load(&path).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::from_str::<serde_json::Value>(old).unwrap()
+        );
+    }
+
+    #[test]
+    fn an_update_is_worked_out_before_anything_is_replaced() {
+        let mut setup = setup();
+        write(&setup.repo.join("skills/review/old.md"), "old");
+        setup
+            .install_shown(&["claude-acp"], Some("first"), None)
+            .unwrap();
+        let records = setup.records.clone();
+        write(&setup.repo.join("skills/review/scripts/run.sh"), "v2");
+        write(&setup.repo.join("skills/review/new.md"), "new");
+        std::fs::remove_file(setup.repo.join("skills/review/old.md")).unwrap();
+
+        let plan = setup.plan("second").unwrap();
+        assert!(!plan.is_up_to_date());
+        assert_eq!(plan.commit.as_deref(), Some("second"));
+        assert_eq!(plan.files, names(&["SKILL.md", "new.md", "scripts/run.sh"]));
+        assert_eq!(plan.copies.len(), 1);
+        assert_eq!(plan.copies[0].commit.as_deref(), Some("first"));
+        assert_eq!(
+            plan.copies[0].changes,
+            Changes {
+                added: names(&["new.md"]),
+                changed: names(&["scripts/run.sh"]),
+                removed: names(&["old.md"]),
+            }
+        );
+        assert_eq!(setup.file("claude-acp", "scripts/run.sh"), "v1");
+        assert_eq!(setup.file("claude-acp", "old.md"), "old");
+        assert_eq!(setup.records, records);
+    }
+
+    #[test]
+    fn a_skill_that_did_not_change_is_up_to_date() {
+        let mut setup = setup();
+        setup
+            .install_shown(&["claude-acp"], Some("first"), None)
+            .unwrap();
+        // Another part of the repository moved on.
+        write(&setup.repo.join("README.md"), "more");
+        let plan = setup.plan("second").unwrap();
+        assert_eq!(plan.copies.len(), 1);
+        assert!(plan.is_up_to_date());
+    }
+
+    #[test]
+    fn an_update_that_cannot_be_worked_out_replaces_nothing() {
+        let mut setup = setup();
+        setup.install(&["claude-acp", "codex-acp"]).unwrap();
+        write(&setup.repo.join("skills/review/scripts/run.sh"), "v2");
+        let edited = setup.home.join(".codex/skills/review-code/scripts/run.sh");
+        write(&edited, "mine");
+        let error = format!("{:#}", setup.plan("second").expect_err("edited"));
+        assert!(
+            error.contains("Codex") && error.contains("was edited"),
+            "{error}"
+        );
+        assert_eq!(setup.file("claude-acp", "scripts/run.sh"), "v1");
+
+        std::fs::remove_dir_all(setup.repo.join("skills/review")).unwrap();
+        assert!(setup.plan("second").is_err());
+    }
+
+    #[test]
+    fn a_confirmed_update_reaches_every_agent_that_has_the_skill() {
+        let mut setup = setup();
+        setup
+            .install_shown(&["claude-acp", "codex-acp", "cursor"], Some("first"), None)
+            .unwrap();
+        std::fs::remove_dir_all(setup.home.join(".cursor/skills/review-code")).unwrap();
+        write(&setup.repo.join("skills/review/scripts/run.sh"), "v2");
+
+        let plan = setup.plan("second").unwrap();
+        setup.apply(&plan).unwrap();
+        for agent in ["claude-acp", "codex-acp"] {
+            assert_eq!(setup.file(agent, "scripts/run.sh"), "v2", "{agent}");
+            assert_eq!(setup.commit(agent), Some("second"), "{agent}");
+        }
+        assert!(
+            !setup.home.join(".cursor/skills/review-code").exists(),
+            "a copy the user deleted is not put back"
+        );
+        assert!(setup.plan("second").unwrap().is_up_to_date());
+    }
+
+    #[test]
+    fn a_copy_removed_while_the_question_was_open_is_not_put_back() {
+        let mut setup = setup();
+        setup
+            .install_shown(&["claude-acp", "codex-acp", "cursor"], Some("first"), None)
+            .unwrap();
+        write(&setup.repo.join("skills/review/scripts/run.sh"), "v2");
+        let plan = setup.plan("second").unwrap();
+        // One by hand, which keeps its record, and one through Zode, which
+        // does not.
+        std::fs::remove_dir_all(setup.home.join(".codex/skills/review-code")).unwrap();
+        remove(&setup.home, "cursor", "review-code", &mut setup.records).unwrap();
+
+        let skipped = update(&setup.home, &setup.repo, &plan, &mut setup.records).unwrap();
+        assert_eq!(skipped, ["codex-acp", "cursor"]);
+        assert!(!setup.home.join(".codex/skills/review-code").exists());
+        assert!(!setup.home.join(".cursor/skills/review-code").exists());
+        assert_eq!(setup.file("claude-acp", "scripts/run.sh"), "v2");
+        assert_eq!(setup.commit("claude-acp"), Some("second"));
+        assert_eq!(setup.commit("codex-acp"), Some("first"));
+        assert!(!setup.records.0["cursor"].contains_key("review-code"));
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_looked_at_is_not_taken_for_removed() {
+        let mut setup = setup();
+        setup
+            .install_shown(&["claude-acp"], Some("first"), None)
+            .unwrap();
+        write(&setup.repo.join("skills/review/scripts/run.sh"), "v2");
+        let plan = setup.plan("second").unwrap();
+
+        // No system has a folder of this name, and none answers "not found".
+        let unreadable = setup.home.join("no\0where");
+        let updated = update(&unreadable, &setup.repo, &plan, &mut setup.records);
+        assert!(updated.is_err(), "{updated:?}");
+        assert_eq!(setup.commit("claude-acp"), Some("first"));
+    }
+
+    #[test]
+    fn the_copy_asked_for_is_put_back_only_if_it_was_gone_when_asked() {
+        let mut setup = setup();
+        setup
+            .install_shown(&["claude-acp"], Some("first"), None)
+            .unwrap();
+        let target = setup.home.join(".claude/skills/review-code");
+        std::fs::remove_dir_all(&target).unwrap();
+        write(&setup.repo.join("skills/review/scripts/run.sh"), "v2");
+
+        let plan = setup.plan("second").unwrap();
+        let skipped = update(&setup.home, &setup.repo, &plan, &mut setup.records).unwrap();
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(setup.file("claude-acp", "scripts/run.sh"), "v2");
+
+        write(&setup.repo.join("skills/review/scripts/run.sh"), "v3");
+        let plan = setup.plan("third").unwrap();
+        std::fs::remove_dir_all(&target).unwrap();
+        let skipped = update(&setup.home, &setup.repo, &plan, &mut setup.records).unwrap();
+        assert_eq!(skipped, ["claude-acp"]);
+        assert!(!target.exists());
+        assert_eq!(setup.commit("claude-acp"), Some("second"));
+    }
+
+    #[test]
+    fn an_update_does_only_what_was_shown() {
+        let mut setup = setup();
+        setup
+            .install_shown(&["claude-acp"], Some("first"), None)
+            .unwrap();
+        write(&setup.repo.join("skills/review/scripts/run.sh"), "v2");
+        let plan = setup.plan("second").unwrap();
+        // A folder can change between the question and the answer.
+        write(&setup.repo.join("skills/review/scripts/run.sh"), "v3");
+        assert!(setup.apply(&plan).is_err());
+        assert_eq!(setup.file("claude-acp", "scripts/run.sh"), "v1");
+        assert_eq!(setup.commit("claude-acp"), Some("first"));
+
+        // So can the installed skill: another window updated it.
+        let plan = setup.plan("third").unwrap();
+        setup.install(&["claude-acp"]).unwrap();
+        assert!(setup.apply(&plan).is_err());
+    }
+
+    #[test]
+    fn a_folder_holding_what_was_not_installed_is_left_alone() {
+        let mut setup = setup();
+        setup.install(&["claude-acp"]).unwrap();
+        let target = setup.home.join(".claude/skills/review-code");
+        for added in [".git/config", "scripts/.git", "notes/"] {
+            let path = target.join(added);
+            if added.ends_with('/') {
+                std::fs::create_dir_all(&path).unwrap();
+            } else {
+                write(&path, "theirs");
+            }
+            let name = added.trim_end_matches('/').trim_end_matches("/config");
+            let removed = remove(&setup.home, "claude-acp", "review-code", &mut setup.records);
+            let error = removed.expect_err(added).to_string();
+            assert!(
+                error.contains(name) && error.contains("did not install"),
+                "{error}"
+            );
+            assert!(setup.plan("second").is_err(), "{added}");
+            assert!(setup.install(&["claude-acp"]).is_err(), "{added}");
+            assert!(path.exists(), "{added}");
+            assert_eq!(setup.file("claude-acp", "scripts/run.sh"), "v1");
+
+            let top = target.join(name);
+            if top.is_dir() {
+                std::fs::remove_dir_all(top).unwrap();
+            } else {
+                std::fs::remove_file(top).unwrap();
+            }
+        }
+        // As it was installed again.
+        setup.update().unwrap();
+        remove(&setup.home, "claude-acp", "review-code", &mut setup.records).unwrap();
+        assert!(!target.exists());
     }
 
     #[test]

@@ -665,6 +665,9 @@ async fn switch_from(
     sources
         .executor
         .spawn(async move {
+            // Another Zode's change first, then this one's own, in the order
+            // `store::update` takes them.
+            let _locked = agent_toolkit::store::lock(&file.with_extension("lock"))?;
             let _exclusive = agent_toolkit::store::exclusive();
             // Read again: the user may have chosen while the others were asked.
             let mut accounts: Accounts = agent_toolkit::store::load(&file)?;
@@ -873,6 +876,60 @@ pub(super) mod tests {
                 .unwrap();
         assert_eq!(found.unwrap().home, Some(setup.home(1)));
         assert_eq!(moved, None);
+    }
+
+    /// Two Zode processes share the accounts file, and each rewrites all of
+    /// it: a switch made between the other's read and its save would be lost.
+    #[gpui::test]
+    async fn a_switch_waits_for_another_process_s_change(cx: &mut gpui::TestAppContext) {
+        use std::{sync::mpsc, time::Duration};
+
+        cx.executor().allow_parking();
+        let setup = Setup::new(Some(0), true);
+        let other = Rc::new(std::cell::RefCell::new(None));
+        let (file, asked_last, started) = (setup.file.clone(), Some(setup.home(1)), other.clone());
+        let sources = setup.sources(
+            [used(90), used(40), used(20)],
+            move |home| {
+                // Nothing is read between this account and the switch.
+                if home != asked_last || started.borrow().is_some() {
+                    return;
+                }
+                let (locked, is_locked) = mpsc::channel();
+                let file = file.clone();
+                // What `store::update` does in another process, slowly.
+                *started.borrow_mut() = Some(std::thread::spawn(move || {
+                    let held = agent_toolkit::store::lock(&file.with_extension("lock")).unwrap();
+                    let mut accounts: Accounts = agent_toolkit::store::load(&file).unwrap();
+                    locked.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(300));
+                    accounts.add(PROVIDER, "c");
+                    agent_toolkit::store::save(&file, &accounts).unwrap();
+                    drop(held);
+                }));
+                is_locked.recv().unwrap();
+            },
+            cx,
+        );
+
+        let (_, moved) =
+            find_account_with_room(&sources, PROVIDER, Some(setup.home(0)), NO_LIMIT, now())
+                .await
+                .unwrap();
+        let other = other.take().expect("the other account was asked");
+        other.join().unwrap();
+        assert_eq!(moved, switched(Some("b")));
+        assert_eq!(
+            setup.selected().as_deref(),
+            Some("b"),
+            "the other process saved over the switch"
+        );
+        let accounts: Accounts = agent_toolkit::store::load(&setup.file).unwrap();
+        let labels = accounts
+            .of(PROVIDER)
+            .map(|account| account.label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["a", "b", "c"], "the switch saved over the account");
     }
 
     #[gpui::test]

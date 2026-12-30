@@ -36,8 +36,10 @@ const FOLDER: &str = "browser-passwords";
 const KEY_NAME: &str = "zode://browser-passwords";
 const NO_KEY: &str = mark(
     "The system's keychain did not give Zode the key to your saved passwords. \
-    Allow it to, then try again. Only if the key is gone for good: delete the folder \
-    browser-passwords in Zode's data folder to start over without them.",
+    Allow it to, then try again. They may have been saved by another build of Zode (Stable, \
+    Preview, Dev) that keeps its key elsewhere. Only if the key is gone for good: delete the \
+    folder browser-passwords in Zode's data folder to start over, which deletes that build's \
+    passwords too.",
 );
 /// Tells that a key was made. A keychain that is refused answers like one that
 /// has none, and making another key then would lock out who uses the first.
@@ -820,8 +822,13 @@ mod tests {
         // As in another Zode: the keychain of tests keeps nothing, which is
         // also how one that is refused answers. Nothing was saved yet.
         turn_on(folder.path(), cx);
-        let refused = open(&work, cx).await.unwrap_err();
-        assert!(refused.to_string().contains("keychain"));
+        let refused = open(&work, cx).await.unwrap_err().to_string();
+        assert!(refused.contains("keychain"));
+        // Another build of Zode keeps its key elsewhere: deleting the folder
+        // on this advice must not be a surprise to who uses that one.
+        for named in ["Stable", "Preview", "Dev", "that build's passwords too"] {
+            assert!(refused.contains(named), "{named} in {refused}");
+        }
         let asked_again = open(&work, cx).await;
         assert!(asked_again.is_err());
 

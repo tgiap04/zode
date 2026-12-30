@@ -254,6 +254,8 @@ Zode tìm theme ở:
 - **Kitty** — `kitty.conf` đầu tiên tìm thấy trong `$XDG_CONFIG_HOME/kitty`, `~/.config/kitty` và, trên macOS, `~/Library/Preferences/kitty`. `KITTY_CONFIG_DIRECTORY` thay cho tất cả các chỗ đó. Trên Windows, Zode không tìm. File theme của Kitty chọn bằng **Choose a file…** cũng dùng được.
 - **Warp** — `~/.warp/themes` trên macOS, `~/.local/share/warp-terminal/themes` trên Linux, `%APPDATA%\warp\Warp\data\themes` trên Windows.
 
+File cấu hình Ghostty của bạn có thể chỉ theme bằng đường dẫn, và đó phải là file trên máy này: đường dẫn mạng như `\\server\share\…` bị từ chối. File bạn chọn bằng **Choose a file…** chỉ được gọi theme bằng tên trần, và Zode tìm tên đó trong các thư mục theme.
+
 Những thứ không mang sang được:
 
 - Vùng chọn được vẽ trong suốt như mọi vùng chọn khác của Zode, nên trông nhạt hơn ở Ghostty. Màu chữ của vùng chọn được lưu nhưng chưa dùng.
@@ -409,6 +411,8 @@ Những gì được vẽ:
 - File PNG, JPEG, GIF (khung hình đầu), BMP và WebP tĩnh, cùng dữ liệu điểm ảnh thô mà Sixel và Kitty gửi.
 - Mỗi ảnh tối đa 8 megapixel, không cạnh nào dài quá 8.192 điểm ảnh, gửi trong tối đa 8 MiB. Các phần của iTerm2 (`MultipartFile`, `FilePart`, `FileEnd`) gộp lại cũng chịu cùng giới hạn đó.
 - Một ảnh chiếm tối đa 1.024 dòng. Các ảnh trong cùng một đợt output làm terminal cuộn tối đa 4.096 dòng; những ảnh sau đó bị bỏ qua.
+- Các ảnh trong cùng một đợt output phủ tối đa khoảng một triệu ô (1.048.576), mỗi ảnh tính nhiều nhất một màn hình; những ảnh sau đó bị bỏ qua. Ảnh đặt mà không di chuyển con trỏ không phủ nhiều dòng hơn số dòng màn hình có.
+- Ảnh bị xoá hoặc thay ngay trong đợt output đã đặt nó thì không được vẽ. Chữ ở đó vẫn còn, trừ một ô bị để trống.
 - Mỗi terminal giữ tối đa 32 MB ảnh đã giải mã và 1.024 ảnh. Vượt mức đó thì ảnh cũ nhất bị bỏ, chỗ của nó để trống.
 
 Những gì chưa hỗ trợ: file WebP động, file WebP lossless có bảng mã khiến bộ giải mã tốn hơn 32 MB (các trình mã hoá đã thử không cái nào ghi ra file như vậy), ảnh Kitty gửi bằng tên file hoặc qua bộ nhớ dùng chung (hãy dùng `kitten icat --transfer-mode=stream`), và ảnh động. Unicode placeholder của Kitty không được hỗ trợ: chương trình xin hiện ảnh qua chúng sẽ nhận trả lời lỗi, để nó in chữ thay vào. Chương trình hỏi terminal hỗ trợ gì sẽ được báo là có Sixel.

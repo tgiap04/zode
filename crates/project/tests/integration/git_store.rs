@@ -2105,3 +2105,353 @@ mod paused_operations {
         );
     }
 }
+
+mod rescans {
+    use std::{path::Path, sync::Arc};
+
+    use fs::{FakeFs, RealFs};
+    use futures::channel::oneshot;
+    use gpui::{Entity, Task, TestAppContext};
+    use project::{Project, git_store::Repository};
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::{path, test::TempTree};
+
+    /// How much one scan that finds no file changed adds to the snapshot's `scan_id`: it
+    /// writes the branches first and the file statuses at its end.
+    const UPDATES_PER_SCAN: u64 = 2;
+
+    fn init_test(cx: &mut TestAppContext) {
+        zlog::init_test();
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+    }
+
+    /// A project on one repository, on the branch `main`, with no scan queued or running.
+    async fn repository(
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Project>, Entity<Repository>) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/project"), json!({ ".git": {}, "a.txt": "a" }))
+            .await;
+        fs.set_branch_name(dot_git(), Some("main"));
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+        let repository = active_repository(&project, cx);
+        assert_eq!(branch(&repository, cx).as_deref(), Some("main"));
+        (fs, project, repository)
+    }
+
+    fn active_repository(project: &Entity<Project>, cx: &mut TestAppContext) -> Entity<Repository> {
+        project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("the folder is a repository")
+        })
+    }
+
+    fn dot_git() -> &'static Path {
+        Path::new(path!("/project/.git"))
+    }
+
+    /// Switches the branch the way a command outside the editor does whose file event has not
+    /// arrived: only a scan can find out.
+    fn switch_branch_unnoticed(fs: &FakeFs, branch: &str) {
+        fs.with_git_state(dot_git(), false, |state| {
+            state.branches.insert(branch.to_string());
+            state.current_branch_name = Some(branch.to_string());
+        })
+        .expect("the fake repository exists");
+    }
+
+    fn branch(repository: &Entity<Repository>, cx: &mut TestAppContext) -> Option<String> {
+        repository.read_with(cx, |repository, _| {
+            repository
+                .branch
+                .as_ref()
+                .map(|branch| branch.name().to_string())
+        })
+    }
+
+    fn scan_id(repository: &Entity<Repository>, cx: &mut TestAppContext) -> u64 {
+        repository.read_with(cx, |repository, _| repository.scan_id)
+    }
+
+    fn rescan(repository: &Entity<Repository>, cx: &mut TestAppContext) -> Task<()> {
+        repository.update(cx, |repository, cx| repository.rescan_and_wait(cx))
+    }
+
+    /// Keeps the job queue busy until the returned sender is used or dropped.
+    fn hold_job_queue(
+        repository: &Entity<Repository>,
+        cx: &mut TestAppContext,
+    ) -> oneshot::Sender<()> {
+        let (release, released) = oneshot::channel::<()>();
+        drop(repository.update(cx, |repository, _| {
+            repository.send_job(None, move |_, _| async move {
+                released.await.ok();
+            })
+        }));
+        release
+    }
+
+    /// Runs one task at a time, to stop at the very moment `condition` comes true.
+    #[track_caller]
+    fn step_until(cx: &mut TestAppContext, mut condition: impl FnMut(&mut TestAppContext) -> bool) {
+        while !condition(cx) {
+            assert!(
+                cx.executor().tick(),
+                "nothing is left to run, and the condition never came true"
+            );
+        }
+    }
+
+    /// Leaves a scan running that has read the branches but not yet the file statuses.
+    #[track_caller]
+    fn start_scan_and_stop_halfway(
+        repository: &Entity<Repository>,
+        cx: &mut TestAppContext,
+    ) -> Task<()> {
+        let before = scan_id(repository, cx);
+        let scan = rescan(repository, cx);
+        step_until(cx, |cx| scan_id(repository, cx) == before + 1);
+        assert!(!scan.is_ready());
+        scan
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn test_one_rescan_makes_one_scan_and_ends_with_it(cx: &mut TestAppContext) {
+        let (fs, _project, repository) = repository(cx).await;
+        let before = scan_id(&repository, cx);
+        switch_branch_unnoticed(&fs, "later");
+
+        let scan = rescan(&repository, cx);
+        step_until(cx, |_| scan.is_ready());
+        assert_eq!(branch(&repository, cx).as_deref(), Some("later"));
+        assert_eq!(scan_id(&repository, cx), before + UPDATES_PER_SCAN);
+
+        cx.executor().run_until_parked();
+        assert_eq!(scan_id(&repository, cx), before + UPDATES_PER_SCAN);
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn test_a_rescan_replaced_by_a_newer_one_waits_for_that_one(cx: &mut TestAppContext) {
+        let (fs, _project, repository) = repository(cx).await;
+        let before = scan_id(&repository, cx);
+
+        let running = start_scan_and_stop_halfway(&repository, cx);
+        switch_branch_unnoticed(&fs, "later");
+        let replaced = rescan(&repository, cx);
+        let newer = rescan(&repository, cx);
+
+        step_until(cx, |_| replaced.is_ready());
+        assert_eq!(
+            branch(&repository, cx).as_deref(),
+            Some("later"),
+            "the rescan ended before any scan had read the switch made before it"
+        );
+        // The running scan and one more: the two that were queued became one.
+        assert_eq!(scan_id(&repository, cx), before + 2 * UPDATES_PER_SCAN);
+
+        cx.executor().run_until_parked();
+        assert!(running.is_ready());
+        assert!(newer.is_ready());
+        assert_eq!(scan_id(&repository, cx), before + 2 * UPDATES_PER_SCAN);
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn test_a_rescan_replaced_twice_waits_for_the_scan_that_runs(cx: &mut TestAppContext) {
+        let (fs, _project, repository) = repository(cx).await;
+        let before = scan_id(&repository, cx);
+
+        let running = start_scan_and_stop_halfway(&repository, cx);
+        switch_branch_unnoticed(&fs, "later");
+        let replaced = rescan(&repository, cx);
+        // Held between the two, the queue drops the first scan long before the second is
+        // dropped too, which is when waiting for just the next one would end too early.
+        let release = hold_job_queue(&repository, cx);
+        let newer = rescan(&repository, cx);
+        cx.executor().run_until_parked();
+        assert!(running.is_ready());
+        assert_eq!(scan_id(&repository, cx), before + UPDATES_PER_SCAN);
+        assert!(
+            !replaced.is_ready(),
+            "the rescan ended with its scan dropped and the newer one still queued"
+        );
+
+        let newest = rescan(&repository, cx);
+        release.send(()).expect("the queue is still held");
+        step_until(cx, |_| replaced.is_ready());
+        assert_eq!(branch(&repository, cx).as_deref(), Some("later"));
+        assert_eq!(scan_id(&repository, cx), before + 2 * UPDATES_PER_SCAN);
+
+        cx.executor().run_until_parked();
+        assert!(newer.is_ready());
+        assert!(newest.is_ready());
+        assert_eq!(scan_id(&repository, cx), before + 2 * UPDATES_PER_SCAN);
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn test_rescans_through_the_store_wait_for_the_scan_that_replaces_theirs(
+        cx: &mut TestAppContext,
+    ) {
+        let (fs, project, repository) = repository(cx).await;
+
+        let running = start_scan_and_stop_halfway(&repository, cx);
+        switch_branch_unnoticed(&fs, "later");
+        let release = hold_job_queue(&repository, cx);
+        let (every_repository, one_worktree) = project.update(cx, |project, cx| {
+            let worktree_id = project
+                .worktrees(cx)
+                .next()
+                .expect("the project has a folder")
+                .read(cx)
+                .id();
+            project.git_store().update(cx, |store, cx| {
+                (
+                    store.refresh_all_repositories_and_wait(cx),
+                    store.rescan_repositories_in_worktree(worktree_id, cx),
+                )
+            })
+        });
+        let newest = rescan(&repository, cx);
+        release.send(()).expect("the queue is still held");
+
+        step_until(cx, |_| {
+            every_repository.is_ready() || one_worktree.is_ready()
+        });
+        assert_eq!(
+            branch(&repository, cx).as_deref(),
+            Some("later"),
+            "a rescan ended before any scan had read the switch made before it"
+        );
+        cx.executor().run_until_parked();
+        for scan in [running, every_repository, one_worktree, newest] {
+            assert!(scan.is_ready());
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_rescan_ends_when_its_repository_is_dropped(cx: &mut TestAppContext) {
+        let (_fs, project, repository) = repository(cx).await;
+        let _never_released = hold_job_queue(&repository, cx);
+        let scan = rescan(&repository, cx);
+        cx.executor().run_until_parked();
+        assert!(!scan.is_ready());
+
+        let weak_repository = repository.downgrade();
+        drop(repository);
+        forget_repository(&project, cx);
+        assert!(weak_repository.upgrade().is_none());
+        cx.executor().run_until_parked();
+        assert!(
+            scan.is_ready(),
+            "no scan can run any more, so there is nothing to wait for"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_rescan_ends_when_the_repository_cannot_be_opened(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/project"), json!({ "a.txt": "a" }))
+            .await;
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+
+        fs.insert_file(
+            path!("/project/.git"),
+            format!("gitdir: {}", path!("/missing")).into_bytes(),
+        )
+        .await;
+        step_until(cx, |cx| {
+            project.read_with(cx, |project, cx| project.active_repository(cx).is_some())
+        });
+        let repository = active_repository(&project, cx);
+
+        let queued = rescan(&repository, cx);
+        assert!(!queued.is_ready());
+        cx.executor().run_until_parked();
+        assert!(queued.is_ready(), "a scan queued before the opening failed");
+
+        let refused = rescan(&repository, cx);
+        cx.executor().run_until_parked();
+        assert!(refused.is_ready(), "a scan asked for after it failed");
+    }
+
+    fn forget_repository(project: &Entity<Project>, cx: &mut TestAppContext) {
+        project.update(cx, |project, cx| {
+            project.git_store().update(cx, |store, cx| {
+                store.forget_repositories_under(Path::new(path!("/project")), cx)
+            })
+        });
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn test_a_repository_dropped_halfway_through_a_scan_is_released_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (_fs, project, repository) = repository(cx).await;
+        let scan = start_scan_and_stop_halfway(&repository, cx);
+
+        let weak_repository = repository.downgrade();
+        drop(repository);
+        forget_repository(&project, cx);
+        assert!(
+            weak_repository.upgrade().is_none(),
+            "the running scan keeps the repository alive"
+        );
+        cx.executor().run_until_parked();
+        assert!(scan.is_ready());
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn test_a_repository_dropped_before_a_scan_reports_anything_is_released_at_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (fs, project, repository) = repository(cx).await;
+        let before = scan_id(&repository, cx);
+        let directories_read = fs.read_dir_call_count();
+        let scan = rescan(&repository, cx);
+        // Listing the worktrees reads a directory, and is part of a scan's first step.
+        step_until(cx, |_| fs.read_dir_call_count() > directories_read);
+        assert_eq!(scan_id(&repository, cx), before);
+
+        let weak_repository = repository.downgrade();
+        drop(repository);
+        forget_repository(&project, cx);
+        assert!(
+            weak_repository.upgrade().is_none(),
+            "the running scan keeps the repository alive"
+        );
+        cx.executor().run_until_parked();
+        assert!(scan.is_ready());
+    }
+
+    /// The assertion is the harness's own: it fails a test that ends with an entity still held.
+    /// Git itself has to run, because the harness finishes everything a fake one leaves behind.
+    #[gpui::test]
+    async fn test_a_scan_still_running_at_the_end_holds_no_repository(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.executor().allow_parking();
+        let root = TempTree::new(json!({ "a.txt": "a" }));
+        let _git_repository = crate::git_init(root.path());
+        let fs = Arc::new(RealFs::new(None, cx.executor()));
+        let project = Project::test(fs, [root.path()], cx).await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        cx.executor().run_until_parked();
+
+        let repository = active_repository(&project, cx);
+        let scan = rescan(&repository, cx);
+        cx.executor().run_until_parked();
+        assert!(
+            !scan.is_ready(),
+            "the scan must still be waiting for git when the test ends"
+        );
+    }
+}

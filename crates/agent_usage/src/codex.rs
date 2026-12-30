@@ -505,6 +505,16 @@ async fn read_answer(mut command: Command, launched: Launched) -> Result<Answer,
                 error
             ))
         })?;
+    // A CLI installed by npm is a script that starts the real one, which
+    // would outlive it: one left behind at each poll that is given up or
+    // has its answer. A host's wrapper is left to end by itself, as below.
+    #[cfg(windows)]
+    let _tree = matches!(launched, Launched::Directly)
+        .then(|| project::agent_print_mode::JobObject::holding(&child))
+        .and_then(|tree| {
+            tree.inspect_err(|error| log::debug!("codex app-server has no job object: {error:#}"))
+                .ok()
+        });
 
     let stdin = child
         .stdin
@@ -890,6 +900,102 @@ mod tests {
             "a server that never answers cannot finish the read: {finished:?}"
         );
         codex.assert_reaped();
+    }
+
+    /// What npm installs on Windows: a script that starts the real `codex`,
+    /// here one that holds `beat` open for as long as it lives.
+    #[cfg(windows)]
+    struct InstalledCodex {
+        folder: tempfile::TempDir,
+    }
+
+    #[cfg(windows)]
+    impl InstalledCodex {
+        fn new(reply: Option<&str>) -> Self {
+            let folder = tempfile::tempdir().expect("a folder for the scripts");
+            let script = |name: &str, lines: &str| {
+                std::fs::write(
+                    folder.path().join(name),
+                    format!("@echo off\r\n{lines}\r\n"),
+                )
+                .expect("write the script");
+            };
+            let reply = reply
+                .map(|reply| format!("echo {reply}\r\n"))
+                .unwrap_or_default();
+            // Held open before the reply is out, by the script and by what it
+            // waits on. That ends by itself, so a failed test leaves nothing
+            // running for long.
+            script(
+                "real.cmd",
+                &format!(
+                    "call :held 2>>\"%~dp0beat\"\r\nexit /b\r\n:held\r\necho x>&2\r\n\
+                     {reply}ping -n 30 127.0.0.1 >nul"
+                ),
+            );
+            script("codex.cmd", "cmd /d /c \"%~dp0real.cmd\"");
+            Self { folder }
+        }
+
+        fn command(&self) -> Command {
+            app_server_command(&self.folder.path().join("codex.cmd"), None)
+        }
+
+        fn beats(&self) -> u64 {
+            std::fs::metadata(self.folder.path().join("beat")).map_or(0, |beat| beat.len())
+        }
+
+        /// The whole tree is told at once and goes in its own time: it is gone
+        /// once `beat` can be had by nobody else. The wait ends well before
+        /// what is left running would end by itself.
+        fn assert_stopped(&self) {
+            use std::os::windows::fs::OpenOptionsExt as _;
+
+            let beat = self.folder.path().join("beat");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while let Err(error) = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&beat)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the real app-server is still running: {error}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_finished_read_stops_the_whole_tree_of_an_installed_codex() {
+        let codex = InstalledCodex::new(Some(
+            r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":5,"windowDurationMins":300,"resetsAt":1789913696}}}}"#,
+        ));
+        let answer = smol::block_on(read_answer(codex.command(), Launched::Directly));
+        assert!(answer.is_ok(), "the reply must parse: {answer:?}");
+        codex.assert_stopped();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_abandoned_read_stops_the_whole_tree_of_an_installed_codex() {
+        let codex = InstalledCodex::new(None);
+        let finished = smol::block_on(smol::future::or(
+            async { Some(read_answer(codex.command(), Launched::Directly).await) },
+            async {
+                while codex.beats() == 0 {
+                    smol::unblock(|| std::thread::sleep(Duration::from_millis(5))).await;
+                }
+                None
+            },
+        ));
+        assert!(
+            finished.is_none(),
+            "a server that never answers cannot finish the read: {finished:?}"
+        );
+        codex.assert_stopped();
     }
 
     /// The whole path against the real `codex` on this machine.

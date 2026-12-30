@@ -2409,10 +2409,13 @@ async fn a_read_whose_connection_drops_stays_a_network_error(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-async fn a_write_that_got_an_error_answer_is_not_unknown(cx: &mut TestAppContext) {
+async fn a_write_that_github_refused_is_not_unknown(cx: &mut TestAppContext) {
     let harness = set_up(
         TokenSource::GhCli,
-        vec![answer(500, &[], r#"{"message":"Server Error"}"#)],
+        vec![
+            answer(422, &[], r#"{"message":"Validation Failed"}"#),
+            answer(404, &[], r#"{"message":"Not Found"}"#),
+        ],
         cx,
     );
     let error = harness
@@ -2420,9 +2423,93 @@ async fn a_write_that_got_an_error_answer_is_not_unknown(cx: &mut TestAppContext
         .add_comment(&repository(), 1, "hello".to_string())
         .await
         .expect_err("refused");
+    assert!(matches!(error, GithubError::Rejected { .. }), "{error:?}");
+    assert!(!error.may_have_been_applied());
+
+    cx.executor().advance_clock(MIN_WRITE_INTERVAL);
+    let error = harness
+        .backend
+        .merge_pull_request("PR_1".to_string(), MergeMethod::Squash, "abc".to_string())
+        .await
+        .expect_err("refused");
+    assert!(matches!(error, GithubError::NotFound), "{error:?}");
+    assert!(!error.may_have_been_applied());
+}
+
+/// A gateway can answer 502 for a comment GitHub did save. Told only that the
+/// answer could not be read, the user sends it again and it is posted twice.
+#[gpui::test]
+async fn a_write_that_got_a_server_error_may_have_been_applied(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(502, &[], "<html>bad gateway</html>"),
+            answer(500, &[], r#"{"message":"Server Error"}"#),
+            answer(503, &[("retry-after", "5")], ""),
+        ],
+        cx,
+    );
+    let error = harness
+        .backend
+        .add_comment(&repository(), 1, "hello".to_string())
+        .await
+        .expect_err("a server error");
+    assert!(
+        matches!(error, GithubError::OutcomeUnknown { ref message } if message.contains("HTTP 502")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("Reload and check"));
+
+    cx.executor().advance_clock(MIN_WRITE_INTERVAL);
+    let error = harness
+        .backend
+        .merge_pull_request("PR_1".to_string(), MergeMethod::Squash, "abc".to_string())
+        .await
+        .expect_err("a server error");
+    assert!(
+        matches!(error, GithubError::OutcomeUnknown { ref message } if message.contains("HTTP 500")),
+        "a GraphQL mutation is a write too: {error:?}"
+    );
+
+    cx.executor().advance_clock(MIN_WRITE_INTERVAL);
+    let error = harness
+        .backend
+        .add_comment(&repository(), 1, "hello".to_string())
+        .await
+        .expect_err("a server error");
+    assert!(
+        matches!(error, GithubError::OutcomeUnknown { ref message } if message.contains("HTTP 503")),
+        "{error:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_read_that_got_a_server_error_can_simply_be_asked_again(cx: &mut TestAppContext) {
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(502, &[], "<html>bad gateway</html>"),
+            answer(502, &[], "<html>bad gateway</html>"),
+        ],
+        cx,
+    );
+    let error = harness
+        .backend
+        .issue(&repository(), 1)
+        .await
+        .expect_err("a server error");
     assert!(
         matches!(error, GithubError::UnexpectedResponse { .. }),
         "{error:?}"
+    );
+    let error = harness
+        .backend
+        .list_projects(&repository(), None)
+        .await
+        .expect_err("a server error");
+    assert!(
+        matches!(error, GithubError::UnexpectedResponse { .. }),
+        "a GraphQL query is a POST but reads nothing it changes: {error:?}"
     );
 }
 

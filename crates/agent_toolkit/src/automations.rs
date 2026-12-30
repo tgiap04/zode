@@ -422,7 +422,6 @@ pub fn read(file: &Path) -> Result<Automations> {
 /// Changes the list as it is on disk, where another Zode may have changed it
 /// since this one read it, and gives what it is now.
 pub fn change(file: &Path, change: impl FnOnce(&mut Automations)) -> Result<Automations> {
-    let _changing = crate::store::lock(&file.with_extension("lock"))?;
     crate::store::update(file, |automations| {
         change(automations);
         Ok(())

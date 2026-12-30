@@ -35,6 +35,8 @@ const fn row(row: Row) -> BuiltinAgent {
         install_unix: row.install_unix,
         install_windows: row.install_windows,
         bypass_flag: None,
+        // Nobody checked what makes any of these ask.
+        ask_first: None,
         print_mode: None,
         update_command: None,
         launch_args: row.launch_args,

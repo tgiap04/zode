@@ -1,9 +1,9 @@
-use std::{cell::RefCell, path::Path, rc::Rc};
+use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
-use browser_data::{Cookie, Imported, Skipped, data_directory, profiles::ProfileId};
+use browser_data::{Cookie, Imported, Skipped, Zeroizing, data_directory, profiles::ProfileId};
 use futures::FutureExt as _;
 use gpui::{
-    AppContext as _, Entity, TestAppContext, VisualTestContext,
+    AppContext as _, ClipboardItem, Entity, TestAppContext, VisualTestContext,
     http_client::{AsyncBody, FakeHttpClient, Response},
 };
 use ui_input::manager_parts::Fallible as _;
@@ -401,6 +401,135 @@ async fn passwords_are_added_imported_and_removed_in_the_profile_on_show(cx: &mu
         assert_eq!(saved(&work, cx).len(), left, "{answer}");
     }
     assert_eq!(saved(&ProfileId::default(), cx).len(), 1, "not another's");
+}
+
+fn clipboard_text(cx: &TestAppContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+async fn passwords_page<'a>(
+    folder: &Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<PasswordsPage>, &'a mut VisualTestContext) {
+    init_in(folder, cx);
+    cx.update(|cx| crate::browser_passwords::init(Some(folder.to_path_buf()), cx));
+    let (_, cx) = test_workspace(cx).await;
+    let page = cx.update(|window, cx| cx.new(|cx| PasswordsPage::new(window, cx)));
+    (page, cx)
+}
+
+fn copy_password(page: &Entity<PasswordsPage>, password: &str, cx: &mut VisualTestContext) {
+    let password = Zeroizing::new(password.to_string());
+    page.update(cx, |page, cx| page.copy_password(password, cx));
+}
+
+fn pass_seconds(seconds: u64, cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_copied_password_is_a_secret_and_leaves_the_clipboard_after_a_minute(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let (page, cx) = passwords_page(folder.path(), cx).await;
+
+    copy_password(&page, "hunter2", cx);
+    assert_eq!(clipboard_text(cx).as_deref(), Some("hunter2"));
+    assert!(cx.cx.clipboard_holds_a_secret(), "kept out of the history");
+
+    pass_seconds(59, cx);
+    assert_eq!(clipboard_text(cx).as_deref(), Some("hunter2"));
+    pass_seconds(2, cx);
+    assert_eq!(clipboard_text(cx), None);
+}
+
+#[gpui::test]
+async fn closing_the_passwords_page_does_not_keep_the_password_on_the_clipboard(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let (page, cx) = passwords_page(folder.path(), cx).await;
+
+    copy_password(&page, "hunter2", cx);
+    drop(page);
+    cx.update(|_, _| {});
+    pass_seconds(30, cx);
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("hunter2"),
+        "still there to be pasted"
+    );
+    pass_seconds(31, cx);
+    assert_eq!(clipboard_text(cx), None);
+}
+
+#[gpui::test]
+async fn what_was_copied_after_a_password_is_left_alone(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (page, cx) = passwords_page(folder.path(), cx).await;
+
+    copy_password(&page, "hunter2", cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("a shopping list".into()));
+    pass_seconds(120, cx);
+
+    assert_eq!(clipboard_text(cx).as_deref(), Some("a shopping list"));
+}
+
+#[gpui::test]
+async fn copying_a_password_again_starts_the_minute_anew(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (page, cx) = passwords_page(folder.path(), cx).await;
+
+    copy_password(&page, "hunter2", cx);
+    pass_seconds(30, cx);
+    copy_password(&page, "hunter2", cx);
+    pass_seconds(31, cx);
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("hunter2"),
+        "the first copy's timer cleared the second"
+    );
+    pass_seconds(30, cx);
+    assert_eq!(clipboard_text(cx), None);
+}
+
+#[gpui::test]
+async fn quitting_takes_a_copied_password_off_the_clipboard(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (page, cx) = passwords_page(folder.path(), cx).await;
+
+    copy_password(&page, "hunter2", cx);
+    cx.cx.update(|cx| cx.shutdown());
+
+    assert_eq!(clipboard_text(cx), None);
+}
+
+#[gpui::test]
+async fn a_password_that_could_not_be_copied_is_said_and_an_earlier_one_still_leaves(
+    cx: &mut TestAppContext,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let (page, cx) = passwords_page(folder.path(), cx).await;
+    copy_password(&page, "hunter2", cx);
+    pass_seconds(30, cx);
+
+    cx.cx
+        .set_clipboard_write_error(Some("another program holds the clipboard".into()));
+    copy_password(&page, "correct horse", cx);
+    cx.cx.set_clipboard_write_error(None);
+    page.update(cx, |page, _| {
+        let problem = page.problem().clone().expect("the failure is said");
+        assert!(problem.contains("could not be copied"), "{problem}");
+        assert!(problem.contains("another program holds"), "{problem}");
+    });
+    assert_eq!(clipboard_text(cx).as_deref(), Some("hunter2"));
+    pass_seconds(31, cx);
+    assert_eq!(clipboard_text(cx), None);
+
+    copy_password(&page, "correct horse", cx);
+    page.update(cx, |page, _| assert_eq!(page.problem().clone(), None));
 }
 
 #[gpui::test]

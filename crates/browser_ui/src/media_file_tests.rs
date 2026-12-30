@@ -16,7 +16,7 @@ use futures::FutureExt as _;
 use gpui::{
     App, AppContext as _, AsyncApp, Entity, EntityId, Task, TestAppContext, VisualTestContext,
 };
-use project::{Project, ProjectItem as _, ProjectPath};
+use project::{Project, ProjectItem as _, ProjectPath, TestFileSend};
 use serde_json::json;
 use std::{
     cell::RefCell,
@@ -936,6 +936,77 @@ fn ask_then_lose_connection(
     let copying = cx.update(|cx| open_remote(remote_pdf(project, project_path), Some(10), cx));
     lose_connection(project, cx);
     copying
+}
+
+async fn project_sent(
+    send: TestFileSend,
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) -> (Entity<Project>, ProjectPath, Entity<()>) {
+    let fs = FakeFs::new(cx.executor());
+    let (project, server) = Project::test_remote_sending_file(fs, send, cx, server_cx).await;
+    let project_path = ProjectPath {
+        worktree_id: project::WorktreeId::from_usize(1),
+        path: rel_path("doc.pdf").into(),
+    };
+    (project, project_path, server)
+}
+
+/// The size it was scanned at is within the cap: what is sent is not.
+#[gpui::test]
+async fn a_remote_file_grown_over_the_limit_stops_the_copy(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let send = TestFileSend {
+        announced: MAX_REMOTE_FILE_BYTES + 1,
+        chunks: Vec::new(),
+        answers: false,
+    };
+    let (project, project_path, _server) = project_sent(send, cx, server_cx).await;
+    let folder = copy_into_a_folder_of_the_test(cx);
+
+    let copying = cx.update(|cx| open_remote(remote_pdf(&project, &project_path), Some(10), cx));
+    cx.run_until_parked();
+
+    let ended = copying.now_or_never();
+    assert!(
+        matches!(
+            &ended,
+            Some(Err(error)) if error.to_string().contains("doc.pdf is 104857601 bytes")
+                && error.to_string().contains("over 100 MiB")
+        ),
+        "{ended:?}"
+    );
+    assert!(no_copy_is_remembered(cx));
+    assert_eq!(entries(folder.path()), 0, "its folder is left behind");
+    assert_eq!(
+        project.read_with(cx, |project, _| project.downloads_under_way()),
+        0
+    );
+}
+
+#[gpui::test]
+async fn a_remote_file_within_the_limit_is_copied_from_its_server(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let send = TestFileSend {
+        announced: 10,
+        chunks: vec![b"0123456".to_vec(), b"789".to_vec()],
+        answers: true,
+    };
+    let (project, project_path, _server) = project_sent(send, cx, server_cx).await;
+    let folder = copy_into_a_folder_of_the_test(cx);
+
+    let copying = cx.update(|cx| open_remote(remote_pdf(&project, &project_path), Some(10), cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    let arrived = copying.now_or_never();
+    assert!(matches!(&arrived, Some(Ok(_))), "{arrived:?}");
+    assert_eq!(entries(folder.path()), 1);
 }
 
 #[gpui::test]

@@ -234,3 +234,98 @@ fn an_attempt_that_does_not_say_how_its_limit_showed_is_read() {
     let attempt: Attempt = serde_json::from_str(old).unwrap();
     assert!(!attempt.shown_full);
 }
+
+impl Fixture {
+    /// As if the attempt with `key` was last asked for `age` ago.
+    fn age(&self, key: &str, age: TimeDelta) {
+        let mut contents = load(self.ledger.file()).unwrap();
+        for attempt in &mut contents.attempts {
+            if attempt.key == key {
+                attempt.at = Utc::now() - age;
+            }
+        }
+        store::save(self.ledger.file(), &contents).unwrap();
+    }
+
+    /// The key that tells accounts apart is gone, and is made anew when next
+    /// wanted.
+    fn lose_the_key(&self) {
+        std::fs::remove_file(self.cache.file.with_extension("key")).unwrap();
+    }
+}
+
+/// A day of slack over the weekly limit, the longest a reset lifts.
+const LAST_HELD_TO: TimeDelta = TimeDelta::days(8);
+
+/// Under a new key the person goes by another name, so nothing will ever close
+/// the old attempt.
+#[test]
+fn an_attempt_older_than_any_limit_stops_blocking_under_a_new_key() {
+    let fixture = fixture();
+    let first = fixture.ask(&fixture.person("a"), Utc::now());
+    let second = fixture.ask(&fixture.person("b"), Utc::now());
+    fixture.lose_the_key();
+    let who = fixture.person("a");
+    let refused = || {
+        let begun = fixture
+            .held()
+            .begin(Provider::Claude, &who, wanted("grant"), Utc::now());
+        let said = begun.err().expect("it may have been used").to_string();
+        assert!(said.contains("agent_usage_resets.json"), "{said}");
+    };
+
+    fixture.age(&first.key, LAST_HELD_TO - TimeDelta::minutes(1));
+    fixture.age(&second.key, LAST_HELD_TO - TimeDelta::minutes(1));
+    refused();
+    fixture.age(&first.key, LAST_HELD_TO + TimeDelta::minutes(1));
+    refused();
+    // A clock set back leaves one ahead of it, which may be of any age.
+    fixture.age(&second.key, -TimeDelta::days(30));
+    refused();
+
+    fixture.age(&second.key, LAST_HELD_TO + TimeDelta::minutes(1));
+    let next = fixture.ask(&who, Utc::now());
+    assert!(!next.resumed);
+    assert_ne!(next.key, first.key);
+    let written = std::fs::read_to_string(fixture.ledger.file()).unwrap_or_default();
+    assert!(!written.contains(&first.key) && !written.contains(&second.key));
+    let again = fixture.ask(&who, Utc::now());
+    assert_eq!((again.resumed, &again.key), (true, &next.key));
+}
+
+/// Under the same key: a younger attempt is held to as before.
+#[test]
+fn an_attempt_is_held_to_for_as_long_as_its_limit_could_stand() {
+    let fixture = fixture();
+    let who = fixture.person("a");
+    let first = fixture.ask(&who, Utc::now());
+    let begin_another = || {
+        let another = Wanted {
+            kind: Some(Kind::Full),
+            standing: resets(
+                &[raw_grant("another", &[], serde_json::json!({}))],
+                serde_json::json!({"exhausted": ["seven_day"]}),
+            )
+            .standing_for(&[], Utc::now()),
+            ..wanted("another")
+        };
+        fixture
+            .held()
+            .begin(Provider::Claude, &who, another, Utc::now())
+            .unwrap()
+    };
+
+    fixture.age(&first.key, LAST_HELD_TO - TimeDelta::minutes(1));
+    assert!(matches!(begin_another(), Begun::AnotherIsOpen(open) if open.id == "grant"));
+    let again = fixture.ask(&who, Utc::now());
+    assert_eq!((again.resumed, &again.key), (true, &first.key));
+
+    fixture.age(&first.key, LAST_HELD_TO + TimeDelta::minutes(1));
+    assert!(matches!(
+        begin_another(),
+        Begun::Ask(attempt)
+            if !attempt.resumed
+                && attempt.key != first.key
+                && attempt.grant.as_deref() == Some("another")
+    ));
+}

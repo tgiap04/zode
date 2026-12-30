@@ -8,12 +8,18 @@ use github::{
     Comment, FakeGithubBackend, FakeWrite, GithubBackend, GithubError, IssueState, Label,
     RepositoryId, RepositoryVisibility, StateReason, fake_issue,
 };
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, Window};
 use workspace::Workspace;
+use workspace::notifications::NotificationId;
 
 use crate::github_view::DetailKey;
-use crate::github_view_session::{end_test_session, session_ended_message, test_session};
+use crate::github_view_session::{
+    SessionAccount, SessionStamp, end_test_session, hold_session, session_ended_message,
+    test_session,
+};
+use crate::issues::issue_detail_writes::EDIT_CONFLICT;
 use crate::issues::issues_test_support::{context, init, repository, workspace_window};
+use crate::issues::sub_issue_section::sub_issue_write_error;
 use crate::issues::{IssueDetailView, IssueList, open_issue_detail};
 
 fn bug() -> Label {
@@ -709,4 +715,506 @@ async fn the_tab_stops_at_the_page_limit_and_says_so(cx: &mut TestAppContext) {
             "{note:?}"
         );
     });
+}
+
+/// Opens `view`'s issue again once the sign-in it was opened under is over
+/// and another holds, as "Reopen" does.
+fn reopen_under_a_new_sign_in(
+    workspace: &Entity<Workspace>,
+    view: &Entity<IssueDetailView>,
+    backend: Arc<dyn GithubBackend>,
+    cx: &mut VisualTestContext,
+) -> Entity<IssueDetailView> {
+    let account = SessionAccount {
+        login: "hubot".into(),
+        token: None,
+    };
+    let session = SessionStamp::new(view.entity_id(), account);
+    cx.update(|_, cx| {
+        end_test_session(cx);
+        hold_session(view.entity_id(), session.clone(), cx);
+    });
+    let key = view.read_with(cx, |view, _| view.key().clone());
+    let again = workspace.update_in(cx, |workspace, window, cx| {
+        open_issue_detail(workspace, backend, session, key, window, cx)
+    });
+    cx.run_until_parked();
+    again
+}
+
+fn write_a_comment_and_an_edit(view: &Entity<IssueDetailView>, cx: &mut VisualTestContext) {
+    view.update_in(cx, |view, window, cx| {
+        let comment = view.comment_editor(window, cx);
+        comment.update(cx, |editor, cx| {
+            editor.set_text("half a comment", window, cx)
+        });
+        view.start_editing(window, cx);
+        let edit = view.edit.as_ref().expect("the edit is open");
+        let (title, body) = (edit.title.clone(), edit.body.clone());
+        title.update(cx, |editor, cx| editor.set_text("My title", window, cx));
+        body.update(cx, |editor, cx| {
+            editor.set_text("My description", window, cx)
+        });
+    });
+}
+
+fn written(view: &Entity<IssueDetailView>, cx: &mut VisualTestContext) -> Vec<Option<String>> {
+    view.read_with(cx, |view, cx| {
+        let text = |editor: Option<&Entity<Editor>>| editor.map(|editor| editor.read(cx).text(cx));
+        vec![
+            text(view.comment_editor.as_ref()),
+            text(view.edit.as_ref().map(|edit| &edit.title)),
+            text(view.edit.as_ref().map(|edit| &edit.body)),
+        ]
+    })
+}
+
+/// A token is refused while a long comment is being written. Opening the
+/// issue again under the new sign-in must not be what loses the text.
+#[gpui::test]
+async fn what_was_being_written_outlasts_a_change_of_the_sign_in(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+    write_a_comment_and_an_edit(&view, cx);
+    // Someone else's change lands before the new tab reads the issue.
+    fake.edit_issue(&repository(), 2, |issue| {
+        issue.title = "Theirs".to_string();
+        issue.updated_at = "2026-11-02T00:00:00Z".to_string();
+    });
+
+    let again = reopen_under_a_new_sign_in(&workspace, &view, fake.clone(), cx);
+    assert_ne!(again, view, "the old tab holds the old sign-in");
+    assert_eq!(
+        written(&again, cx),
+        [
+            Some("half a comment".to_string()),
+            Some("My title".to_string()),
+            Some("My description".to_string()),
+        ]
+    );
+
+    // The edit still knows the version it was started from.
+    again.update(cx, |view, cx| view.save_edit(cx));
+    cx.run_until_parked();
+    assert!(fake.writes().is_empty(), "their change is not overwritten");
+    again.read_with(cx, |view, _| {
+        assert_eq!(view.edit_error(), Some(EDIT_CONFLICT));
+    });
+    assert_eq!(
+        written(&again, cx)[1..],
+        [
+            Some("My title".to_string()),
+            Some("My description".to_string())
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_tab_with_nothing_written_is_replaced_by_an_empty_one(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+
+    let again = reopen_under_a_new_sign_in(&workspace, &view, fake, cx);
+    assert_ne!(again, view);
+    again.read_with(cx, |view, _| {
+        assert!(!view.is_editing(), "no edit is opened that nobody began");
+        assert_eq!(view.edit_error(), None);
+    });
+}
+
+/// A save on its way when the sign-in ended is waited for in its own tab:
+/// taken over while it may still land, the same text could be saved twice.
+#[gpui::test]
+async fn a_tab_whose_save_is_on_its_way_is_not_replaced(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+    write_a_comment_and_an_edit(&view, cx);
+    let release = fake.hold_next_issue_read();
+    view.update(cx, |view, cx| view.save_edit(cx));
+    cx.run_until_parked();
+
+    let kept = reopen_under_a_new_sign_in(&workspace, &view, fake.clone(), cx);
+    assert_eq!(kept, view, "the save is still on its way");
+    assert_eq!(detail_tab_count(&workspace, cx), 1);
+
+    release.send(()).ok();
+    cx.run_until_parked();
+    assert!(fake.writes().is_empty(), "the ended sign-in saves nothing");
+    let again = reopen_under_a_new_sign_in(&workspace, &view, fake.clone(), cx);
+    assert_ne!(again, view, "nothing is on its way any more");
+    assert_eq!(detail_tab_count(&workspace, cx), 1);
+    assert_eq!(
+        written(&again, cx),
+        [
+            Some("half a comment".to_string()),
+            Some("My title".to_string()),
+            Some("My description".to_string()),
+        ]
+    );
+    again.read_with(cx, |view, _| {
+        assert_eq!(
+            view.edit_error(),
+            None,
+            "the old tab's error is about the old sign-in"
+        );
+    });
+}
+
+fn detail_tab_count(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.items_of_type::<IssueDetailView>(cx).count()
+    })
+}
+
+/// Does `write` in the issue's tab and closes the tab in the same turn, so
+/// nothing the tab started has run by the time it is gone.
+fn close_the_tab_after(
+    workspace: &Entity<Workspace>,
+    view: Entity<IssueDetailView>,
+    cx: &mut VisualTestContext,
+    write: impl FnOnce(&mut IssueDetailView, &mut Window, &mut gpui::Context<IssueDetailView>),
+) {
+    let closed = view.downgrade();
+    workspace.update_in(cx, move |workspace, window, cx| {
+        view.update(cx, |view, cx| write(view, window, cx));
+        let pane = workspace.pane_for(&view).expect("the tab is in a pane");
+        pane.update(cx, |pane, cx| {
+            pane.remove_item(view.entity_id(), false, false, window, cx)
+        });
+    });
+    cx.update(|_, _| {});
+    assert!(closed.upgrade().is_none(), "the closed tab is let go");
+}
+
+fn send_a_comment(
+    view: &mut IssueDetailView,
+    window: &mut Window,
+    cx: &mut gpui::Context<IssueDetailView>,
+) {
+    let editor = view.comment_editor(window, cx);
+    editor.update(cx, |editor, cx| editor.set_text("On my way", window, cx));
+    view.send_comment(window, cx);
+}
+
+fn said(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<NotificationId> {
+    workspace.read_with(cx, |workspace, _| workspace.notification_ids())
+}
+
+fn notice(message: String) -> NotificationId {
+    NotificationId::named(message.into())
+}
+
+#[gpui::test]
+async fn closing_the_tab_does_not_drop_a_comment_that_was_sent(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+
+    close_the_tab_after(&workspace, view, cx, send_a_comment);
+    cx.run_until_parked();
+
+    assert_eq!(
+        fake.writes(),
+        [FakeWrite::AddComment(
+            repository(),
+            2,
+            "On my way".to_string()
+        )]
+    );
+    assert!(said(&workspace, cx).is_empty(), "nothing went wrong");
+}
+
+#[gpui::test]
+async fn closing_the_tab_does_not_drop_a_save_still_being_checked(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+    write_a_comment_and_an_edit(&view, cx);
+    let release = fake.hold_next_issue_read();
+    view.update(cx, |view, cx| view.save_edit(cx));
+    cx.run_until_parked();
+
+    close_the_tab_after(&workspace, view, cx, |_, _, _| {});
+    release.send(()).ok();
+    cx.run_until_parked();
+
+    let writes = fake.writes();
+    let [FakeWrite::UpdateIssue(_, 2, update)] = writes.as_slice() else {
+        panic!("the save and nothing else: {writes:?}");
+    };
+    assert_eq!(update.title.as_deref(), Some("My title"));
+    assert_eq!(update.body.as_deref(), Some("My description"));
+}
+
+#[gpui::test]
+async fn what_a_closed_tabs_writes_could_not_do_is_said(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+    let error = GithubError::Forbidden {
+        message: "Resource not accessible".to_string(),
+    };
+    fake.set_failure(Some(error.clone()));
+
+    close_the_tab_after(&workspace, view, cx, |view, window, cx| {
+        send_a_comment(view, window, cx);
+        view.add_label("bug".to_string(), window, cx);
+    });
+    cx.run_until_parked();
+
+    let said = said(&workspace, cx);
+    for message in [
+        format!("octo/repo#2: Could not send the comment: {error}"),
+        format!("octo/repo#2: {error:#}"),
+    ] {
+        assert!(
+            said.contains(&notice(message.clone())),
+            "{message}: {said:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_save_that_cannot_go_ahead_is_said_once_the_tab_is_closed(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+    write_a_comment_and_an_edit(&view, cx);
+    fake.edit_issue(&repository(), 2, |issue| {
+        issue.updated_at = "2026-11-02T00:00:00Z".to_string();
+    });
+    close_the_tab_after(&workspace, view, cx, |view, _, cx| view.save_edit(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        said(&workspace, cx),
+        [notice(
+            "octo/repo#2: Not saved: someone changed this issue on GitHub after you started \
+             editing."
+                .to_string()
+        )]
+    );
+
+    let view = open_detail(&workspace, fake.clone(), key(1), cx);
+    write_a_comment_and_an_edit(&view, cx);
+    let release = fake.hold_next_issue_read();
+    view.update(cx, |view, cx| view.save_edit(cx));
+    cx.run_until_parked();
+    close_the_tab_after(&workspace, view, cx, |_, _, _| {});
+    cx.update(|_, cx| end_test_session(cx));
+    release.send(()).ok();
+    cx.run_until_parked();
+    let message = format!(
+        "octo/repo#1: Could not save: {}",
+        session_ended_message("issue")
+    );
+    let said = said(&workspace, cx);
+    assert!(said.contains(&notice(message)), "{said:?}");
+    assert!(fake.writes().is_empty(), "neither save went out");
+}
+
+/// The tab is there to show it, so it is said nowhere else.
+#[gpui::test]
+async fn a_failed_write_of_an_open_tab_is_said_in_the_tab_only(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+    fake.set_failure(Some(GithubError::Forbidden {
+        message: "Resource not accessible".to_string(),
+    }));
+
+    view.update_in(cx, |view, window, cx| {
+        send_a_comment(view, window, cx);
+        view.add_label("bug".to_string(), window, cx);
+    });
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert!(view.comment_error().is_some());
+        assert!(view.write_error().is_some());
+    });
+    assert!(said(&workspace, cx).is_empty());
+}
+
+/// Does `write` in the tab and, in the same turn, opens the issue again under
+/// another sign-in: the tab waits for the answer, and only until then.
+async fn a_tab_is_kept_while(
+    cx: &mut TestAppContext,
+    write: impl FnOnce(&mut IssueDetailView, &mut Window, &mut gpui::Context<IssueDetailView>),
+) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+    let account = SessionAccount {
+        login: "hubot".into(),
+        token: None,
+    };
+    let session = SessionStamp::new(view.entity_id(), account);
+
+    let again = workspace.update_in(cx, |workspace, window, cx| {
+        view.update(cx, |view, cx| write(view, window, cx));
+        end_test_session(cx);
+        hold_session(view.entity_id(), session.clone(), cx);
+        open_issue_detail(workspace, fake.clone(), session, key(2), window, cx)
+    });
+    assert_eq!(again, view, "the write is still on its way");
+    cx.run_until_parked();
+    assert_eq!(fake.writes().len(), 1, "{:?}", fake.writes());
+
+    let again = reopen_under_a_new_sign_in(&workspace, &view, fake, cx);
+    assert_ne!(again, view, "answered, nothing is waited for");
+}
+
+#[gpui::test]
+async fn a_tab_whose_triage_write_is_on_its_way_is_not_replaced(cx: &mut TestAppContext) {
+    a_tab_is_kept_while(cx, |view, window, cx| {
+        view.add_label("bug".to_string(), window, cx)
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn a_tab_whose_sub_issue_write_is_on_its_way_is_not_replaced(cx: &mut TestAppContext) {
+    a_tab_is_kept_while(cx, |view, _, cx| {
+        view.add_sub_issue(fake_issue(1, "First"), cx)
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn what_a_closed_tabs_sub_issue_writes_could_not_do_is_said(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(fake());
+    let too_deep = GithubError::Rejected {
+        message: "Sub-issue would exceed the depth limit".to_string(),
+    };
+    let forbidden = GithubError::Forbidden {
+        message: "Resource not accessible".to_string(),
+    };
+
+    let view = open_detail(&workspace, fake.clone(), key(2), cx);
+    fake.set_failure(Some(too_deep.clone()));
+    close_the_tab_after(&workspace, view, cx, |view, _, cx| {
+        view.add_sub_issue(fake_issue(1, "First"), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        said(&workspace, cx),
+        [notice(format!(
+            "octo/repo#2: {}",
+            sub_issue_write_error(&too_deep)
+        ))]
+    );
+
+    fake.set_failure(None);
+    let view = open_detail(&workspace, fake.clone(), key(1), cx);
+    fake.set_failure(Some(forbidden.clone()));
+    close_the_tab_after(&workspace, view, cx, |view, _, cx| {
+        view.set_parent(fake_issue(2, "Second"), cx)
+    });
+    cx.run_until_parked();
+    let message = format!("octo/repo#1: {forbidden:#}");
+    let said = said(&workspace, cx);
+    assert!(
+        said.contains(&notice(message.clone())),
+        "{message}: {said:?}"
+    );
+}
+
+/// Sent again from the new tab without a word, a comment GitHub may have all
+/// the same would be posted twice.
+#[gpui::test]
+async fn a_comment_that_may_have_been_posted_says_so_in_the_new_tab_too(cx: &mut TestAppContext) {
+    let lost = GithubError::OutcomeUnknown {
+        message: "no answer".to_string(),
+    };
+    let refused = GithubError::Forbidden {
+        message: "Resource not accessible".to_string(),
+    };
+    for (failure, is_in_doubt) in [(lost, true), (refused, false)] {
+        init(cx);
+        let (workspace, cx) = workspace_window(cx).await;
+        let fake = Arc::new(fake());
+        let view = open_detail(&workspace, fake.clone(), key(2), cx);
+        fake.set_failure(Some(failure));
+        view.update_in(cx, send_a_comment);
+        cx.run_until_parked();
+        fake.set_failure(None);
+        let shown = view.read_with(cx, |view, _| view.comment_error().map(str::to_string));
+        assert!(shown.is_some());
+
+        let again = reopen_under_a_new_sign_in(&workspace, &view, fake.clone(), cx);
+        assert_ne!(again, view);
+        assert_eq!(
+            again.read_with(cx, |view, _| view.comment_error().map(str::to_string)),
+            shown.filter(|_| is_in_doubt)
+        );
+    }
+}
+
+/// Only GitHub having the comment settles whether the lost first try posted
+/// it.
+#[gpui::test]
+async fn a_comments_doubt_outlasts_a_retry_that_does_not_go_through(cx: &mut TestAppContext) {
+    let refused = GithubError::Forbidden {
+        message: "Resource not accessible".to_string(),
+    };
+    for retry_failure in [Some(refused), None] {
+        init(cx);
+        let (workspace, cx) = workspace_window(cx).await;
+        let fake = Arc::new(fake());
+        let view = open_detail(&workspace, fake.clone(), key(2), cx);
+        let comment_error = |view: &Entity<IssueDetailView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.comment_error().map(str::to_string))
+        };
+        fake.set_failure(Some(GithubError::OutcomeUnknown {
+            message: "no answer".to_string(),
+        }));
+        view.update_in(cx, send_a_comment);
+        cx.run_until_parked();
+        let warning = comment_error(&view, cx).expect("the reason is shown");
+        fake.set_failure(retry_failure.clone());
+        view.update_in(cx, send_a_comment);
+        cx.run_until_parked();
+        fake.set_failure(None);
+        let is_sent = retry_failure.is_none();
+        if is_sent {
+            view.update_in(cx, |view, window, cx| {
+                let editor = view.comment_editor(window, cx);
+                editor.update(cx, |editor, cx| {
+                    editor.set_text("Another thought", window, cx)
+                });
+            });
+        }
+        let shown = comment_error(&view, cx);
+
+        let again = reopen_under_a_new_sign_in(&workspace, &view, fake.clone(), cx);
+        assert_ne!(again, view);
+        assert_eq!(
+            comment_error(&again, cx),
+            (!is_sent).then(|| warning.clone()),
+            "sent: {is_sent}"
+        );
+        match shown {
+            Some(shown) => {
+                assert!(!is_sent, "{shown}");
+                assert!(shown.contains("Resource not accessible"), "{shown}");
+                assert!(shown.contains(&warning), "{shown}");
+            }
+            None => assert!(is_sent, "the reason is shown"),
+        }
+    }
 }

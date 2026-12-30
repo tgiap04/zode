@@ -493,6 +493,17 @@ fn with_running_note(detail: String, note: Option<String>) -> String {
     }
 }
 
+/// What a "delete all" leaves alone, and why.
+fn staying_note(count: usize) -> String {
+    tr_plural!(
+        count,
+        "{count} conversation stays: it also belongs to another folder, or Zode could not tell \
+         whether it does.",
+        "{count} conversations stay: they also belong to other folders, or Zode could not tell \
+         whether they do."
+    )
+}
+
 /// Moves a session's transcript to the trash, after asking.
 ///
 /// Free rather than a method on the history panel, for the reason
@@ -1931,12 +1942,26 @@ impl AgentHistoryPanel {
 
         let roots = self.project_roots(cx);
         // A session another delete is already taking is left to that one.
-        let in_project = sessions_in_project(self.sessions(cx), &roots)
-            .filter(|session| !delete_pending(&session.id, cx));
+        // One opened over several folders is not this project's alone. Whether
+        // a remote one was is in its host's store, which nothing here reads, so
+        // none of an agent that can do so is taken on a guess.
+        let (staying, in_project): (Vec<_>, Vec<_>) =
+            sessions_in_project(self.sessions(cx), &roots)
+                .filter(|session| !delete_pending(&session.id, cx))
+                .partition(|session| {
+                    if remote {
+                        matches!(session.agent, AgentKind::Antigravity)
+                    } else {
+                        self.provider_for(session)
+                            .is_some_and(|provider| provider.spans_several_folders(session))
+                    }
+                });
+        let staying = (!staying.is_empty()).then(|| staying_note(staying.len()));
         let plan = if remote {
             DeleteAll::on_host(in_project)
         } else {
             let scoped: Vec<(&SessionSummary, Deletion)> = in_project
+                .into_iter()
                 .map(|session| {
                     let deletion = self
                         .provider_for(session)
@@ -1970,10 +1995,12 @@ impl AgentHistoryPanel {
             let answer = window.prompt(
                 gpui::PromptLevel::Info,
                 translate(NOTHING_LEFT_TITLE),
-                Some(t(
-                    "None of this project's sessions still has anything on disk, so \
-                     there is nothing to move to the trash.",
-                )),
+                Some(staying.as_deref().unwrap_or_else(|| {
+                    t(
+                        "None of this project's sessions still has anything on disk, so \
+                         there is nothing to move to the trash.",
+                    )
+                })),
                 &[gpui::PromptButton::ok(t("Ok"))],
                 cx,
             );
@@ -2000,13 +2027,17 @@ impl AgentHistoryPanel {
         } else {
             t("Move to Trash")
         };
+        let mut detail = delete_all_detail(
+            plan.trashed(),
+            plan.commanded(),
+            plan.total_bytes,
+            translate(PROJECT_SCOPE),
+        );
+        if let Some(staying) = staying {
+            detail = format!("{detail}\n\n{staying}");
+        }
         let detail = with_running_note(
-            delete_all_detail(
-                plan.trashed(),
-                plan.commanded(),
-                plan.total_bytes,
-                translate(PROJECT_SCOPE),
-            ),
+            detail,
             running_in_tabs_note(
                 running_in_tabs(
                     plan.targets.iter().map(|target| (target.agent, &target.id)),

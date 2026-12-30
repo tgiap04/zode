@@ -13,14 +13,14 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use askpass::AskPassDelegate;
 use collections::HashMap;
 use editor::{Editor, EditorEvent};
-use git::repository::{CommitOptions, RepoPath};
+use git::repository::{CommitOptions, GitOperation, RepoPath};
 use git::status::StageStatus;
 use github::check_log_tail::clean_text;
 use gpui::{
     App, AsyncApp, AsyncWindowContext, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, Global, Subscription, Task, WeakEntity, Window,
+    Focusable, Global, PromptButton, PromptLevel, Subscription, Task, WeakEntity, Window,
 };
-use i18n::{Message, mark, t, tr_message};
+use i18n::{Message, mark, t, tr, tr_message};
 use itertools::Itertools as _;
 use project::Project;
 use project::git_store::Repository;
@@ -152,6 +152,8 @@ pub(crate) struct SeveralRepositoriesModal {
     after: After,
     draft: bool,
     running: Option<Task<()>>,
+    /// Asking about the commits that conclude something, before a run.
+    asking: Option<Task<()>>,
     askpass: Option<(Entity<AskPassModal>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -272,6 +274,7 @@ impl SeveralRepositoriesModal {
             after: After::Nothing,
             draft: false,
             running: None,
+            asking: None,
             askpass: None,
             _subscriptions: vec![edited, changed],
         }
@@ -298,6 +301,7 @@ impl SeveralRepositoriesModal {
 
     fn can_run(&self, cx: &App) -> bool {
         self.running.is_none()
+            && self.asking.is_none()
             && self.pending().next().is_some()
             && !self.message.read(cx).text(cx).trim().is_empty()
     }
@@ -322,22 +326,108 @@ impl SeveralRepositoriesModal {
         (branches.len() > 1).then_some(branches)
     }
 
+    /// The rows whose commit would finish what Git is stopped in there.
+    fn concluding(&self, cx: &App) -> Vec<(usize, GitOperation)> {
+        let take = self.take(cx);
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.chosen && !row.committed && !matches!(row.progress, Progress::Done(_))
+            })
+            .filter_map(|(index, row)| {
+                let repository = row.repository.read(cx);
+                let changes = Changes::of(repository);
+                let commits = changes.conflicts == 0 && take.count(changes) > 0;
+                Some((index, concluded_by_commit(repository).filter(|_| commits)?))
+            })
+            .collect()
+    }
+
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_run(cx) {
             return;
         }
+        // Where each commit was asked for. A checkout can be moved while the
+        // question below stands.
+        let branches: Vec<Option<String>> = self
+            .rows
+            .iter()
+            .map(|row| branch_name(row.repository.read(cx)))
+            .collect();
+        let concluding = self.concluding(cx);
+        if concluding.is_empty() {
+            self.start(concluding, branches, window, cx);
+            return;
+        }
+        let repositories = concluding
+            .iter()
+            .map(|(index, operation)| {
+                let repository = self.rows[*index].repository.read(cx);
+                format!("{} ({})", repository.display_name(), operation.command())
+            })
+            .join(", ");
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            t("Conclude a merge, cherry-pick or revert with this commit?"),
+            Some(&tr!(
+                "The commit finishes what is stopped part way in: {repositories}.",
+                repositories
+            )),
+            &[
+                PromptButton::new(t("Commit")),
+                PromptButton::new(t("Leave Out")),
+                PromptButton::cancel(t("Cancel")),
+            ],
+            cx,
+        );
+        self.asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.ok();
+            this.update_in(cx, |this, window, cx| {
+                this.asking = None;
+                match answer {
+                    Some(0) => this.start(concluding, branches, window, cx),
+                    // Not run at once: with them left out, what is taken from
+                    // the others may differ from what their rows showed.
+                    Some(1) => {
+                        for (index, _) in concluding {
+                            this.rows[index].chosen = false;
+                        }
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// `concluding` is what the user agreed to have the commits finish, and
+    /// `branches` what each row was on when they asked for the run.
+    fn start(
+        &mut self,
+        concluding: Vec<(usize, GitOperation)>,
+        branches: Vec<Option<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let message = self.message.read(cx).text(cx).trim().to_string();
         let take = self.take(cx);
         self.took_staged = take == Take::Staged;
         let mut jobs = Vec::new();
-        for (index, row) in self.rows.iter_mut().enumerate() {
+        for ((index, row), branch) in self.rows.iter_mut().enumerate().zip(branches) {
             if row.chosen && !matches!(row.progress, Progress::Done(_)) {
                 row.progress = Progress::Waiting;
                 jobs.push(Job {
                     index,
-                    branch: branch_name(row.repository.read(cx)),
+                    branch,
                     message: message.clone(),
                     take,
+                    concludes: concluding
+                        .iter()
+                        .find(|(concluding, _)| *concluding == index)
+                        .map(|(_, operation)| *operation),
                 });
             }
         }
@@ -432,6 +522,13 @@ fn branch_label(repository: &Repository) -> String {
     branch_name(repository).unwrap_or_else(|| t("no branch").to_string())
 }
 
+/// What `git commit` would finish in `repository`. A rebase goes on after it.
+fn concluded_by_commit(repository: &Repository) -> Option<GitOperation> {
+    repository
+        .operation
+        .filter(|operation| !matches!(operation, GitOperation::Rebase))
+}
+
 /// `branch` as an error names it.
 fn named(branch: Option<&str>) -> Message {
     branch.map_or_else(|| mark("no branch").into(), Message::as_is)
@@ -440,14 +537,34 @@ fn named(branch: Option<&str>) -> Message {
 /// What a run does in one repository.
 struct Job {
     index: usize,
-    /// The branch the dialog showed when the run began. The repositories
-    /// before this one may have taken minutes.
+    /// The branch the dialog showed when the run was asked for. A question,
+    /// and the repositories before this one, may have taken minutes.
     branch: Option<String>,
     message: String,
     take: Take,
+    concludes: Option<GitOperation>,
 }
 
 impl Job {
+    /// An agent may have started a merge there since the user was asked.
+    fn ensure_nothing_else_concluded(
+        &self,
+        repository: &Entity<Repository>,
+        cx: &AsyncApp,
+    ) -> Result<()> {
+        repository.read_with(cx, |repository, _| {
+            if let Some(operation) = concluded_by_commit(repository)
+                && self.concludes != Some(operation)
+            {
+                bail!(tr_message!(
+                    "A {command} is stopped part way there now. Try again to be asked about it",
+                    command = operation.command()
+                ));
+            }
+            Ok(())
+        })
+    }
+
     fn ensure_same_branch(&self, repository: &Entity<Repository>, cx: &AsyncApp) -> Result<()> {
         repository.read_with(cx, |repository, _| {
             if branch_name(repository) != self.branch {
@@ -536,6 +653,8 @@ async fn carry_out(
         ..Outcome::default()
     };
 
+    // Ahead of the other refusals, which would not say that it moved.
+    job.ensure_same_branch(&repository, cx)?;
     if changes.conflicts > 0 {
         bail!(mark("It has files in conflict. Resolve them first"));
     }
@@ -561,6 +680,7 @@ async fn carry_out(
     }
     if !already_committed && changes.any() {
         job.ensure_same_branch(&repository, cx)?;
+        job.ensure_nothing_else_concluded(&repository, cx)?;
         let askpass = askpass("git commit", cx)?;
         let options = CommitOptions {
             signoff,

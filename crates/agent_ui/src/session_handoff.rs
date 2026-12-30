@@ -5,9 +5,10 @@
 //! The transcript is pointed at rather than pasted in: it can run to
 //! megabytes, and the new agent reads files better than a prompt holds them.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, pin::pin};
 
 use agent_sessions::SessionSummary;
+use futures::future::{self, Either};
 use gpui::{App, AsyncApp, ClipboardItem, Context, Entity, WeakEntity, Window};
 use i18n::t;
 use workspace::{Toast, Workspace, notifications::NotificationId};
@@ -18,6 +19,7 @@ use zode_actions::agent::PermissionPrompts;
 use crate::{
     agent_view::{AgentView, SessionIntent, SessionOrigin},
     first_prompt,
+    permission_bypass::BypassHost,
 };
 
 const PREVIEW_CHARACTERS: usize = 600;
@@ -86,9 +88,13 @@ pub fn continue_in_agent(
     cx: &mut App,
 ) {
     let prompt = handoff_prompt(session);
-    let directory = session.cwd.clone();
+    let host = BypassHost::for_project(workspace.read(cx).project().read(cx), cx);
+    // The new agent is pointed at what the old one read.
+    let origin = SessionOrigin::new(SessionIntent::Untracked, None)
+        .starting_in(session.cwd.clone())
+        .carrying_on(session, host.as_ref(), cx);
     workspace.update(cx, |workspace, cx| {
-        open_with_draft(workspace, agent, Some(directory), prompt, window, cx)
+        open_drafted(workspace, agent, origin, prompt, window, cx)
     });
 }
 
@@ -107,6 +113,17 @@ pub fn open_with_draft(
     if let Some(directory) = directory {
         origin = origin.starting_in(directory);
     }
+    open_drafted(workspace, agent, origin, prompt, window, cx);
+}
+
+fn open_drafted(
+    workspace: &mut Workspace,
+    agent: &str,
+    origin: SessionOrigin,
+    prompt: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let opened = AgentView::open_tracked_view(
         workspace,
         agent,
@@ -147,6 +164,8 @@ pub fn open_with_draft(
 #[derive(Debug, PartialEq, Eq)]
 enum Handover {
     Pasted,
+    /// Its agent was not started, and its tab says why.
+    Refused,
     TabClosed,
     GaveUp,
 }
@@ -157,7 +176,16 @@ enum Handover {
 /// typed into it, and a question it opens with, such as whether to trust a new
 /// folder, would take the paste as its answer.
 async fn hand_over(view: &WeakEntity<AgentView>, prompt: &str, cx: &mut AsyncApp) -> Handover {
-    if let Err(error) = first_prompt::wait_until_ready(view, false, cx).await {
+    let mut refusal_cx = cx.clone();
+    let waited = {
+        let ready = pin!(first_prompt::wait_until_ready(view, false, cx));
+        let refused = pin!(until_refused(view, &mut refusal_cx));
+        match future::select(ready, refused).await {
+            Either::Left((waited, _)) => waited,
+            Either::Right(((), _)) => return Handover::Refused,
+        }
+    };
+    if let Err(error) = waited {
         if view.upgrade().is_none() {
             return Handover::TabClosed;
         }
@@ -168,6 +196,18 @@ async fn hand_over(view: &WeakEntity<AgentView>, prompt: &str, cx: &mut AsyncApp
         Ok(true) => Handover::Pasted,
         Ok(false) => Handover::GaveUp,
         Err(_) => Handover::TabClosed,
+    }
+}
+
+/// Done once `view`'s agent is known not to be started: for want of a way to
+/// make it ask, or because it could not be put on record that nobody watches
+/// it. A tab that is gone is for the other wait to notice.
+async fn until_refused(view: &WeakEntity<AgentView>, cx: &mut AsyncApp) {
+    while !view
+        .read_with(cx, |view, _| view.was_refused())
+        .unwrap_or(false)
+    {
+        cx.background_executor().timer(first_prompt::POLL).await;
     }
 }
 
@@ -325,6 +365,18 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert_eq!(handover.await, Handover::GaveUp);
         assert!(typed_into(&view, cx).is_empty());
+    }
+
+    #[gpui::test]
+    async fn a_cli_that_was_refused_is_not_waited_for(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = running_agent(false, cx).await;
+        view.update(cx, |view, _| view.simulate_refusal());
+        let weak = view.downgrade();
+        let handover =
+            cx.spawn(|mut cx| async move { hand_over(&weak, "carry on", &mut cx).await });
+        cx.run_until_parked();
+        assert!(handover.is_ready(), "no time has to pass");
+        assert_eq!(handover.await, Handover::Refused);
     }
 
     #[gpui::test]

@@ -847,3 +847,36 @@ async fn an_unknown_outcome_tells_the_user_to_check_before_retrying(cx: &mut Tes
     assert_eq!(text(&editor, cx), "Maybe sent");
     assert!(fake.writes().is_empty(), "nothing was sent again");
 }
+
+/// The list the dialog would have put the issue in can be gone by the time
+/// GitHub answers.
+#[gpui::test]
+async fn what_github_ignored_is_said_when_the_list_is_gone(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake =
+        Arc::new(fake().with_repository_permission(&repository(), RepositoryPermission::Read));
+    let list = list_over(fake.clone(), cx);
+    let dialog = open_create_dialog(&workspace, &list, cx);
+    let title = dialog.read_with(cx, |dialog, _| dialog.title.clone());
+    set_text(&title, "Needs a label", cx);
+    dialog.update(cx, |dialog, cx| dialog.toggle_label("bug".to_string(), cx));
+
+    let gone = list.downgrade();
+    drop(list);
+    cx.update(|_, _| {});
+    assert!(gone.upgrade().is_none(), "the list is let go");
+    dialog.update(cx, |dialog, cx| dialog.submit(cx));
+    cx.run_until_parked();
+
+    let ignored =
+        crate::issues::issue_actions::ignored_notice(&["labels"], "octocat", &repository())
+            .expect("something was ignored");
+    let said = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
+    assert_eq!(
+        said,
+        [workspace::notifications::NotificationId::named(
+            format!("octo/repo#4: {ignored}").into()
+        )]
+    );
+}

@@ -22,7 +22,6 @@ github_ui.workspace = true
 gpui.workspace = true
 i18n.workspace = true
 log.workspace = true
-markdown.workspace = true
 menu.workspace = true
 project.workspace = true
 serde_json.workspace = true

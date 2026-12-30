@@ -325,6 +325,12 @@ impl TestAppContext {
         self.test_platform.read_from_clipboard()
     }
 
+    /// Whether what is on the simulated clipboard was written as a secret,
+    /// with `write_secret_to_clipboard`.
+    pub fn clipboard_holds_a_secret(&self) -> bool {
+        *self.test_platform.clipboard_holds_a_secret.lock()
+    }
+
     /// Simulates choosing a File in the platform's "Open" dialog.
     pub fn simulate_new_path_selection(
         &self,

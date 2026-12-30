@@ -19,12 +19,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use gpui::BackgroundExecutor;
-use http_client::{AsyncBody, HttpClient, Method, Request};
+use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Request};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::{
-    Failure, FailureKind, Outcome, UsageWindow, WindowKind,
+    Failure, FailureKind, Outcome, UsageWindow, WindowKind, claude,
     usage_account_key::{account_by, subject_of},
     usage_http::{NoReply, capped_body},
     usage_reading::AccountKey,
@@ -169,6 +169,11 @@ pub fn outcome_for_quota(status: u16, body: &str) -> Outcome {
             FailureKind::NoSubscription,
             mark("this account has no Gemini Code Assist quota").into(),
         ),
+        // A redirect is not followed, so it is no answer at all.
+        300..=399 => (
+            FailureKind::Network,
+            mark("the quota endpoint could not be reached").into(),
+        ),
         429 => (FailureKind::RateLimited, mark("asked too often").into()),
         500..=599 => (
             FailureKind::Server,
@@ -182,12 +187,22 @@ pub fn outcome_for_quota(status: u16, body: &str) -> Outcome {
     Outcome::Keep(Failure::new(kind, message))
 }
 
+/// [`outcome_for_quota`] with the wait the reply asked for.
+fn outcome_for_answer(status: u16, wait: Option<Duration>, body: &str) -> Outcome {
+    match outcome_for_quota(status, body) {
+        Outcome::Keep(failure) if failure.kind == FailureKind::RateLimited => {
+            Outcome::Keep(failure.retry_after(wait, Utc::now()))
+        }
+        outcome => outcome,
+    }
+}
+
 async fn post(
     http_client: &Arc<dyn HttpClient>,
     url: &str,
     access_token: &str,
     body: String,
-) -> Result<(u16, String), Outcome> {
+) -> Result<(u16, Option<Duration>, String), Outcome> {
     let authorization = Zeroizing::new(format!("Bearer {access_token}"));
     let Ok(mut authorization) = http_client::http::HeaderValue::from_str(&authorization) else {
         return Err(Outcome::Clear(Failure::new(
@@ -203,6 +218,8 @@ async fn post(
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
         .header("Authorization", authorization)
+        // A redirect would carry the token somewhere else.
+        .follow_redirects(RedirectPolicy::NoFollow)
         .body(AsyncBody::from(body))
         .map_err(|_| {
             Outcome::Keep(Failure::new(
@@ -217,6 +234,7 @@ async fn post(
         ))
     })?;
     let status = response.status().as_u16();
+    let wait = claude::retry_after(&response);
     let body = match capped_body(response.body_mut(), MAX_BODY_BYTES).await {
         Ok(body) => body,
         // The status of a refusal still says what it says.
@@ -232,7 +250,7 @@ async fn post(
             )));
         }
     };
-    Ok((status, String::from_utf8_lossy(&body).into_owned()))
+    Ok((status, wait, String::from_utf8_lossy(&body).into_owned()))
 }
 
 /// Asks for the quota of the account `access_token` signs into, with no
@@ -250,7 +268,7 @@ pub async fn request_quota(
     if let Some(project) = &configured_project {
         metadata["cloudaicompanionProject"] = Value::from(project.as_str());
     }
-    let (status, body) = match post(
+    let (status, wait, body) = match post(
         &http_client,
         LOAD_CODE_ASSIST_URL,
         access_token,
@@ -264,7 +282,7 @@ pub async fn request_quota(
     let project = match status {
         200..=299 => project_from_reply(&body),
         // The quota call would fail the same way; say it once.
-        _ => return outcome_for_quota(status, ""),
+        _ => return outcome_for_answer(status, wait, ""),
     };
     // A Code Assist Standard or Enterprise seat is tied to the project the user
     // set for Gemini CLI, which the reply leaves out.
@@ -283,7 +301,7 @@ pub async fn request_quota(
     )
     .await
     {
-        Ok((status, body)) => outcome_for_quota(status, &body),
+        Ok((status, wait, body)) => outcome_for_answer(status, wait, &body),
         Err(outcome) => outcome,
     }
 }
@@ -357,7 +375,7 @@ async fn ask_with(
 mod tests {
     use super::*;
     use futures::AsyncReadExt as _;
-    use http_client::{FakeHttpClient, Response};
+    use http_client::{FakeHttpClient, RedirectPolicy, Response};
 
     fn at(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)
@@ -469,6 +487,7 @@ mod tests {
             (403, FailureKind::NoSubscription),
             (429, FailureKind::RateLimited),
             (500, FailureKind::Server),
+            (302, FailureKind::Network),
             (418, FailureKind::Unknown),
         ] {
             let Outcome::Keep(failure) = outcome_for_quota(status, "ya29.secret") else {
@@ -481,6 +500,82 @@ mod tests {
             outcome_for_quota(200, "<html>").kept(),
             Some(FailureKind::Parse)
         );
+    }
+
+    /// The outcome, and whether each request refused redirects, from a server
+    /// that answers `loadCodeAssist` with `load` and the quota call with `quota`.
+    async fn answered(
+        load: u16,
+        quota: u16,
+        retry_after: Option<&'static str>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Outcome, Vec<bool>) {
+        let refused = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let http_client = FakeHttpClient::create({
+            let refused = refused.clone();
+            move |request| {
+                refused.lock().unwrap().push(
+                    request.extensions().get::<RedirectPolicy>() == Some(&RedirectPolicy::NoFollow),
+                );
+                let status = if request.uri().path().ends_with(":loadCodeAssist") {
+                    load
+                } else {
+                    quota
+                };
+                async move {
+                    let mut response = Response::builder().status(status);
+                    if let Some(wait) = retry_after {
+                        response = response.header("retry-after", wait);
+                    }
+                    Ok(
+                        response
+                            .body(AsyncBody::from(r#"{"cloudaicompanionProject":"proj-1"}"#))?,
+                    )
+                }
+            }
+        });
+        let outcome = cx
+            .background_executor
+            .spawn(request_quota(http_client, "ya29.token", None))
+            .await;
+        let refused = refused.lock().unwrap().clone();
+        (outcome, refused)
+    }
+
+    #[gpui::test]
+    async fn neither_request_follows_a_redirect(cx: &mut gpui::TestAppContext) {
+        let (outcome, refused) = answered(200, 302, None, cx).await;
+        assert_eq!(refused, [true, true]);
+        assert_eq!(outcome.kept(), Some(FailureKind::Network));
+
+        let (outcome, refused) = answered(302, 200, None, cx).await;
+        assert_eq!(refused, [true], "no quota is asked for after a redirect");
+        assert_eq!(outcome.kept(), Some(FailureKind::Network));
+    }
+
+    #[gpui::test]
+    async fn a_rate_limit_waits_as_long_as_google_says(cx: &mut gpui::TestAppContext) {
+        for (load, quota, retry_after, wait) in [
+            (429, 200, Some("90"), Some(90)),
+            (200, 429, Some("90"), Some(90)),
+            (429, 200, None, None),
+            (200, 429, Some("soon"), None),
+            (200, 503, Some("90"), None),
+        ] {
+            let before = Utc::now();
+            let (outcome, _) = answered(load, quota, retry_after, cx).await;
+            let Outcome::Keep(failure) = outcome else {
+                panic!("{load}/{quota}: {outcome:?}");
+            };
+            let waited = failure.retry_at.map(|at| (at - before).num_seconds());
+            match wait {
+                Some(wait) => assert!(
+                    waited.is_some_and(|waited| (wait..=wait + 1).contains(&waited)),
+                    "{load}/{quota} {retry_after:?}: {waited:?}"
+                ),
+                None => assert_eq!(waited, None, "{load}/{quota} {retry_after:?}"),
+            }
+        }
     }
 
     #[gpui::test]

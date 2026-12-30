@@ -6,7 +6,8 @@
 
 use std::{
     collections::BTreeSet,
-    io,
+    fs::{File, Permissions},
+    io::{self, Write as _},
     path::{Path, PathBuf},
     pin::pin,
     time::Duration,
@@ -715,6 +716,19 @@ async fn has_history(git: &GitBinary, paths: &[&String]) -> Result<bool> {
 /// Has Git ignore the links as it does the directories they stand for: a
 /// pattern such as `target/` is not about a link of that name.
 async fn keep_ignored(worktree_git: &GitBinary, linked: &[String]) -> Result<()> {
+    if linked.is_empty() {
+        return Ok(());
+    }
+    let exclude_file = worktree_git
+        .run(&["rev-parse", "--git-path", "info/exclude"])
+        .await?;
+    let exclude_file = worktree_git.working_directory().join(exclude_file.trim());
+    // Held until the new file is in place, so that worktrees made at once keep
+    // each other's lines.
+    let lock_path = exclude_file.with_file_name("exclude.zode-lock");
+    let _lock = smol::unblock(move || lock(&lock_path))
+        .await
+        .context("locking the exclude file")?;
     let ignored = ignored_of(worktree_git, linked.iter()).await?;
     let shown: Vec<&String> = linked
         .iter()
@@ -723,17 +737,17 @@ async fn keep_ignored(worktree_git: &GitBinary, linked: &[String]) -> Result<()>
     if shown.is_empty() {
         return Ok(());
     }
-    let exclude_file = worktree_git
-        .run(&["rev-parse", "--git-path", "info/exclude"])
-        .await?;
-    let exclude_file = worktree_git.working_directory().join(exclude_file.trim());
     let mut text = match std::fs::read_to_string(&exclude_file) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.into()),
     };
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    // The file stays as the user writes it: its line endings, and no newline at
+    // its end when it had none.
+    let line_ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let ends_open = !text.is_empty() && !text.ends_with('\n');
+    if ends_open {
+        text.push_str(line_ending);
     }
     for path in shown {
         text.push('/');
@@ -743,13 +757,65 @@ async fn keep_ignored(worktree_git: &GitBinary, linked: &[String]) -> Result<()>
             }
             text.push(character);
         }
-        text.push('\n');
+        text.push_str(line_ending);
     }
-    if let Some(directory) = exclude_file.parent() {
+    if ends_open {
+        text.truncate(text.len() - line_ending.len());
+    }
+    replace_file(&exclude_file, &text)?;
+    Ok(())
+}
+
+/// The lock on the file at `path`, which the system lets go of when the file is
+/// closed, after a crash too.
+fn lock(path: &Path) -> io::Result<File> {
+    if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory)?;
     }
-    std::fs::write(&exclude_file, text)?;
-    Ok(())
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Writes `text` beside the file and renames that into its place: whatever stops
+/// the writing, the file holds the old content or the new.
+fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    // A link, into the user's dotfiles for one, stays a link.
+    let path = match std::fs::canonicalize(path) {
+        Ok(real) => real,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(error) => return Err(error),
+    };
+    let permissions = match std::fs::metadata(&path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    // A rename would replace a file that is not to be written.
+    if permissions.as_ref().is_some_and(Permissions::readonly) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".zode-new");
+    let new = path.with_file_name(name);
+    let written = (|| {
+        let mut file = File::create(&new)?;
+        file.write_all(text.as_bytes())?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&new, &path)
+    })();
+    if written.is_err() {
+        std::fs::remove_file(&new).log_err();
+    }
+    written
 }
 
 /// Where `path` goes below `worktree`, with the directories above it made.
@@ -1452,6 +1518,155 @@ mod tests {
         assert!(!remove_left_links(&tree).expect("the tree is read"));
         assert_eq!(read(&tree, "kept/open.log").as_deref(), Some("in use"));
         assert!(!tree.join("empty").exists());
+    }
+
+    fn git_in_worktree(checkouts: &Checkouts, worktree: &Path, cx: &TestAppContext) -> GitBinary {
+        GitBinary::new(
+            "git".into(),
+            worktree.to_path_buf(),
+            checkouts.main.join(".git"),
+            cx.executor(),
+            true,
+        )
+    }
+
+    #[gpui::test]
+    async fn the_users_exclude_file_keeps_its_lines_and_endings(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let checkouts = checkouts("", &[], &[]);
+        let git = git_in_worktree(&checkouts, &checkouts.worktree, cx);
+        for (before, after) in [
+            ("", "/linked\n"),
+            ("# mine\n*.log\n", "# mine\n*.log\n/linked\n"),
+            ("# mine\n*.log", "# mine\n*.log\n/linked"),
+            ("# mine\r\n*.log\r\n", "# mine\r\n*.log\r\n/linked\r\n"),
+            ("# mine\r\n*.log", "# mine\r\n*.log\r\n/linked"),
+        ] {
+            write(&checkouts.main, ".git/info/exclude", before);
+            keep_ignored(&git, &["linked".to_string()])
+                .await
+                .expect("the line is added");
+            assert_eq!(
+                read(&checkouts.main, ".git/info/exclude").as_deref(),
+                Some(after),
+                "{before:?}"
+            );
+        }
+    }
+
+    /// A file written in place is empty or cut short when the writing stops half
+    /// way. A second name for the old file tells the two apart.
+    #[gpui::test]
+    async fn the_exclude_file_is_replaced_and_not_written_over(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let checkouts = checkouts("", &[], &[]);
+        write(&checkouts.main, ".git/info/exclude", "# mine\n");
+        let exclude = below(&checkouts.main, ".git/info/exclude");
+        let old = checkouts.main.join("old-exclude");
+        std::fs::hard_link(&exclude, &old).expect("a hard link");
+
+        let git = git_in_worktree(&checkouts, &checkouts.worktree, cx);
+        keep_ignored(&git, &["linked".to_string()])
+            .await
+            .expect("the line is added");
+
+        assert_eq!(
+            read(&checkouts.main, "old-exclude").as_deref(),
+            Some("# mine\n")
+        );
+        assert_eq!(
+            read(&checkouts.main, ".git/info/exclude").as_deref(),
+            Some("# mine\n/linked\n")
+        );
+        assert_eq!(read(&checkouts.main, ".git/info/exclude.zode-new"), None);
+    }
+
+    #[gpui::test]
+    async fn two_worktrees_made_at_once_add_a_line_once(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let checkouts = checkouts("", &[], &[]);
+        let second = checkouts.main.with_file_name("second");
+        git(
+            &checkouts.main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "second",
+                &second.to_string_lossy(),
+            ],
+        );
+        write(&checkouts.main, ".git/info/exclude", "# mine\n");
+        let first = git_in_worktree(&checkouts, &checkouts.worktree, cx);
+        let second = git_in_worktree(&checkouts, &second, cx);
+        let linked = ["linked".to_string()];
+
+        let (first, second) = futures::join!(
+            keep_ignored(&first, &linked),
+            keep_ignored(&second, &linked)
+        );
+        first.expect("the first");
+        second.expect("the second");
+
+        assert_eq!(
+            read(&checkouts.main, ".git/info/exclude").as_deref(),
+            Some("# mine\n/linked\n")
+        );
+    }
+
+    #[gpui::test]
+    async fn worktrees_made_at_once_keep_each_others_lines(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let checkouts = checkouts("", &[], &[]);
+        // Long enough that reading and writing it take a while.
+        let mine = "# mine\n".repeat(200_000);
+        write(&checkouts.main, ".git/info/exclude", &mine);
+        let links: Vec<String> = (0..8).map(|index| format!("linked-{index}")).collect();
+
+        std::thread::scope(|scope| {
+            for link in &links {
+                let git = git_in_worktree(&checkouts, &checkouts.worktree, cx);
+                scope.spawn(move || {
+                    smol::block_on(keep_ignored(&git, std::slice::from_ref(link)))
+                        .expect("the line is added");
+                });
+            }
+        });
+
+        let text = read(&checkouts.main, ".git/info/exclude").expect("the file is there");
+        let added = text.strip_prefix(&mine).expect("the user's lines are kept");
+        let mut added: Vec<&str> = added.lines().collect();
+        added.sort_unstable();
+        let expected: Vec<String> = links.iter().map(|link| format!("/{link}")).collect();
+        assert_eq!(added, expected);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn an_exclude_file_that_is_a_link_stays_one(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let checkouts = checkouts("", &[], &[]);
+        write(&checkouts.main, "dotfiles/exclude", "# mine\n");
+        let exclude = below(&checkouts.main, ".git/info/exclude");
+        std::fs::remove_file(&exclude).expect("git made one");
+        std::os::unix::fs::symlink(checkouts.main.join("dotfiles/exclude"), &exclude)
+            .expect("a link");
+
+        let git = git_in_worktree(&checkouts, &checkouts.worktree, cx);
+        keep_ignored(&git, &["linked".to_string()])
+            .await
+            .expect("the line is added");
+
+        assert!(
+            std::fs::symlink_metadata(&exclude)
+                .expect("it is there")
+                .is_symlink()
+        );
+        assert_eq!(
+            read(&checkouts.main, "dotfiles/exclude").as_deref(),
+            Some("# mine\n/linked\n")
+        );
     }
 
     #[gpui::test]

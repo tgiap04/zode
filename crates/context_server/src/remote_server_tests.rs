@@ -229,10 +229,29 @@ async fn a_server_that_refuses_the_renewed_token_too_is_not_asked_again(cx: &mut
     let heard = talk(&server, &[request(7, "ping")]).await;
     assert_eq!(heard[0]["id"], 7);
     let message = heard[0]["error"]["message"].as_str().unwrap();
-    assert!(message.contains("Sign in again in Zode"), "{message}");
-    assert!(!message.contains("secret"));
+    assert_eq!(
+        message,
+        "Nobody is signed in to this server any more. Sign in again in Zode: Manage Agents, \
+         MCP Servers."
+    );
     assert_eq!(mcp.seen.lock().len(), 2);
     assert_eq!(fixture.server.token_requests.lock().len(), 1);
+}
+
+#[gpui::test]
+async fn a_server_used_without_sign_in_that_refuses_is_blamed_on_its_saved_headers(
+    cx: &mut TestAppContext,
+) {
+    let mcp = FakeMcp::new(cx, |_| status(401));
+    let heard = talk(&mcp.server(None), &[request(7, "ping")]).await;
+    assert_eq!(heard[0]["id"], 7);
+    assert_eq!(
+        heard[0]["error"]["message"],
+        "The server refused the request (401). Check the headers saved for it, or sign in, in \
+         Zode: Manage Agents, MCP Servers."
+    );
+    assert!(!heard[0].to_string().contains("secret"));
+    assert_eq!(mcp.seen.lock().len(), 1);
 }
 
 #[gpui::test]

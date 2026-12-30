@@ -157,7 +157,8 @@ impl ExtensionsPage {
             .await
         });
         let profile = self.profile.clone();
-        self.run(fetching, cx, move |this, offered, cx| {
+        let offering = self.read_installed_after(fetching, cx);
+        self.run(offering, cx, move |this, offered, cx| {
             this.offer(profile, offered, cx)
         });
     }
@@ -183,7 +184,8 @@ impl ExtensionsPage {
         let copying =
             cx.background_spawn(async move { offer(|folder| install_folder(&source, folder)) });
         let profile = self.profile.clone();
-        self.run(copying, cx, move |this, offered, cx| {
+        let offering = self.read_installed_after(copying, cx);
+        self.run(offering, cx, move |this, offered, cx| {
             this.offer(profile, offered, cx)
         });
     }
@@ -285,6 +287,50 @@ impl ExtensionsPage {
             .ok();
     }
 
+    /// Reads the installed ones again once `offering` is done, so that the offer
+    /// can tell which it would replace, one another Zode added included.
+    fn read_installed_after(
+        &self,
+        offering: Task<Result<Offered>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Offered>> {
+        let store = browser_profiles::global(cx);
+        let profile = self.profile.clone();
+        cx.spawn(async move |_, cx| {
+            let offered = offering.await?;
+            store
+                .update(cx, |store, cx| store.read_extensions(&profile, cx))
+                .await
+                .context(mark("The profile's extensions could not be read."))?;
+            Ok(offered)
+        })
+    }
+
+    /// What the offer says when adding it would take the place of one the
+    /// profile has.
+    fn replacing(&self, offered: &Offered, cx: &App) -> Option<String> {
+        let installed = browser_profiles::global(cx)
+            .read(cx)
+            .extensions(&self.profile)
+            .iter()
+            .find(|installed| installed.id == offered.extension.id)?;
+        // One whose files cannot be read has no version, and its id for a name.
+        Some(if installed.version.is_empty() {
+            t(
+                "Replaces an installed extension whose files could not be read, and takes over \
+                 what it kept.",
+            )
+            .to_string()
+        } else {
+            tr!(
+                "Replaces {name} {version}, which is installed in this profile, and takes over \
+                 what it kept.",
+                name = installed.name,
+                version = installed.version
+            )
+        })
+    }
+
     fn render_offered(
         &self,
         offered: &Offered,
@@ -297,6 +343,9 @@ impl ExtensionsPage {
                 "{} {}",
                 extension.name, extension.version
             )))
+            .when_some(self.replacing(offered, cx), |form, replacing| {
+                form.child(Label::new(replacing).color(Color::Warning))
+            })
             .when(!extension.description.is_empty(), |form| {
                 form.child(muted(extension.description.clone()))
             })
@@ -606,6 +655,8 @@ impl Render for ExtensionsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser_view_tests::{init_test, test_workspace};
+    use gpui::{TestAppContext, VisualTestContext};
 
     fn sample(permissions: &[&str], sites: &[&str]) -> Extension {
         let owned = |list: &[&str]| list.iter().map(|text| text.to_string()).collect();
@@ -621,6 +672,67 @@ mod tests {
             options: None,
             folder: PathBuf::new(),
         }
+    }
+
+    #[gpui::test]
+    async fn the_offer_says_which_installed_extension_it_replaces(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        init_test(cx, false);
+        cx.update(|cx| browser_profiles::init(Some(data.path().to_path_buf()), cx));
+        let (workspace, cx) = test_workspace(cx).await;
+        let page = cx.update(|window, cx| {
+            cx.new(|cx| ExtensionsPage::new(workspace.downgrade(), window, cx))
+        });
+        cx.run_until_parked();
+        let write = |folder: &str, name: &str, version: &str| {
+            let source = data.path().join(folder);
+            std::fs::create_dir_all(&source).unwrap();
+            let manifest = serde_json::json!({
+                "manifest_version": 3, "name": name, "version": version,
+            });
+            std::fs::write(source.join("manifest.json"), manifest.to_string()).unwrap();
+            source
+        };
+        let offer = |source: PathBuf, cx: &mut VisualTestContext| {
+            page.update(cx, |page, cx| page.offer_folder(source, cx));
+            cx.run_until_parked();
+            page.read_with(cx, |page, cx| {
+                let offered = page.offered.as_ref().expect("an offer");
+                page.replacing(offered, cx)
+            })
+        };
+        let source = write("notes", "Notes", "1.2");
+        assert_eq!(offer(source.clone(), cx), None, "none is installed");
+
+        // As another Zode would add it, after this page read the list.
+        let profile = page.read_with(cx, |page, _| page.profile.clone());
+        let into = data
+            .path()
+            .join("browser-extensions")
+            .join(profile.as_str());
+        let installed = install_folder(&source, &into).unwrap();
+        write("notes", "Notes Pro", "2.0");
+        assert_eq!(
+            offer(source.clone(), cx).as_deref(),
+            Some(
+                "Replaces Notes 1.2, which is installed in this profile, and takes over what it \
+                 kept."
+            )
+        );
+        assert_eq!(
+            offer(write("other", "Other", "1.0"), cx),
+            None,
+            "another one is installed"
+        );
+
+        std::fs::write(installed.folder.join("manifest.json"), "{").unwrap();
+        assert_eq!(
+            offer(source, cx).as_deref(),
+            Some(
+                "Replaces an installed extension whose files could not be read, and takes over \
+                 what it kept."
+            )
+        );
     }
 
     #[test]

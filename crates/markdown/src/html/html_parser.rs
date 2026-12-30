@@ -181,13 +181,23 @@ impl HtmlImage {
 #[derive(Debug)]
 struct ParseHtmlNodeContext {
     list_item_depth: u16,
+    /// The lists and quotes the node is inside of.
+    nesting: usize,
 }
 
 impl Default for ParseHtmlNodeContext {
     fn default() -> Self {
-        Self { list_item_depth: 1 }
+        Self {
+            list_item_depth: 1,
+            nesting: 0,
+        }
     }
 }
+
+/// Lists and quotes inside each other that stay apart. Drawing and dropping
+/// recurse for each, and each takes a div at least, so a deeper one could not
+/// be drawn apart anyway: what it holds joins the one around it.
+const MAX_NESTING: usize = crate::MAX_DIV_DEPTH;
 
 pub(crate) fn parse_html_block(
     source: &str,
@@ -318,17 +328,16 @@ fn parse_html_node(
                         text_align,
                     }));
                 }
-            } else if name.local == local_name!("ul") || name.local == local_name!("ol") {
-                if let Some(list) = extract_html_list(
-                    node,
-                    name.local == local_name!("ol"),
-                    context.list_item_depth,
-                    source_range,
-                ) {
+            } else if context.nesting < MAX_NESTING
+                && (name.local == local_name!("ul") || name.local == local_name!("ol"))
+            {
+                if let Some(list) =
+                    extract_html_list(node, name.local == local_name!("ol"), context, source_range)
+                {
                     elements.push(ParsedHtmlElement::List(list));
                 }
-            } else if name.local == local_name!("blockquote") {
-                if let Some(blockquote) = extract_html_blockquote(node, source_range) {
+            } else if context.nesting < MAX_NESTING && name.local == local_name!("blockquote") {
+                if let Some(blockquote) = extract_html_blockquote(node, context, source_range) {
                     elements.push(ParsedHtmlElement::BlockQuote(blockquote));
                 }
             } else if name.local == local_name!("table") {
@@ -672,9 +681,10 @@ fn extract_image(source_range: Range<usize>, attrs: &RefCell<Vec<Attribute>>) ->
 fn extract_html_list(
     node: &Node,
     ordered: bool,
-    depth: u16,
+    context: &ParseHtmlNodeContext,
     source_range: Range<usize>,
 ) -> Option<ParsedHtmlList> {
+    let depth = context.list_item_depth;
     let mut items = Vec::with_capacity(node.children.borrow().len());
 
     for (index, child) in node.children.borrow().iter().enumerate() {
@@ -690,6 +700,7 @@ fn extract_html_list(
                 &mut content,
                 &ParseHtmlNodeContext {
                     list_item_depth: depth + 1,
+                    nesting: context.nesting + 1,
                 },
             );
 
@@ -737,6 +748,7 @@ fn parse_html_element_dimension(value: &str) -> Option<DefiniteLength> {
 
 fn extract_html_blockquote(
     node: &Node,
+    context: &ParseHtmlNodeContext,
     source_range: Range<usize>,
 ) -> Option<ParsedHtmlBlockQuote> {
     let mut children = Vec::new();
@@ -744,7 +756,10 @@ fn extract_html_blockquote(
         source_range.clone(),
         node,
         &mut children,
-        &ParseHtmlNodeContext::default(),
+        &ParseHtmlNodeContext {
+            nesting: context.nesting + 1,
+            ..Default::default()
+        },
     );
 
     if children.is_empty() {
@@ -808,6 +823,97 @@ fn extract_html_table(node: &Node, source_range: Range<usize>) -> Option<ParsedH
 mod tests {
     use super::*;
     use gpui::TextAlign;
+
+    fn quotes_inside_each_other(elements: &[ParsedHtmlElement]) -> usize {
+        elements
+            .iter()
+            .map(|element| match element {
+                ParsedHtmlElement::BlockQuote(quote) => {
+                    1 + quotes_inside_each_other(&quote.children)
+                }
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn lists_inside_each_other(elements: &[ParsedHtmlElement]) -> usize {
+        elements
+            .iter()
+            .map(|element| match element {
+                ParsedHtmlElement::List(list) => {
+                    1 + list
+                        .items
+                        .iter()
+                        .map(|item| lists_inside_each_other(&item.content))
+                        .max()
+                        .unwrap_or(0)
+                }
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn text_of(elements: &[ParsedHtmlElement]) -> String {
+        elements
+            .iter()
+            .map(|element| match element {
+                ParsedHtmlElement::BlockQuote(quote) => text_of(&quote.children),
+                ParsedHtmlElement::List(list) => list
+                    .items
+                    .iter()
+                    .map(|item| text_of(&item.content))
+                    .collect(),
+                ParsedHtmlElement::Paragraph(paragraph) => paragraph
+                    .contents
+                    .iter()
+                    .map(|chunk| match chunk {
+                        HtmlParagraphChunk::Text(text) => text.contents.to_string(),
+                        HtmlParagraphChunk::Image(_) => String::new(),
+                    })
+                    .collect(),
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn quotes_far_too_deep_are_read_and_join_the_deepest_one_kept() {
+        // Deep enough to overflow a stack of 2 MiB where a function calls
+        // itself for each level, and no deeper: reading takes the square of it.
+        let levels = 5_000;
+        let source = "<blockquote>".repeat(levels) + "deepest" + &"</blockquote>".repeat(levels);
+        let block = parse_html_block(&source, 0..source.len()).expect("a block");
+        assert_eq!(quotes_inside_each_other(&block.children), MAX_NESTING);
+        assert_eq!(text_of(&block.children), "deepest");
+    }
+
+    #[test]
+    fn lists_stay_apart_up_to_the_limit_and_join_past_it() {
+        for (levels, expected) in [
+            (MAX_NESTING - 1, MAX_NESTING - 1),
+            (MAX_NESTING, MAX_NESTING),
+            (MAX_NESTING + 1, MAX_NESTING),
+            (MAX_NESTING * 2, MAX_NESTING),
+        ] {
+            let source = "<ul><li>".repeat(levels) + "deepest" + &"</li></ul>".repeat(levels);
+            let block = parse_html_block(&source, 0..source.len()).expect("a block");
+            assert_eq!(
+                lists_inside_each_other(&block.children),
+                expected,
+                "{levels}"
+            );
+            assert_eq!(text_of(&block.children), "deepest", "{levels}");
+        }
+
+        let mixed = "<blockquote><ol><li>".repeat(MAX_NESTING)
+            + "deepest"
+            + &"</li></ol></blockquote>".repeat(MAX_NESTING);
+        let block = parse_html_block(&mixed, 0..mixed.len()).expect("a block");
+        assert_eq!(text_of(&block.children), "deepest");
+        assert_eq!(quotes_inside_each_other(&block.children), 1);
+    }
 
     #[test]
     fn parses_html_styled_text() {

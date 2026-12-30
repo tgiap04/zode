@@ -475,3 +475,142 @@ async fn opening_and_closing(cx: &mut TestAppContext) {
     assert_eq!(routes(&server), [format!("PATCH {BASE}/pulls/3")]);
     assert_eq!(server.sent()[0].body, json!({ "state": "closed" }));
 }
+
+/// Ten full pages of reviews, and one more the host has.
+fn answer_reviews_past_the_cap(server: &Server) {
+    let page = json!(vec![review(1, 2, "kim", "APPROVED"); 30]).to_string();
+    for _ in 0..10 {
+        let total = vec![("x-total-count", "301".to_string())];
+        server.answer_text(200, total, page.clone());
+    }
+}
+
+fn reviews_with_line_comments(count: u64) -> Value {
+    json!(
+        (1..=count)
+            .map(|id| {
+                let mut reviewed = review(id, 2, "kim", "COMMENT");
+                reviewed["comments_count"] = json!(1);
+                reviewed
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+#[gpui::test]
+async fn comments_that_are_not_listed_are_told_of(cx: &mut TestAppContext) {
+    let said = "Some comments may be missing here. Open it in the browser to see them all.";
+
+    // More reviews than are read.
+    let server = Server::default();
+    server.answer(
+        200,
+        json!([ { "id": 1, "body": "First", "user": { "login": "sam" },
+                  "created_at": "2026-12-01T09:00:00Z" } ]),
+    );
+    answer_reviews_past_the_cap(&server);
+    let comments = host(KIND, &server, cx)
+        .comments(app(), 3, None)
+        .await
+        .expect("read")
+        .items;
+    assert_eq!(
+        comments
+            .iter()
+            .map(|comment| (comment.author.as_str(), comment.body.as_str()))
+            .collect::<Vec<_>>(),
+        [("", said), ("sam", "First")]
+    );
+    assert_eq!(server.sent().len(), 11);
+
+    // More reviews with line comments than are read, and then exactly as many.
+    for (count, cut) in [(31, true), (30, false)] {
+        let server = Server::default();
+        server.answer(200, json!([]));
+        server.answer_text(
+            200,
+            vec![("x-total-count", count.to_string())],
+            reviews_with_line_comments(count).to_string(),
+        );
+        // A second page is asked for when the first was not the whole list.
+        if count > 30 {
+            server.answer(200, json!([]));
+        }
+        for _ in 0..30 {
+            server.answer(200, json!([]));
+        }
+        let comments = host(KIND, &server, cx)
+            .comments(app(), 3, None)
+            .await
+            .expect("read")
+            .items;
+        assert_eq!(
+            comments.iter().any(|comment| comment.body == said),
+            cut,
+            "{count} reviews with line comments"
+        );
+    }
+}
+
+#[gpui::test]
+async fn verdicts_from_a_cut_list_of_reviews_are_said_to_be_partial(cx: &mut TestAppContext) {
+    let note = "Not every review was read, so reviewers and approvals may be missing. Open it in \
+                the browser to see them all.";
+    let server = Server::default();
+    server.answer(200, pull("open", false, "abc"));
+    let page = json!(vec![review(1, 2, "kim", "APPROVED"); 30]).to_string();
+    let total = vec![("x-total-count", "301".to_string())];
+    for _ in 0..10 {
+        server.answer_text(200, total.clone(), page.clone());
+    }
+    server
+        .answer(200, json!({ "permissions": { "push": false } }))
+        .answer(200, viewer());
+    let detail = host(KIND, &server, cx)
+        .review(app(), 3)
+        .await
+        .expect("read");
+    assert_eq!(
+        detail.approvals,
+        Some(format!("Approvals: 1. {note}")),
+        "{} requests",
+        server.sent().len()
+    );
+
+    // With no approval among those read there is still the note.
+    let server = Server::default();
+    server.answer(200, pull("open", false, "abc"));
+    let page = json!(vec![review(1, 2, "kim", "COMMENT"); 30]).to_string();
+    for _ in 0..10 {
+        server.answer_text(200, total.clone(), page.clone());
+    }
+    server
+        .answer(200, json!({ "permissions": { "push": false } }))
+        .answer(200, viewer());
+    let detail = host(KIND, &server, cx)
+        .review(app(), 3)
+        .await
+        .expect("read");
+    assert_eq!(detail.approvals.as_deref(), Some(note));
+}
+
+#[gpui::test]
+async fn an_approval_beyond_the_reviews_read_is_not_said_to_be_absent(cx: &mut TestAppContext) {
+    let server = Server::default();
+    let page = json!(vec![review(1, 2, "kim", "APPROVED"); 30]).to_string();
+    let total = vec![("x-total-count", "301".to_string())];
+    for _ in 0..10 {
+        server.answer_text(200, total.clone(), page.clone());
+    }
+    server.answer(200, viewer());
+    let error = host(KIND, &server, cx)
+        .unapprove(app(), 3)
+        .await
+        .expect_err("none of mine was read");
+    assert!(
+        error
+            .to_string()
+            .contains("None of the reviews read is your approval. Take it back in the browser."),
+        "{error}"
+    );
+}

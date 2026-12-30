@@ -71,6 +71,10 @@ pub struct IssueDetailView {
     /// Write and Preview tabs and the toolbar, around `comment_editor`.
     pub(crate) comment_composer: Option<Entity<MarkdownComposer>>,
     pub(crate) comment_error: Option<String>,
+    /// What a comment failed with when GitHub may have it all the same,
+    /// until one goes through: it goes with the text to a tab that replaces
+    /// this one.
+    pub(crate) comment_in_doubt: Option<String>,
     pub(crate) sending_comment: bool,
     pub(crate) assignee_picker: Option<(Entity<AssigneePicker>, Subscription)>,
     /// The labels and milestones the menus offer, read with the first load.
@@ -168,8 +172,9 @@ pub fn open_issue_detail(
     let existing = workspace
         .items_of_type::<IssueDetailView>(cx)
         .find(|view| view.read(cx).key == key);
+    // A write on its way when the sign-in ended is waited for in its own tab.
     if let Some(existing) = &existing
-        && !existing.read(cx).session_ended(cx)
+        && (!existing.read(cx).session_ended(cx) || existing.read(cx).is_writing())
     {
         workspace.activate_item(existing, true, true, window, cx);
         return existing.clone();
@@ -178,6 +183,9 @@ pub fn open_issue_detail(
     let view = cx.new(|cx| {
         let mut view = IssueDetailView::new(key, backend, session, cx);
         view.languages = Some(languages);
+        if let Some(previous) = &existing {
+            view.take_draft(previous, window, cx);
+        }
         view.reload(cx);
         view
     });
@@ -222,6 +230,7 @@ impl IssueDetailView {
             comment_editor: None,
             comment_composer: None,
             comment_error: None,
+            comment_in_doubt: None,
             sending_comment: false,
             assignee_picker: None,
             labels: Vec::new(),

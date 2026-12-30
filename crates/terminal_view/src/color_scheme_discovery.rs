@@ -2,7 +2,7 @@
 //! reads the one that is picked. Files are only ever read, and only as data.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use collections::HashSet;
@@ -519,9 +519,15 @@ pub(crate) async fn load_scheme(
                     GhosttyTheme::LightDark { light: name, .. } if light => name,
                     GhosttyTheme::LightDark { dark, .. } => dark,
                 });
-                let colors = over_theme(fs, locations, theme.as_deref(), config.colors)
-                    .await
-                    .with_context(|| origin.clone())?;
+                let colors = over_theme(
+                    fs,
+                    locations,
+                    theme.as_deref(),
+                    ThemeNamedBy::PickedFile,
+                    config.colors,
+                )
+                .await
+                .with_context(|| origin.clone())?;
                 let name = if GHOSTTY_CONFIG_NAMES.contains(&file_name) {
                     "Ghostty config".to_string()
                 } else {
@@ -535,9 +541,15 @@ pub(crate) async fn load_scheme(
             colors,
             theme,
         } => {
-            let colors = over_theme(fs, locations, theme.as_deref(), colors)
-                .await
-                .context("Ghostty config")?;
+            let colors = over_theme(
+                fs,
+                locations,
+                theme.as_deref(),
+                ThemeNamedBy::OwnConfig,
+                colors,
+            )
+            .await
+            .context("Ghostty config")?;
             (name.to_string(), "Ghostty config".to_string(), colors)
         }
         SchemeSource::KittyConfig { colors } => (
@@ -553,16 +565,27 @@ pub(crate) async fn load_scheme(
     Ok(ImportedScheme { name, colors })
 }
 
+/// Who names a theme. The user's own Ghostty config may point at a file
+/// anywhere on this machine, as Ghostty lets it. A file that was picked can
+/// come from anywhere, so it names a theme in a theme folder and nothing else:
+/// it would otherwise choose which file, on which machine, is opened.
+#[derive(Clone, Copy, PartialEq)]
+enum ThemeNamedBy {
+    OwnConfig,
+    PickedFile,
+}
+
 async fn over_theme(
     fs: &dyn Fs,
     locations: &SchemeLocations,
     theme: Option<&str>,
+    named_by: ThemeNamedBy,
     own: TerminalColorScheme,
 ) -> Result<TerminalColorScheme> {
     let Some(theme) = theme else {
         return Ok(own);
     };
-    let path = find_ghostty_theme(fs, locations, theme).await?;
+    let path = find_ghostty_theme(fs, locations, theme, named_by).await?;
     let mut colors = parse_ghostty(&read_limited(fs, &path).await?).colors;
     colors.merge_from(&own);
     Ok(colors)
@@ -572,17 +595,34 @@ async fn find_ghostty_theme(
     fs: &dyn Fs,
     locations: &SchemeLocations,
     name: &str,
+    named_by: ThemeNamedBy,
 ) -> Result<PathBuf> {
-    if let Some(in_home) = name.strip_prefix("~/") {
-        return Ok(locations.home.join(in_home));
-    }
-    if Path::new(name).is_absolute() {
-        return Ok(PathBuf::from(name));
+    let path = match name.strip_prefix("~/") {
+        Some(in_home) => Some(locations.home.join(in_home)),
+        None => Path::new(name).is_absolute().then(|| PathBuf::from(name)),
+    };
+    if let Some(path) = path {
+        ensure!(
+            named_by == ThemeNamedBy::OwnConfig,
+            "`{name}` is a path, and an imported file may only name a theme in a theme folder"
+        );
+        // Windows asks the machine such a path names to sign the user in
+        // before it reads a byte.
+        ensure!(
+            !starts_off_this_machine(&path),
+            "`{name}` is not a file on this machine"
+        );
+        return Ok(path);
     }
     // A bare name is a file in a theme folder, never a path out of one.
     ensure!(
-        !name.contains(['/', '\\']) && name != "." && name != "..",
-        "`{name}` is not a theme name"
+        is_bare_name(name),
+        "`{name}` is not a theme name{}",
+        match named_by {
+            ThemeNamedBy::OwnConfig => "",
+            ThemeNamedBy::PickedFile =>
+                ", and an imported file may only name a theme in a theme folder",
+        }
     );
     for folder in &locations.ghostty_themes {
         let path = folder.join(name);
@@ -591,4 +631,22 @@ async fn find_ghostty_theme(
         }
     }
     bail!("Ghostty theme `{name}` was not found")
+}
+
+/// Whether `path` begins with anything but a drive, which only a Windows path
+/// can: the share of another machine, or a device.
+fn starts_off_this_machine(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if !matches!(prefix.kind(), Prefix::Disk(_))
+    )
+}
+
+/// One name and nothing else: `C:Night` is a path on Windows though it has no
+/// separator, and joined to a folder it leaves that folder.
+fn is_bare_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    !name.contains(['/', '\\'])
+        && matches!(components.next(), Some(Component::Normal(_)))
+        && components.next().is_none()
 }

@@ -32,6 +32,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 pub(crate) struct Fetched {
     pub(crate) source: String,
     pub(crate) candidates: Vec<Candidate>,
+    /// What a clone is at. A folder is read as it is, which no commit names.
+    commit: Option<String>,
     root: PathBuf,
     _checkout: Option<tempfile::TempDir>,
 }
@@ -41,12 +43,25 @@ impl Fetched {
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
+
+    pub(crate) fn origin(&self) -> skills::Origin<'_> {
+        skills::Origin {
+            root: &self.root,
+            source: &self.source,
+            commit: self.commit.as_deref(),
+        }
+    }
 }
 
 /// Clones `source` -- `owner/name` or an address, or a folder on this machine,
-/// which is read where it is -- and lists its skills.
+/// which is read where it is -- and lists its skills. `url_of` says what to
+/// clone: [`skills::clone_url`] outside tests.
 /// Nothing in it is run and nothing is installed.
-pub(crate) async fn fetch(source: String, executor: BackgroundExecutor) -> Result<Fetched> {
+pub(crate) async fn fetch(
+    source: String,
+    url_of: impl FnOnce(&str) -> Result<String>,
+    executor: BackgroundExecutor,
+) -> Result<Fetched> {
     let source = source.trim().to_string();
     if Path::new(&source).is_absolute() {
         let root = PathBuf::from(&source);
@@ -56,7 +71,7 @@ pub(crate) async fn fetch(source: String, executor: BackgroundExecutor) -> Resul
         );
         return found(source, root, None);
     }
-    let url = skills::clone_url(&source)?;
+    let url = url_of(&source)?;
     let directory = tempfile::tempdir()?;
     run_within(
         clone(&url, directory.path()),
@@ -65,7 +80,29 @@ pub(crate) async fn fetch(source: String, executor: BackgroundExecutor) -> Resul
         &executor,
     )
     .await?;
-    found(source, directory.path().to_path_buf(), Some(directory))
+    let checkout = directory.path().to_path_buf();
+    let mut fetched = found(source, checkout.clone(), Some(directory))?;
+    fetched.commit = head_of(&checkout).await?;
+    Ok(fetched)
+}
+
+async fn head_of(checkout: &Path) -> Result<Option<String>> {
+    let output = util::command::new_command("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .await?;
+    ensure!(
+        output.status.success(),
+        tr_message!(
+            "git: {said}",
+            said = String::from_utf8_lossy(&output.stderr).trim()
+        )
+    );
+    Ok(Some(
+        String::from_utf8_lossy(&output.stdout).trim().to_string(),
+    ))
 }
 
 fn found(source: String, root: PathBuf, checkout: Option<tempfile::TempDir>) -> Result<Fetched> {
@@ -77,6 +114,7 @@ fn found(source: String, root: PathBuf, checkout: Option<tempfile::TempDir>) -> 
     Ok(Fetched {
         source,
         candidates,
+        commit: None,
         root,
         _checkout: checkout,
     })
@@ -163,6 +201,34 @@ async fn run_within(
     }
 }
 
+/// Makes `directory` a Git repository if it is not one, commits all that is in
+/// it and gives the commit.
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "a test may block")]
+pub(crate) fn commit_all(directory: &Path) -> String {
+    let git = |args: &[&str]| {
+        let output = util::command::new_std_command("git")
+            .arg("-C")
+            .arg(directory)
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(["-c", "core.hooksPath=.git/no-hooks"])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    if !directory.join(".git").exists() {
+        git(&["init", "--quiet"]);
+    }
+    git(&["add", "--all"]);
+    git(&["commit", "--quiet", "--allow-empty", "--message", "skill"]);
+    git(&["rev-parse", "HEAD"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,15 +239,32 @@ mod tests {
         let skill = dir.path().join("skills").join("tidy");
         std::fs::create_dir_all(&skill).unwrap();
         let source = dir.path().to_string_lossy().into_owned();
-        assert!(fetch(source.clone(), cx.executor()).await.is_err());
+        let read = |source| fetch(source, skills::clone_url, cx.executor());
+        assert!(read(source.clone()).await.is_err());
         std::fs::write(skill.join("SKILL.md"), "---\nname: tidy\n---\n").unwrap();
-        let fetched = fetch(format!(" {source} "), cx.executor()).await.unwrap();
+        let fetched = read(format!(" {source} ")).await.unwrap();
         assert_eq!(fetched.root(), dir.path());
+        assert_eq!(fetched.origin().commit, None);
         assert_eq!(fetched.candidates[0].subpath, "skills/tidy");
         drop(fetched);
         assert!(skill.exists(), "it is the user's own");
         let missing = dir.path().join("gone").to_string_lossy().into_owned();
-        assert!(fetch(missing, cx.executor()).await.is_err());
+        assert!(read(missing).await.is_err());
+    }
+
+    #[gpui::test]
+    async fn a_clone_says_which_commit_it_is_at(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("SKILL.md"), "---\nname: tidy\n---\n").unwrap();
+        let commit = commit_all(dir.path());
+        let url = dir.path().to_string_lossy().into_owned();
+        let fetched = fetch("me/repo".into(), |_| Ok(url), cx.executor())
+            .await
+            .unwrap();
+        assert_ne!(fetched.root(), dir.path(), "a checkout of its own");
+        assert_eq!(fetched.origin().source, "me/repo");
+        assert_eq!(fetched.origin().commit, Some(commit.as_str()));
     }
 
     /// A stand-in for git: a shell whose child writes `megabytes` and then

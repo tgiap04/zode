@@ -18,6 +18,7 @@ use crate::{
     grok_auth::{self, Session},
     grok_billing::{self, Config},
     grok_cli::{self, Grok},
+    retry_after,
     usage_agents::Reach,
     usage_http::{self, NoReply},
     usage_machine::{Handed, Machine},
@@ -198,6 +199,18 @@ async fn view(reach: &Reach, url: &str, session: &Session) -> Result<Value, Fail
             tr_message!("Grok usage request unauthorized (HTTP {status})", status),
         )),
         200..=299 => serde_json::from_slice(&reply.body).map_err(|_| unparsed()),
+        429 => {
+            let now = Utc::now();
+            let wait = reply
+                .retry_after
+                .as_deref()
+                .and_then(|value| retry_after::parse(value, now));
+            Err(Failure::new(
+                FailureKind::RateLimited,
+                tr_message!("Grok usage request failed (HTTP {status})", status),
+            )
+            .retry_after(wait, now))
+        }
         _ => Err(Failure::new(
             FailureKind::Unknown,
             tr_message!("Grok usage request failed (HTTP {status})", status),

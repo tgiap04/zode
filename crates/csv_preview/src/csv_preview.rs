@@ -12,9 +12,17 @@ use ui::{
 use workspace::{Pane, SplitDirection, Workspace, item::ItemEvent};
 
 use crate::{
-    cell_editor::CellEditor, parser::EditorState, renderer::TableContextMenu,
-    selection::CellPosition, settings::CsvPreviewSettings, table_data_engine::TableDataEngine,
-    table_writes::OwnWrite, targets::Aim, types::TableLikeContent,
+    cell_editor::CellEditor,
+    history::UnshownStep,
+    parser::EditorState,
+    renderer::TableContextMenu,
+    selection::CellPosition,
+    settings::CsvPreviewSettings,
+    table_data_engine::TableDataEngine,
+    table_writes::{OwnWrite, WriteFailure},
+    targets::Aim,
+    types::TableLikeContent,
+    waiting::Waiting,
 };
 
 mod cell_editor;
@@ -35,6 +43,7 @@ mod targets;
 #[cfg(test)]
 mod tests;
 mod types;
+mod waiting;
 
 actions!(
     csv,
@@ -90,6 +99,12 @@ pub struct CsvPreviewView {
     pub(crate) aim: Option<Aim>,
     /// What the table wrote last, until it shows it.
     pub(crate) own_write: Option<OwnWrite>,
+    /// The undo or redo made last, until the table shows it.
+    pub(crate) history_step: Option<UnshownStep>,
+    /// Set when the delimiter is picked, until the table shows the file split by it.
+    pub(crate) is_split_outdated: bool,
+    /// What is to be done once the table has caught up with a large file.
+    pub(crate) waiting: Waiting,
     pub(crate) cell_editor: Option<CellEditor>,
     pub(crate) context_menu: Option<TableContextMenu>,
     /// Set when the cell editor is dropped where there is no window to move the focus with.
@@ -97,6 +112,9 @@ pub struct CsvPreviewView {
     /// Where a change that could not be made is reported.
     pub(crate) workspace: WeakEntity<Workspace>,
     pub(crate) unwritten_values: usize,
+    /// Has a test treat a short text as a large file.
+    #[cfg(test)]
+    pub(crate) parsed_here_bytes: Option<usize>,
 }
 
 pub fn init(cx: &mut App) {
@@ -244,14 +262,24 @@ impl CsvPreviewView {
                 selected: None,
                 aim: None,
                 own_write: None,
+                history_step: None,
+                is_split_outdated: false,
+                waiting: Waiting::default(),
                 cell_editor: None,
                 context_menu: None,
                 restore_focus: false,
                 workspace,
                 unwritten_values: 0,
+                #[cfg(test)]
+                parsed_here_bytes: None,
                 engine: TableDataEngine::default(),
             };
 
+            let view_id = cx.entity_id();
+            cx.on_release(move |view, cx| {
+                view.report_given_up(WriteFailure::TableClosed, view_id, cx);
+            })
+            .detach();
             view.parse_csv_from_active_editor(false, cx);
             view
         })

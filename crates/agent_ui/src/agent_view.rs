@@ -300,7 +300,30 @@ pub struct AgentView {
     input_when_reported: Option<std::time::Instant>,
     own_input_at: Option<std::time::Instant>,
     used_before_approval: bool,
+    /// The launch nobody watches that this tab is running, when its CLI did not
+    /// say which session it writes.
+    unattended_launch: Option<UnattendedLaunch>,
+    owed_sessions: OwedSessions,
 }
+
+/// The sessions a running CLI moved to that must ask when they are opened again
+/// and are not known to be on disk as such. Its start can no longer be refused,
+/// so they are saved again at every look until that lands.
+#[derive(Default)]
+struct OwedSessions {
+    ids: collections::HashSet<String>,
+    looked_at: Option<std::time::Instant>,
+}
+
+struct UnattendedLaunch {
+    /// What it is on record under. See [`unattended_sessions::Launch`].
+    id: String,
+    looked_at: Option<std::time::Instant>,
+}
+
+/// How long a launch is left alone after a look for its sessions. Its agent
+/// stops many times in one answer, and a look reads the CLI's whole store.
+const LOOK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 enum State {
     Starting,
@@ -574,7 +597,7 @@ impl AgentView {
 
                     // Tracked, but with no name to inherit: a fresh tab has no
                     // transcript behind it yet, so it stays called after its agent.
-                    let origin = SessionOrigin::new(intent_for_new_tab(&agent_id), None);
+                    let origin = SessionOrigin::for_new_tab(&agent_id);
                     let view = cx.new(|cx| {
                         Self::new(
                             agent_id,
@@ -689,11 +712,13 @@ impl AgentView {
         mode: AgentViewMode,
         project: Entity<Project>,
         workspace: WeakEntity<Workspace>,
-        origin: SessionOrigin,
+        mut origin: SessionOrigin,
         prompts: PermissionPrompts,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let host = BypassHost::for_project(project.read(cx), cx);
+        origin.go_on_asking(&agent, prompts, host.as_ref(), cx);
         let custom_name = stored_session_name(&origin, cx);
         let mut view = Self {
             origin,
@@ -755,10 +780,14 @@ impl AgentView {
             input_when_reported: None,
             own_input_at: None,
             used_before_approval: false,
+            unattended_launch: None,
+            owed_sessions: Default::default(),
         };
         agent_tabs::register(cx);
         crate::activity_feed::watch(cx);
         crate::hosted::end_when_closed(cx);
+        cx.on_release(|view, cx| view.leave_unattended_launch(cx))
+            .detach();
         view.watch_attention(window, cx);
         view.start(false, window, cx);
         view
@@ -926,11 +955,13 @@ impl AgentView {
         mode: AgentViewMode,
         project: Entity<Project>,
         workspace: WeakEntity<Workspace>,
-        origin: SessionOrigin,
+        mut origin: SessionOrigin,
         cx: &mut Context<Self>,
     ) -> Self {
         agent_tabs::register(cx);
         crate::activity_feed::watch(cx);
+        let host = BypassHost::for_project(project.read(cx), cx);
+        origin.go_on_asking(&agent, PermissionPrompts::AsConfigured, host.as_ref(), cx);
         let custom_name = stored_session_name(&origin, cx);
         Self {
             origin,
@@ -992,6 +1023,8 @@ impl AgentView {
             input_when_reported: None,
             own_input_at: None,
             used_before_approval: false,
+            unattended_launch: None,
+            owed_sessions: Default::default(),
         }
     }
 
@@ -1067,6 +1100,11 @@ impl AgentView {
     #[cfg(test)]
     pub(crate) fn simulate_startup_failure(&mut self) {
         self.state = State::Failed("Test startup failure".into());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_refusal(&mut self) {
+        self.state = State::Failed(cannot_be_made_to_ask(&self.agent));
     }
 
     #[cfg(test)]
@@ -1198,6 +1236,9 @@ impl AgentView {
                     if answering != this.responding {
                         this.responding = answering;
                         cx.emit(AgentViewEvent::Activity);
+                        if !answering {
+                            this.look_after_a_stop(cx);
+                        }
                     }
                     if !working {
                         this.on_cli_exited(cx);
@@ -1416,6 +1457,9 @@ impl AgentView {
         // A mode switched to after the last turn ended -- then `/exit` -- is
         // in the transcript and nowhere else.
         self.sync_permission_mode(cx);
+        // Over before the look, which is then the last there is to be.
+        self.end_unattended_launch(cx);
+        self.look_for_unattended_session(cx);
         self.on_cli_ended(cx);
     }
 
@@ -1879,6 +1923,17 @@ impl AgentView {
             self.transcript = session.log_path.clone();
         }
         self.origin.follow(session);
+        if self.origin.keeps_prompts {
+            self.record_tracked_session(cx);
+        } else {
+            let host = BypassHost::for_project(self.project.read(cx), cx);
+            self.origin.go_on_asking(
+                &self.agent,
+                PermissionPrompts::AsConfigured,
+                host.as_ref(),
+                cx,
+            );
+        }
         self.note_hosted_session(cx);
         // A fallback is its launch's session's: the one moved to was not
         // started in anything this editor fell back to.
@@ -1911,6 +1966,259 @@ impl AgentView {
             self.custom_name = stored_session_name(&self.origin, cx);
         }
         cx.emit(AgentViewEvent::UpdateTab);
+    }
+
+    fn record_tracked_session(&mut self, cx: &mut App) {
+        if let Some(id) = self.session_id().map(str::to_string) {
+            self.owed_sessions.ids.insert(id.clone());
+            self.save_owed_session(id, cx);
+        }
+    }
+
+    fn save_owed_sessions(&self, cx: &mut App) {
+        for id in &self.owed_sessions.ids {
+            // The user may have made it theirs since.
+            if unattended_sessions::must_ask(self.agent.as_ref(), id, cx) {
+                self.save_owed_session(id.clone(), cx);
+            }
+        }
+    }
+
+    fn save_owed_session(&self, id: String, cx: &mut App) {
+        let saving = unattended_sessions::save(self.agent.to_string(), id.clone(), cx);
+        let tab = self.self_handle.clone();
+        let tab_is_gone = tab.upgrade().is_none();
+        cx.spawn(async move |cx| match saving.await {
+            Ok(()) => {
+                tab.update(cx, |tab, _| tab.owed_sessions.ids.remove(&id))
+                    .ok();
+            }
+            Err(error) if tab_is_gone => log::error!(
+                "conversation {id} may be opened again without asking for permission: that \
+                 nobody watched it could not be saved: {error:#}"
+            ),
+            Err(error) => log::warn!(
+                "saving that nobody watches conversation {id}, to be tried again: {error:#}"
+            ),
+        })
+        .detach();
+    }
+
+    /// Puts the sessions on disk that a start nobody watches must not go without:
+    /// the one its CLI is told to write, and the one whose work it carries on.
+    /// As with [`Self::note_unattended_launch`], the CLI waits for the task.
+    fn save_unattended_sessions(&self, cx: &mut App) -> Task<anyhow::Result<()>> {
+        let own = self
+            .session_id()
+            .map(|id| (self.agent.to_string(), id.to_string()));
+        // The user may have made it theirs since the tab was opened on it.
+        let source = self.origin.unattended_source.clone().filter(|source| {
+            Some(source) != own.as_ref() && unattended_sessions::must_ask(&source.0, &source.1, cx)
+        });
+        let saves: Vec<_> = own
+            .into_iter()
+            .chain(source)
+            .map(|(agent, id)| unattended_sessions::save(agent, id, cx))
+            .collect();
+        cx.background_spawn(async move {
+            for save in saves {
+                save.await?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Puts a launch nobody watches on record whose CLI chooses the session it
+    /// writes and does not say which. `folder` is where it runs and `known` the
+    /// sessions that were there before it. The CLI must not run until the task
+    /// is done, nor at all when that fails: the app may end at any moment after
+    /// that, and nothing would then say that nobody watched it.
+    fn note_unattended_launch(
+        &mut self,
+        folder: Option<std::path::PathBuf>,
+        known: collections::HashSet<String>,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<()>> {
+        let host = BypassHost::for_project(self.project.read(cx), cx);
+        let (Some(folder), Some(host)) = (folder, host) else {
+            return Task::ready(Ok(()));
+        };
+        if AgentKind::from_builtin_agent_id(self.agent.as_ref()).is_none() {
+            return Task::ready(Ok(()));
+        }
+        let id = match &self.hosted {
+            // The tab that finds the agent again finds this by it.
+            Some(hosted) => hosted.id.clone(),
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        self.unattended_launch = Some(UnattendedLaunch {
+            id: id.clone(),
+            looked_at: None,
+        });
+        unattended_sessions::set_running(&id, true, cx);
+        let agent = self.agent.to_string();
+        let account_home = self.account_home.clone();
+        let hosted = self.hosted.is_some();
+        cx.spawn(async move |cx| {
+            let launch = cx
+                .background_spawn(async move {
+                    unattended_sessions::Launch {
+                        agent,
+                        folder: unattended_sessions::folder_on(&host, &folder),
+                        host,
+                        account_home,
+                        hosted,
+                        not_its_own: known,
+                    }
+                })
+                .await;
+            cx.update(|cx| unattended_sessions::begin(id, launch, cx))
+                .await
+        })
+    }
+
+    /// The launch or a session of it could not be put on record, so its CLI is
+    /// not started.
+    fn refuse_off_the_record(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        log::error!(
+            "writing down that nobody watches {}: {error:#}",
+            self.display_name
+        );
+        if let Some(launch) = self.unattended_launch.take() {
+            unattended_sessions::set_running(&launch.id, false, cx);
+            unattended_sessions::settle(&launch.id, cx);
+        }
+        self.hosted = None;
+        self.state = State::Failed(cannot_be_put_on_record(&self.agent));
+        cx.emit(AgentViewEvent::UpdateTab);
+        cx.notify();
+    }
+
+    /// The agent host still runs `hosted`, which this tab shows from now on.
+    /// `folder` is where the tab would start one, for want of a better word.
+    fn note_found_running(
+        &mut self,
+        hosted: &HostedTab,
+        folder: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.fell_back_since = self.fallback_on_record(cx);
+        if !self.origin.keeps_prompts {
+            return;
+        }
+        self.record_tracked_session(cx);
+        if unattended_sessions::is_on_record(&hosted.id, cx) {
+            unattended_sessions::set_running(&hosted.id, true, cx);
+            self.unattended_launch = Some(UnattendedLaunch {
+                id: hosted.id.clone(),
+                looked_at: None,
+            });
+        } else if self.session_id().is_none()
+            && let (Some(folder), Some(since)) = (folder, hosted.started_at)
+        {
+            self.note_older_launch(hosted.id.clone(), folder, since, cx);
+        }
+    }
+
+    /// Puts a launch on record that an earlier Zode, which kept no such record,
+    /// left running. The host runs on this machine, so that one clock says which
+    /// sessions were there before it.
+    fn note_older_launch(
+        &mut self,
+        hosted: String,
+        folder: std::path::PathBuf,
+        since: std::time::SystemTime,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = AgentKind::from_builtin_agent_id(self.agent.as_ref());
+        let (Some(kind), Some(host)) = (kind, &self.session_host) else {
+            return;
+        };
+        let listing = list_sessions(host, kind, self.account_home.clone(), cx);
+        let others = agent_tabs::followed_session_ids(cx.entity_id(), cx);
+        cx.spawn(async move |this, cx| {
+            let sessions = listing.await.log_err().unwrap_or_default();
+            let (folder, known) = cx
+                .background_spawn(async move {
+                    let folder = hosted_agents()
+                        .log_err()
+                        .and_then(|agents| {
+                            agents
+                                .into_iter()
+                                .find(|agent| agent.id == hosted)?
+                                .working_directory
+                        })
+                        .unwrap_or(folder);
+                    let begun = sessions_begun_in(&sessions, kind, &folder, since, &others);
+                    let known = sessions
+                        .iter()
+                        .filter(|session| !begun.contains(&session.id))
+                        .map(|session| session.id.to_string())
+                        .collect();
+                    (folder, known)
+                })
+                .await;
+            let noted = this.update(cx, |this, cx| {
+                this.note_unattended_launch(Some(folder), known, cx)
+            });
+            // It runs already, so that there is nothing left to refuse.
+            if let Ok(noted) = noted {
+                noted.await.log_err();
+            }
+        })
+        .detach();
+    }
+
+    /// [`Self::look_for_unattended_session`] when the agent stops, which it does
+    /// far more often than it begins a session.
+    fn look_after_a_stop(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let last_look = match &mut self.unattended_launch {
+            Some(launch) => &mut launch.looked_at,
+            None if !self.owed_sessions.ids.is_empty() => &mut self.owed_sessions.looked_at,
+            None => return,
+        };
+        let looked_lately = last_look
+            .is_some_and(|looked_at| now.saturating_duration_since(looked_at) < LOOK_AGAIN_AFTER);
+        if !looked_lately {
+            *last_look = Some(now);
+            self.look_for_unattended_session(cx);
+        }
+    }
+
+    /// Puts on record every session begun since this tab's launch, for as long
+    /// as that lives, and what the launches wrote that are over by now, which
+    /// are then done with. Tries what this tab owes the record again as well.
+    fn look_for_unattended_session(&self, cx: &mut App) {
+        self.save_owed_sessions(cx);
+        let here = BypassHost::for_project(self.project.read(cx), cx);
+        let (Some(here), Some(host)) = (here, self.session_host.clone()) else {
+            return;
+        };
+        let own = self
+            .unattended_launch
+            .as_ref()
+            .map(|launch| launch.id.as_str());
+        let launches = unattended_sessions::to_look_for(&here, own, cx);
+        if launches.is_empty() {
+            return;
+        }
+        cx.spawn(async move |cx| record_sessions_of(launches, host, cx).await)
+            .detach();
+    }
+
+    /// This tab's launch is over: whoever looks next looks for the last time.
+    fn end_unattended_launch(&mut self, cx: &mut App) {
+        if let Some(launch) = self.unattended_launch.take() {
+            unattended_sessions::set_running(&launch.id, false, cx);
+        }
+    }
+
+    /// The tab goes, or starts another launch. The CLI may be at its last words
+    /// still, so that a later look has to settle what this one finds.
+    fn leave_unattended_launch(&mut self, cx: &mut App) {
+        self.look_for_unattended_session(cx);
+        self.end_unattended_launch(cx);
     }
 
     /// Has the host know which session its agent is on now: whoever opens or
@@ -2066,6 +2374,21 @@ impl AgentView {
         if !already {
             self.write_permission_mode(id, record, WriteMode::Replace, cx);
         }
+    }
+
+    /// Where the transcript stood when the launch began that set this session's
+    /// mode aside, if the latest one did.
+    fn fallback_on_record(&self, cx: &mut App) -> Option<u64> {
+        if !keeps_mode_record(&self.agent, self.session_host.as_ref()) {
+            return None;
+        }
+        let id = self.session_id()?.to_string();
+        persistence::AgentViewDb::global(cx)
+            .session_mode(id)
+            .log_err()
+            .flatten()
+            .filter(|stored| stored.fell_back)
+            .map(|stored| stored.transcript_len)
     }
 
     /// Writes `record` down for session `id`, and only once it has landed
@@ -2573,6 +2896,17 @@ impl AgentView {
         self.origin.keeps_prompts && (self.is_working(cx) || matches!(self.state, State::Starting))
     }
 
+    /// Whether its agent was not started because it cannot be made to ask, or
+    /// cannot be put on record as one that must.
+    pub(crate) fn was_refused(&self) -> bool {
+        matches!(
+            &self.state,
+            State::Failed(reason)
+                if *reason == cannot_be_made_to_ask(&self.agent)
+                    || *reason == cannot_be_put_on_record(&self.agent)
+        )
+    }
+
     /// Why the agent will never get to what it was started for.
     pub(crate) fn failed_to_start(&self) -> Option<Message> {
         match &self.state {
@@ -2959,6 +3293,7 @@ impl AgentView {
         self.failed_exit = None;
         self.window = Some(window.window_handle());
         self.forget_launch_mode();
+        self.leave_unattended_launch(cx);
         let agent = self.agent.clone();
         let intent = self.origin.intent.clone();
         let anchor = self.origin.anchor.clone();
@@ -3016,6 +3351,10 @@ impl AgentView {
         // Only a session that is carried on under another account names one.
         let carries_on = chosen_home.is_some();
         let is_local = project.read(cx).is_local();
+        let environment_is_handed_over = hands_over_environment(
+            project.read(cx).remote_connection_options(cx).as_ref(),
+            project.read(cx).path_style(cx),
+        );
         let left_running = self.origin.hosted.take();
         let host_id = crate::hosted::id_for_launch(is_local, cx);
         let ending = self.ending.clone();
@@ -3031,7 +3370,14 @@ impl AgentView {
         let ran_until = self.ran_until.take();
         // Nobody watched this one start, and what it read since may be a
         // stranger's: it goes on asking until the user says otherwise.
-        let keeps_prompts = self.origin.keeps_prompts && prompts == PermissionPrompts::AsConfigured;
+        let mut nobody_watches =
+            self.origin.keeps_prompts && prompts == PermissionPrompts::AsConfigured;
+        let mut keeps_prompts = nobody_watches
+            || self.origin.asks_this_time && prompts == PermissionPrompts::AsConfigured;
+        let judged_without_a_folder = self
+            .origin
+            .judged_without_a_folder()
+            .filter(|_| keeps_prompts && !nobody_watches);
         // Read here for the same reason as `default_cwd`. A fork starts in the
         // mode of the session it branches off, which is the id it carries.
         let stored_mode = match &intent {
@@ -3136,6 +3482,7 @@ impl AgentView {
                     this.update(cx, |this, _| this.hosted = None).ok();
                 }
                 if let Some(terminal) = attached {
+                    let folder = default_cwd.clone();
                     let (_, transcript) =
                         resolve_session(&agent, &intent, anchor, default_cwd, session_host, cx)
                             .await;
@@ -3143,6 +3490,7 @@ impl AgentView {
                         this.bypassed = hosted.bypassed;
                         this.origin.keeps_prompts |= hosted.keeps_prompts;
                         this.account_home = hosted.account_home.clone();
+                        this.note_found_running(&hosted, folder, cx);
                         this.ran_session = session_key.or_else(|| hosted.session.clone());
                         this.hosted = Some(hosted);
                         this.note_hosted_session(cx);
@@ -3156,6 +3504,58 @@ impl AgentView {
                     return;
                 }
             }
+            let mut anchor = anchor;
+            let looked_up = match (judged_without_a_folder, &session_host) {
+                // One that cannot be looked up may be anywhere, so it asks.
+                (Some(id), Some(host)) => find_session(&agent, &id, None, host, cx)
+                    .await
+                    .log_err()
+                    .map(|found| (id, found)),
+                _ => None,
+            };
+            if let Some((id, found)) = looked_up {
+                // Pinned, so that the one started is the one judged.
+                anchor = found;
+                let folder = anchor
+                    .as_ref()
+                    .map(|session| session.cwd.clone())
+                    .or_else(|| default_cwd.clone());
+                let judged = this.update(cx, |this, cx| {
+                    let asks = unattended_sessions::asks(
+                        agent.as_ref(),
+                        bypass_host.as_ref(),
+                        &id,
+                        folder.as_deref(),
+                        cx,
+                    );
+                    this.origin.asks_this_time = false;
+                    this.origin.ask_as(asks, agent.as_ref(), &id);
+                    if this.origin.keeps_prompts {
+                        cx.emit(AgentViewEvent::UpdateTab);
+                    }
+                    asks
+                });
+                let Ok(asks) = judged else {
+                    return;
+                };
+                nobody_watches = asks == unattended_sessions::Asks::FromNowOn;
+                keeps_prompts = asks != unattended_sessions::Asks::No;
+            }
+            let ask_first = if keeps_prompts {
+                let known = ask_first_on(&agent, environment_is_handed_over);
+                if known.is_none() {
+                    this.update(cx, |this, cx| {
+                        this.state = State::Failed(cannot_be_made_to_ask(&agent));
+                        cx.emit(AgentViewEvent::UpdateTab);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                known
+            } else {
+                None
+            };
             let resolve = store.update(cx, |store, cx| {
                 if recheck_binary {
                     store.recheck_agent_binary(&agent, cx)
@@ -3199,7 +3599,7 @@ impl AgentView {
                 &intent,
                 anchor,
                 default_cwd.clone(),
-                session_host,
+                session_host.clone(),
                 cx,
             )
             .await;
@@ -3268,7 +3668,9 @@ impl AgentView {
             };
             let transcript_len = scan.as_ref().map_or(0, |scan| scan.transcript_len);
             let session_was_resumed = transcript_len > 0;
-            let previous_mode = previous_mode(stored_mode.as_ref(), scan);
+            // One that must ask starts in no mode it was left in.
+            let left_in = previous_mode(stored_mode.as_ref(), scan);
+            let previous_mode = left_in.clone().filter(|_| ask_first.is_none());
             let restored = prompts_after_previous_mode(prompts, previous_mode.as_deref());
 
             let resolved = if keeps_prompts {
@@ -3322,6 +3724,9 @@ impl AgentView {
             let bypassed = !extra_args.is_empty();
             let mut extra_args = extra_args;
             extra_args.extend(previous_mode_args(previous_mode.as_deref(), bypassed));
+            if let Some(ask_first) = ask_first {
+                extra_args.extend(ask_first.args.iter().map(|arg| arg.to_string()));
+            }
             // The shared OpenCode server ignores the tab's launch environment
             // when it already exists, and keeps running turns after the CLI exits.
             let opencode_standalone = if agent.as_ref() == project::OPENCODE_AGENT_ID {
@@ -3484,6 +3889,15 @@ impl AgentView {
                 browser_env.extend(launch.env);
                 hooks
             });
+            // After every other variable, so that none of them undoes it.
+            if let Some(ask_first) = ask_first {
+                browser_env.extend(
+                    ask_first
+                        .env
+                        .iter()
+                        .map(|(name, value)| (name.to_string(), value.to_string())),
+                );
+            }
             // Last: for some CLIs it is a bare argument.
             let typed_prompt = match &first_prompt {
                 Some(prompt) => {
@@ -3500,12 +3914,16 @@ impl AgentView {
                 }
                 None => None,
             };
-            let launch_record = launch_record(
-                previous_mode.as_deref(),
-                bypassed,
-                stored_mode.as_ref(),
-                transcript_len,
-            );
+            let launch_record = if keeps_prompts && !nobody_watches {
+                left_in.map(|mode| set_aside(mode, stored_mode.as_ref(), transcript_len))
+            } else {
+                launch_record(
+                    previous_mode.as_deref(),
+                    bypassed,
+                    stored_mode.as_ref(),
+                    transcript_len,
+                )
+            };
             let fell_back_since = launch_record
                 .as_ref()
                 .filter(|record| record.fell_back)
@@ -3516,9 +3934,18 @@ impl AgentView {
                 account_home: account_home.clone(),
                 session: session_key.clone(),
                 agent: agent.to_string(),
-                keeps_prompts,
+                keeps_prompts: nobody_watches,
                 started_at: Some(std::time::SystemTime::now()),
             });
+            let names_its_session =
+                matches!(intent, SessionIntent::Tracked(_)) && session.is_some();
+            let known = match (&session_host, &cwd) {
+                (Some(host), Some(folder)) if nobody_watches && !names_its_session => Some(
+                    sessions_already_in(folder, &agent, host, account_home.as_ref(), &this, cx)
+                        .await,
+                ),
+                _ => None,
+            };
             // Before it starts: a tab closed meanwhile has to know what to end,
             // and one that is quit meanwhile where to find it.
             let told = this.update(cx, |this, cx| {
@@ -3529,8 +3956,18 @@ impl AgentView {
                 if this.hosted.is_some() {
                     cx.emit(AgentViewEvent::UpdateTab);
                 }
+                let saved = nobody_watches.then(|| this.save_unattended_sessions(cx));
+                let noted = known.map(|known| this.note_unattended_launch(cwd.clone(), known, cx));
+                [saved, noted]
             });
-            if told.is_err() {
+            let Ok(records) = told else {
+                return;
+            };
+            // All of them, so that none lands after a refusal took it back.
+            let landed = futures::future::join_all(records.into_iter().flatten()).await;
+            if let Err(error) = landed.into_iter().collect::<anyhow::Result<()>>() {
+                this.update(cx, |this, cx| this.refuse_off_the_record(error, cx))
+                    .ok();
                 return;
             }
             let terminal = project
@@ -3587,6 +4024,7 @@ impl AgentView {
                     }
                     Err(error) => {
                         // It may have started, and only the answer been lost.
+                        this.leave_unattended_launch(cx);
                         this.end_hosted(cx).detach();
                         this.state = State::Failed(Message::top_of(&error));
                     }
@@ -3822,6 +4260,17 @@ pub struct SessionOrigin {
     /// set to skip them. So for the life of a tab nobody started by hand,
     /// restarts of it and of the app included, until the user has it skip them.
     keeps_prompts: bool,
+    /// [`Self::keeps_prompts`] for this tab as long as it is open, and never
+    /// written down: nothing says that nobody watched its conversation, only
+    /// that it cannot be told. A start that learns the folder of a tab that did
+    /// not know it decides again.
+    asks_this_time: bool,
+    /// The session, by its agent and id, that [`Self::keeps_prompts`] was taken
+    /// over from: the one this tab opens, branches off or carries on.
+    unattended_source: Option<(String, String)>,
+    /// Whether the session's id was minted for this very tab, so that nothing
+    /// can be on record about it.
+    is_new: bool,
     /// The model and effort every launch of the tab passes to the CLI, for a
     /// tab an agent started on them. Not kept across restarts of the app.
     model: ModelChoice,
@@ -3856,6 +4305,9 @@ impl SessionOrigin {
             first_prompt: None,
             account_home: None,
             keeps_prompts: false,
+            asks_this_time: false,
+            unattended_source: None,
+            is_new: false,
             model: ModelChoice::default(),
             hosted: None,
         }
@@ -3863,7 +4315,10 @@ impl SessionOrigin {
 
     /// The origin of a new conversation with `agent`.
     pub(crate) fn for_new_tab(agent: &AgentId) -> Self {
-        Self::new(intent_for_new_tab(agent), None)
+        Self {
+            is_new: true,
+            ..Self::new(intent_for_new_tab(agent), None)
+        }
     }
 
     /// Has the agent start on `prompt`, sent without anyone reading it over.
@@ -3888,6 +4343,74 @@ impl SessionOrigin {
         self
     }
 
+    /// Has the CLI ask whatever its checkout is set to when `session`, whose
+    /// work this tab carries on, has to be asked for.
+    pub(crate) fn carrying_on(
+        mut self,
+        session: &SessionSummary,
+        host: Option<&BypassHost>,
+        cx: &mut App,
+    ) -> Self {
+        let agent = session.agent.builtin_agent_id();
+        let asks = unattended_sessions::asks(agent, host, &session.id, Some(&session.cwd), cx);
+        self.ask_as(asks, agent, &session.id);
+        self
+    }
+
+    /// Asks as `session_id` of `agent` has to.
+    fn ask_as(&mut self, asks: unattended_sessions::Asks, agent: &str, session_id: &str) {
+        match asks {
+            unattended_sessions::Asks::No => {}
+            unattended_sessions::Asks::ThisTime => self.asks_this_time = true,
+            unattended_sessions::Asks::FromNowOn => {
+                self.keeps_prompts = true;
+                self.unattended_source = Some((agent.to_string(), session_id.to_string()));
+            }
+        }
+    }
+
+    /// Opening a session an automation or another agent started, or a branch of
+    /// it, has the agent ask again; unless the user opens it without prompts,
+    /// which makes that session theirs.
+    fn go_on_asking(
+        &mut self,
+        agent: &AgentId,
+        prompts: PermissionPrompts,
+        host: Option<&BypassHost>,
+        cx: &mut App,
+    ) {
+        if self.is_new {
+            return;
+        }
+        let (SessionIntent::Tracked(id) | SessionIntent::Fork(id)) = self.intent.clone() else {
+            return;
+        };
+        let folder = self.anchor.as_ref().map(|session| session.cwd.as_path());
+        let asks = unattended_sessions::asks(agent.as_ref(), host, &id, folder, cx);
+        match (prompts, &self.intent) {
+            (PermissionPrompts::AsConfigured, _) => self.ask_as(asks, agent.as_ref(), &id),
+            (PermissionPrompts::SkipOnce, SessionIntent::Tracked(_))
+                if asks != unattended_sessions::Asks::No =>
+            {
+                unattended_sessions::end(agent.as_ref(), &id, cx);
+            }
+            (PermissionPrompts::SkipOnce, _) => {}
+        }
+    }
+
+    /// The session [`Self::go_on_asking`] could not judge for want of its
+    /// folder: a tab the workspace put back knows only the id.
+    fn judged_without_a_folder(&self) -> Option<SharedString> {
+        match &self.intent {
+            SessionIntent::Tracked(id) | SessionIntent::Fork(id)
+                if self.asks_this_time && self.anchor.is_none() =>
+            {
+                Some(id.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// Pins the origin to the very session `session` is, for a tab that
     /// continues it or branches off it. Ignored for a tab that owns no session:
     /// there is nothing for it to be pinned to.
@@ -3903,6 +4426,7 @@ impl SessionOrigin {
     fn follow(&mut self, session: SessionSummary) {
         self.intent = SessionIntent::Tracked(session.id.to_string().into());
         self.anchor = Some(session);
+        self.is_new = false;
     }
 
     /// A tracker that reads the anchor's transcript from the start, or one that
@@ -3945,6 +4469,234 @@ fn stored_session_name(origin: &SessionOrigin, cx: &mut App) -> Option<SharedStr
         SessionIntent::Tracked(id) => crate::SessionNames::global(cx).read(cx).name(id).cloned(),
         SessionIntent::Untracked | SessionIntent::Fork(_) => None,
     }
+}
+
+/// Whether a host reached this way is handed the environment a launch names.
+/// A Windows host reached over SSH is not: `remote::transport::ssh` leaves the
+/// variables out there, to keep the command line short enough.
+fn hands_over_environment(
+    connection: Option<&remote::RemoteConnectionOptions>,
+    path_style: util::paths::PathStyle,
+) -> bool {
+    !(matches!(connection, Some(remote::RemoteConnectionOptions::Ssh(_)))
+        && matches!(path_style, util::paths::PathStyle::Windows))
+}
+
+/// What `agent` is started with so that it asks. None where it cannot be made
+/// to: it has no such arguments, or it is told by a variable that its host is
+/// not handed.
+fn ask_first_on(
+    agent: &AgentId,
+    environment_is_handed_over: bool,
+) -> Option<project::agent_server_store::AskFirst> {
+    builtin_agent(agent.as_ref())
+        .and_then(|builtin| builtin.ask_first)
+        .filter(|ask_first| environment_is_handed_over || ask_first.env.is_empty())
+}
+
+/// Why an agent nobody watches is not started. Said in the tab, and to the
+/// automation or the agent that asked for it.
+fn cannot_be_made_to_ask(agent: &AgentId) -> Message {
+    tr_message!(
+        "{agent} was not started: Zode cannot make it ask for permission, and an agent must \
+         ask when an automation or another agent started it or its conversation. Start it \
+         yourself in a tab instead.",
+        agent = display_name(agent)
+    )
+}
+
+/// Why an agent nobody watches is not started, said where
+/// [`cannot_be_made_to_ask`] is.
+fn cannot_be_put_on_record(agent: &AgentId) -> Message {
+    tr_message!(
+        "{agent} was not started: Zode could not write down that nobody watches it, so its \
+         conversation could later be opened without asking for permission. Zode's log says why.",
+        agent = display_name(agent)
+    )
+}
+
+/// The sessions of `kind` on `host`; of Codex those of `account_home`, as each
+/// account's home has a list of its own. A store that cannot be read is an
+/// error, and not an empty one.
+fn list_sessions(
+    host: &AgentSessionHost,
+    kind: AgentKind,
+    account_home: Option<std::path::PathBuf>,
+    cx: &App,
+) -> Task<anyhow::Result<Vec<SessionSummary>>> {
+    let provider = match (host, account_home) {
+        (AgentSessionHost::Remote(_), _) => {
+            let listing = host.list(cx);
+            return cx.background_spawn(async move {
+                let listing = listing.await?;
+                let unread = listing.unavailable.iter().find(|(agent, _)| *agent == kind);
+                if let Some((_, reason)) = unread {
+                    anyhow::bail!("{reason}");
+                }
+                Ok(listing.sessions)
+            });
+        }
+        (AgentSessionHost::Local(_), Some(home)) if kind == AgentKind::Codex => {
+            Some(Arc::new(agent_sessions::CodexProvider::new(home))
+                as Arc<dyn agent_sessions::SessionProvider>)
+        }
+        (AgentSessionHost::Local(providers), _) => providers
+            .iter()
+            .find(|provider| provider.agent() == kind)
+            .cloned(),
+    };
+    let Some(provider) = provider else {
+        return Task::ready(Ok(Vec::new()));
+    };
+    cx.background_spawn(async move {
+        // First: a provider knows only then whether its store could be read.
+        let sessions = provider.list()?;
+        if let agent_sessions::Availability::Unavailable(reason) = provider.availability() {
+            anyhow::bail!("{reason}");
+        }
+        Ok(sessions)
+    })
+}
+
+/// The sessions of `agent` that a launch in `folder` from now on did not begin:
+/// those there are, and those the open tabs hold, written yet or not. A store
+/// that cannot be read has none, which has too many asked for rather than too
+/// few.
+async fn sessions_already_in(
+    folder: &std::path::Path,
+    agent: &AgentId,
+    host: &AgentSessionHost,
+    account_home: Option<&std::path::PathBuf>,
+    tab: &WeakEntity<AgentView>,
+    cx: &mut AsyncWindowContext,
+) -> collections::HashSet<String> {
+    let mut known: collections::HashSet<String> = cx
+        .update(|_, cx| agent_tabs::followed_session_ids(tab.entity_id(), cx))
+        .log_err()
+        .unwrap_or_default()
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    let Some(kind) = AgentKind::from_builtin_agent_id(agent.as_ref()) else {
+        return known;
+    };
+    let mut homes = vec![None];
+    if kind == AgentKind::Codex && account_home.is_some() {
+        homes.push(account_home.cloned());
+    }
+    for home in homes {
+        let Ok(listing) = cx.update(|_, cx| list_sessions(host, kind, home, cx)) else {
+            continue;
+        };
+        let sessions = match listing.await {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                log::warn!("which sessions of {agent} there are already: {error:#}");
+                continue;
+            }
+        };
+        let is_local = !host.is_remote();
+        let folder = folder.to_path_buf();
+        let there = cx
+            .background_spawn(async move {
+                let folder = unattended_sessions::comparable(&folder, is_local);
+                unattended_sessions::sessions_in(&sessions, kind, &folder, is_local)
+            })
+            .await;
+        known.extend(there.iter().map(|id| id.to_string()));
+    }
+    known
+}
+
+/// The agents the agent host runs. Blocking.
+fn hosted_agents() -> anyhow::Result<Vec<agent_host::Hosted>> {
+    agent_host::list(&project::hosted_terminals::agent_host_directory())
+}
+
+/// Puts on record what `launches` have written on `host`, and is done with
+/// those that are over. One whose sessions could not be listed or saved is left
+/// for a later look.
+async fn record_sessions_of(
+    launches: Vec<unattended_sessions::ToLookFor>,
+    host: AgentSessionHost,
+    cx: &mut gpui::AsyncApp,
+) {
+    let may_run_without_a_tab =
+        |look: &unattended_sessions::ToLookFor| look.is_over && look.launch.hosted;
+    let hosted = if launches.iter().any(may_run_without_a_tab) {
+        cx.background_spawn(async { hosted_agents() })
+            .await
+            .log_err()
+    } else {
+        None
+    };
+    let mut listed = collections::HashMap::default();
+    for look in launches {
+        let Some(kind) = AgentKind::from_builtin_agent_id(&look.launch.agent) else {
+            continue;
+        };
+        let key = (kind.builtin_agent_id(), look.launch.account_home.clone());
+        if !listed.contains_key(&key) {
+            let listing = cx.update(|cx| list_sessions(&host, kind, key.1.clone(), cx));
+            let sessions = listing.await.log_err().map(Arc::new);
+            listed.insert(key.clone(), sessions);
+        }
+        let Some(sessions) = listed.get(&key).cloned().flatten() else {
+            continue;
+        };
+        let launch = look.launch.clone();
+        let written = cx
+            .background_spawn(async move {
+                let is_local = launch.host == BypassHost::Local;
+                unattended_sessions::sessions_in(&sessions, kind, &launch.folder, is_local)
+            })
+            .await;
+        let still_runs = look.launch.hosted
+            && hosted
+                .as_ref()
+                .is_none_or(|agents| agents.iter().any(|agent| agent.id == look.id));
+        let saved = cx
+            .update(|cx| unattended_sessions::save_written(&look.id, &written, cx))
+            .await
+            .log_err();
+        if saved.is_some() && look.is_over && !still_runs {
+            cx.update(|cx| unattended_sessions::settle(&look.id, cx));
+        }
+    }
+}
+
+/// The sessions of `kind` in `folder`, on this machine, that a launch at `since`
+/// may have begun, without those other tabs hold. More than one when several agents began there
+/// at once. All are taken: one too many asks its user a question, and one too
+/// few would act on a stranger's text without asking.
+fn sessions_begun_in(
+    sessions: &[SessionSummary],
+    kind: AgentKind,
+    folder: &std::path::Path,
+    since: std::time::SystemTime,
+    others: &[Arc<str>],
+) -> Vec<Arc<str>> {
+    let folder = unattended_sessions::comparable(folder, true);
+    sessions
+        .iter()
+        .filter(|session| {
+            session.agent == kind
+                && session.updated_at >= since
+                && unattended_sessions::comparable(&session.cwd, true) == folder
+                && begun_at(&session.id).is_none_or(|begun| begun >= since)
+                && !others.contains(&session.id)
+        })
+        .map(|session| session.id.clone())
+        .collect()
+}
+
+/// When a session was begun, for an id that says so, as Codex's do.
+fn begun_at(session_id: &str) -> Option<std::time::SystemTime> {
+    let (seconds, nanoseconds) = uuid::Uuid::parse_str(session_id)
+        .ok()?
+        .get_timestamp()?
+        .to_unix();
+    Some(std::time::UNIX_EPOCH + std::time::Duration::new(seconds, nanoseconds))
 }
 
 /// The identity a freshly opened tab starts life with.
@@ -4297,12 +5049,16 @@ impl AgentView {
     /// one-off launch does: for this tab only, and never written down, so a tab
     /// restored after a restart asks whatever its checkout asks. Whether the
     /// flag is actually passed is still `resolve_bypass`'s call.
-    fn request_skipping_prompts(&mut self) -> bool {
+    fn request_skipping_prompts(&mut self, cx: &mut App) -> bool {
         if !self.offers_restart_without_prompts() {
             return false;
         }
         self.requested_prompts = PermissionPrompts::SkipOnce;
         self.origin.keeps_prompts = false;
+        self.origin.asks_this_time = false;
+        if let Some(id) = self.session_id() {
+            unattended_sessions::end(self.agent.as_ref(), id, cx);
+        }
         true
     }
 
@@ -4311,7 +5067,7 @@ impl AgentView {
     /// A CLI's permission mode is fixed for the life of its process, so the
     /// running one is replaced by one resuming the same conversation.
     pub fn restart_without_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.request_skipping_prompts() {
+        if !self.request_skipping_prompts(cx) {
             return;
         }
         self.restart(window, cx);
@@ -4431,6 +5187,25 @@ fn launch_record(
         transcript_len,
         fell_back: false,
     })
+}
+
+/// What a launch that asks only this time writes down: the mode its session was
+/// left in, for the next launch to go back to. The default it runs in is not the
+/// user's choice, as with a bypass that could not be restored.
+fn set_aside(
+    left_in: String,
+    stored: Option<&persistence::StoredMode>,
+    transcript_len: u64,
+) -> persistence::StoredMode {
+    persistence::StoredMode {
+        mode: left_in,
+        // None was read, which says nothing of where it ends.
+        transcript_len: match (transcript_len, stored) {
+            (0, Some(stored)) => stored.transcript_len,
+            _ => transcript_len,
+        },
+        fell_back: true,
+    }
 }
 
 /// How [`AgentView::write_permission_mode`] treats a row already there.
@@ -5515,7 +6290,7 @@ mod tests {
         let (view, cx) = tab_with_origin(origin, cx).await;
 
         assert!(offers_restart_without_prompts_in_menu(&view, cx));
-        let requested = view.update(cx, |view, _| view.request_skipping_prompts());
+        let requested = view.update(cx, |view, cx| view.request_skipping_prompts(cx));
         assert!(requested);
         view.read_with(cx, |view, _| {
             assert_eq!(view.requested_prompts, PermissionPrompts::SkipOnce);
@@ -5530,7 +6305,7 @@ mod tests {
         let (view, cx) = tab_with_origin(SessionOrigin::default(), cx).await;
 
         assert!(!offers_restart_without_prompts_in_menu(&view, cx));
-        let requested = view.update(cx, |view, _| view.request_skipping_prompts());
+        let requested = view.update(cx, |view, cx| view.request_skipping_prompts(cx));
         assert!(!requested);
         view.read_with(cx, |view, _| {
             assert_eq!(view.requested_prompts, PermissionPrompts::AsConfigured);
@@ -6515,6 +7290,42 @@ mod tests {
     use util::{path, paths::PathStyle, rel_path::rel_path};
     use workspace::MultiWorkspace;
 
+    /// goose is told to ask by a variable, and a Windows host reached over SSH
+    /// is handed none: started there unwatched, it would not ask.
+    #[test]
+    fn an_agent_told_to_ask_by_a_variable_is_not_started_unwatched_where_none_arrives() {
+        use remote::{RemoteConnectionOptions, SshConnectionOptions, WslConnectionOptions};
+
+        let ssh = RemoteConnectionOptions::Ssh(SshConnectionOptions::default());
+        let wsl = RemoteConnectionOptions::Wsl(WslConnectionOptions {
+            distro_name: "Ubuntu".into(),
+            user: None,
+        });
+        assert!(!hands_over_environment(Some(&ssh), PathStyle::Windows));
+        assert!(hands_over_environment(Some(&ssh), PathStyle::Posix));
+        assert!(hands_over_environment(Some(&wsl), PathStyle::Posix));
+        assert!(hands_over_environment(None, PathStyle::Windows));
+        assert!(hands_over_environment(None, PathStyle::Posix));
+
+        let agent = |id: &str| AgentId::new(id.to_string());
+        let goose = agent(project::GOOSE_AGENT_ID);
+        assert_eq!(ask_first_on(&goose, false), None);
+        assert_eq!(
+            ask_first_on(&goose, true).map(|ask_first| ask_first.env),
+            Some(&[("GOOSE_MODE", "approve")][..])
+        );
+        // Arguments reach every host.
+        for id in [
+            project::CLAUDE_CODE_AGENT_ID,
+            project::CODEX_AGENT_ID,
+            project::GEMINI_AGENT_ID,
+            project::QWEN_CODE_AGENT_ID,
+        ] {
+            assert!(ask_first_on(&agent(id), false).is_some(), "{id}");
+        }
+        assert_eq!(ask_first_on(&agent(project::COPILOT_AGENT_ID), true), None);
+    }
+
     /// The rule that decides whether a tab gets a prompt back.
     ///
     /// Pinned exhaustively because every branch is a different reported defect:
@@ -6878,6 +7689,8 @@ mod tests {
             input_when_reported: None,
             own_input_at: None,
             used_before_approval: false,
+            unattended_launch: None,
+            owed_sessions: Default::default(),
         });
 
         let terminal_view = cx.new_window_entity(|window, cx| {
@@ -7506,6 +8319,8 @@ mod tests {
             input_when_reported: None,
             own_input_at: None,
             used_before_approval: false,
+            unattended_launch: None,
+            owed_sessions: Default::default(),
         });
 
         let left_behind = terminal_view.downgrade();
@@ -7729,11 +8544,1672 @@ mod tests {
         let origin = SessionOrigin::new(SessionIntent::Tracked("0b1c".into()), None);
         assert!(!origin.keeps_prompts);
         let (view, cx) = tab_with_origin(origin.starting_on("fix it".into()), cx).await;
-        view.update(cx, |view, _| {
+        view.update(cx, |view, cx| {
             assert!(view.origin.keeps_prompts);
-            assert!(view.request_skipping_prompts());
+            assert!(view.request_skipping_prompts(cx));
             assert!(!view.origin.keeps_prompts, "the user chose");
         });
+    }
+
+    /// A tab nobody started by hand: what its CLI is launched with, and what
+    /// becomes of the session it leaves behind.
+    mod unattended {
+        use super::*;
+        use agent_sessions::SessionSummary;
+        use project::{CLAUDE_CODE_AGENT_ID, CODEX_AGENT_ID, COPILOT_AGENT_ID, GOOSE_AGENT_ID};
+        use std::sync::Mutex;
+        use std::time::{Duration, SystemTime};
+
+        const SESSION: &str = "0b1e7f6a-3c4d-4f2a-9b8e-5d6c7a8b9c01";
+        const FOLDER: &str = "/home/u/p";
+        const CLAUDE_ASKS: &[&str] = &["--permission-mode", "default"];
+        const CODEX_ASKS: &[&str] = &[
+            "--ask-for-approval",
+            "on-request",
+            "--sandbox",
+            "read-only",
+            "-c",
+            "approvals_reviewer=user",
+        ];
+
+        /// A project on another machine that has every CLI, and only notes what
+        /// it is asked to start.
+        struct Host {
+            workspace: Entity<Workspace>,
+            project: Entity<project::Project>,
+            started: Arc<Mutex<Vec<rpc::proto::CreateTerminal>>>,
+            /// How many launches were on record as each CLI started.
+            on_record_at_start: Arc<Mutex<Vec<usize>>>,
+            sessions: Arc<Mutex<Vec<SessionSummary>>>,
+            _server: Entity<()>,
+        }
+
+        fn session_in_folder(agent: AgentKind, id: &str) -> SessionSummary {
+            SessionSummary {
+                title: "from the web".into(),
+                cwd: FOLDER.into(),
+                updated_at: SystemTime::now(),
+                ..summary(agent, id)
+            }
+        }
+
+        fn answer(
+            op: &str,
+            sessions: &[SessionSummary],
+        ) -> anyhow::Result<rpc::proto::AgentSessionResponse> {
+            use agent_sessions::wire::{SessionOp, SessionOpResult};
+            let result = match serde_json::from_str::<SessionOp>(op)? {
+                SessionOp::List { .. } => SessionOpResult::List {
+                    sessions: sessions.iter().map(Into::into).collect(),
+                    unavailable: Vec::new(),
+                },
+                SessionOp::Find { id, .. } if id == UNREADABLE => {
+                    anyhow::bail!("this fake host cannot read {id}")
+                }
+                SessionOp::Find { agent, id } => SessionOpResult::Find {
+                    session: sessions
+                        .iter()
+                        .find(|session| session.agent == agent.into() && *session.id == *id)
+                        .map(Into::into),
+                },
+                SessionOp::DirectoriesExist { paths } => SessionOpResult::DirectoriesExist {
+                    exists: vec![true; paths.len()],
+                },
+                other => anyhow::bail!("this fake host does not answer {other:?}"),
+            };
+            Ok(rpc::proto::AgentSessionResponse {
+                result_json: serde_json::to_string(&result)?,
+            })
+        }
+
+        async fn host(
+            sessions: Vec<SessionSummary>,
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) -> (Host, gpui::VisualTestContext) {
+            use remote::RemoteClient;
+            use rpc::{TypedEnvelope, proto};
+
+            init_agents_test(cx);
+            cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+            server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+            let params = cx.update(workspace::AppState::test);
+            let (options, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
+            RemoteClient::route_mock_terminals_over_rpc(&options, cx);
+            let server = server_cx.new(|_| ());
+            let started: Arc<Mutex<Vec<proto::CreateTerminal>>> = Arc::default();
+            let on_record_at_start: Arc<Mutex<Vec<usize>>> = Arc::default();
+            let db = cx.update(|cx| persistence::AgentViewDb::global(cx));
+            let sessions = Arc::new(Mutex::new(sessions));
+            server_session.add_request_handler(
+                server.downgrade(),
+                |_, _: TypedEnvelope<proto::Ping>, _| async { Ok(proto::Ack {}) },
+            );
+            server_session.add_request_handler(
+                server.downgrade(),
+                |_, _: TypedEnvelope<proto::LocateAgentCli>, _| async {
+                    Ok(proto::LocateAgentCliResponse {
+                        path: Some("/usr/bin/agent".into()),
+                        opencode_version: None,
+                    })
+                },
+            );
+            server_session.add_request_handler(
+                server.downgrade(),
+                |_, _: TypedEnvelope<proto::ProbeAgentBypassFlag>, _| async {
+                    use proto::probe_agent_bypass_flag_response::{Check, Present};
+                    Ok(proto::ProbeAgentBypassFlagResponse {
+                        check: Some(Check::Present(Present {})),
+                    })
+                },
+            );
+            server_session.add_request_handler(server.downgrade(), {
+                let started = started.clone();
+                let on_record_at_start = on_record_at_start.clone();
+                move |_, envelope: TypedEnvelope<proto::CreateTerminal>, _| {
+                    started.lock().unwrap().push(envelope.payload);
+                    let on_record = db
+                        .unattended_launches()
+                        .map_or(0, |launches| launches.len());
+                    on_record_at_start.lock().unwrap().push(on_record);
+                    async { Ok(proto::Ack {}) }
+                }
+            });
+            server_session.add_request_handler(server.downgrade(), {
+                let sessions = sessions.clone();
+                move |_, envelope: TypedEnvelope<proto::AgentSessionRequest>, _| {
+                    let answer = answer(&envelope.payload.op_json, &sessions.lock().unwrap());
+                    async move { answer }
+                }
+            });
+            drop(connect_guard);
+            let remote_client = RemoteClient::connect_mock(options, cx).await;
+            let project = cx.update(|cx| {
+                Project::remote(
+                    remote_client,
+                    params.client.clone(),
+                    params.node_runtime.clone(),
+                    params.user_store.clone(),
+                    params.languages.clone(),
+                    params.fs.clone(),
+                    false,
+                    cx,
+                )
+            });
+            let window = cx.add_window({
+                let project = project.clone();
+                move |window, cx| {
+                    let workspace = cx.new(|cx| Workspace::new(None, project, params, window, cx));
+                    MultiWorkspace::new(workspace, window, cx)
+                }
+            });
+            let workspace = window
+                .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+                .unwrap();
+            let host = Host {
+                workspace,
+                project,
+                started,
+                on_record_at_start,
+                sessions,
+                _server: server,
+            };
+            (
+                host,
+                gpui::VisualTestContext::from_window(window.into(), cx),
+            )
+        }
+
+        impl Host {
+            /// What was started since this was last asked.
+            fn started(&self) -> Vec<rpc::proto::CreateTerminal> {
+                std::mem::take(&mut *self.started.lock().unwrap())
+            }
+
+            fn arguments_started(&self) -> Vec<String> {
+                let mut started = self.started();
+                assert_eq!(started.len(), 1, "one CLI is started: {started:?}");
+                started.remove(0).args
+            }
+
+            fn open(
+                &self,
+                agent: &str,
+                origin: SessionOrigin,
+                cx: &mut gpui::VisualTestContext,
+            ) -> Entity<AgentView> {
+                let view = cx.update(|window, cx| {
+                    cx.new(|cx| {
+                        AgentView::new(
+                            AgentId::new(agent.to_string()),
+                            AgentViewMode::Terminal,
+                            self.project.clone(),
+                            self.workspace.downgrade(),
+                            origin.starting_in(FOLDER.into()),
+                            PermissionPrompts::AsConfigured,
+                            window,
+                            cx,
+                        )
+                    })
+                });
+                cx.run_until_parked();
+                view
+            }
+
+            fn open_by_hand(
+                &self,
+                agent: &str,
+                cx: &mut gpui::VisualTestContext,
+            ) -> Entity<AgentView> {
+                let origin = SessionOrigin::for_new_tab(&AgentId::new(agent.to_string()));
+                self.open(agent, origin, cx)
+            }
+
+            fn open_unattended(
+                &self,
+                agent: &str,
+                cx: &mut gpui::VisualTestContext,
+            ) -> Entity<AgentView> {
+                let origin = SessionOrigin::for_new_tab(&AgentId::new(agent.to_string()));
+                self.open(agent, origin.starting_on("fix it".into()), cx)
+            }
+
+            fn skip_prompts_in_the_checkout(&self, cx: &mut gpui::VisualTestContext) {
+                self.skip_prompts_in(FOLDER, cx);
+            }
+
+            fn skip_prompts_in(&self, folder: &str, cx: &mut gpui::VisualTestContext) {
+                cx.update(|_, cx| {
+                    let on = BypassHost::for_project(self.project.read(cx), cx).unwrap();
+                    let folder = std::path::Path::new(folder);
+                    PermissionBypassStore::global(cx)
+                        .update(cx, |store, cx| store.set(&on, folder, folder, true, cx));
+                });
+            }
+
+            /// Whether the tab that `open` brings about keeps its prompts.
+            fn asks_when(
+                &self,
+                cx: &mut gpui::VisualTestContext,
+                open: impl FnOnce(&Entity<Workspace>, &mut Window, &mut App),
+            ) -> bool {
+                let tabs = |cx: &mut gpui::VisualTestContext| {
+                    self.workspace.read_with(cx, |workspace, cx| {
+                        workspace.items_of_type::<AgentView>(cx).collect::<Vec<_>>()
+                    })
+                };
+                let before = tabs(cx);
+                cx.update(|window, cx| open(&self.workspace, window, cx));
+                cx.run_until_parked();
+                let opened: Vec<_> = tabs(cx)
+                    .into_iter()
+                    .filter(|tab| !before.contains(tab))
+                    .collect();
+                assert_eq!(opened.len(), 1, "one tab is opened");
+                opened[0].read_with(cx, |view, _| view.origin.keeps_prompts)
+            }
+
+            /// Every way there is of opening a session again.
+            fn asks_when_opened_again(
+                &self,
+                session: &SessionSummary,
+                cx: &mut gpui::VisualTestContext,
+            ) -> [bool; 3] {
+                [
+                    // A row of the history, and "Open" of an automation's run.
+                    self.asks_when(cx, |workspace, window, cx| {
+                        crate::resume_session(workspace, session, Fork::Continue, window, cx)
+                    }),
+                    self.asks_when(cx, |workspace, window, cx| {
+                        crate::resume_session(workspace, session, Fork::New, window, cx)
+                    }),
+                    self.asks_when(cx, |workspace, window, cx| {
+                        crate::session_handoff::continue_in_agent(
+                            workspace,
+                            session,
+                            CODEX_AGENT_ID,
+                            window,
+                            cx,
+                        )
+                    }),
+                ]
+            }
+        }
+
+        fn has(arguments: &[String], wanted: &[&str]) -> bool {
+            arguments
+                .windows(wanted.len())
+                .any(|some| some.iter().map(String::as_str).eq(wanted.iter().copied()))
+        }
+
+        fn bypass_flag(agent: &str) -> &'static str {
+            builtin_agent(agent).unwrap().bypass_flag.unwrap()
+        }
+
+        /// As after a restart of the app: nothing is known but what is on disk.
+        fn read_the_database_again(cx: &mut gpui::VisualTestContext) {
+            cx.update(|_, cx| unattended_sessions::forget_loaded(cx));
+        }
+
+        #[gpui::test]
+        async fn an_agent_nobody_watches_is_made_to_ask_whatever_its_checkout_says(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            for (agent, asks) in [
+                (CLAUDE_CODE_AGENT_ID, CLAUDE_ASKS),
+                (CODEX_AGENT_ID, CODEX_ASKS),
+            ] {
+                host.open_unattended(agent, &mut cx);
+                let arguments = host.arguments_started();
+                assert!(has(&arguments, asks), "{agent}: {arguments:?}");
+
+                host.open_by_hand(agent, &mut cx);
+                let arguments = host.arguments_started();
+                assert!(!has(&arguments, &asks[..1]), "{agent}: {arguments:?}");
+            }
+
+            host.skip_prompts_in_the_checkout(&mut cx);
+            for (agent, asks) in [
+                (CLAUDE_CODE_AGENT_ID, CLAUDE_ASKS),
+                (CODEX_AGENT_ID, CODEX_ASKS),
+            ] {
+                host.open_unattended(agent, &mut cx);
+                let arguments = host.arguments_started();
+                assert!(has(&arguments, asks), "{agent}: {arguments:?}");
+                assert!(!has(&arguments, &[bypass_flag(agent)]), "{arguments:?}");
+
+                host.open_by_hand(agent, &mut cx);
+                let arguments = host.arguments_started();
+                assert!(!has(&arguments, &asks[..1]), "{agent}: {arguments:?}");
+                assert!(has(&arguments, &[bypass_flag(agent)]), "{arguments:?}");
+            }
+        }
+
+        #[gpui::test]
+        async fn goose_is_made_to_ask_by_its_environment(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let mode = |host: &Host| {
+                let started = host.started();
+                assert_eq!(started.len(), 1);
+                started[0].env.get("GOOSE_MODE").cloned()
+            };
+            host.open_unattended(GOOSE_AGENT_ID, &mut cx);
+            assert_eq!(mode(&host).as_deref(), Some("approve"));
+            host.open_by_hand(GOOSE_AGENT_ID, &mut cx);
+            assert_eq!(mode(&host), None);
+        }
+
+        #[gpui::test]
+        async fn a_restored_tab_nobody_started_is_made_to_ask_again(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            use workspace::item::SerializableItem as _;
+
+            let sessions = vec![
+                session_in_folder(AgentKind::Claude, SESSION),
+                session_in_folder(AgentKind::Codex, SESSION),
+            ];
+            let (host, mut cx) = host(sessions, cx, server_cx).await;
+            let cx = &mut cx;
+            host.skip_prompts_in_the_checkout(cx);
+            let workspaces = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+            let workspace_id = workspaces.next_id().await.unwrap();
+            let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+            for (item_id, agent, asks, keeps_prompts) in [
+                (1, CLAUDE_CODE_AGENT_ID, CLAUDE_ASKS, true),
+                (2, CODEX_AGENT_ID, CODEX_ASKS, true),
+                (3, GOOSE_AGENT_ID, &[][..], false),
+            ] {
+                let stored = persistence::AgentViewRow {
+                    keeps_prompts,
+                    ..row(agent, "terminal", None, Some(SESSION), None)
+                };
+                db.save_agent(item_id, workspace_id, stored).await.unwrap();
+                let restored = cx
+                    .update(|window, cx| {
+                        AgentView::deserialize(
+                            host.project.clone(),
+                            host.workspace.downgrade(),
+                            workspace_id,
+                            item_id,
+                            window,
+                            cx,
+                        )
+                    })
+                    .await
+                    .unwrap();
+                cx.run_until_parked();
+                if !keeps_prompts {
+                    assert!(!restored.read_with(cx, |view, _| view.origin.keeps_prompts));
+                    continue;
+                }
+                let arguments = host.arguments_started();
+                assert!(has(&arguments, &[SESSION]), "{agent}: {arguments:?}");
+                assert!(has(&arguments, asks), "{agent}: {arguments:?}");
+                assert!(!has(&arguments, &[bypass_flag(agent)]), "{arguments:?}");
+            }
+        }
+
+        #[gpui::test]
+        async fn an_agent_that_cannot_be_made_to_ask_is_not_started_unwatched(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let refusal = |view: &Entity<AgentView>, cx: &mut gpui::VisualTestContext| {
+                view.read_with(cx, |view, _| view.failed_to_start())
+                    .map(|reason| reason.to_string())
+                    .filter(|reason| reason.contains("Zode cannot make it ask for permission"))
+            };
+            for agent in [COPILOT_AGENT_ID, project::OPENCODE_AGENT_ID, "my-own-agent"] {
+                let view = host.open_unattended(agent, &mut cx);
+                assert!(host.started().is_empty(), "{agent} was started");
+                let reason = refusal(&view, &mut cx).expect("whoever asked is told why");
+                let name = display_name(&AgentId::new(agent.to_string()));
+                assert!(reason.starts_with(name.as_ref()), "{reason}");
+
+                let view = host.open_by_hand(agent, &mut cx);
+                assert_eq!(refusal(&view, &mut cx), None, "{agent}");
+                let starts = builtin_agent(agent).is_some();
+                assert_eq!(host.started().len(), usize::from(starts), "{agent}");
+            }
+        }
+
+        #[gpui::test]
+        async fn once_the_user_turns_prompts_off_the_tab_is_not_made_to_ask(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let session = session_in_folder(AgentKind::Claude, SESSION);
+            let (host, mut cx) = host(vec![session.clone()], cx, server_cx).await;
+            let cx = &mut cx;
+            let origin = SessionOrigin::new(SessionIntent::Tracked(SESSION.into()), None);
+            let view = host.open(
+                CLAUDE_CODE_AGENT_ID,
+                origin.starting_on("fix it".into()),
+                cx,
+            );
+            assert!(has(&host.arguments_started(), CLAUDE_ASKS));
+
+            view.update_in(cx, |view, window, cx| {
+                view.restart_without_prompts(window, cx)
+            });
+            cx.run_until_parked();
+            let arguments = host.arguments_started();
+            assert!(!has(&arguments, &CLAUDE_ASKS[..1]), "{arguments:?}");
+            assert!(
+                has(&arguments, &[bypass_flag(CLAUDE_CODE_AGENT_ID)]),
+                "{arguments:?}"
+            );
+
+            read_the_database_again(cx);
+            assert_eq!(host.asks_when_opened_again(&session, cx), [false; 3]);
+        }
+
+        #[gpui::test]
+        async fn a_session_nobody_started_asks_in_every_tab_that_opens_it_again(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let session = session_in_folder(AgentKind::Claude, SESSION);
+            let users =
+                session_in_folder(AgentKind::Claude, "11111111-2222-4333-8444-555555555555");
+            let (host, mut cx) = host(vec![session.clone(), users.clone()], cx, server_cx).await;
+            let cx = &mut cx;
+            let origin = SessionOrigin::new(SessionIntent::Tracked(SESSION.into()), None);
+            drop(host.open(
+                CLAUDE_CODE_AGENT_ID,
+                origin.starting_on("fix it".into()),
+                cx,
+            ));
+
+            assert_eq!(host.asks_when_opened_again(&session, cx), [true; 3]);
+            read_the_database_again(cx);
+            assert_eq!(host.asks_when_opened_again(&session, cx), [true; 3]);
+            assert_eq!(host.asks_when_opened_again(&users, cx), [false; 3]);
+
+            // Opened without prompts, it is the user's from then on.
+            let asks = host.asks_when(cx, |workspace, window, cx| {
+                crate::resume_session_with_prompts(
+                    workspace,
+                    &session,
+                    Fork::Continue,
+                    PermissionPrompts::SkipOnce,
+                    window,
+                    cx,
+                )
+            });
+            assert!(!asks);
+            read_the_database_again(cx);
+            assert_eq!(host.asks_when_opened_again(&session, cx), [false; 3]);
+        }
+
+        /// Codex picks its session itself and says so to nobody.
+        #[gpui::test]
+        async fn a_session_the_cli_chose_itself_is_found_once_the_cli_ends(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let long_ago = SessionSummary {
+                updated_at: SystemTime::now() - Duration::from_secs(3600),
+                ..session_in_folder(AgentKind::Codex, "11111111-2222-4333-8444-555555555555")
+            };
+            let (host, mut cx) = host(vec![long_ago.clone()], cx, server_cx).await;
+            let cx = &mut cx;
+            let view = host.open_unattended(CODEX_AGENT_ID, cx);
+            let written = SessionSummary {
+                updated_at: SystemTime::now() + Duration::from_secs(1),
+                ..session_in_folder(AgentKind::Codex, SESSION)
+            };
+            host.sessions.lock().unwrap().push(written.clone());
+            view.update(cx, |view, cx| view.simulate_cli_ended(cx));
+            cx.run_until_parked();
+
+            let mut asks = |session: &SessionSummary| {
+                read_the_database_again(cx);
+                host.asks_when(cx, |workspace, window, cx| {
+                    crate::resume_session(workspace, session, Fork::Continue, window, cx)
+                })
+            };
+            assert!(asks(&written));
+            assert!(!asks(&long_ago));
+        }
+
+        const EARLIER: &str = "11111111-2222-4333-8444-555555555555";
+        const UNREADABLE: &str = "33333333-2222-4333-8444-555555555555";
+        const ANOTHER: &str = "22222222-2222-4333-8444-555555555555";
+
+        fn recorded(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+            let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+            let mut sessions: Vec<String> = db
+                .unattended_sessions()
+                .unwrap()
+                .into_iter()
+                .map(|(_, session)| session)
+                .collect();
+            sessions.sort();
+            sessions
+        }
+
+        fn look(view: &Entity<AgentView>, cx: &mut gpui::VisualTestContext) {
+            view.update(cx, |view, cx| view.look_for_unattended_session(cx));
+            cx.run_until_parked();
+        }
+
+        impl Host {
+            /// The CLI writes a session, as of its host's clock.
+            fn writes(&self, session: &SessionSummary) {
+                self.sessions.lock().unwrap().push(session.clone());
+            }
+
+            fn asks_when_resumed(
+                &self,
+                session: &SessionSummary,
+                cx: &mut gpui::VisualTestContext,
+            ) -> bool {
+                self.asks_when(cx, |workspace, window, cx| {
+                    crate::resume_session(workspace, session, Fork::Continue, window, cx)
+                })
+            }
+        }
+
+        /// WSL's clock stands still while Windows sleeps, and a server's may be
+        /// set to anything.
+        #[gpui::test]
+        async fn a_session_is_the_launchs_whatever_time_its_host_has(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let earlier = session_in_folder(AgentKind::Codex, EARLIER);
+            let (host, mut cx) = host(vec![earlier], cx, server_cx).await;
+            let cx = &mut cx;
+            let hours = Duration::from_secs(3 * 3600);
+            for host_time in [SystemTime::now() - hours, SystemTime::now() + hours] {
+                let view = host.open_unattended(CODEX_AGENT_ID, cx);
+                let since_epoch = host_time.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+                let id = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+                    uuid::NoContext,
+                    since_epoch.as_secs(),
+                    0,
+                ))
+                .to_string();
+                host.writes(&SessionSummary {
+                    updated_at: host_time,
+                    ..session_in_folder(AgentKind::Codex, &id)
+                });
+                view.update(cx, |view, cx| view.simulate_cli_ended(cx));
+                cx.run_until_parked();
+                assert!(recorded(cx).contains(&id), "written at {host_time:?}");
+            }
+            assert!(!recorded(cx).contains(&EARLIER.to_string()));
+        }
+
+        #[gpui::test]
+        async fn a_session_asks_though_the_app_ended_before_it_was_on_record(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let earlier = session_in_folder(AgentKind::Codex, EARLIER);
+            let (host, mut cx) = host(vec![earlier.clone()], cx, server_cx).await;
+            let cx = &mut cx;
+            // Held to the end: an app that is killed closes no tab.
+            let _killed = host.open_unattended(CODEX_AGENT_ID, cx);
+            let written = session_in_folder(AgentKind::Codex, SESSION);
+            let elsewhere = SessionSummary {
+                cwd: "/home/u/other".into(),
+                ..session_in_folder(AgentKind::Codex, ANOTHER)
+            };
+            host.writes(&written);
+            host.writes(&elsewhere);
+            read_the_database_again(cx);
+
+            assert!(host.asks_when_resumed(&written, cx));
+            assert!(!host.asks_when_resumed(&earlier, cx));
+            assert!(!host.asks_when_resumed(&elsewhere, cx));
+        }
+
+        #[gpui::test]
+        async fn a_session_asks_while_the_turn_that_began_it_still_runs(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let earlier = session_in_folder(AgentKind::Codex, EARLIER);
+            let (host, mut cx) = host(vec![earlier.clone()], cx, server_cx).await;
+            let cx = &mut cx;
+            let view = host.open_unattended(CODEX_AGENT_ID, cx);
+            let written = session_in_folder(AgentKind::Codex, SESSION);
+            let handed_on = session_in_folder(AgentKind::Codex, ANOTHER);
+            host.writes(&written);
+            host.writes(&handed_on);
+
+            let hand_off = |session: &SessionSummary, cx: &mut gpui::VisualTestContext| {
+                host.asks_when(cx, |workspace, window, cx| {
+                    crate::session_handoff::continue_in_agent(
+                        workspace,
+                        session,
+                        CODEX_AGENT_ID,
+                        window,
+                        cx,
+                    )
+                })
+            };
+            assert!(host.asks_when_resumed(&written, cx));
+            assert!(hand_off(&handed_on, cx));
+            assert!(!hand_off(&earlier, cx));
+            assert!(!host.asks_when_resumed(&earlier, cx));
+
+            // Opened without prompts it is the user's, though its launch goes on.
+            let asks = host.asks_when(cx, |workspace, window, cx| {
+                crate::resume_session_with_prompts(
+                    workspace,
+                    &written,
+                    Fork::Continue,
+                    PermissionPrompts::SkipOnce,
+                    window,
+                    cx,
+                )
+            });
+            assert!(!asks);
+            view.update(cx, |view, cx| view.simulate_cli_ended(cx));
+            cx.run_until_parked();
+            assert_eq!(recorded(cx), [ANOTHER]);
+            read_the_database_again(cx);
+            assert!(!host.asks_when_resumed(&written, cx));
+        }
+
+        #[gpui::test]
+        async fn a_session_found_first_does_not_end_the_search(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let cx = &mut cx;
+            let view = host.open_unattended(CODEX_AGENT_ID, cx);
+            // The user's own Codex, at work in the same folder.
+            host.writes(&session_in_folder(AgentKind::Codex, ANOTHER));
+            look(&view, cx);
+            assert_eq!(recorded(cx), [ANOTHER]);
+
+            host.writes(&session_in_folder(AgentKind::Codex, SESSION));
+            look(&view, cx);
+            assert_eq!(recorded(cx), [SESSION, ANOTHER]);
+        }
+
+        #[gpui::test]
+        async fn an_agent_found_running_is_looked_for_where_it_was_launched(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            const SECOND_WORKTREE: &str = "/home/u/second";
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let cx = &mut cx;
+            let hosted = HostedTab {
+                id: "left-running".into(),
+                bypassed: false,
+                account_home: None,
+                session: None,
+                agent: CODEX_AGENT_ID.into(),
+                keeps_prompts: true,
+                started_at: Some(SystemTime::now()),
+            };
+            let launched = host.open_by_hand(CODEX_AGENT_ID, cx);
+            let found = host.open_by_hand(CODEX_AGENT_ID, cx);
+            launched.update(cx, |view, cx| {
+                view.hosted = Some(hosted.clone());
+                view.origin.keeps_prompts = true;
+                view.note_unattended_launch(Some(SECOND_WORKTREE.into()), Default::default(), cx)
+                    .detach();
+            });
+            cx.run_until_parked();
+            read_the_database_again(cx);
+            found.update(cx, |view, cx| {
+                view.origin.keeps_prompts = true;
+                view.note_found_running(&hosted, Some(FOLDER.into()), cx);
+            });
+            cx.run_until_parked();
+
+            host.writes(&session_in_folder(AgentKind::Codex, ANOTHER));
+            host.writes(&SessionSummary {
+                cwd: SECOND_WORKTREE.into(),
+                ..session_in_folder(AgentKind::Codex, SESSION)
+            });
+            look(&found, cx);
+            assert_eq!(recorded(cx), [SESSION]);
+        }
+
+        fn launches_on_record(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+            let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+            let launches = db.unattended_launches().unwrap();
+            launches.into_iter().map(|(id, _)| id).collect()
+        }
+
+        fn launch(host: BypassHost) -> unattended_sessions::Launch {
+            unattended_sessions::Launch {
+                agent: CODEX_AGENT_ID.into(),
+                host,
+                folder: FOLDER.into(),
+                account_home: None,
+                hosted: false,
+                not_its_own: Default::default(),
+            }
+        }
+
+        #[gpui::test]
+        async fn a_launch_an_earlier_run_left_is_done_with_at_the_next_look(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let earlier = session_in_folder(AgentKind::Codex, EARLIER);
+            let (host, mut cx) = host(vec![earlier], cx, server_cx).await;
+            let cx = &mut cx;
+            let _killed = host.open_unattended(CODEX_AGENT_ID, cx);
+            assert_eq!(launches_on_record(cx).len(), 1);
+            let elsewhere = launch(BypassHost::Remote("another host".into()));
+            cx.update(|_, cx| unattended_sessions::begin("elsewhere".into(), elsewhere, cx))
+                .await
+                .unwrap();
+            host.writes(&session_in_folder(AgentKind::Codex, SESSION));
+            read_the_database_again(cx);
+
+            host.open_by_hand(CLAUDE_CODE_AGENT_ID, cx);
+            assert_eq!(recorded(cx), [SESSION]);
+            assert_eq!(launches_on_record(cx), ["elsewhere"]);
+        }
+
+        #[gpui::test]
+        async fn a_launch_is_done_with_when_its_cli_has_ended_and_not_before(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let cx = &mut cx;
+            let view = host.open_unattended(CODEX_AGENT_ID, cx);
+            look(&view, cx);
+            host.open_by_hand(CLAUDE_CODE_AGENT_ID, cx);
+            assert_eq!(launches_on_record(cx).len(), 1, "its tab still runs it");
+            view.update(cx, |view, cx| view.simulate_cli_ended(cx));
+            cx.run_until_parked();
+            assert_eq!(launches_on_record(cx), Vec::<String>::new());
+
+            // A closed tab's CLI may write once more after the tab has looked.
+            let view = host.open_unattended(CODEX_AGENT_ID, cx);
+            cx.update(|_, _| drop(view));
+            cx.run_until_parked();
+            assert_eq!(launches_on_record(cx).len(), 1);
+            host.writes(&session_in_folder(AgentKind::Codex, SESSION));
+            host.open_by_hand(CLAUDE_CODE_AGENT_ID, cx);
+            assert_eq!(recorded(cx), [SESSION]);
+            assert_eq!(launches_on_record(cx), Vec::<String>::new());
+        }
+
+        #[gpui::test]
+        async fn a_launch_is_kept_until_the_sessions_found_for_it_are_saved(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let cx = &mut cx;
+            let view = host.open_unattended(CODEX_AGENT_ID, cx);
+            host.writes(&session_in_folder(AgentKind::Codex, SESSION));
+            has_table_renamed("agent_unattended_sessions", "mislaid", cx).await;
+            view.update(cx, |view, cx| view.simulate_cli_ended(cx));
+            cx.run_until_parked();
+            assert_eq!(launches_on_record(cx).len(), 1, "all that tells of it");
+            look(&view, cx);
+            assert_eq!(launches_on_record(cx).len(), 1, "it fails still");
+
+            has_table_renamed("mislaid", "agent_unattended_sessions", cx).await;
+            assert_eq!(recorded(cx), Vec::<String>::new());
+            look(&view, cx);
+            assert_eq!(recorded(cx), [SESSION]);
+            assert_eq!(launches_on_record(cx), Vec::<String>::new());
+        }
+
+        #[gpui::test]
+        async fn the_agent_stopping_again_and_again_is_not_a_look_each_time(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let cx = &mut cx;
+            let view = host.open_unattended(CODEX_AGENT_ID, cx);
+            let stops = |cx: &mut gpui::VisualTestContext| {
+                view.update(cx, |view, cx| view.look_after_a_stop(cx));
+                cx.run_until_parked();
+            };
+            stops(cx);
+            host.writes(&session_in_folder(AgentKind::Codex, SESSION));
+            stops(cx);
+            assert_eq!(recorded(cx), Vec::<String>::new());
+            cx.executor().advance_clock(LOOK_AGAIN_AFTER);
+            stops(cx);
+            assert_eq!(recorded(cx), [SESSION]);
+        }
+
+        #[gpui::test]
+        async fn launches_that_are_never_done_with_are_kept_up_to_a_number(
+            cx: &mut TestAppContext,
+        ) {
+            let (_view, cx) = tab_with_origin(SessionOrigin::default(), cx).await;
+            cx.update(|_, cx| unattended_sessions::set_running("0", true, cx));
+            for id in 0..unattended_sessions::KEPT_LAUNCHES + 2 {
+                let elsewhere = launch(BypassHost::Remote("never opened again".into()));
+                cx.update(|_, cx| unattended_sessions::begin(id.to_string(), elsewhere, cx))
+                    .await
+                    .unwrap();
+            }
+            let kept = launches_on_record(cx);
+            assert_eq!(kept.len(), unattended_sessions::KEPT_LAUNCHES);
+            assert_eq!(
+                kept[..2],
+                ["0", "3"],
+                "the oldest go, but for one that runs"
+            );
+        }
+
+        /// A store that cannot be read has the CLI started without an id.
+        #[gpui::test]
+        async fn a_cli_that_was_not_told_its_session_has_it_found(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let cx = &mut cx;
+            let origin = SessionOrigin::new(SessionIntent::Tracked(UNREADABLE.into()), None);
+            let view = host.open(
+                CLAUDE_CODE_AGENT_ID,
+                origin.starting_on("fix it".into()),
+                cx,
+            );
+            let arguments = host.arguments_started();
+            assert!(!has(&arguments, &[UNREADABLE]), "{arguments:?}");
+            host.writes(&session_in_folder(AgentKind::Claude, SESSION));
+            view.update(cx, |view, cx| view.simulate_cli_ended(cx));
+            cx.run_until_parked();
+            assert!(recorded(cx).contains(&SESSION.to_string()));
+        }
+
+        /// One an earlier Zode started, which wrote no launch down.
+        #[gpui::test]
+        async fn an_older_agent_found_running_has_its_session_told_by_the_time(
+            cx: &mut TestAppContext,
+        ) {
+            let since = SystemTime::now();
+            let written = |id: &str, updated_at: SystemTime| SessionSummary {
+                cwd: FOLDER.into(),
+                updated_at,
+                ..summary(AgentKind::Claude, id)
+            };
+            let sessions = vec![
+                written(EARLIER, since - Duration::from_secs(60)),
+                written(SESSION, since + Duration::from_secs(60)),
+            ];
+            let hosted = HostedTab {
+                id: "older".into(),
+                bypassed: false,
+                account_home: None,
+                session: None,
+                agent: CLAUDE_CODE_AGENT_ID.into(),
+                keeps_prompts: true,
+                started_at: Some(since),
+            };
+            let (view, cx) = tab_with_origin(SessionOrigin::default(), cx).await;
+            view.update(cx, |view, cx| {
+                view.session_host = Some(AgentSessionHost::Local(vec![Arc::new(Listed(sessions))]));
+                view.origin.keeps_prompts = true;
+                view.note_found_running(&hosted, Some(FOLDER.into()), cx);
+            });
+            cx.run_until_parked();
+            look(&view, cx);
+            assert_eq!(recorded(cx), [SESSION]);
+        }
+
+        /// A store on this machine that holds what it is given.
+        struct Listed(Vec<SessionSummary>);
+
+        impl agent_sessions::SessionProvider for Listed {
+            fn agent(&self) -> AgentKind {
+                AgentKind::Claude
+            }
+            fn availability(&self) -> agent_sessions::Availability {
+                agent_sessions::Availability::Ready
+            }
+            fn list(&self) -> anyhow::Result<Vec<SessionSummary>> {
+                Ok(self.0.clone())
+            }
+            fn find(&self, id: &str) -> anyhow::Result<Option<SessionSummary>> {
+                Ok(self.0.iter().find(|session| *session.id == *id).cloned())
+            }
+            fn new_session_command(
+                &self,
+                _id: &str,
+                _cwd: &std::path::Path,
+            ) -> Option<AgentCommand> {
+                None
+            }
+            fn counts(
+                &self,
+                _session: &SessionSummary,
+            ) -> anyhow::Result<agent_sessions::SessionCounts> {
+                Ok(Default::default())
+            }
+            fn resume_command(
+                &self,
+                _session: &SessionSummary,
+                _fork: Fork,
+            ) -> Option<AgentCommand> {
+                None
+            }
+            fn deletion(&self, _session: &SessionSummary) -> agent_sessions::Deletion {
+                agent_sessions::Deletion::Nothing
+            }
+        }
+
+        const ELSEWHERE: &str = "/home/u/elsewhere";
+
+        impl Host {
+            /// Puts a launch on record that another tab goes on running.
+            async fn runs_unattended(
+                &self,
+                agent: &str,
+                folder: &str,
+                cx: &mut gpui::VisualTestContext,
+            ) {
+                let on = cx.update(|_, cx| BypassHost::for_project(self.project.read(cx), cx));
+                let launch = unattended_sessions::Launch {
+                    agent: agent.into(),
+                    folder: folder.into(),
+                    ..launch(on.unwrap())
+                };
+                cx.update(|_, cx| {
+                    unattended_sessions::set_running(folder, true, cx);
+                    unattended_sessions::begin(folder.into(), launch, cx)
+                })
+                .await
+                .unwrap();
+            }
+
+            /// A tab as the workspace puts it back, which knows its session's id
+            /// and nothing else of it.
+            async fn restore(
+                &self,
+                agent: &str,
+                session_id: &str,
+                cx: &mut gpui::VisualTestContext,
+            ) -> Entity<AgentView> {
+                use workspace::item::SerializableItem as _;
+
+                let workspaces = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+                let workspace_id = workspaces.next_id().await.unwrap();
+                let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+                let stored = row(agent, "terminal", None, Some(session_id), None);
+                db.save_agent(1, workspace_id, stored).await.unwrap();
+                let restored = cx
+                    .update(|window, cx| {
+                        AgentView::deserialize(
+                            self.project.clone(),
+                            self.workspace.downgrade(),
+                            workspace_id,
+                            1,
+                            window,
+                            cx,
+                        )
+                    })
+                    .await
+                    .unwrap();
+                cx.run_until_parked();
+                restored
+            }
+        }
+
+        fn has_table_renamed(
+            from: &'static str,
+            to: &'static str,
+            cx: &mut gpui::VisualTestContext,
+        ) -> Task<()> {
+            let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+            cx.background_spawn(async move {
+                db.write(move |connection| {
+                    connection
+                        .exec(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                        .unwrap()()
+                    .unwrap()
+                })
+                .await
+            })
+        }
+
+        #[gpui::test]
+        async fn a_restored_tab_is_judged_by_the_folder_of_its_session(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let beside_it = session_in_folder(AgentKind::Codex, SESSION);
+            let elsewhere = SessionSummary {
+                cwd: ELSEWHERE.into(),
+                ..session_in_folder(AgentKind::Codex, EARLIER)
+            };
+            let (host, mut cx) = host(vec![beside_it, elsewhere], cx, server_cx).await;
+            let cx = &mut cx;
+            host.skip_prompts_in(FOLDER, cx);
+            host.skip_prompts_in(ELSEWHERE, cx);
+            host.runs_unattended(CODEX_AGENT_ID, FOLDER, cx).await;
+
+            let users = host.restore(CODEX_AGENT_ID, EARLIER, cx).await;
+            let arguments = host.arguments_started();
+            assert!(!has(&arguments, &CODEX_ASKS[..1]), "{arguments:?}");
+            assert!(has(&arguments, &[bypass_flag(CODEX_AGENT_ID)]));
+            assert!(!users.read_with(cx, |view, _| view.origin.keeps_prompts));
+            assert_eq!(recorded(cx), Vec::<String>::new());
+
+            let restored = host.restore(CODEX_AGENT_ID, SESSION, cx).await;
+            let arguments = host.arguments_started();
+            assert!(has(&arguments, CODEX_ASKS), "{arguments:?}");
+            assert!(restored.read_with(cx, |view, _| view.origin.keeps_prompts));
+            assert_eq!(recorded(cx), [SESSION]);
+
+            // Neither its session nor its project says where it works.
+            let lost = host.restore(CODEX_AGENT_ID, ANOTHER, cx).await;
+            let arguments = host.arguments_started();
+            assert!(has(&arguments, CODEX_ASKS), "{arguments:?}");
+            assert!(!lost.read_with(cx, |view, _| view.origin.keeps_prompts));
+            assert_eq!(recorded(cx), [SESSION]);
+        }
+
+        #[gpui::test]
+        async fn a_tab_whose_session_was_never_written_is_judged_by_its_own_folder(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let cx = &mut cx;
+            let asks_in_its_folder = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+                let origin = SessionOrigin::new(SessionIntent::Tracked(id.into()), None);
+                host.open(CLAUDE_CODE_AGENT_ID, origin, cx);
+                has(&host.arguments_started(), CLAUDE_ASKS)
+            };
+            host.runs_unattended(CLAUDE_CODE_AGENT_ID, ELSEWHERE, cx)
+                .await;
+            assert!(!asks_in_its_folder(SESSION, cx));
+            assert!(asks_in_its_folder(UNREADABLE, cx), "it may be anywhere");
+            host.runs_unattended(CLAUDE_CODE_AGENT_ID, FOLDER, cx).await;
+            assert!(asks_in_its_folder(ANOTHER, cx));
+        }
+
+        #[gpui::test]
+        async fn a_tab_that_asks_this_time_leaves_the_mode_on_record(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            the_mode_is_left_as_it_was(true, cx, server_cx).await;
+        }
+
+        #[gpui::test]
+        async fn a_tab_that_asks_this_time_leaves_the_mode_of_the_transcript(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            the_mode_is_left_as_it_was(false, cx, server_cx).await;
+        }
+
+        async fn the_mode_is_left_as_it_was(
+            on_record: bool,
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let directory = tempfile::tempdir().unwrap();
+            let transcript = directory.path().join("session.jsonl");
+            write_transcript(&transcript, &["bypassPermissions"]);
+            let session = SessionSummary {
+                log_path: Some(transcript.clone()),
+                ..session_in_folder(AgentKind::Claude, SESSION)
+            };
+            let (host, mut cx) = host(vec![session.clone()], cx, server_cx).await;
+            let cx = &mut cx;
+            if on_record {
+                let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+                let length = std::fs::metadata(&transcript).unwrap().len();
+                db.save_session_mode(SESSION.into(), stored("bypassPermissions", length, false))
+                    .await
+                    .unwrap();
+            }
+            has_table_renamed("agent_unattended_sessions", "mislaid", cx).await;
+            read_the_database_again(cx);
+
+            let origin = SessionOrigin::new(SessionIntent::Tracked(SESSION.into()), None);
+            let view = host.open(CLAUDE_CODE_AGENT_ID, origin, cx);
+            host.started();
+            let start_again = |cx: &mut gpui::VisualTestContext| {
+                view.update_in(cx, |view, window, cx| {
+                    let sessions = Arc::new(Listed(vec![session.clone()]));
+                    view.session_host = Some(AgentSessionHost::Local(vec![sessions]));
+                    view.start(false, window, cx);
+                });
+                cx.run_until_parked();
+                host.arguments_started()
+            };
+            assert!(has(&start_again(cx), CLAUDE_ASKS));
+            write_transcript(&transcript, &["bypassPermissions", "default"]);
+            view.update(cx, |view, cx| view.sync_permission_mode(cx));
+            cx.run_until_parked();
+            assert_eq!(
+                mode_on_disk(SESSION, cx).await.as_deref(),
+                Some("bypassPermissions"),
+                "on record before: {on_record}"
+            );
+
+            has_table_renamed("mislaid", "agent_unattended_sessions", cx).await;
+            read_the_database_again(cx);
+            let arguments = start_again(cx);
+            assert!(
+                has(&arguments, &[bypass_flag(CLAUDE_CODE_AGENT_ID)]),
+                "{arguments:?}"
+            );
+        }
+
+        /// The app was quit and the agent went on, in the default it was given.
+        #[gpui::test]
+        async fn an_agent_found_running_keeps_the_mode_its_launch_set_aside(
+            cx: &mut TestAppContext,
+        ) {
+            let directory = tempfile::tempdir().unwrap();
+            let transcript = directory.path().join("session.jsonl");
+            write_transcript(&transcript, &["bypassPermissions"]);
+            let since = std::fs::metadata(&transcript).unwrap().len();
+            write_transcript(&transcript, &["bypassPermissions", "default"]);
+            let origin = SessionOrigin::new(SessionIntent::Tracked(SESSION.into()), None);
+            let (view, cx) = tab_with_origin(origin, cx).await;
+            let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+            db.save_session_mode(SESSION.into(), stored("bypassPermissions", since, true))
+                .await
+                .unwrap();
+            let hosted = HostedTab {
+                id: "left-running".into(),
+                bypassed: false,
+                account_home: None,
+                session: None,
+                agent: CLAUDE_CODE_AGENT_ID.into(),
+                keeps_prompts: false,
+                started_at: Some(SystemTime::now()),
+            };
+            view.update(cx, |view, cx| {
+                view.note_found_running(&hosted, None, cx);
+                view.transcript = Some(transcript.clone());
+                view.sync_permission_mode(cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                mode_on_disk(SESSION, cx).await.as_deref(),
+                Some("bypassPermissions")
+            );
+        }
+
+        #[gpui::test]
+        async fn a_launch_is_on_record_before_its_cli_starts_or_it_does_not(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let cx = &mut cx;
+            // Which has the record read while it can be.
+            host.open_by_hand(CODEX_AGENT_ID, cx);
+            host.started();
+            has_table_renamed("agent_unattended_launches", "mislaid", cx).await;
+            let view = host.open_unattended(CODEX_AGENT_ID, cx);
+            assert_eq!(host.started().len(), 0, "nothing is known of it later");
+            let reason = view.read_with(cx, |view, _| {
+                assert!(view.was_refused(), "a hand-off does not wait for it");
+                view.failed_to_start().unwrap().to_string()
+            });
+            assert!(reason.contains("could not write down"), "{reason}");
+            let in_its_folder = cx.update(|_, cx| {
+                let on = BypassHost::for_project(host.project.read(cx), cx);
+                let folder = std::path::Path::new(FOLDER);
+                unattended_sessions::asks(CODEX_AGENT_ID, on.as_ref(), ANOTHER, Some(folder), cx)
+            });
+            assert_eq!(in_its_folder, unattended_sessions::Asks::No);
+
+            has_table_renamed("mislaid", "agent_unattended_launches", cx).await;
+            host.on_record_at_start.lock().unwrap().clear();
+            view.update_in(cx, |view, window, cx| view.start(false, window, cx));
+            cx.run_until_parked();
+            assert!(has(&host.arguments_started(), CODEX_ASKS));
+            assert_eq!(*host.on_record_at_start.lock().unwrap(), [1]);
+        }
+
+        #[gpui::test]
+        async fn a_session_is_on_record_before_its_cli_starts_or_it_does_not(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let open = |host: &Host, _: &SessionSummary, cx: &mut gpui::VisualTestContext| {
+                host.open_unattended(CLAUDE_CODE_AGENT_ID, cx)
+            };
+            starts_only_with_its_session_on_record(open, cx, server_cx).await;
+        }
+
+        #[gpui::test]
+        async fn a_fork_starts_only_with_its_source_on_record(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let open = |host: &Host, source: &SessionSummary, cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| {
+                    crate::resume_session(&host.workspace, source, Fork::New, window, cx)
+                });
+                host.only_tab(cx)
+            };
+            starts_only_with_its_session_on_record(open, cx, server_cx).await;
+        }
+
+        #[gpui::test]
+        async fn a_hand_off_starts_only_with_its_source_on_record(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let open = |host: &Host, source: &SessionSummary, cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| {
+                    crate::session_handoff::continue_in_agent(
+                        &host.workspace,
+                        source,
+                        CODEX_AGENT_ID,
+                        window,
+                        cx,
+                    )
+                });
+                host.only_tab(cx)
+            };
+            starts_only_with_its_session_on_record(open, cx, server_cx).await;
+        }
+
+        impl Host {
+            fn only_tab(&self, cx: &mut gpui::VisualTestContext) -> Entity<AgentView> {
+                cx.run_until_parked();
+                self.workspace.read_with(cx, |workspace, cx| {
+                    workspace.items_of_type::<AgentView>(cx).next().unwrap()
+                })
+            }
+        }
+
+        /// `open` is handed a session nobody started, of which only this run of
+        /// the app knows that: writing it down failed.
+        async fn starts_only_with_its_session_on_record(
+            open: impl FnOnce(&Host, &SessionSummary, &mut gpui::VisualTestContext) -> Entity<AgentView>,
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let source = session_in_folder(AgentKind::Claude, SESSION);
+            let (host, mut cx) = host(vec![source.clone()], cx, server_cx).await;
+            let cx = &mut cx;
+            // Which has the record read while it can be.
+            host.open_by_hand(CODEX_AGENT_ID, cx);
+            host.started();
+            has_table_renamed("agent_unattended_sessions", "mislaid", cx).await;
+            cx.update(|_, cx| unattended_sessions::record(CLAUDE_CODE_AGENT_ID, SESSION, cx));
+
+            let view = open(&host, &source, cx);
+            assert_eq!(host.started().len(), 0, "nothing is known of it later");
+            let reason = view.read_with(cx, |view, _| {
+                assert!(view.was_refused(), "a hand-off does not wait for it");
+                view.failed_to_start().unwrap().to_string()
+            });
+            assert!(reason.contains("could not write down"), "{reason}");
+            assert_eq!(launches_on_record(cx), Vec::<String>::new());
+
+            has_table_renamed("mislaid", "agent_unattended_sessions", cx).await;
+            view.update_in(cx, |view, window, cx| view.start(false, window, cx));
+            cx.run_until_parked();
+            assert_eq!(host.started().len(), 1);
+            let id = view.read_with(cx, |view, _| {
+                view.session_id().unwrap_or(SESSION).to_string()
+            });
+            assert_eq!(recorded(cx), [id]);
+        }
+
+        /// A link to a folder that any user may make: on Windows a junction.
+        fn link_to(folder: &std::path::Path, link: &std::path::Path) {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(folder, link).unwrap();
+            #[cfg(windows)]
+            {
+                #[allow(clippy::disallowed_methods)]
+                let made = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(link)
+                    .arg(folder)
+                    .output()
+                    .unwrap();
+                assert!(made.status.success(), "{made:?}");
+            }
+        }
+
+        #[gpui::test]
+        async fn a_project_opened_through_a_link_has_its_session_found(cx: &mut TestAppContext) {
+            let directory = tempfile::tempdir().unwrap();
+            let folder = directory.path().join("folder");
+            let link = directory.path().join("link");
+            std::fs::create_dir(&folder).unwrap();
+            link_to(&folder, &link);
+            let written = SessionSummary {
+                cwd: dunce::canonicalize(&folder).unwrap(),
+                updated_at: SystemTime::now() + Duration::from_secs(1),
+                ..summary(AgentKind::Claude, SESSION)
+            };
+            let (view, cx) = tab_with_origin(SessionOrigin::default(), cx).await;
+            view.update(cx, |view, cx| {
+                view.session_host = Some(AgentSessionHost::Local(vec![Arc::new(Listed(vec![
+                    written,
+                ]))]));
+                view.origin.keeps_prompts = true;
+                view.note_unattended_launch(Some(link), Default::default(), cx)
+                    .detach();
+            });
+            cx.run_until_parked();
+            let asks = |folder: &std::path::Path, cx: &mut gpui::VisualTestContext| {
+                cx.update(|_, cx| {
+                    unattended_sessions::asks(
+                        CLAUDE_CODE_AGENT_ID,
+                        Some(&BypassHost::Local),
+                        ANOTHER,
+                        Some(folder),
+                        cx,
+                    )
+                })
+            };
+            use unattended_sessions::Asks;
+            assert_eq!(asks(directory.path(), cx), Asks::No);
+            assert_eq!(asks(&folder, cx), Asks::FromNowOn);
+            look(&view, cx);
+            assert_eq!(recorded(cx), [SESSION, ANOTHER]);
+        }
+
+        #[gpui::test]
+        async fn a_refused_hand_off_is_not_waited_for(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let session = session_in_folder(AgentKind::Claude, SESSION);
+            let (host, mut cx) = host(vec![session.clone()], cx, server_cx).await;
+            let cx = &mut cx;
+            cx.update(|window, cx| {
+                unattended_sessions::record(CLAUDE_CODE_AGENT_ID, SESSION, cx);
+                crate::session_handoff::continue_in_agent(
+                    &host.workspace,
+                    &session,
+                    COPILOT_AGENT_ID,
+                    window,
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            let refusal = host.workspace.read_with(cx, |workspace, cx| {
+                let tab = workspace.items_of_type::<AgentView>(cx).next().unwrap();
+                tab.read(cx).failed_to_start().unwrap().to_string()
+            });
+            assert!(refusal.contains("Zode cannot make it ask for permission"));
+
+            cx.executor()
+                .advance_clock(crate::first_prompt::READY_WITHIN + crate::first_prompt::POLL);
+            cx.run_until_parked();
+            let said = host
+                .workspace
+                .read_with(cx, |workspace, _| workspace.notification_ids().len());
+            assert_eq!(said, 0, "the tab said why, and that is all there is to say");
+            assert!(cx.read_from_clipboard().is_none());
+        }
+
+        #[gpui::test]
+        async fn a_record_that_cannot_be_read_has_a_tab_ask_that_once(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            let users = session_in_folder(AgentKind::Claude, SESSION);
+            let (host, mut cx) = host(vec![users.clone()], cx, server_cx).await;
+            let cx = &mut cx;
+            let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+            let rename = |from: &'static str, to: &'static str| {
+                db.write(move |connection| {
+                    connection
+                        .exec(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                        .unwrap()()
+                    .unwrap()
+                })
+            };
+            rename("agent_unattended_sessions", "mislaid").await;
+            read_the_database_again(cx);
+
+            let origin = SessionOrigin::new(SessionIntent::Tracked(SESSION.into()), None);
+            let view = host.open(CLAUDE_CODE_AGENT_ID, origin, cx);
+            assert!(has(&host.arguments_started(), CLAUDE_ASKS));
+            assert!(
+                !view.read_with(cx, |view, _| view.origin.keeps_prompts),
+                "its row would have it ask for good"
+            );
+            host.open_by_hand(CLAUDE_CODE_AGENT_ID, cx);
+            let arguments = host.arguments_started();
+            assert!(!has(&arguments, CLAUDE_ASKS), "a new one: {arguments:?}");
+
+            rename("mislaid", "agent_unattended_sessions").await;
+            read_the_database_again(cx);
+            assert_eq!(recorded(cx), Vec::<String>::new());
+            assert_eq!(host.asks_when_opened_again(&users, cx), [false; 3]);
+        }
+
+        #[gpui::test]
+        async fn the_session_an_unwatched_agent_moves_to_asks_as_well(cx: &mut TestAppContext) {
+            let origin = SessionOrigin::new(SessionIntent::Tracked(SESSION.into()), None);
+            let (view, cx) = tab_with_origin(origin.starting_on("fix it".into()), cx).await;
+            let next = "11111111-2222-4333-8444-555555555555";
+            view.update(cx, |view, cx| {
+                view.simulate_followed_session(summary(AgentKind::Claude, next), cx)
+            });
+            read_the_database_again(cx);
+            assert!(cx.update(|_, cx| unattended_sessions::must_ask(
+                CLAUDE_CODE_AGENT_ID,
+                next,
+                cx
+            )));
+        }
+
+        #[gpui::test]
+        async fn a_session_moved_to_is_saved_later_when_it_cannot_be_at_once(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
+            const TAKEN_OVER: &str = "44444444-2222-4333-8444-555555555555";
+            let (host, mut cx) = host(Vec::new(), cx, server_cx).await;
+            let cx = &mut cx;
+            let view = host.open_unattended(CLAUDE_CODE_AGENT_ID, cx);
+            let is_saved = |id: &str, cx: &mut gpui::VisualTestContext| {
+                recorded(cx).iter().any(|recorded| recorded == id)
+            };
+            let moves_to = |id: &str, cx: &mut gpui::VisualTestContext| {
+                view.update(cx, |view, cx| {
+                    view.simulate_followed_session(summary(AgentKind::Claude, id), cx)
+                });
+                cx.run_until_parked();
+            };
+            let stops = |cx: &mut gpui::VisualTestContext| {
+                view.update(cx, |view, cx| view.look_after_a_stop(cx));
+                cx.run_until_parked();
+            };
+
+            has_table_renamed("agent_unattended_sessions", "mislaid", cx).await;
+            moves_to(TAKEN_OVER, cx);
+            moves_to(EARLIER, cx);
+            stops(cx);
+            has_table_renamed("mislaid", "agent_unattended_sessions", cx).await;
+            cx.update(|_, cx| unattended_sessions::end(CLAUDE_CODE_AGENT_ID, TAKEN_OVER, cx));
+            stops(cx);
+            assert!(!is_saved(EARLIER, cx), "it was tried a moment ago");
+            cx.executor().advance_clock(LOOK_AGAIN_AFTER);
+            stops(cx);
+            assert!(is_saved(EARLIER, cx), "tried again at a stop");
+
+            has_table_renamed("agent_unattended_sessions", "mislaid", cx).await;
+            moves_to(ANOTHER, cx);
+            has_table_renamed("mislaid", "agent_unattended_sessions", cx).await;
+            view.update(cx, |view, cx| view.simulate_cli_ended(cx));
+            cx.run_until_parked();
+            assert!(is_saved(ANOTHER, cx), "tried again as the CLI ended");
+
+            has_table_renamed("agent_unattended_sessions", "mislaid", cx).await;
+            moves_to(SESSION, cx);
+            has_table_renamed("mislaid", "agent_unattended_sessions", cx).await;
+            assert!(!is_saved(SESSION, cx));
+            cx.update(|_, _| drop(view));
+            cx.run_until_parked();
+            assert!(is_saved(SESSION, cx), "tried again as the tab closed");
+            assert!(!is_saved(TAKEN_OVER, cx), "the user made it theirs");
+        }
+
+        #[gpui::test]
+        async fn a_deleted_session_leaves_no_record_behind(cx: &mut TestAppContext) {
+            init_test(cx);
+            let db = cx.update(|cx| persistence::AgentViewDb::global(cx));
+            db.set_session_unattended("claude-acp".into(), SESSION.into(), true);
+            db.set_session_unattended("claude-acp".into(), "kept".into(), true);
+            db.forget_session_modes(vec![SESSION.into()]).await.unwrap();
+            assert_eq!(
+                db.unattended_sessions().unwrap(),
+                [("claude-acp".to_string(), "kept".to_string())]
+            );
+        }
+
+        #[test]
+        fn only_a_session_the_launch_may_have_begun_is_taken_for_its_own() {
+            let since = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+            let begun = |seconds: u64| {
+                let timestamp = uuid::Timestamp::from_unix(uuid::NoContext, seconds, 0);
+                uuid::Uuid::new_v7(timestamp).to_string()
+            };
+            let session = |id: &str| SessionSummary {
+                updated_at: since + Duration::from_secs(60),
+                ..session_in_folder(AgentKind::Codex, id)
+            };
+            let (begun_before, begun_since) = (begun(1_799_999_000), begun(1_800_000_005));
+            let sessions = [
+                session(&begun_before),
+                session(&begun_since),
+                session("says-not-when"),
+                session("in-another-tab"),
+                SessionSummary {
+                    updated_at: since - Duration::from_secs(1),
+                    ..session("written-before")
+                },
+                SessionSummary {
+                    cwd: "/home/u/other".into(),
+                    ..session("elsewhere")
+                },
+                SessionSummary {
+                    agent: AgentKind::Gemini,
+                    ..session("another-agents")
+                },
+            ];
+            let found = sessions_begun_in(
+                &sessions,
+                AgentKind::Codex,
+                std::path::Path::new(FOLDER),
+                since,
+                &["in-another-tab".into()],
+            );
+            let found: Vec<&str> = found.iter().map(|id| id.as_ref()).collect();
+            assert_eq!(found, [begun_since.as_str(), "says-not-when"]);
+        }
+
+        #[test]
+        fn a_database_from_before_the_launches_opens_and_keeps_its_rows() {
+            use db::sqlez::{connection::Connection, domain::Domain as _};
+            use persistence::AgentViewDb;
+            use workspace::WorkspaceDb;
+
+            let connection =
+                Connection::open_memory(Some("a_database_from_before_the_launches_opens"));
+            let unchanged = &mut |_: usize, _: &str, _: &str| false;
+            let migrations = AgentViewDb::MIGRATIONS;
+            let added = migrations
+                .iter()
+                .position(|migration| migration.contains("agent_unattended_launches"))
+                .unwrap();
+            connection
+                .migrate(WorkspaceDb::NAME, WorkspaceDb::MIGRATIONS, unchanged)
+                .unwrap();
+            connection
+                .migrate(AgentViewDb::NAME, &migrations[..added], unchanged)
+                .unwrap();
+            connection
+                .exec("INSERT INTO agent_unattended_sessions VALUES ('codex-acp', '0b1c')")
+                .unwrap()()
+            .unwrap();
+            connection
+                .migrate(AgentViewDb::NAME, migrations, unchanged)
+                .unwrap();
+            let rows =
+                |query: &str| connection.select::<(String, String)>(query).unwrap()().unwrap();
+            assert_eq!(
+                rows("SELECT agent, session_id FROM agent_unattended_sessions"),
+                [("codex-acp".to_string(), "0b1c".to_string())]
+            );
+            assert_eq!(
+                rows("SELECT id, launch FROM agent_unattended_launches"),
+                Vec::new()
+            );
+        }
+
+        #[test]
+        fn a_database_from_before_the_record_opens_and_keeps_its_rows() {
+            use db::sqlez::{connection::Connection, domain::Domain as _};
+            use persistence::AgentViewDb;
+            use workspace::WorkspaceDb;
+
+            let connection =
+                Connection::open_memory(Some("a_database_from_before_the_record_opens"));
+            let unchanged = &mut |_: usize, _: &str, _: &str| false;
+            let migrations = AgentViewDb::MIGRATIONS;
+            let added = migrations
+                .iter()
+                .position(|migration| migration.contains("agent_unattended_sessions"))
+                .unwrap();
+            connection
+                .migrate(WorkspaceDb::NAME, WorkspaceDb::MIGRATIONS, unchanged)
+                .unwrap();
+            connection
+                .migrate(AgentViewDb::NAME, &migrations[..added], unchanged)
+                .unwrap();
+            for insert in [
+                "INSERT INTO workspaces(workspace_id) VALUES (1)",
+                "INSERT INTO agent_views(item_id, workspace_id, agent, mode, keeps_prompts) \
+                 VALUES (7, 1, 'claude-acp', 'terminal', 1)",
+                "INSERT INTO agent_session_names(session_id, name) VALUES ('0b1c', 'review')",
+            ] {
+                connection.exec(insert).unwrap()().unwrap();
+            }
+
+            connection
+                .migrate(AgentViewDb::NAME, migrations, unchanged)
+                .unwrap();
+            let rows =
+                |query: &str| connection.select::<(String, String)>(query).unwrap()().unwrap();
+            let pair = |one: &str, other: &str| vec![(one.to_string(), other.to_string())];
+            assert_eq!(
+                rows("SELECT agent, mode FROM agent_views WHERE keeps_prompts = 1"),
+                pair("claude-acp", "terminal")
+            );
+            assert_eq!(
+                rows("SELECT session_id, name FROM agent_session_names"),
+                pair("0b1c", "review")
+            );
+            assert_eq!(
+                rows("SELECT agent, session_id FROM agent_unattended_sessions"),
+                Vec::new()
+            );
+        }
     }
 
     #[gpui::test]
@@ -11163,12 +13639,402 @@ mod tests {
     }
 }
 
+/// The sessions an automation or another agent started, by agent and id, and the
+/// launches of theirs whose session is not known yet.
+///
+/// What such a session has read may be a stranger's text, so it goes on asking
+/// in whichever tab opens it, until the user has it skip its prompts. Kept by
+/// session and not by tab, whose row goes when the tab closes.
+pub(crate) mod unattended_sessions {
+    use super::persistence::AgentViewDb;
+    use crate::permission_bypass::BypassHost;
+    use agent_sessions::{AgentKind, SessionSummary};
+    use collections::{HashMap, HashSet};
+    use gpui::{App, AppContext as _, Global, Task};
+    use serde::{Deserialize, Serialize};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use util::ResultExt as _;
+
+    /// How many launches are kept. One that is over is done with at the next
+    /// look on its host, which never comes for a host that is not opened again:
+    /// past this many the oldest that no tab runs is dropped.
+    pub(super) const KEPT_LAUNCHES: usize = 100;
+
+    /// A launch nobody watches whose CLI did not say which session it writes. As
+    /// long as it is on record, a session of its agent in its folder that is not
+    /// one of `not_its_own` is taken for its.
+    ///
+    /// Told by what was there before and not by the time: the host's clock wrote
+    /// that of a session, and it need not agree with this machine's.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub(crate) struct Launch {
+        pub(super) agent: String,
+        #[serde(with = "host_as_stored")]
+        pub(super) host: BypassHost,
+        /// As [`comparable`] has it.
+        pub(super) folder: PathBuf,
+        pub(super) account_home: Option<PathBuf>,
+        /// Whether the agent host runs it, and it may so outlive the app.
+        pub(super) hosted: bool,
+        /// The sessions that were there before, and those the user made theirs.
+        pub(super) not_its_own: HashSet<String>,
+    }
+
+    mod host_as_stored {
+        use super::BypassHost;
+        use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+
+        pub fn serialize<S: Serializer>(
+            host: &BypassHost,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match host {
+                BypassHost::Local => None,
+                BypassHost::Remote(identity) => Some(identity),
+            }
+            .serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<BypassHost, D::Error> {
+            let identity = Option::<String>::deserialize(deserializer)?;
+            Ok(identity.map_or(BypassHost::Local, BypassHost::Remote))
+        }
+    }
+
+    /// A launch to look for the sessions of.
+    pub(super) struct ToLookFor {
+        pub(super) id: String,
+        pub(super) launch: Launch,
+        /// Whether no tab runs it any more.
+        pub(super) is_over: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Asks {
+        No,
+        /// It cannot be told who started the session.
+        ThisTime,
+        FromNowOn,
+    }
+
+    struct UnattendedSessions {
+        sessions: HashSet<(String, String)>,
+        /// Oldest first.
+        launches: Vec<(String, Launch)>,
+    }
+
+    impl Global for UnattendedSessions {}
+
+    /// The launches the tabs of this run of the app are running.
+    #[derive(Default)]
+    struct RunningLaunches(HashSet<String>);
+
+    impl Global for RunningLaunches {}
+
+    /// `path` in the form folders are compared in. A CLI writes down the folder
+    /// the system says it is in, which on this machine has its links resolved
+    /// and may be spelled unlike the project's. Another machine's is compared as
+    /// it was written. Blocking.
+    pub(super) fn comparable(path: &Path, is_local: bool) -> PathBuf {
+        if is_local && let Ok(resolved) = dunce::canonicalize(path) {
+            return resolved;
+        }
+        dunce::simplified(path).to_path_buf()
+    }
+
+    /// [`comparable`] for a folder on `host`.
+    pub(super) fn folder_on(host: &BypassHost, path: &Path) -> PathBuf {
+        comparable(path, *host == BypassHost::Local)
+    }
+
+    /// The sessions of `kind` in `folder`, which is [`comparable`]. Blocking.
+    pub(super) fn sessions_in(
+        sessions: &[SessionSummary],
+        kind: AgentKind,
+        folder: &Path,
+        is_local: bool,
+    ) -> Vec<Arc<str>> {
+        let mut is_there = HashMap::default();
+        sessions
+            .iter()
+            .filter(|session| session.agent == kind)
+            .filter(|session| {
+                *is_there
+                    .entry(session.cwd.as_path())
+                    .or_insert_with(|| comparable(&session.cwd, is_local) == folder)
+            })
+            .map(|session| session.id.clone())
+            .collect()
+    }
+
+    /// Reads the record on first use, synchronously: a tab has to know before it
+    /// starts its agent. `false` when it cannot be read.
+    fn is_loaded(cx: &mut App) -> bool {
+        if cx.has_global::<UnattendedSessions>() {
+            return true;
+        }
+        let db = AgentViewDb::global(cx);
+        let read = db
+            .unattended_sessions()
+            .and_then(|sessions| Ok((sessions, db.unattended_launches()?)));
+        match read {
+            Ok((sessions, launches)) => {
+                let launches = launches
+                    .into_iter()
+                    .filter_map(|(id, launch)| Some((id, serde_json::from_str(&launch).log_err()?)))
+                    .collect();
+                cx.set_global(UnattendedSessions {
+                    sessions: sessions.into_iter().collect(),
+                    launches,
+                });
+                true
+            }
+            Err(error) => {
+                log::error!("reading which agent sessions were started unattended: {error:#}");
+                false
+            }
+        }
+    }
+
+    /// Whether the session is on record as one its CLI has to ask in.
+    pub(crate) fn must_ask(agent: &str, session_id: &str, cx: &mut App) -> bool {
+        // A record that cannot be read does not say that a person started it.
+        !is_loaded(cx)
+            || cx
+                .global::<UnattendedSessions>()
+                .sessions
+                .contains(&(agent.to_string(), session_id.to_string()))
+    }
+
+    /// Whether the session has to be opened with its CLI asking: it is on
+    /// record, or a launch that is may have begun it. `folder` is where it runs,
+    /// when that is known.
+    pub(crate) fn asks(
+        agent: &str,
+        host: Option<&BypassHost>,
+        session_id: &str,
+        folder: Option<&Path>,
+        cx: &mut App,
+    ) -> Asks {
+        if !is_loaded(cx) {
+            return Asks::ThisTime;
+        }
+        if must_ask(agent, session_id, cx) {
+            return Asks::FromNowOn;
+        }
+        let folders: Vec<&Path> = cx
+            .global::<UnattendedSessions>()
+            .launches
+            .iter()
+            .filter(|(_, launch)| {
+                launch.agent == agent
+                    && Some(&launch.host) == host
+                    && !launch.not_its_own.contains(session_id)
+            })
+            .map(|(_, launch)| launch.folder.as_path())
+            .collect();
+        let (false, Some(host)) = (folders.is_empty(), host) else {
+            return Asks::No;
+        };
+        // A store may hold a session without saying where it ran.
+        let Some(folder) = folder.filter(|folder| !folder.as_os_str().is_empty()) else {
+            return Asks::ThisTime;
+        };
+        // On this thread, but only while such a launch is on record, and whoever
+        // resumes a session has just found its folder to be there.
+        if !folders.contains(&folder_on(host, folder).as_path()) {
+            return Asks::No;
+        }
+        record(agent, session_id, cx);
+        Asks::FromNowOn
+    }
+
+    pub(crate) fn record(agent: &str, session_id: &str, cx: &mut App) {
+        set(agent, session_id, true, cx);
+    }
+
+    /// [`record`] for a CLI that is not to start before the task is done. Written
+    /// also when the session is known to be on record: that write may have failed.
+    pub(super) fn save(agent: String, id: String, cx: &mut App) -> Task<anyhow::Result<()>> {
+        save_all(agent, vec![id], cx)
+    }
+
+    fn save_all(agent: String, ids: Vec<String>, cx: &mut App) -> Task<anyhow::Result<()>> {
+        if is_loaded(cx) {
+            let sessions = &mut cx.global_mut::<UnattendedSessions>().sessions;
+            sessions.extend(ids.iter().map(|id| (agent.clone(), id.clone())));
+        }
+        let saved = AgentViewDb::global(cx).save_unattended_sessions(agent, ids);
+        cx.background_spawn(saved)
+    }
+
+    /// The user had the session skip its prompts, so it is theirs, also when the
+    /// launch that began it still runs.
+    pub(crate) fn end(agent: &str, session_id: &str, cx: &mut App) {
+        set(agent, session_id, false, cx);
+        if !is_loaded(cx) {
+            return;
+        }
+        let mut changed = Vec::new();
+        for (id, launch) in &mut cx.global_mut::<UnattendedSessions>().launches {
+            if launch.agent == agent && launch.not_its_own.insert(session_id.to_string()) {
+                changed.push((id.clone(), launch.clone()));
+            }
+        }
+        let db = AgentViewDb::global(cx);
+        for (id, launch) in changed {
+            if let Some(launch) = serde_json::to_string(&launch).log_err() {
+                db.change_unattended_launch(id, launch);
+            }
+        }
+    }
+
+    fn set(agent: &str, session_id: &str, unattended: bool, cx: &mut App) {
+        let session = (agent.to_string(), session_id.to_string());
+        if is_loaded(cx) {
+            let sessions = &mut cx.global_mut::<UnattendedSessions>().sessions;
+            let changed = if unattended {
+                sessions.insert(session.clone())
+            } else {
+                sessions.remove(&session)
+            };
+            if !changed {
+                return;
+            }
+        }
+        AgentViewDb::global(cx).set_session_unattended(session.0, session.1, unattended);
+    }
+
+    /// Puts a launch on record under `id`: on disk once the task is done, unless
+    /// that fails.
+    pub(super) fn begin(id: String, launch: Launch, cx: &mut App) -> Task<anyhow::Result<()>> {
+        let stored = match serde_json::to_string(&launch) {
+            Ok(stored) => stored,
+            Err(error) => return Task::ready(Err(error.into())),
+        };
+        if is_loaded(cx) {
+            let running = cx.default_global::<RunningLaunches>().0.clone();
+            let launches = &mut cx.global_mut::<UnattendedSessions>().launches;
+            launches.push((id.clone(), launch));
+            let mut dropped = Vec::new();
+            while launches.len() > KEPT_LAUNCHES
+                && let Some(oldest) = launches.iter().position(|(id, _)| !running.contains(id))
+            {
+                dropped.push(launches.remove(oldest).0);
+            }
+            let db = AgentViewDb::global(cx);
+            for id in dropped {
+                log::warn!("the sessions of an agent nobody watched were never looked for");
+                db.forget_unattended_launch(id);
+            }
+        }
+        let db = AgentViewDb::global(cx);
+        cx.background_spawn(async move { db.save_unattended_launch(id, stored).await })
+    }
+
+    /// Whether the launch `id` is on record. One that cannot be read may be.
+    pub(super) fn is_on_record(id: &str, cx: &mut App) -> bool {
+        !is_loaded(cx)
+            || cx
+                .global::<UnattendedSessions>()
+                .launches
+                .iter()
+                .any(|(launch, _)| launch == id)
+    }
+
+    /// Says whether a tab runs the launch `id`.
+    pub(super) fn set_running(id: &str, runs: bool, cx: &mut App) {
+        let running = &mut cx.default_global::<RunningLaunches>().0;
+        if runs {
+            running.insert(id.to_string());
+        } else {
+            running.remove(id);
+        }
+    }
+
+    /// The launches on `host` a look is for: `own`, and those no tab runs.
+    pub(super) fn to_look_for(
+        host: &BypassHost,
+        own: Option<&str>,
+        cx: &mut App,
+    ) -> Vec<ToLookFor> {
+        if !is_loaded(cx) {
+            return Vec::new();
+        }
+        let running = cx.default_global::<RunningLaunches>().0.clone();
+        cx.global::<UnattendedSessions>()
+            .launches
+            .iter()
+            .filter(|(_, launch)| launch.host == *host)
+            .map(|(id, launch)| ToLookFor {
+                id: id.clone(),
+                launch: launch.clone(),
+                is_over: !running.contains(id),
+            })
+            .filter(|look| look.is_over || Some(look.id.as_str()) == own)
+            .collect()
+    }
+
+    /// Puts those of `sessions`, found in the folder of the launch `id`, on
+    /// record that are its. Which are is read now: the user may have made one
+    /// theirs since the look began. Until the task is done the launch is all that
+    /// tells of them on disk, also of one an earlier look has found.
+    pub(super) fn save_written(
+        id: &str,
+        sessions: &[Arc<str>],
+        cx: &mut App,
+    ) -> Task<anyhow::Result<()>> {
+        if !is_loaded(cx) {
+            return Task::ready(Ok(()));
+        }
+        let launches = &cx.global::<UnattendedSessions>().launches;
+        let Some((_, launch)) = launches.iter().find(|(launch, _)| launch == id) else {
+            return Task::ready(Ok(()));
+        };
+        let agent = launch.agent.clone();
+        let written: Vec<String> = sessions
+            .iter()
+            .filter(|session| !launch.not_its_own.contains(session.as_ref()))
+            .map(|session| session.to_string())
+            .collect();
+        if written.is_empty() {
+            return Task::ready(Ok(()));
+        }
+        save_all(agent, written, cx)
+    }
+
+    /// Done with the launch `id`, unless a tab has taken it up meanwhile.
+    pub(super) fn settle(id: &str, cx: &mut App) {
+        if cx.default_global::<RunningLaunches>().0.contains(id) || !is_loaded(cx) {
+            return;
+        }
+        cx.global_mut::<UnattendedSessions>()
+            .launches
+            .retain(|(launch, _)| launch != id);
+        AgentViewDb::global(cx).forget_unattended_launch(id.to_string());
+    }
+
+    /// Has the next look read the database, as after a restart of the app.
+    #[cfg(test)]
+    pub(crate) fn forget_loaded(cx: &mut App) {
+        if cx.has_global::<UnattendedSessions>() {
+            cx.remove_global::<UnattendedSessions>();
+        }
+        cx.default_global::<RunningLaunches>().0.clear();
+    }
+}
+
 pub(crate) mod persistence {
     use anyhow::Context as _;
     use db::{
         sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
         sqlez_macros::sql,
     };
+    use futures::channel::oneshot;
+    use util::ResultExt as _;
     use workspace::{ItemId, WorkspaceDb, WorkspaceId};
 
     /// One row of `agent_views`.
@@ -11320,6 +14186,25 @@ pub(crate) mod persistence {
             // Said of tabs started by another agent or an automation.
             sql!(
                 ALTER TABLE agent_views ADD COLUMN keeps_prompts INTEGER NOT NULL DEFAULT 0;
+            ),
+            // The sessions an automation or another agent started, which ask in
+            // whichever tab opens them. Not a column of a tab's row, which goes
+            // with the tab.
+            sql!(
+                CREATE TABLE agent_unattended_sessions(
+                    agent TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    PRIMARY KEY(agent, session_id)
+                ) STRICT;
+            ),
+            // Those of them whose session is not known yet: JSON, because it is
+            // only ever read whole. Written before the agent runs, so that what
+            // it wrote is still found when the app did not live to look.
+            sql!(
+                CREATE TABLE agent_unattended_launches(
+                    id TEXT PRIMARY KEY,
+                    launch TEXT NOT NULL
+                ) STRICT;
             ),
         ];
     }
@@ -11548,21 +14433,136 @@ pub(crate) mod persistence {
             .await
         }
 
-        /// Forgets the modes of sessions that were deleted, in one write.
+        /// Every session on record as started with nobody watching, as its
+        /// agent and id.
+        pub fn unattended_sessions(&self) -> anyhow::Result<Vec<(String, String)>> {
+            self.select::<(String, String)>(sql!(
+                SELECT agent, session_id FROM agent_unattended_sessions
+            ))?()
+        }
+
+        /// Puts a session on that record or takes it off. The write is queued by
+        /// the call itself, so that two of them land in the order they were made.
+        pub fn set_session_unattended(&self, agent: String, session_id: String, unattended: bool) {
+            drop(self.write(move |connection| {
+                let sql_stmt = if unattended {
+                    sql!(
+                        INSERT OR IGNORE INTO agent_unattended_sessions(agent, session_id)
+                        VALUES (?, ?)
+                    )
+                } else {
+                    sql!(
+                        DELETE FROM agent_unattended_sessions WHERE agent = ? AND session_id = ?
+                    )
+                };
+                connection
+                    .exec_bound::<(String, String)>(sql_stmt)
+                    .and_then(|mut query| query((agent, session_id)))
+                    .context("recording whether a session was started unattended")
+                    .log_err();
+            }));
+        }
+
+        /// Puts sessions on that record, and says whether they are there. Queued
+        /// by the call itself, as [`Self::set_session_unattended`] is.
+        pub fn save_unattended_sessions(
+            &self,
+            agent: String,
+            session_ids: Vec<String>,
+        ) -> impl Future<Output = anyhow::Result<()>> + use<> {
+            let (sender, receiver) = oneshot::channel();
+            drop(self.write(move |connection| {
+                let saved = connection
+                    .exec_bound::<(String, String)>(sql!(
+                        INSERT OR IGNORE INTO agent_unattended_sessions(agent, session_id)
+                        VALUES (?, ?)
+                    ))
+                    .and_then(|mut insert| {
+                        session_ids
+                            .into_iter()
+                            .try_for_each(|session_id| insert((agent.clone(), session_id)))
+                    })
+                    .context("saving which sessions were started unattended");
+                sender.send(saved).ok();
+            }));
+            async move { receiver.await.context("the write queue closed")? }
+        }
+
+        /// Every launch on record whose sessions are not known yet, as its id
+        /// and what is known of it, oldest first.
+        pub fn unattended_launches(&self) -> anyhow::Result<Vec<(String, String)>> {
+            self.select::<(String, String)>(sql!(
+                SELECT id, launch FROM agent_unattended_launches ORDER BY rowid
+            ))?()
+        }
+
+        pub async fn save_unattended_launch(
+            &self,
+            id: String,
+            launch: String,
+        ) -> anyhow::Result<()> {
+            self.write(move |connection| {
+                let sql_stmt = sql!(
+                    INSERT OR REPLACE INTO agent_unattended_launches(id, launch) VALUES (?, ?)
+                );
+                connection.exec_bound::<(String, String)>(sql_stmt)?((id, launch)).context(format!(
+                    "exec_bound failed to execute or parse for: {}",
+                    sql_stmt
+                ))
+            })
+            .await
+        }
+
+        /// Changes what is known of a launch, if it is still on record. Queued
+        /// by the call itself, as [`Self::set_session_unattended`] is.
+        pub fn change_unattended_launch(&self, id: String, launch: String) {
+            drop(self.write(move |connection| {
+                connection
+                    .exec_bound::<(String, String)>(sql!(
+                        UPDATE agent_unattended_launches SET launch = ? WHERE id = ?
+                    ))
+                    .and_then(|mut query| query((launch, id)))
+                    .context("changing an unattended launch")
+                    .log_err();
+            }));
+        }
+
+        /// Takes a launch off the record. Queued by the call itself, as
+        /// [`Self::set_session_unattended`] is.
+        pub fn forget_unattended_launch(&self, id: String) {
+            drop(self.write(move |connection| {
+                connection
+                    .exec_bound::<String>(sql!(
+                        DELETE FROM agent_unattended_launches WHERE id = ?
+                    ))
+                    .and_then(|mut query| query(id))
+                    .context("forgetting an unattended launch")
+                    .log_err();
+            }));
+        }
+
+        /// Forgets the modes of sessions that were deleted, and that nobody
+        /// watched them, in one write.
         pub async fn forget_session_modes(&self, session_ids: Vec<String>) -> anyhow::Result<()> {
             if session_ids.is_empty() {
                 return Ok(());
             }
             self.write(move |connection| {
-                let sql_stmt = sql!(
-                    DELETE FROM agent_session_modes WHERE session_id = ?
-                );
-                let mut delete = connection.exec_bound::<String>(sql_stmt)?;
-                for session_id in session_ids {
-                    delete(session_id).context(format!(
-                        "exec_bound failed to execute or parse for: {}",
-                        sql_stmt
-                    ))?;
+                for sql_stmt in [
+                    sql!(
+                        DELETE FROM agent_session_modes WHERE session_id = ?
+                    ),
+                    sql!(
+                        DELETE FROM agent_unattended_sessions WHERE session_id = ?
+                    ),
+                ] {
+                    let mut delete = connection.exec_bound::<String>(sql_stmt)?;
+                    for session_id in &session_ids {
+                        delete(session_id.clone()).context(format!(
+                            "exec_bound failed to execute or parse for: {}",
+                            sql_stmt
+                        ))?;
+                    }
                 }
                 Ok(())
             })

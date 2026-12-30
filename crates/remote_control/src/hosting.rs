@@ -489,7 +489,7 @@ pub(crate) struct Hosting {
     /// device id, so reconnecting does not reset the count.
     open_starts: HashMap<String, open::OpenStarts>,
     /// The changes devices asked for, so that none is made twice.
-    workspace_writes: WriteLedger,
+    pub(crate) workspace_writes: WriteLedger,
     /// Holds every open back until the gate opens, so tests can catch one
     /// still running.
     #[cfg(test)]
@@ -539,6 +539,7 @@ pub(crate) struct HostingParts {
     pub(crate) plan: Option<PlanSummary>,
     pub(crate) sessions_available: bool,
     pub(crate) pairing_history: PairingHistory,
+    pub(crate) workspace_writes: WriteLedger,
     pub(crate) app_version: String,
     pub(crate) housekeeping: Task<()>,
     pub(crate) subscriptions: Vec<Subscription>,
@@ -632,7 +633,7 @@ impl Hosting {
             sessions_available: parts.sessions_available,
             resume_cooldowns: HashMap::default(),
             open_starts: HashMap::default(),
-            workspace_writes: WriteLedger::default(),
+            workspace_writes: parts.workspace_writes,
             #[cfg(test)]
             open_gate: None,
             upload_store: UploadStore::new(file_upload_storage::default_root()),

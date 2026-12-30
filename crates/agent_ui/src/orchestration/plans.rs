@@ -369,33 +369,34 @@ async fn add_worktree(
         root,
         directory,
     } = at;
-    let taken: HashSet<String> = repository
-        .update(cx, |repository, _| repository.branches())
-        .await??
-        .iter()
-        .map(|branch| branch.name().to_string())
-        .collect();
-    let (branch, path) = cx.update(|cx| -> Result<_> {
-        let setting = &ProjectSettings::get_global(cx).git.worktree_directory;
-        let repository = repository.read(cx);
-        for branch in branch_names(title) {
-            if taken.contains(&branch) {
-                continue;
+    let mut taken = local_branches(&repository, cx).await?;
+    let (branch, path, claim) = loop {
+        let (branch, path) = cx.update(|cx| -> Result<_> {
+            let setting = &ProjectSettings::get_global(cx).git.worktree_directory;
+            let repository = repository.read(cx);
+            for branch in branch_names(title) {
+                if taken.contains(&branch) {
+                    continue;
+                }
+                let path = repository.path_for_new_linked_worktree(&branch, setting)?;
+                // Two tasks of one name started together: neither is a branch yet.
+                let claimed = cx
+                    .try_global::<Orchestration>()
+                    .is_some_and(|orchestration| orchestration.claimed.contains(&path));
+                if !claimed {
+                    return Ok((branch, path));
+                }
             }
-            let path = repository.path_for_new_linked_worktree(&branch, setting)?;
-            // Two tasks of one name started together: neither is a branch yet.
-            let claimed = cx
-                .try_global::<Orchestration>()
-                .is_some_and(|orchestration| orchestration.claimed.contains(&path));
-            if !claimed {
-                return Ok((branch, path));
-            }
+            anyhow::bail!("There are too many branches named like this task")
+        })?;
+        let claim = Claim::new(path.clone(), cx);
+        // One that gave its claim back since `taken` was read has a branch
+        // that is not in it.
+        taken = local_branches(&repository, cx).await?;
+        if !taken.contains(&branch) {
+            break (branch, path, claim);
         }
-        anyhow::bail!("There are too many branches named like this task")
-    })?;
-    cx.update(|cx| {
-        super::orchestration(cx).claimed.insert(path.clone());
-    });
+    };
     let target = CreateWorktreeTarget::NewBranch {
         branch_name: branch.clone(),
         base_sha: from,
@@ -410,6 +411,7 @@ async fn add_worktree(
         made = made => made.map_err(anyhow::Error::from).flatten(),
         _ = late => Err(anyhow::anyhow!("Git took too long")),
     };
+    drop(claim);
     // Git makes the branch before the files, and may fail between the two.
     made.with_context(|| {
         format!(
@@ -445,6 +447,49 @@ async fn add_worktree(
         worktree.path
     };
     Ok((checkout, inside))
+}
+
+async fn local_branches(
+    repository: &Entity<Repository>,
+    cx: &mut AsyncApp,
+) -> Result<HashSet<String>> {
+    Ok(repository
+        .update(cx, |repository, _| repository.branches())
+        .await??
+        .iter()
+        .map(|branch| branch.name().to_string())
+        .collect())
+}
+
+/// A worktree path kept for the one making it, until this is dropped: when
+/// making it has ended, one way or the other, or nobody waits for it any more.
+struct Claim {
+    path: PathBuf,
+    cx: AsyncApp,
+}
+
+impl Claim {
+    fn new(path: PathBuf, cx: &mut AsyncApp) -> Self {
+        cx.update(|cx| super::orchestration(cx).claimed.insert(path.clone()));
+        Self {
+            path,
+            cx: cx.clone(),
+        }
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let path = std::mem::take(&mut self.path);
+        // Not here and now: a task may be dropped in the middle of an update.
+        self.cx
+            .spawn(async move |cx| {
+                cx.update(|cx| {
+                    super::orchestration(cx).claimed.remove(&path);
+                })
+            })
+            .detach();
+    }
 }
 
 async fn exists(directory: &Path, workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> bool {
@@ -518,6 +563,7 @@ fn branch_names(title: &str) -> impl Iterator<Item = String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Task, TestAppContext};
 
     #[test]
     fn a_linked_worktree_is_named_as_git_names_it() {
@@ -545,5 +591,174 @@ mod tests {
         assert!(first(&"x".repeat(500)).len() < 60);
         assert_eq!(branch_names("a").nth(1).unwrap(), "agent-a-2");
         assert_eq!(branch_names("a").nth(999).unwrap(), "agent-a-1000");
+    }
+
+    /// A project that is one repository, kept in memory.
+    struct Project {
+        workspace: Entity<Workspace>,
+        fs: std::sync::Arc<fs::FakeFs>,
+        root: PathBuf,
+        _folder: tempfile::TempDir,
+    }
+
+    async fn project(cx: &mut TestAppContext) -> Project {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            crate::init(cx);
+        });
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("app");
+        std::fs::create_dir(&root).unwrap();
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(&root, serde_json::json!({ ".git": {} }))
+            .await;
+        let project = project::Project::test(fs.clone(), [root.as_path()], cx).await;
+        let window =
+            cx.add_window(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .unwrap();
+        cx.run_until_parked();
+        Project {
+            workspace,
+            fs,
+            root,
+            _folder: folder,
+        }
+    }
+
+    /// Makes a worktree for a task called "x", and gives the name of its branch.
+    fn make(project: &Project, cx: &mut TestAppContext) -> Task<Result<String>> {
+        let workspace = project.workspace.downgrade();
+        let root = project.root.clone();
+        cx.spawn(async move |mut cx| {
+            let (checkout, _) = add_project_worktree(&workspace, &root, None, "x", &mut cx).await?;
+            Ok(checkout.worktree.branch)
+        })
+    }
+
+    fn claims(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| {
+            cx.try_global::<Orchestration>()
+                .map_or(0, |orchestration| orchestration.claimed.len())
+        })
+    }
+
+    /// Starts one and stops Git before it gets to the checkout.
+    fn made_by_a_git_that_hangs(
+        project: &Project,
+        cx: &mut TestAppContext,
+    ) -> (Task<Result<String>>, impl Sized + use<>) {
+        let making = make(project, cx);
+        while claims(cx) == 0 {
+            assert!(cx.executor().tick(), "no path was claimed");
+        }
+        let repository = project.workspace.read_with(cx, |workspace, cx| {
+            repository_around(workspace, None, cx).unwrap().0
+        });
+        // Git does one thing at a time, so this holds back what comes after.
+        let hangs = repository.update(cx, |repository, _| {
+            repository.send_job(None, |_, _| futures::future::pending::<()>())
+        });
+        cx.run_until_parked();
+        (making, hangs)
+    }
+
+    #[gpui::test]
+    async fn a_path_is_claimed_only_while_its_worktree_is_made(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        assert_eq!(make(&project, cx).await.unwrap(), "agent-x");
+        cx.run_until_parked();
+        assert_eq!(claims(cx), 0);
+        assert_eq!(make(&project, cx).await.unwrap(), "agent-x-2");
+    }
+
+    #[gpui::test]
+    async fn a_task_that_failed_can_be_tried_under_the_same_name(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        let failing = |message: Option<&str>| {
+            project
+                .fs
+                .with_git_state(&project.root.join(".git"), true, |state| {
+                    state.simulated_create_worktree_error = message.map(str::to_string);
+                })
+                .unwrap();
+        };
+        failing(Some("disk full"));
+        for _ in 0..2 {
+            let error = make(&project, cx).await.unwrap_err();
+            assert!(format!("{error:#}").contains("disk full"), "{error:#}");
+            cx.run_until_parked();
+        }
+        assert_eq!(claims(cx), 0);
+        failing(None);
+        assert_eq!(make(&project, cx).await.unwrap(), "agent-x");
+    }
+
+    #[gpui::test]
+    async fn a_git_that_takes_too_long_gives_the_path_back(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        let (making, _hangs) = made_by_a_git_that_hangs(&project, cx);
+        cx.executor()
+            .advance_clock(CHECKOUT_WITHIN + Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(claims(cx), 0);
+        let error = making.await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Git took too long"),
+            "{error:#}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_task_dropped_while_git_works_gives_the_path_back(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        let (making, _hangs) = made_by_a_git_that_hangs(&project, cx);
+        drop(making);
+        cx.run_until_parked();
+        assert_eq!(claims(cx), 0);
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn two_made_at_once_never_get_the_same_path(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        let first = make(&project, cx);
+        let second = make(&project, cx);
+        let mut branches = [first.await.unwrap(), second.await.unwrap()];
+        branches.sort();
+        assert_eq!(branches, ["agent-x", "agent-x-2"]);
+        cx.run_until_parked();
+        assert_eq!(claims(cx), 0);
+    }
+
+    /// The branches are read before the other one made its own, and the other
+    /// one's claim is gone by the time they are looked at.
+    #[gpui::test]
+    async fn branches_read_too_early_do_not_give_one_path_twice(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        let workspace = project.workspace.downgrade();
+        let mut late_cx = cx.to_async();
+        // So that its first poll gets as far as asking for the branches.
+        let scanned = project.workspace.read_with(cx, |workspace, cx| {
+            let scan = workspace.project().read(cx).wait_for_initial_scan(cx);
+            scan.now_or_never().is_some()
+        });
+        assert!(scanned);
+        let mut late = std::pin::pin!(add_project_worktree(
+            &workspace,
+            &project.root,
+            None,
+            "x",
+            &mut late_cx
+        ));
+        assert!((&mut late).now_or_never().is_none());
+        assert_eq!(make(&project, cx).await.unwrap(), "agent-x");
+        cx.run_until_parked();
+        let (checkout, _) = late.await.unwrap();
+        assert_eq!(checkout.worktree.branch, "agent-x-2");
     }
 }

@@ -126,6 +126,12 @@ struct Dropped {
 const MAX_TITLE_BYTES: usize = 1024;
 const MAX_COLOR_BYTES: usize = 256;
 const MAX_KEYBOARD_DEPTH: usize = 16;
+/// Programs set a dozen or so. The rest of any more are made up.
+const MAX_MODES: usize = 64;
+/// The private modes a terminal acts on.
+const ACTED_ON_MODES: &[u16] = &[
+    1, 3, 6, 7, 12, 25, 47, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1047, 1049, 2004,
+];
 
 impl Dropped {
     fn note(&mut self, output: &[u8]) {
@@ -171,14 +177,15 @@ impl Dropped {
         match (parameters.first(), end) {
             (Some(b'?'), b'h' | b'l') => {
                 for mode in text[1..].split(';') {
-                    // Synchronized output lasts one frame. Replaying its start
-                    // with the end already in the output would only hold the
-                    // drawing back.
-                    if !mode.is_empty()
-                        && mode != "2026"
-                        && mode.bytes().all(|byte| byte.is_ascii_digit())
+                    // `parse` alone would take a sign.
+                    if mode.bytes().all(|byte| byte.is_ascii_digit())
+                        && let Ok(mode) = mode.parse::<u16>()
+                        // Synchronized output lasts one frame. Replaying its
+                        // start with the end already in the output would only
+                        // hold the drawing back.
+                        && mode != 2026
                     {
-                        self.modes.insert(mode.to_string(), end == b'h');
+                        self.note_mode(mode, end == b'h');
                     }
                 }
             }
@@ -225,6 +232,23 @@ impl Dropped {
             }
             _ => {}
         }
+    }
+
+    fn note_mode(&mut self, mode: u16, on: bool) {
+        let mode = mode.to_string();
+        if self.modes.len() >= MAX_MODES && !self.modes.contains_key(&mode) {
+            // One no terminal acts on goes, whichever comes first: it draws
+            // nothing, and so no number of made-up modes can push out one that
+            // the replay is wrong without.
+            let ignored = self.modes.keys().find(|kept| {
+                kept.parse::<u16>()
+                    .is_ok_and(|kept| !ACTED_ON_MODES.contains(&kept))
+            });
+            if let Some(ignored) = ignored.cloned() {
+                self.modes.remove(&ignored);
+            }
+        }
+        self.modes.insert(mode, on);
     }
 
     fn on_alternate_screen(&self) -> bool {
@@ -305,6 +329,44 @@ mod tests {
             dropped.modes.into_iter().collect::<Vec<_>>(),
             [("1049".to_string(), false)]
         );
+    }
+
+    #[test]
+    fn only_a_mode_that_is_a_sixteen_bit_number_is_kept() {
+        let mut dropped = Dropped::default();
+        dropped.note(
+            b"\x1b[?65536h\x1b[?99999999999999999999h\x1b[?+7h\x1b[?65535h\x1b[?0001h\x1b[?02026h",
+        );
+        assert_eq!(
+            dropped.modes.into_iter().collect::<Vec<_>>(),
+            [("1".to_string(), true), ("65535".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn however_many_modes_are_set_few_are_kept_and_the_real_ones_stay() {
+        const REAL: &[u8] =
+            b"\x1b[?1h\x1b[?25l\x1b[?1000;1001;1002;1003;1004;1005;1006h\x1b[?1049h\x1b[?2004h";
+        let written = |dropped: &Dropped| {
+            let mut state = Vec::new();
+            dropped.write(&mut state);
+            String::from_utf8(state).unwrap()
+        };
+        let flood: String = (3000..13000).map(|mode| format!("\x1b[?{mode}h")).collect();
+
+        let mut alone = Dropped::default();
+        alone.note(REAL);
+        let real = written(&alone);
+
+        for output in [[REAL, flood.as_bytes()], [flood.as_bytes(), REAL]] {
+            let mut dropped = Dropped::default();
+            dropped.note(&output.concat());
+            assert_eq!(dropped.modes.len(), MAX_MODES);
+            for (mode, on) in &alone.modes {
+                assert_eq!(dropped.modes.get(mode), Some(on), "?{mode}");
+            }
+            assert!(written(&dropped).len() < real.len() + MAX_MODES * "\x1b[?65535h".len());
+        }
     }
 
     #[test]

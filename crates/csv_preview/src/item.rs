@@ -12,7 +12,11 @@ use workspace::{
     item::{ItemBufferKind, ItemEvent, SaveOptions},
 };
 
-use crate::{CsvPreviewView, table_writes::WriteFailure};
+use crate::{
+    CsvPreviewView,
+    table_writes::WriteFailure,
+    waiting::{SaveTurn, WaitingAction},
+};
 
 impl Focusable for CsvPreviewView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -28,9 +32,36 @@ impl CsvPreviewView {
     }
 
     fn has_pending_value(&self, cx: &App) -> bool {
-        self.cell_editor
-            .as_ref()
-            .is_some_and(|cell_editor| cell_editor.changed_value(cx).is_some())
+        !self.waiting.is_empty()
+            || self
+                .cell_editor
+                .as_ref()
+                .is_some_and(|cell_editor| cell_editor.changed_value(cx).is_some())
+    }
+
+    /// Runs `save` once all the table was asked for before is in the buffer.
+    fn save_in_turn(
+        &mut self,
+        is_autosave: bool,
+        save: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>) -> Task<Result<()>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let editor = self.editor_state().editor.clone();
+        if self.waiting.is_empty() {
+            return editor.update(cx, |editor, cx| save(editor, window, cx));
+        }
+        let turn = SaveTurn::default();
+        self.wait_with(WaitingAction::Save(turn.clone()), window, cx);
+        cx.spawn_in(window, async move |_, cx| {
+            if let Some(failure) = turn.wait().await
+                // A refused value is reported by itself, and no reason to leave the file unsaved.
+                && !is_autosave
+            {
+                return Err(not_written(failure));
+            }
+            editor.update_in(cx, save)?.await
+        })
     }
 
     fn file_name(&self, cx: &App) -> Option<String> {
@@ -68,7 +99,7 @@ impl Item for CsvPreviewView {
             .map_or_else(|| SharedString::from("table.csv"), SharedString::from)
     }
 
-    /// A buffer kind only while a cell is being edited: closing decides whether to ask before
+    /// A buffer kind only while a cell is being edited or is still to be written: closing decides whether to ask before
     /// the edit reaches the buffer, and asks only for a singleton. Otherwise the table stays
     /// without one, so that opening the file never lands on it instead of an editor.
     fn buffer_kind(&self, cx: &App) -> ItemBufferKind {
@@ -148,10 +179,12 @@ impl Item for CsvPreviewView {
             format: false,
             ..options
         };
-        self.editor_state()
-            .editor
-            .clone()
-            .update(cx, |editor, cx| editor.save(options, project, window, cx))
+        self.save_in_turn(
+            options.autosave,
+            move |editor, window, cx| editor.save(options, project, window, cx),
+            window,
+            cx,
+        )
     }
 
     fn save_as(
@@ -164,10 +197,12 @@ impl Item for CsvPreviewView {
         if let Some(failure) = self.commit_edit(window, cx) {
             return Task::ready(Err(not_written(failure)));
         }
-        self.editor_state()
-            .editor
-            .clone()
-            .update(cx, |editor, cx| editor.save_as(project, path, window, cx))
+        self.save_in_turn(
+            false,
+            move |editor, window, cx| editor.save_as(project, path, window, cx),
+            window,
+            cx,
+        )
     }
 
     fn reload(
@@ -177,6 +212,7 @@ impl Item for CsvPreviewView {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         self.cancel_edit(window, cx);
+        self.give_up_waiting(WriteFailure::Reloaded, cx);
         self.editor_state()
             .editor
             .clone()

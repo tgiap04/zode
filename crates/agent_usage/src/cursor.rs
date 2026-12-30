@@ -20,7 +20,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use chrono::{DateTime, TimeZone as _, Utc};
 use gpui::BackgroundExecutor;
-use http_client::{AsyncBody, HttpClient, Request};
+use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, RedirectPolicy, Request};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -351,6 +351,8 @@ pub fn outcome_for_reply(status: u16, body: &str) -> Outcome {
                 mark("the usage reply could not be read"),
             )),
         },
+        // A redirect is not followed, so it is no answer at all.
+        300..=399 => Outcome::Keep(Failure::new(FailureKind::Network, REQUEST_FAILED)),
         401 => Outcome::Keep(Failure::new(FailureKind::StaleToken, SIGN_IN_AGAIN)),
         429 => Outcome::Keep(Failure::new(
             FailureKind::RateLimited,
@@ -379,6 +381,8 @@ pub async fn request_usage(http_client: Arc<dyn HttpClient>, token: &CursorToken
         .header("Origin", DASHBOARD_ORIGIN)
         .header("Referer", format!("{DASHBOARD_ORIGIN}/dashboard"))
         .header("Cookie", cookie)
+        // A redirect would carry the token somewhere else.
+        .follow_redirects(RedirectPolicy::NoFollow)
         .body(AsyncBody::default())
     else {
         return Outcome::Keep(Failure::new(
@@ -476,7 +480,7 @@ async fn ask_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use http_client::{FakeHttpClient, Response};
+    use http_client::{FakeHttpClient, RedirectPolicy, Response};
 
     fn at(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)
@@ -711,6 +715,33 @@ mod tests {
         assert_eq!(limited.kind, FailureKind::RateLimited);
         let wait = limited.retry_at.expect("cursor named a wait") - before;
         assert!((90..=91).contains(&wait.num_seconds()), "{wait}");
+    }
+
+    #[gpui::test]
+    async fn the_cookie_follows_no_redirect(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let refused = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let client = FakeHttpClient::create({
+            let refused = refused.clone();
+            move |request| {
+                refused.lock().unwrap().push(
+                    request.extensions().get::<RedirectPolicy>() == Some(&RedirectPolicy::NoFollow),
+                );
+                async move {
+                    Ok(Response::builder()
+                        .status(302)
+                        .header("location", "http://cursor.com/elsewhere")
+                        .body("".into())?)
+                }
+            }
+        });
+        let token = parse_token(&jwt(r#"{"sub":"auth0|user_1","exp":4102444800}"#)).unwrap();
+        let outcome = request_usage(client, &token).await;
+        assert_eq!(*refused.lock().unwrap(), [true]);
+        assert_eq!(
+            outcome,
+            Outcome::Keep(Failure::new(FailureKind::Network, REQUEST_FAILED))
+        );
     }
 
     #[test]

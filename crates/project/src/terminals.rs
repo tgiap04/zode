@@ -165,6 +165,7 @@ impl Project {
         let (completion_tx, completion_rx) = bounded(1);
 
         let local_path = if is_via_remote { None } else { path.clone() };
+        let started_in = path.clone();
         let task_state = Some(TaskState {
             spawned_task: spawn_task.clone(),
             status: TaskStatus::Running,
@@ -234,14 +235,13 @@ impl Project {
             })
             .await
             .unwrap_or_default();
+            let ask_first = ask_first_again(shell_kind, &spawn_task.env);
 
             if over_rpc && let Some(remote_client) = remote_client.clone() {
                 env.extend(spawn_task.env);
                 let (program, args) = if activation_script.is_empty() {
                     (spawn_task.command, spawn_task.args)
                 } else {
-                    let separator = shell_kind.sequential_commands_separator();
-                    let activation_script = activation_script.join(&format!("{separator} "));
                     let to_run = match &spawn_task.command {
                         Some(command) => {
                             let command = shell_kind.prepend_command_prefix(command);
@@ -254,7 +254,7 @@ impl Project {
                         }
                         None => format!("exec {shell} -l"),
                     };
-                    let arg = format!("{activation_script}{separator} {to_run}");
+                    let arg = activated_command(shell_kind, activation_script, &ask_first, &to_run);
                     (Some(shell.clone()), shell_kind.args_for_shell(true, arg))
                 };
                 let launch = RpcLaunch {
@@ -312,12 +312,12 @@ impl Project {
                         match remote_client {
                             Some(remote_client) => match activation_script.clone() {
                                 activation_script if !activation_script.is_empty() => {
-                                    let separator = shell_kind.sequential_commands_separator();
-                                    let activation_script =
-                                        activation_script.join(&format!("{separator} "));
-                                    let to_run = format_to_run();
-
-                                    let arg = format!("{activation_script}{separator} {to_run}");
+                                    let arg = activated_command(
+                                        shell_kind,
+                                        activation_script,
+                                        &ask_first,
+                                        &format_to_run(),
+                                    );
                                     let args = shell_kind.args_for_shell(true, arg);
                                     let shell = remote_client
                                         .read(cx)
@@ -345,14 +345,12 @@ impl Project {
                             },
                             None => match activation_script.clone() {
                                 activation_script if !activation_script.is_empty() => {
-                                    let separator = shell_kind.sequential_commands_separator();
-                                    let activation_script = activation_script
-                                        .into_iter()
-                                        .chain(account.script)
-                                        .join(&format!("{separator} "));
-                                    let to_run = format_to_run();
-
-                                    let arg = format!("{activation_script}{separator} {to_run}");
+                                    let arg = activated_command(
+                                        shell_kind,
+                                        activation_script.into_iter().chain(account.script),
+                                        &ask_first,
+                                        &format_to_run(),
+                                    );
                                     let args = shell_kind.args_for_shell(true, arg);
 
                                     (
@@ -420,6 +418,9 @@ impl Project {
                 .await?;
             project.update(cx, move |this, cx| {
                 let terminal = this.add_local_terminal(builder, cx);
+                if is_via_remote {
+                    note_started_on_host(&terminal, started_in.as_deref(), cx);
+                }
                 if let Some(hosted) = hosted {
                     hosted.connect(&terminal, cx);
                 }
@@ -536,6 +537,7 @@ impl Project {
         let settings = TerminalSettings::get(settings_location, cx).clone();
         let detect_venv = settings.detect_venv.as_option().is_some();
         let local_path = if is_via_remote { None } else { path.clone() };
+        let started_in = path.clone();
 
         let project_path_contexts = self
             .active_entry()
@@ -710,6 +712,9 @@ impl Project {
                 .await?;
             project.update(cx, move |this, cx| {
                 let terminal_handle = cx.new(|cx| builder.subscribe(cx));
+                if is_via_remote {
+                    note_started_on_host(&terminal_handle, started_in.as_deref(), cx);
+                }
                 say(line, &terminal_handle, cx);
 
                 this.terminals
@@ -766,11 +771,16 @@ impl Project {
             cwd
         };
 
+        let is_via_remote = self.is_via_remote_server();
+        let started_in = terminal.read(cx).started_in().map(Path::to_path_buf);
         let builder = terminal.read(cx).clone_builder(cx, local_path);
-        cx.spawn(async |project, cx| {
+        cx.spawn(async move |project, cx| {
             let terminal = builder.await?;
             project.update(cx, |project, cx| {
                 let terminal_handle = cx.new(|cx| terminal.subscribe(cx));
+                if is_via_remote {
+                    note_started_on_host(&terminal_handle, started_in.as_deref(), cx);
+                }
 
                 project
                     .terminals
@@ -997,6 +1007,7 @@ impl Project {
             Err(error) => return Task::ready(Err(error)),
         };
         let terminal = cx.new(|cx| builder.subscribe(cx));
+        note_started_on_host(&terminal, launch.working_directory.as_deref(), cx);
 
         // Registered before the server hears of it: output can arrive as soon
         // as the process starts.
@@ -1262,6 +1273,56 @@ fn account_again(shell: ShellKind, env: &HashMap<String, String>) -> AccountAgai
     again
 }
 
+/// Notes on a terminal of a remote host the folder it was started in: its
+/// process there cannot be asked where it is.
+fn note_started_on_host(terminal: &Entity<Terminal>, folder: Option<&Path>, cx: &mut App) {
+    terminal.update(cx, |terminal, _| {
+        terminal.set_started_on_host(folder.map(Path::to_path_buf));
+    });
+}
+
+/// Sets what makes a CLI ask before it acts once more, as [`account_again`] does
+/// its account: a profile that exports `GOOSE_MODE=auto` would stop it asking.
+///
+/// Names and values are those of the table of agents, all of them plain, so
+/// quotes are all the quoting they need in any of these shells.
+fn ask_first_again(shell: ShellKind, env: &HashMap<String, String>) -> Vec<String> {
+    crate::more_agents::known_agents()
+        .filter_map(|agent| agent.ask_first)
+        .flat_map(|ask_first| ask_first.env)
+        // Only a launch that was to ask: elsewhere the user's own choice stands.
+        .filter(|(name, value)| env.get(*name).is_some_and(|given| given == value))
+        .unique()
+        .map(|(name, value)| match shell {
+            ShellKind::Posix => format!("export {name}='{value}'"),
+            ShellKind::Fish => format!("set -gx {name} '{value}'"),
+            ShellKind::Csh | ShellKind::Tcsh => format!("setenv {name} '{value}'"),
+            ShellKind::PowerShell | ShellKind::Pwsh => format!("$env:{name} = '{value}'"),
+            ShellKind::Nushell => format!("$env.{name} = '{value}'"),
+            ShellKind::Xonsh => format!("${name} = '{value}'"),
+            ShellKind::Elvish => format!("set-env {name} '{value}'"),
+            ShellKind::Rc => format!("{name}='{value}'"),
+            ShellKind::Cmd => format!("set \"{name}={value}\""),
+        })
+        .collect()
+}
+
+/// One command line that activates an environment with `script`, sets what has
+/// to hold whatever that shell's profile said, and runs `to_run`.
+fn activated_command(
+    shell: ShellKind,
+    script: impl IntoIterator<Item = String>,
+    ask_first: &[String],
+    to_run: &str,
+) -> String {
+    let separator = shell.sequential_commands_separator();
+    let script = script
+        .into_iter()
+        .chain(ask_first.iter().cloned())
+        .join(&format!("{separator} "));
+    format!("{script}{separator} {to_run}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1372,6 +1433,76 @@ mod tests {
         assert_eq!(hints, [expected_hint()]);
     }
 
+    #[gpui::test]
+    async fn a_terminal_on_a_remote_host_keeps_the_folder_it_was_started_in(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        set_settings(cx);
+        server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        let (options, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
+        RemoteClient::route_mock_terminals_over_rpc(&options, cx);
+        let server = server_cx.new(|_| ());
+        server_session.add_request_handler(
+            server.downgrade(),
+            |_, _: TypedEnvelope<proto::Ping>, _| async { Ok(proto::Ack {}) },
+        );
+        server_session.add_request_handler(
+            server.downgrade(),
+            |_, _: TypedEnvelope<proto::CreateTerminal>, _| async { Ok(proto::Ack {}) },
+        );
+        drop(connect_guard);
+        let remote_client = RemoteClient::connect_mock(options, cx).await;
+        let client = cx.update(|cx| {
+            client::Client::new(
+                Arc::new(clock::FakeSystemClock::new()),
+                http_client::FakeHttpClient::with_404_response(),
+                cx,
+            )
+        });
+        let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
+        let languages = Arc::new(language::LanguageRegistry::test(cx.executor()));
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = cx.update(|cx| {
+            Project::remote(
+                remote_client,
+                client,
+                node_runtime::NodeRuntime::unavailable(),
+                user_store,
+                languages,
+                fs,
+                false,
+                cx,
+            )
+        });
+        let started_in = |terminal: &Entity<Terminal>, cx: &mut TestAppContext| {
+            terminal.read_with(cx, |terminal, _| {
+                assert!(!terminal.mirrors_another_computer());
+                terminal.started_in().map(Path::to_path_buf)
+            })
+        };
+
+        for folder in [Some(PathBuf::from("/srv/work/wt")), None] {
+            let shell = project
+                .update(cx, |project, cx| {
+                    project.create_terminal_shell(folder.clone(), cx)
+                })
+                .await
+                .expect("the server takes the terminal");
+            assert_eq!(started_in(&shell, cx), folder, "a shell");
+
+            let task = SpawnInTerminal {
+                cwd: folder.clone(),
+                ..Default::default()
+            };
+            let task = project
+                .update(cx, |project, cx| project.create_terminal_task(task, cx))
+                .await
+                .expect("the server takes the task");
+            assert_eq!(started_in(&task, cx), folder, "a task");
+        }
+    }
+
     #[test]
     fn a_profile_does_not_put_an_agent_under_another_account() {
         let env: HashMap<String, String> = [
@@ -1424,6 +1555,300 @@ mod tests {
         assert_eq!(
             String::from_utf8_lossy(&said.stdout).trim(),
             "C:\\a b\\$x||"
+        );
+    }
+
+    /// As Python's is for a virtual environment.
+    struct ActivatesAnEnvironment;
+
+    #[async_trait::async_trait]
+    impl language::ToolchainLister for ActivatesAnEnvironment {
+        async fn list(
+            &self,
+            _: PathBuf,
+            _: Arc<RelPath>,
+            _: Option<HashMap<String, String>>,
+        ) -> language::ToolchainList {
+            Default::default()
+        }
+
+        async fn resolve(
+            &self,
+            _: PathBuf,
+            _: Option<HashMap<String, String>>,
+        ) -> anyhow::Result<language::Toolchain> {
+            anyhow::bail!("not asked for")
+        }
+
+        fn activation_script(
+            &self,
+            _: &language::Toolchain,
+            _: ShellKind,
+            _: &App,
+        ) -> futures::future::BoxFuture<'static, Vec<String>> {
+            Box::pin(async { vec!["source venv/bin/activate".to_string()] })
+        }
+
+        fn meta(&self) -> language::ToolchainMetadata {
+            language::ToolchainMetadata {
+                term: "Virtual Environment".into(),
+                new_toolchain_placeholder: "a path".into(),
+                manifest_name: language::ManifestName::from(gpui::SharedString::new_static(
+                    "pyproject.toml",
+                )),
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn an_agent_made_to_ask_is_still_made_to_after_an_environment_is_activated(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        set_settings(cx);
+        server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
+        let (options, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
+        RemoteClient::route_mock_terminals_over_rpc(&options, cx);
+        let asked = server_cx.new(|_| Vec::<proto::CreateTerminal>::new());
+        server_session.add_request_handler(
+            asked.downgrade(),
+            |_, _: TypedEnvelope<proto::Ping>, _| async { Ok(proto::Ack {}) },
+        );
+        server_session.add_request_handler(
+            asked.downgrade(),
+            |_, _: TypedEnvelope<proto::AddWorktree>, _| async {
+                Ok(proto::AddWorktreeResponse {
+                    worktree_id: 1,
+                    canonicalized_path: "/work".to_string(),
+                    root_repo_common_dir: None,
+                })
+            },
+        );
+        server_session.add_request_handler(
+            asked.downgrade(),
+            |_, _: TypedEnvelope<proto::ActiveToolchain>, _| async {
+                Ok(proto::ActiveToolchainResponse {
+                    toolchain: Some(proto::Toolchain {
+                        name: "venv".to_string(),
+                        path: "/work/venv".to_string(),
+                        raw_json: "null".to_string(),
+                    }),
+                })
+            },
+        );
+        server_session.add_request_handler(
+            asked.downgrade(),
+            |asked, envelope: TypedEnvelope<proto::CreateTerminal>, mut cx| async move {
+                asked.update(&mut cx, |asked, _| asked.push(envelope.payload));
+                Ok(proto::Ack {})
+            },
+        );
+        drop(connect_guard);
+        let remote_client = RemoteClient::connect_mock(options, cx).await;
+        let client = cx.update(|cx| {
+            client::Client::new(
+                Arc::new(clock::FakeSystemClock::new()),
+                http_client::FakeHttpClient::with_404_response(),
+                cx,
+            )
+        });
+        let user_store = cx.new(|cx| client::UserStore::new(client.clone(), cx));
+        let languages = Arc::new(language::LanguageRegistry::test(cx.executor()));
+        languages.add(Arc::new(
+            language::Language::new(
+                language::LanguageConfig {
+                    name: "Python".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .with_toolchain_lister(Some(Arc::new(ActivatesAnEnvironment))),
+        ));
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = cx.update(|cx| {
+            Project::remote(
+                remote_client,
+                client,
+                node_runtime::NodeRuntime::unavailable(),
+                user_store,
+                languages,
+                fs,
+                false,
+                cx,
+            )
+        });
+        let _worktree = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree("/work", true, cx)
+            })
+            .await
+            .expect("the server takes the folder");
+
+        let goose = |env: &[(&str, &str)]| SpawnInTerminal {
+            command: Some("/opt/goose".to_string()),
+            args: vec!["session".to_string()],
+            cwd: Some(PathBuf::from("/work")),
+            env: env
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            ..SpawnInTerminal::default()
+        };
+        let mut terminals = Vec::new();
+        for env in [
+            [("GOOSE_MODE", "approve")],
+            // What the user chose for an agent they watch.
+            [("GOOSE_MODE", "auto")],
+            [("OTHER", "approve")],
+        ] {
+            let terminal = project
+                .update(cx, |project, cx| {
+                    project.create_terminal_task(goose(&env), cx)
+                })
+                .await
+                .expect("the server takes the terminal");
+            terminals.push(terminal);
+        }
+        server_cx.run_until_parked();
+
+        let asked = asked.read_with(server_cx, |asked, _| asked.clone());
+        let commands: Vec<&str> = asked
+            .iter()
+            .map(|request| request.args.last().map_or("", String::as_str))
+            .collect();
+        let as_today = "source venv/bin/activate; /opt/goose session";
+        assert_eq!(
+            commands,
+            [
+                "source venv/bin/activate; export GOOSE_MODE='approve'; /opt/goose session",
+                as_today,
+                as_today,
+            ]
+        );
+        assert_eq!(
+            asked[0].env.get("GOOSE_MODE").map(String::as_str),
+            Some("approve")
+        );
+    }
+
+    #[test]
+    fn each_shell_sets_what_makes_an_agent_ask_in_its_own_words() {
+        let env: HashMap<String, String> = [
+            ("GOOSE_MODE".to_string(), "approve".to_string()),
+            ("PATH".to_string(), "/bin".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        for (shell, line) in [
+            (ShellKind::Posix, "export GOOSE_MODE='approve'"),
+            (ShellKind::Fish, "set -gx GOOSE_MODE 'approve'"),
+            (ShellKind::Csh, "setenv GOOSE_MODE 'approve'"),
+            (ShellKind::Tcsh, "setenv GOOSE_MODE 'approve'"),
+            (ShellKind::PowerShell, "$env:GOOSE_MODE = 'approve'"),
+            (ShellKind::Pwsh, "$env:GOOSE_MODE = 'approve'"),
+            (ShellKind::Nushell, "$env.GOOSE_MODE = 'approve'"),
+            (ShellKind::Xonsh, "$GOOSE_MODE = 'approve'"),
+            (ShellKind::Elvish, "set-env GOOSE_MODE 'approve'"),
+            (ShellKind::Rc, "GOOSE_MODE='approve'"),
+            (ShellKind::Cmd, "set \"GOOSE_MODE=approve\""),
+        ] {
+            assert_eq!(ask_first_again(shell, &env), [line], "{shell:?}");
+        }
+    }
+
+    /// Quotes are all the quoting these get, in every shell above.
+    #[test]
+    fn what_makes_an_agent_ask_needs_no_escaping() {
+        let is_plain = |word: &str| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || "_-".contains(character))
+        };
+        for agent in crate::more_agents::known_agents() {
+            for (name, value) in agent.ask_first.iter().flat_map(|ask_first| ask_first.env) {
+                assert!(is_plain(name) && is_plain(value), "{}: {name}", agent.id);
+            }
+        }
+    }
+
+    #[test]
+    fn it_is_set_after_the_environment_and_before_the_agent_starts() {
+        let env: HashMap<String, String> = [("GOOSE_MODE".to_string(), "approve".to_string())]
+            .into_iter()
+            .collect();
+        for (shell, command) in [
+            (
+                ShellKind::Posix,
+                "activate; account; export GOOSE_MODE='approve'; goose",
+            ),
+            (
+                ShellKind::Cmd,
+                "activate& account& set \"GOOSE_MODE=approve\"& goose",
+            ),
+        ] {
+            let script = ["activate".to_string(), "account".to_string()];
+            let ask_first = ask_first_again(shell, &env);
+            assert_eq!(
+                activated_command(shell, script, &ask_first, "goose"),
+                command
+            );
+        }
+        assert_eq!(
+            activated_command(ShellKind::Posix, ["activate".to_string()], &[], "claude"),
+            "activate; claude"
+        );
+    }
+
+    /// What `program` says when a profile's `GOOSE_MODE=auto` came first.
+    #[cfg(windows)]
+    #[allow(clippy::disallowed_methods, reason = "a test may block")]
+    fn said_after_a_profile(
+        shell: ShellKind,
+        program: &str,
+        flags: &[&str],
+        profile: &str,
+        say: &str,
+    ) -> String {
+        use std::os::windows::process::CommandExt as _;
+        let env: HashMap<String, String> = [("GOOSE_MODE".to_string(), "approve".to_string())]
+            .into_iter()
+            .collect();
+        let ask_first = ask_first_again(shell, &env);
+        let line = activated_command(shell, [profile.to_string()], &ask_first, say);
+        let mut command = std::process::Command::new(program);
+        command.args(flags).env("GOOSE_MODE", "approve");
+        if shell == ShellKind::Cmd {
+            command.raw_arg(format!("\"{line}\""));
+        } else {
+            command.arg(line);
+        }
+        let said = command.output().expect("the shell runs");
+        String::from_utf8_lossy(&said.stdout).trim().to_string()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_and_cmd_ask_again_after_a_profile() {
+        assert_eq!(
+            said_after_a_profile(
+                ShellKind::PowerShell,
+                "powershell.exe",
+                &["-NoProfile", "-Command"],
+                "$env:GOOSE_MODE = 'auto'",
+                "$env:GOOSE_MODE",
+            ),
+            "approve"
+        );
+        assert_eq!(
+            said_after_a_profile(
+                ShellKind::Cmd,
+                "cmd.exe",
+                &["/D", "/S", "/C"],
+                "set \"GOOSE_MODE=auto\"",
+                "cmd /D /C echo %^GOOSE_MODE%",
+            ),
+            "approve"
         );
     }
 }

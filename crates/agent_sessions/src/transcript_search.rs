@@ -26,6 +26,8 @@ const SEARCH_BYTE_CAP: u64 = 512 * 1024 * 1024;
 /// in memory to parse it would cost more than everything else in the scan.
 const MAX_LINE_BYTES: u64 = 2 * 1024 * 1024;
 
+const READ_BUFFER_BYTES: usize = 256 * 1024;
+
 /// Characters of context a snippet keeps on each side of the hit.
 const SNIPPET_CONTEXT: usize = 60;
 
@@ -158,12 +160,25 @@ impl TranscriptSearch {
         let Some(path) = path else {
             return Ok(None);
         };
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let Some(file) = open(path)? else {
+            return Ok(None);
         };
-        self.search_lines(BufReader::with_capacity(256 * 1024, file), texts_of)
+        self.search_lines(BufReader::with_capacity(READ_BUFFER_BYTES, file), texts_of)
+    }
+
+    /// [`Self::read_lines`] over the transcript at `path`, for a store that has
+    /// to put its messages together before it can look in them. Nothing past
+    /// the session cap is read, not even the rest of a line.
+    pub(crate) fn read_transcript(
+        &self,
+        path: &Path,
+        read_line: impl FnMut(&str) -> bool,
+    ) -> Result<()> {
+        let Some(file) = open(path)? else {
+            return Ok(());
+        };
+        let file = file.take(SESSION_BYTE_CAP);
+        self.read_lines(BufReader::with_capacity(READ_BUFFER_BYTES, file), read_line)
     }
 
     /// The first hit in what `texts_of` says each line holds, reading one line
@@ -174,21 +189,45 @@ impl TranscriptSearch {
     /// line that is not a message or cannot be parsed.
     pub(crate) fn search_lines<R: BufRead>(
         &self,
-        mut reader: R,
+        reader: R,
         mut texts_of: impl FnMut(&str) -> Vec<String>,
     ) -> Result<Option<TranscriptHit>> {
+        let mut hit = None;
+        self.read_lines(reader, |line| {
+            if self.raw_prefilter && !line.to_lowercase().contains(&self.needle) {
+                return true;
+            }
+            hit = texts_of(line)
+                .iter()
+                .find_map(|spoken| self.snippet_in(spoken))
+                .map(|snippet| TranscriptHit { snippet });
+            hit.is_none()
+        })?;
+        Ok(hit)
+    }
+
+    /// Hands `read_line` each line of `reader` that is UTF-8 and short enough to
+    /// hold, until it answers `false`, or the end, a cap, or a cancel. Every
+    /// byte read is charged to the budget, those of a line passed over too.
+    fn read_lines<R: BufRead>(
+        &self,
+        mut reader: R,
+        mut read_line: impl FnMut(&str) -> bool,
+    ) -> Result<()> {
         let mut line = Vec::new();
         let mut session_read = 0u64;
         loop {
-            if self.is_cancelled() || session_read >= SESSION_BYTE_CAP {
-                return Ok(None);
+            // Spending nothing asks whether anything is left, before a line that
+            // may be very long is read for a search that cannot pay for it.
+            if self.is_cancelled() || session_read >= SESSION_BYTE_CAP || !self.spend(0) {
+                return Ok(());
             }
             line.clear();
             let mut read = (&mut reader)
                 .take(MAX_LINE_BYTES + 1)
                 .read_until(b'\n', &mut line)? as u64;
             if read == 0 {
-                return Ok(None);
+                return Ok(());
             }
             let whole = line.last() == Some(&b'\n') || read <= MAX_LINE_BYTES;
             if !whole {
@@ -196,21 +235,15 @@ impl TranscriptSearch {
             }
             session_read += read;
             if !self.spend(read) {
-                return Ok(None);
+                return Ok(());
             }
             if !whole {
                 continue;
             }
-            let Ok(text) = std::str::from_utf8(&line) else {
-                continue;
-            };
-            if self.raw_prefilter && !text.to_lowercase().contains(&self.needle) {
-                continue;
-            }
-            for spoken in texts_of(text) {
-                if let Some(snippet) = self.snippet_in(&spoken) {
-                    return Ok(Some(TranscriptHit { snippet }));
-                }
+            if let Ok(text) = std::str::from_utf8(&line)
+                && !read_line(text)
+            {
+                return Ok(());
             }
         }
     }
@@ -236,6 +269,15 @@ impl TranscriptSearch {
             }
         }
         Ok(None)
+    }
+}
+
+/// `None` for a transcript that is gone.
+fn open(path: &Path) -> Result<Option<File>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 

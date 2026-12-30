@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use credentials_provider::CredentialsProvider;
 use fs::FakeFs;
+use github_ui::RemoteMarkdown;
 use gpui::{App, AppContext as _, AsyncApp, Entity, TestAppContext, VisualTestContext, Window};
 use issue_trackers::{
     Connection, FakeTracker, Secret, Service, TrackerError, TrackerKind, keychain_url,
@@ -22,7 +23,6 @@ use crate::connections::{Connections, GlobalConnections, TrackerEnvironment};
 use crate::create_issue::CreateIssueModal;
 use crate::issue_view::{Field, IssueView};
 use crate::issues_view::{IssuesView, ListChoice};
-use crate::remote_markdown::RemoteMarkdown;
 use crate::{OpenIssues, has_connections};
 
 const SECRET: &str = "s3cr3t-t0ken-value";

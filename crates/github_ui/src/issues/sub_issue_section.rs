@@ -16,6 +16,7 @@ use workspace::Workspace;
 use crate::issues::IssueDetailView;
 use crate::issues::epic_tree::read_sub_issues;
 use crate::issues::issue_actions::may_triage;
+use crate::issues::issue_detail_writes::outliving_the_tab;
 use crate::issues::issue_editor::{
     CreateIssueDialog, CreateIssueOptions, CreateIssueOwner, IssueTarget,
 };
@@ -117,6 +118,15 @@ pub fn sub_issue_write_error(error: &GithubError) -> String {
     format!("{error:#}")
 }
 
+/// Said when the "New issue" dialog made issue `number` and linking it failed.
+pub(crate) fn unlinked_sub_issue_message(number: u64, error: &GithubError) -> String {
+    tr!(
+        "Created #{number}, but could not add it as a sub-issue: {error}",
+        number,
+        error = sub_issue_write_error(error)
+    )
+}
+
 impl IssueDetailView {
     pub fn sub_issues(&self) -> &[Issue] {
         &self.epic.sub_issues
@@ -206,8 +216,11 @@ impl IssueDetailView {
         self.epic.writing = true;
         self.epic.error = None;
         self.epic.pending_removal = None;
+        let written = outliving_the_tab(write, self.report_unheard(sub_issue_write_error), cx);
         self.epic.write_task = Some(cx.spawn(async move |this, cx| {
-            let written = write.await;
+            let Ok(written) = written.await else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 this.epic.writing = false;
                 if let Err(error) = &written {
@@ -401,13 +414,9 @@ impl IssueDetailView {
         notice: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.epic.error = linked.err().map(|error| {
-            tr!(
-                "Created #{number}, but could not add it as a sub-issue: {error}",
-                number = issue.number,
-                error = sub_issue_write_error(&error)
-            )
-        });
+        self.epic.error = linked
+            .err()
+            .map(|error| unlinked_sub_issue_message(issue.number, &error));
         self.write_notice = notice;
         self.refresh_issue_after_own_write(cx);
         self.load_epic(cx);

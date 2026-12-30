@@ -242,6 +242,17 @@ impl Workspace {
 
     pub fn run_create_worktree_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project().clone();
+        // The tasks come from the files of the checkout just made, so they run
+        // only in a project that is known to be trusted.
+        let worktree_store = project.read(cx).worktree_store();
+        if !TrustedWorktrees::try_get_global(cx).is_some_and(|trusted| {
+            !trusted
+                .read(cx)
+                .has_restricted_worktrees(&worktree_store, cx)
+        }) {
+            log::info!("Not running the create_worktree tasks: the project is not trusted");
+            return;
+        }
         let hooks = HashSet::from_iter([TaskHook::CreateWorktree]);
 
         let worktree_tasks: Vec<(WorktreeId, TaskContext, Vec<TaskTemplate>)> = {
@@ -356,7 +367,7 @@ mod tests {
     };
     use gpui::{App, TestAppContext};
     use parking_lot::Mutex;
-    use project::{FakeFs, Project, TaskSourceKind};
+    use project::{FakeFs, Project, TaskSourceKind, trusted_worktrees::PathTrust};
     use serde_json::json;
     use std::sync::Arc;
     use task::TaskTemplate;
@@ -418,6 +429,126 @@ mod tests {
             tasks(Some(path!("/unrelated")), cx).is_empty(),
             "another repository's tasks are not this one's"
         );
+    }
+
+    fn spawned_by_creating_a_worktree(
+        workspace: &Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        let spawned: Arc<Mutex<Vec<String>>> = Arc::default();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.set_terminal_provider(RecordingTerminalProvider {
+                spawned: spawned.clone(),
+            });
+            workspace.run_create_worktree_tasks(window, cx);
+        });
+        cx.run_until_parked();
+        std::mem::take(&mut *spawned.lock())
+    }
+
+    async fn project_with_worktree_hooks(cx: &mut TestAppContext) -> Entity<Project> {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/main"),
+            json!({
+                ".zode": {
+                    "tasks.json": r#"[
+                        {"label": "up", "command": "start", "hooks": ["create_worktree"]},
+                        {"label": "down", "command": "stop", "hooks": ["delete_worktree"]}
+                    ]"#
+                }
+            }),
+        )
+        .await;
+        Project::test_with_worktree_trust(fs, [path!("/main").as_ref()], cx).await
+    }
+
+    fn delete_task_labels(
+        workspace: &Entity<Workspace>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .delete_worktree_tasks(Path::new(path!("/main")), None, &[], cx)
+                .into_iter()
+                .map(|task| task.label)
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn the_create_tasks_of_a_project_run_only_once_it_is_trusted(cx: &mut TestAppContext) {
+        cx.update(|cx| project::trusted_worktrees::init(Default::default(), cx));
+        let project = project_with_worktree_hooks(cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        cx.run_until_parked();
+
+        assert_eq!(
+            spawned_by_creating_a_worktree(&workspace, cx),
+            Vec::<String>::new(),
+            "a restricted project runs nothing of its own"
+        );
+        assert_eq!(delete_task_labels(&workspace, cx), Vec::<String>::new());
+
+        let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+        let worktree_id = project.read_with(cx, |project, cx| {
+            project
+                .worktrees(cx)
+                .next()
+                .expect("the folder is open")
+                .read(cx)
+                .id()
+        });
+        cx.update(|_, cx| {
+            TrustedWorktrees::try_get_global(cx)
+                .expect("trust was set up")
+                .update(cx, |trusted, cx| {
+                    trusted.trust(
+                        &worktree_store,
+                        HashSet::from_iter([PathTrust::Worktree(worktree_id)]),
+                        cx,
+                    );
+                });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(spawned_by_creating_a_worktree(&workspace, cx), ["up"]);
+        assert_eq!(delete_task_labels(&workspace, cx), ["down"]);
+    }
+
+    #[gpui::test]
+    async fn no_create_task_runs_when_trust_cannot_be_told(cx: &mut TestAppContext) {
+        let project = project_with_worktree_hooks(cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        cx.run_until_parked();
+
+        assert_eq!(
+            spawned_by_creating_a_worktree(&workspace, cx),
+            Vec::<String>::new()
+        );
+    }
+
+    struct RecordingTerminalProvider {
+        spawned: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl TerminalProvider for RecordingTerminalProvider {
+        fn spawn(
+            &self,
+            task: task::SpawnInTerminal,
+            _window: &mut ui::Window,
+            _cx: &mut App,
+        ) -> Task<Option<Result<ExitStatus>>> {
+            self.spawned.lock().push(task.label);
+            Task::ready(Some(Ok(ExitStatus::default())))
+        }
     }
 
     struct Fixture {

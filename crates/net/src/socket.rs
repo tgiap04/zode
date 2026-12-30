@@ -3,8 +3,8 @@ use std::io::{Error, ErrorKind, Result};
 use windows::Win32::{
     Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation},
     Networking::WinSock::{
-        AF_UNIX, SEND_RECV_FLAGS, SOCK_STREAM, SOCKADDR, SOCKET, WSA_FLAG_OVERLAPPED,
-        WSAEWOULDBLOCK, WSASocketW, accept, closesocket, recv, send,
+        AF_UNIX, FD_SET, SEND_RECV_FLAGS, SOCK_STREAM, SOCKADDR, SOCKET, WSA_FLAG_OVERLAPPED,
+        WSAEWOULDBLOCK, WSASocketW, accept, closesocket, recv, select, send,
     },
 };
 
@@ -45,6 +45,20 @@ impl UnixSocket {
 
     pub(crate) fn recv(&self, buf: &mut [u8]) -> Result<usize> {
         map_ret(unsafe { recv(self.0, buf, SEND_RECV_FLAGS::default()) })
+    }
+
+    /// `recv` for a socket in blocking mode. Windows can leave a blocking `recv`
+    /// asleep for good when the peer closes just as it is posted, though the
+    /// socket then reads as ready. Waiting for readiness first does not miss the
+    /// close. A non-blocking socket must use `recv`: this would block on it.
+    pub(crate) fn recv_blocking(&self, buf: &mut [u8]) -> Result<usize> {
+        let mut readable = FD_SET {
+            fd_count: 1,
+            ..Default::default()
+        };
+        readable.fd_array[0] = self.0;
+        map_ret(unsafe { select(0, Some(&mut readable), None, None, None) })?;
+        self.recv(buf)
     }
 
     pub(crate) fn send(&self, buf: &[u8]) -> Result<usize> {

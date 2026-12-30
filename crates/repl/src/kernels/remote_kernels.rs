@@ -30,7 +30,7 @@ use jupyter_websocket_client::{
     JupyterWebSocket, JupyterWebSocketReader, JupyterWebSocketWriter, KernelLaunchRequest,
     KernelSpecsResponse, ProtocolMode, RemoteServer,
 };
-use std::{fmt::Debug, sync::Arc};
+use std::{fmt::Debug, sync::Arc, time::Duration};
 use util::ResultExt as _;
 
 /// The largest message, and the largest frame of one, taken from a Jupyter server. A
@@ -40,6 +40,19 @@ use util::ResultExt as _;
 /// it costs, as a message is parsed whole, at many times its size, nor how many
 /// messages wait to be shown.
 const MAX_SERVER_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
+
+/// The longest answer that is read to a request for a new kernel. What Jupyter
+/// answers is a few hundred bytes.
+const MAX_KERNEL_ANSWER_LENGTH: usize = 64 * 1024;
+
+/// How long the answer to a request for a new kernel is waited for, by the request
+/// itself: it goes on when its caller has stopped waiting, so that a kernel that is
+/// started late can still be deleted.
+const LAUNCH_ANSWER_TIMEOUT: Duration = KERNEL_CONNECT_TIMEOUT.saturating_mul(2);
+
+/// The longest list of a server's kernels that is read. Each entry is a few
+/// hundred bytes.
+const MAX_KERNEL_SPECS_LENGTH: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct RemoteKernelSpecification {
@@ -97,11 +110,14 @@ pub async fn launch_remote_kernel(
         ));
     }
 
-    let mut body = String::new();
-    response.into_body().read_to_string(&mut body).await?;
+    let body = read_answer(response.into_body(), MAX_KERNEL_ANSWER_LENGTH)
+        .await?
+        .context(mark(
+            "the Jupyter server's answer to starting a kernel is too long. Its kernel was not taken, and may still run there."
+        ))?;
 
     let response: jupyter_websocket_client::Kernel =
-        serde_json::from_str(&body).map_err(|error| unreadable_answer(&error))?;
+        serde_json::from_slice(&body).map_err(|error| unreadable_answer(&error))?;
     anyhow::ensure!(
         is_usable_kernel_id(&response.id),
         mark(
@@ -142,6 +158,15 @@ async fn delete_remote_kernel(
         StatusCode::NOT_FOUND => Ok(()),
         status => anyhow::bail!(tr_message!("Failed to shutdown kernel: {status}", status)),
     }
+}
+
+/// The body of a Jupyter server's answer, or `None` for one that is longer than
+/// `limit` bytes.
+async fn read_answer(body: AsyncBody, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let mut answer = Vec::new();
+    // One byte more than is taken, to see whether anything is left out.
+    body.take(limit as u64 + 1).read_to_end(&mut answer).await?;
+    Ok((answer.len() <= limit).then_some(answer))
 }
 
 /// Sends a request to a Jupyter server. When no answer comes, only the kind of
@@ -275,13 +300,12 @@ pub async fn list_remote_kernelspecs(
             status = response.status()
         )
     );
-    let mut body = response.into_body();
-
-    let mut body_bytes = Vec::new();
-    body.read_to_end(&mut body_bytes).await?;
+    let body = read_answer(response.into_body(), MAX_KERNEL_SPECS_LENGTH)
+        .await?
+        .context(mark("the Jupyter server's list of kernels is too long"))?;
 
     let kernel_specs: KernelSpecsResponse =
-        serde_json::from_slice(&body_bytes).map_err(|error| unreadable_answer(&error))?;
+        serde_json::from_slice(&body).map_err(|error| unreadable_answer(&error))?;
 
     let remote_kernelspecs = kernel_specs
         .kernelspecs
@@ -353,7 +377,9 @@ impl RemoteRunningKernel {
                         &kernelspec.name,
                         working_directory.to_str().unwrap_or_default(),
                     )
-                    .await?;
+                    .with_timeout(LAUNCH_ANSWER_TIMEOUT, &executor)
+                    .await
+                    .context(mark("the Jupyter server did not answer"))??;
                     Ok(ServerKernel::new(
                         kernel_id,
                         remote_server,
@@ -647,6 +673,11 @@ mod tests {
     use http_client::{FakeHttpClient, RedirectPolicy, Response};
     use jupyter_protocol::{ExecutionState, JupyterMessageContent, Status, StreamContent};
     use parking_lot::Mutex;
+    use std::{
+        pin::Pin,
+        sync::atomic::{AtomicBool, Ordering},
+        task::Poll,
+    };
 
     use super::jupyter_server_test_support::running_kernel;
     use crate::kernels::MAX_QUOTED_LENGTH;
@@ -1044,6 +1075,139 @@ mod tests {
             launch.now_or_never().is_some_and(|result| result.is_err()),
             "the launch is still waiting"
         );
+    }
+
+    fn kernel_answer(length: usize) -> String {
+        let kernel = serde_json::json!({
+            "id": "kernel-1",
+            "name": "python3",
+            "last_activity": "2026-01-01T00:00:00Z",
+            "execution_state": "starting",
+            "connections": 0,
+        })
+        .to_string();
+        // JSON followed by spaces is the same JSON.
+        format!(
+            "{kernel}{}",
+            " ".repeat(length.saturating_sub(kernel.len()))
+        )
+    }
+
+    #[gpui::test]
+    async fn test_an_answer_to_a_launch_that_is_too_long_is_refused(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        for (length, is_read) in [
+            (MAX_KERNEL_ANSWER_LENGTH, true),
+            (MAX_KERNEL_ANSWER_LENGTH + 1, false),
+            (32 * MAX_KERNEL_ANSWER_LENGTH, false),
+        ] {
+            server_that_answers(201, &kernel_answer(length), cx);
+
+            // Messages do not come from there, so a launch that reads the answer
+            // fails all the same, later.
+            let error = launch_error(launch_on("ftp://jupyter.invalid", "token", cx).await);
+            cx.run_until_parked();
+
+            assert_eq!(
+                error.contains("too long"),
+                !is_read,
+                "{length} bytes: {error}"
+            );
+        }
+    }
+
+    /// A body of which nothing ever arrives. Says when it is given up.
+    struct SilentBody(Arc<AtomicBool>);
+
+    impl futures::AsyncRead for SilentBody {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut [u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for SilentBody {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_launch_nobody_waits_for_gives_up_on_its_answer(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let is_given_up = Arc::new(AtomicBool::new(false));
+        let http_client = FakeHttpClient::create({
+            let is_given_up = is_given_up.clone();
+            move |_| {
+                let body = SilentBody(is_given_up.clone());
+                async move {
+                    Ok(Response::builder()
+                        .status(201)
+                        .body(AsyncBody::from_reader(body))?)
+                }
+            }
+        });
+        cx.update(|_, cx| cx.set_http_client(http_client));
+
+        let launch = launch("token", cx);
+        cx.run_until_parked();
+        drop(launch);
+        cx.executor()
+            .advance_clock(LAUNCH_ANSWER_TIMEOUT - Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!is_given_up.load(Ordering::SeqCst), "given up too early");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+
+        assert!(
+            is_given_up.load(Ordering::SeqCst),
+            "the answer is still being read"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_kernel_that_is_started_too_late_to_be_used_is_deleted(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let (release, hold) = oneshot::channel();
+        let requests = fake_server(Some(hold), cx);
+
+        let launch = launch("token", cx);
+        cx.run_until_parked();
+        cx.executor().advance_clock(KERNEL_CONNECT_TIMEOUT);
+        cx.run_until_parked();
+        assert!(launch.now_or_never().is_some_and(|result| result.is_err()));
+        assert!(release.send(()).is_ok(), "the request is not given up");
+        cx.run_until_parked();
+
+        assert_eq!(
+            *requests.lock(),
+            ["POST /api/kernels", "DELETE /api/kernels/kernel-1"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_list_of_kernels_that_is_too_long_is_refused(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let kernelspecs = serde_json::json!({
+            "default": "python3",
+            "kernelspecs": {},
+        })
+        .to_string();
+        let padding = " ".repeat(MAX_KERNEL_SPECS_LENGTH);
+        server_that_answers(200, &format!("{kernelspecs}{padding}"), cx);
+        let server = RemoteServer {
+            base_url: "http://jupyter.invalid".to_string(),
+            token: "token".to_string(),
+        };
+
+        let listed = list_remote_kernelspecs(server, cx.update(|_, cx| cx.http_client()))
+            .await
+            .expect_err("the answer is too long");
+
+        assert!(format!("{listed:#}").contains("too long"), "{listed:#}");
     }
 
     #[gpui::test]

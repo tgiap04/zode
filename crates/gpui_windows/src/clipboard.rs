@@ -42,6 +42,19 @@ static CLIPBOARD_PNG_FORMAT: LazyLock<u32> =
 static CLIPBOARD_JPG_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("JFIF")));
 
+/// What a clipboard manager reads to leave an item alone, and what Windows
+/// reads to keep one out of its clipboard history and off other devices. The
+/// first needs only to be there; the other two hold a zero.
+static CLIPBOARD_EXCLUDE_FROM_MONITORS_FORMAT: LazyLock<u32> = LazyLock::new(|| {
+    register_clipboard_format(windows::core::w!(
+        "ExcludeClipboardContentFromMonitorProcessing"
+    ))
+});
+static CLIPBOARD_HISTORY_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("CanIncludeInClipboardHistory")));
+static CLIPBOARD_CLOUD_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("CanUploadToCloudClipboard")));
+
 static IMAGE_FORMATS_MAP: LazyLock<FxHashMap<u32, ImageFormat>> = LazyLock::new(|| {
     let mut map = FxHashMap::default();
     map.insert(*CLIPBOARD_PNG_FORMAT, ImageFormat::Png);
@@ -75,6 +88,39 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
 pub(crate) fn write_to_clipboard(item: ClipboardItem) -> Result<()> {
     let _clip = ClipboardGuard::open()?;
     unsafe { EmptyClipboard()? };
+    write_entries(&item)
+}
+
+/// Writes `item` so that Windows keeps it out of the clipboard history and
+/// does not send it to the user's other devices.
+pub(crate) fn write_secret_to_clipboard(item: ClipboardItem) -> Result<()> {
+    let _clip = ClipboardGuard::open()?;
+    unsafe { EmptyClipboard()? };
+    let no = [0u32];
+    for format in [
+        *CLIPBOARD_EXCLUDE_FROM_MONITORS_FORMAT,
+        *CLIPBOARD_HISTORY_FORMAT,
+        *CLIPBOARD_CLOUD_FORMAT,
+    ] {
+        set_clipboard_bytes(&no, format)?;
+    }
+    write_entries(&item)
+}
+
+/// Whether what is on the clipboard was written as a secret.
+#[cfg(test)]
+pub(crate) fn clipboard_holds_a_secret() -> bool {
+    use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
+    [
+        *CLIPBOARD_EXCLUDE_FROM_MONITORS_FORMAT,
+        *CLIPBOARD_HISTORY_FORMAT,
+        *CLIPBOARD_CLOUD_FORMAT,
+    ]
+    .into_iter()
+    .all(|format| unsafe { IsClipboardFormatAvailable(format).is_ok() })
+}
+
+fn write_entries(item: &ClipboardItem) -> Result<()> {
     for entry in item.entries() {
         match entry {
             ClipboardEntry::String(string) => write_string(string)?,

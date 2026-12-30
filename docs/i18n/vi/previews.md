@@ -65,7 +65,7 @@ Vài điều nên biết:
 - Thay đổi nào khiến lần mở sau file bị đọc với dấu phân cách khác (ví dụ một giá trị toàn dấu chấm phẩy trong file tách bằng dấu phẩy) sẽ được ghi trong dấu nháy; nếu vẫn chưa đủ thì bị từ chối, kèm thông báo.
 - File có hơn 500 cột chỉ hiện 500 cột đầu, kèm thông báo. Từ 500 cột trở lên, không chèn cột từ bảng được: hãy mở file dạng văn bản để thêm.
 - Trong file tách bằng tab, trường cuối để trống do bảng ghi sẽ được lưu thành `""`.
-- Với file lớn, bảng còn hiện giá trị cũ trong chốc lát sau khi bạn sửa, và lệnh chuyển đưa ra trong lúc đó bị bỏ qua.
+- File lớn hơn 1 MiB được đọc ở chế độ nền, nên sau khi bạn sửa, bảng còn hiện giá trị cũ trong chốc lát. Thay đổi bạn làm trong lúc bảng đang đuổi theo sẽ chờ rồi mới được thực hiện; phím chuyển lặp lại khi một lệnh chuyển còn đang làm dở thì bị bỏ qua. Nếu file cứ đổi liên tục, được tải lại hoặc bảng bị đóng trước đó, những gì đang chờ bị huỷ và một thông báo nói lý do: "file cứ đổi liên tục", "file đã được tải lại trước đó" hoặc "bảng đã bị đóng trước đó".
 - Hàng và cột được chuyển bằng menu hoặc bằng phím; chưa kéo thả được.
 - File không sửa được, ví dụ trong dự án chỉ-đọc, vẫn hiện bảng nhưng không có ô sửa và menu.
 

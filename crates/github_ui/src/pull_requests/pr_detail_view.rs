@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use editor::Editor;
+use futures::channel::oneshot;
 use github::{
     Comment, GithubBackend, GithubError, PullRequestDetails, Reactions, RepositoryVisibility,
 };
@@ -33,11 +34,13 @@ use crate::github_view_session::{
     SessionStamp, is_live_session, observe_session, replace_stale_tab, report_if_revoked,
     session_ended_message,
 };
+use crate::issues::issue_editor::beside_doubt;
 use crate::issues::{markdown_editor, target_line};
 use crate::markdown_composer::{MarkdownComposer, PreviewSource};
 use crate::pull_requests::merge_modal::{
     MergeAvailability, MergeDialog, merge_availability, merge_request,
 };
+use crate::pull_requests::pr_labels::short_oid;
 use crate::untrusted_text::reveal_hidden_characters;
 
 pub(crate) use lifecycle::Change;
@@ -103,6 +106,10 @@ pub struct PullRequestDetailView {
     /// Write and Preview tabs and the toolbar, around `comment_editor`.
     pub(crate) comment_composer: Option<Entity<MarkdownComposer>>,
     pub(crate) comment_error: Option<String>,
+    /// What a comment failed with when GitHub may have it all the same,
+    /// until one goes through: it goes with the text to a tab that replaces
+    /// this one.
+    pub(crate) comment_in_doubt: Option<String>,
     pub(crate) sending_comment: bool,
     pub(crate) comment_task: Option<Task<()>>,
     pub(crate) tab: PullRequestTab,
@@ -161,6 +168,53 @@ impl Item for PullRequestDetailView {
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<ui::Icon> {
         Some(ui::Icon::new(IconName::GitBranch))
     }
+
+    /// Closing drops the tab, and with it the tasks of its writes: it is held
+    /// until they have ended, and what they could not do is said outside it.
+    fn on_removed(&self, cx: &mut Context<Self>) {
+        if !self.is_writing() {
+            return;
+        }
+        let tab = cx.entity();
+        let mut already_shown = self.write_failures();
+        let (ended, end) = oneshot::channel();
+        let mut ended = Some(ended);
+        let subscription = cx.observe_self(move |this, _| {
+            if !this.is_writing()
+                && let Some(ended) = ended.take()
+            {
+                ended.send(()).ok();
+            }
+        });
+        cx.spawn(async move |_, cx| {
+            end.await.ok();
+            drop(subscription);
+            cx.update(|cx| {
+                // Moved to another pane, it was taken out of one and is
+                // still there to say it.
+                let open = tab
+                    .read(cx)
+                    .workspace
+                    .upgrade()
+                    .is_some_and(|workspace| workspace.read(cx).pane_for(&tab).is_some());
+                if open {
+                    return;
+                }
+                let key = tab.read(cx).key.clone();
+                // Counted off rather than looked up: a write that was still
+                // on its way may fail in the words of one already shown.
+                for failure in tab.read(cx).write_failures() {
+                    match already_shown.iter().position(|shown| *shown == failure) {
+                        Some(shown) => {
+                            already_shown.swap_remove(shown);
+                        }
+                        None => key.report_closed_tab_failure(&failure, cx),
+                    }
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 /// Brings the pull request's tab forward, or opens one under `session`, the
@@ -178,9 +232,9 @@ pub fn open_pull_request_detail(
     let existing = workspace
         .items_of_type::<PullRequestDetailView>(cx)
         .find(|view| view.read(cx).key == key);
-    // A review on its way when the sign-in ended is waited for in its own tab.
+    // A write on its way when the sign-in ended is waited for in its own tab.
     if let Some(existing) = &existing
-        && (!existing.read(cx).session_ended(cx) || existing.read(cx).review.sending.is_some())
+        && (!existing.read(cx).session_ended(cx) || existing.read(cx).is_writing())
     {
         workspace.activate_item(existing, true, true, window, cx);
         return existing.clone();
@@ -250,6 +304,7 @@ impl PullRequestDetailView {
             comment_editor: None,
             comment_composer: None,
             comment_error: None,
+            comment_in_doubt: None,
             sending_comment: false,
             comment_task: None,
             tab: PullRequestTab::default(),
@@ -272,6 +327,53 @@ impl PullRequestDetailView {
 
     pub fn key(&self) -> &DetailKey {
         &self.key
+    }
+
+    /// A write asked for from this tab has not been answered.
+    fn is_writing(&self) -> bool {
+        self.sending_comment
+            || self.state_change == StateChange::Sending
+            || self.review.sending.is_some()
+            || self.reactions.is_writing()
+            || !self.file_diffs.marking.is_empty()
+            || self
+                .review_threads
+                .controls
+                .values()
+                .any(|controls| controls.sending.is_some() || controls.resolving.is_some())
+    }
+
+    /// What the tab says its writes could not do.
+    fn write_failures(&self) -> Vec<String> {
+        // A review held back because the head moved sets no error: the page
+        // shows both commits, which a closed tab has to say in words.
+        let moved = self.review.moved.as_ref().map(|moved| {
+            tr!(
+                "Nothing was sent. The pull request moved on: its head is now {head}, and \
+                 your review is of {commit}.",
+                head = short_oid(&moved.head),
+                commit = short_oid(&moved.commit)
+            )
+        });
+        [
+            &self.comment_error,
+            &self.state_error,
+            &self.lifecycle_error,
+            &self.review.error,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(
+            self.review_threads
+                .controls
+                .values()
+                .filter_map(|controls| controls.error.as_ref()),
+        )
+        .chain(self.reactions.errors())
+        .chain(self.file_diffs.mark_errors.values())
+        .cloned()
+        .chain(moved)
+        .collect()
     }
 
     pub fn details(&self) -> Option<&PullRequestDetails> {
@@ -331,7 +433,10 @@ impl PullRequestDetailView {
         if !self.session_ended(cx) {
             return true;
         }
-        self.comment_error = Some(session_ended_message(mark("pull request")));
+        self.comment_error = Some(beside_doubt(
+            session_ended_message(mark("pull request")),
+            self.comment_in_doubt.as_deref(),
+        ));
         cx.notify();
         false
     }
@@ -572,6 +677,7 @@ impl PullRequestDetailView {
                 this.sending_comment = false;
                 match sent {
                     Ok(comment) => {
+                        this.comment_in_doubt = None;
                         editor.update(cx, |editor, cx| editor.clear(window, cx));
                         if let Some(composer) = &this.comment_composer {
                             composer.update(cx, |composer, cx| composer.back_to_write(cx));
@@ -589,7 +695,12 @@ impl PullRequestDetailView {
                     }
                     Err(error) => {
                         this.note_error(&error, cx);
-                        this.comment_error = Some(tr!("Could not send the comment: {error}", error))
+                        let message = tr!("Could not send the comment: {error}", error);
+                        if error.may_have_been_applied() {
+                            this.comment_in_doubt = Some(message.clone());
+                        }
+                        this.comment_error =
+                            Some(beside_doubt(message, this.comment_in_doubt.as_deref()));
                     }
                 }
                 cx.notify();

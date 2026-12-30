@@ -18,7 +18,7 @@ use gpui::{App, AppContext as _, AsyncApp, Global, Task, WindowHandle};
 use session::AppSession;
 use std::{
     fs::{File, TryLockError},
-    io::{IsTerminal as _, Write as _},
+    io::Write as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -183,6 +183,8 @@ pub(crate) fn already_running(data_folder: &Path) -> anyhow::Error {
 /// of one: reading from it there would stop the whole process.
 #[cfg(unix)]
 fn is_attended() -> bool {
+    use std::io::IsTerminal as _;
+
     // SAFETY: neither call takes a pointer or has any precondition.
     let in_foreground = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp() };
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && in_foreground

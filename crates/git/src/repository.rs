@@ -3465,6 +3465,13 @@ impl GitRepository for RealGitRepository {
             let git_binary_path =
                 git_binary_path.context(mark("git not found on $PATH, can't push"))?;
             let working_directory = working_directory?;
+            anyhow::ensure!(
+                !remote_name.starts_with('-'),
+                tr_message!(
+                    "`{name}` reads as an option, not a remote",
+                    name = remote_name
+                )
+            );
             let git = GitBinary::new(
                 git_binary_path,
                 working_directory,
@@ -3480,7 +3487,10 @@ impl GitRepository for RealGitRepository {
                     PushOptions::Force => "--force-with-lease",
                 }))
                 .arg(remote_name)
-                .arg(format!("{}:{}", branch_name, remote_branch_name))
+                // In full, or a branch named `+x` reads as "by force", and no name as "delete".
+                .arg(format!(
+                    "refs/heads/{branch_name}:refs/heads/{remote_branch_name}"
+                ))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -3510,6 +3520,20 @@ impl GitRepository for RealGitRepository {
             let git_binary_path =
                 git_binary_path.context(mark("git not found on $PATH, can't pull"))?;
             let working_directory = working_directory?;
+            anyhow::ensure!(
+                !remote_name.starts_with('-'),
+                tr_message!(
+                    "`{name}` reads as an option, not a remote",
+                    name = remote_name
+                )
+            );
+            // After a `:`, Git reads a local branch to write. No branch name holds one.
+            if let Some(name) = &branch_name {
+                anyhow::ensure!(
+                    !name.contains(':'),
+                    tr_message!("`{name}` is not a branch name", name)
+                );
+            }
             let git = GitBinary::new(
                 git_binary_path,
                 working_directory,
@@ -3526,7 +3550,8 @@ impl GitRepository for RealGitRepository {
 
             command
                 .arg(remote_name)
-                .args(branch_name)
+                // In full, or a branch named `+x` is read as `x`, by force.
+                .args(branch_name.map(|name| format!("refs/heads/{name}")))
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
 
@@ -4757,7 +4782,15 @@ async fn remove_without_junctions(
             .run(&status)
             .await
             .is_ok_and(|status| !status.is_empty());
-    if refuses || !path.is_dir() {
+    if refuses {
+        // Git is not run to say so: a tree committed or cleaned since would be
+        // removed with the junctions still on it.
+        anyhow::bail!(
+            "'{}' contains modified or untracked files, use --force to delete it",
+            path.display()
+        );
+    }
+    if !path.is_dir() {
         return git.run(remove).await.map(drop);
     }
     let had_checkout = path.join(".git").exists();
@@ -4782,8 +4815,12 @@ async fn remove_without_junctions(
     if lost.is_empty() {
         return Err(error);
     }
-    let lost = lost.iter().map(|path| path.display().to_string());
-    Err(error.context(tr_message!("The worktree was not removed, and these shared directories could not be linked again: {folders}", folders = lost.collect::<Vec<_>>().join(", "))))
+    let folders = lost
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(error.context(tr_message!("The worktree was not removed, and these shared directories could not be linked again: {folders}", folders)))
 }
 
 /// Read from the files Git keeps between steps: `REBASE_HEAD` and the like are
@@ -5801,6 +5838,7 @@ mod tests {
         repository.set_trusted(true);
         let worktree = directory.path().join("made/half");
 
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let result = repository
             .create_sparse_worktree(new_branch("half"), worktree.clone(), vec!["docs".into()])
             .await;
@@ -6332,6 +6370,62 @@ mod tests {
         }
     }
 
+    /// Git is not run with the junctions still on a worktree it was seen to
+    /// refuse: what made it dirty can be committed in between.
+    #[cfg(windows)]
+    #[gpui::test]
+    async fn test_a_worktree_seen_to_be_dirty_is_not_handed_to_git(cx: &mut TestAppContext) {
+        let (directory, repo, _) = repository_with_one_commit(cx).await;
+        let main = directory.path().to_path_buf();
+        smol::fs::write(main.join(".gitignore"), "/target/\n")
+            .await
+            .unwrap();
+        git_in(&repo, &["add", ".gitignore"]).await;
+        git_in(&repo, &["commit", "-q", "-m", "ignores target"]).await;
+        smol::fs::create_dir(main.join("target")).await.unwrap();
+        smol::fs::write(main.join("target/built"), "shared")
+            .await
+            .unwrap();
+        let trees = tempfile::tempdir().unwrap();
+        let tree = trees.path().join("tree");
+        let address = tree.to_string_lossy().into_owned();
+        git_in(&repo, &["worktree", "add", "-q", "--detach", &address]).await;
+        let carried = repo
+            .carry_ignored_files(main.clone(), tree.clone(), vec!["target".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(carried.linked, ["target"]);
+        smol::fs::write(tree.join("new"), "untracked")
+            .await
+            .unwrap();
+
+        // `--force` stands for a tree that came clean after the check, which
+        // Git would remove with the junction still on it.
+        let remove: Vec<OsString> = ["worktree", "remove", "--force", "--", address.as_str()]
+            .map(OsString::from)
+            .into();
+        let git = repo.git_binary().unwrap();
+        let refusal = remove_without_junctions(&git, &remove, &tree, false)
+            .await
+            .expect_err("the refusal is what the caller gets")
+            .to_string();
+
+        assert!(
+            refusal.contains("contains modified or untracked files"),
+            "{refusal}"
+        );
+        assert!(tree.join("file").exists());
+        assert_eq!(
+            std::fs::read_to_string(tree.join("target/built")).unwrap(),
+            "shared",
+            "the junction is still there"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("target/built")).unwrap(),
+            "shared"
+        );
+    }
+
     /// `main` pushed to a bare remote, with `topic` there as well and not here.
     async fn repository_with_a_remote(
         cx: &mut TestAppContext,
@@ -6352,6 +6446,209 @@ mod tests {
         let name = format!("refs/heads/{branch}");
         git_in(repo, &["rev-parse", "--verify", &name]).await;
         git_in(repo, &["for-each-ref", "--format=%(upstream)", &name]).await
+    }
+
+    async fn push_to_origin(
+        repo: &RealGitRepository,
+        branch: &str,
+        remote_branch: &str,
+        options: Option<PushOptions>,
+        cx: &mut TestAppContext,
+    ) -> Result<RemoteCommandOutput> {
+        let mut env = checkpoint_author_envs();
+        // Set, so that no askpass session is started for a remote on disk.
+        env.insert("GIT_ASKPASS".into(), "false".into());
+        repo.push(
+            branch.into(),
+            remote_branch.into(),
+            "origin".into(),
+            options,
+            AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {}),
+            Arc::new(env),
+            cx.to_async(),
+        )
+        .await
+    }
+
+    async fn tip_on_origin(repo: &RealGitRepository, branch: &str) -> String {
+        let name = format!("refs/heads/{branch}");
+        let listed = git_in(repo, &["ls-remote", "origin", &name]).await;
+        listed
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// In a short refspec a leading `+` reads as "by force", and nothing before
+    /// the `:` as "delete".
+    #[gpui::test]
+    async fn test_a_branch_name_cannot_force_or_delete_in_a_push(cx: &mut TestAppContext) {
+        let (_dir, _remote, repo) = repository_with_a_remote(cx).await;
+        let behind = git_in(&repo, &["rev-parse", "main"]).await;
+        git_in(&repo, &["branch", "+x", &behind]).await;
+        // What `+x` forces out when it is not named in full.
+        git_in(&repo, &["branch", "x", &behind]).await;
+        let ahead = commit_file(&repo, "file", "ahead", "ahead")
+            .await
+            .to_string();
+        git_in(&repo, &["push", "-q", "origin", "main:x-remote"]).await;
+
+        let pushed = push_to_origin(&repo, "+x", "x-remote", None, cx).await;
+        assert_eq!(tip_on_origin(&repo, "x-remote").await, ahead);
+        let error = pushed.expect_err("+x is behind x-remote").to_string();
+        assert!(error.contains("rejected"), "{error}");
+
+        let pushed = push_to_origin(&repo, "", "x-remote", None, cx).await;
+        assert_eq!(tip_on_origin(&repo, "x-remote").await, ahead);
+        assert!(pushed.is_err(), "there is no branch to push");
+
+        push_to_origin(&repo, "+x", "x-remote", Some(PushOptions::Force), cx)
+            .await
+            .expect("the user asked for it to be forced");
+        assert_eq!(tip_on_origin(&repo, "x-remote").await, behind);
+
+        push_to_origin(&repo, "+x", "+x", Some(PushOptions::SetUpstream), cx)
+            .await
+            .expect("a new branch is published");
+        assert_eq!(tip_on_origin(&repo, "+x").await, behind);
+        assert_eq!(upstream_of(&repo, "+x").await, "refs/remotes/origin/+x");
+    }
+
+    async fn pull_from_origin(
+        repo: &RealGitRepository,
+        branch: &str,
+        rebase: bool,
+        cx: &mut TestAppContext,
+    ) -> Result<RemoteCommandOutput> {
+        let mut env = checkpoint_author_envs();
+        // Set, so that no askpass session is started for a remote on disk.
+        env.insert("GIT_ASKPASS".into(), "false".into());
+        repo.pull(
+            Some(branch.into()),
+            "origin".into(),
+            rebase,
+            AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {}),
+            Arc::new(env),
+            cx.to_async(),
+        )
+        .await
+    }
+
+    #[gpui::test]
+    async fn test_a_remote_name_is_not_read_as_an_option(cx: &mut TestAppContext) {
+        let (_dir, _remote, repo) = repository_with_a_remote(cx).await;
+        let mut env = checkpoint_author_envs();
+        // Set, so that no askpass session is started for a remote on disk.
+        env.insert("GIT_ASKPASS".into(), "false".into());
+        let env = Arc::new(env);
+
+        let pushed = repo
+            .push(
+                "main".into(),
+                "main".into(),
+                "--dry-run".into(),
+                None,
+                AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {}),
+                env.clone(),
+                cx.to_async(),
+            )
+            .await;
+        let refusal = pushed.err().expect("an option is no remote").to_string();
+        assert!(refusal.contains("reads as an option"), "{refusal}");
+
+        let pulled = repo
+            .pull(
+                Some("main".into()),
+                "--rebase".into(),
+                false,
+                AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {}),
+                env,
+                cx.to_async(),
+            )
+            .await;
+        let refusal = pulled.err().expect("an option is no remote").to_string();
+        assert!(refusal.contains("reads as an option"), "{refusal}");
+    }
+
+    #[gpui::test]
+    async fn test_a_branch_name_cannot_point_a_pull_at_another_ref(cx: &mut TestAppContext) {
+        let (_dir, _remote, repo) = repository_with_a_remote(cx).await;
+        git_in(&repo, &["config", "pull.rebase", "false"]).await;
+        let base = git_in(&repo, &["rev-parse", "main"]).await;
+        git_in(&repo, &["checkout", "-q", "-b", "x"]).await;
+        commit_file(&repo, "of-x", "x", "on x").await;
+        git_in(&repo, &["push", "-q", "origin", "refs/heads/x"]).await;
+        git_in(&repo, &["checkout", "-q", "-b", "+x", &base]).await;
+        let theirs = commit_file(&repo, "of-plus-x", "+x", "on +x")
+            .await
+            .to_string();
+        git_in(
+            &repo,
+            &["push", "-q", "origin", "refs/heads/+x:refs/heads/+x"],
+        )
+        .await;
+        git_in(&repo, &["reset", "-q", "--hard", &base]).await;
+        git_in(&repo, &["update-ref", "-d", "refs/remotes/origin/+x"]).await;
+
+        pull_from_origin(&repo, "+x", false, cx)
+            .await
+            .expect("+x is ahead");
+        assert_eq!(head(&repo).await, theirs);
+        assert_eq!(
+            git_in(&repo, &["rev-parse", "refs/remotes/origin/+x"]).await,
+            theirs
+        );
+
+        // A short name is looked for among the tags first.
+        git_in(
+            &repo,
+            &["push", "-q", "origin", "refs/heads/x:refs/tags/+x"],
+        )
+        .await;
+        pull_from_origin(&repo, "+x", false, cx)
+            .await
+            .expect("there is nothing new on the branch");
+        assert_eq!(head(&repo).await, theirs);
+
+        // After a `:`, Git reads a local branch to write.
+        let pulled = pull_from_origin(&repo, "main:other", false, cx).await;
+        assert_eq!(git_in(&repo, &["branch", "--list", "other"]).await, "");
+        assert!(pulled.is_err(), "no branch name holds a `:`");
+    }
+
+    #[gpui::test]
+    async fn test_a_pull_merges_or_rebases_and_follows_the_remote_branch(cx: &mut TestAppContext) {
+        for rebase in [false, true] {
+            let (_dir, _remote, repo) = repository_with_a_remote(cx).await;
+            git_in(&repo, &["config", "pull.rebase", "false"]).await;
+            let base = git_in(&repo, &["rev-parse", "main"]).await;
+            let theirs = commit_file(&repo, "theirs", "theirs", "theirs")
+                .await
+                .to_string();
+            git_in(&repo, &["push", "-q", "origin", "main"]).await;
+            git_in(&repo, &["reset", "-q", "--hard", &base]).await;
+            git_in(&repo, &["update-ref", "refs/remotes/origin/main", &base]).await;
+            let ours = commit_file(&repo, "ours", "ours", "ours").await.to_string();
+
+            pull_from_origin(&repo, "main", rebase, cx)
+                .await
+                .expect("the two do not conflict");
+
+            assert_eq!(
+                git_in(&repo, &["rev-parse", "refs/remotes/origin/main"]).await,
+                theirs
+            );
+            let parents = git_in(&repo, &["log", "-1", "--format=%P"]).await;
+            let subject = git_in(&repo, &["log", "-1", "--format=%s"]).await;
+            if rebase {
+                assert_eq!(parents, theirs);
+                assert_eq!(subject, "ours");
+            } else {
+                assert_eq!(parents, format!("{ours} {theirs}"));
+                assert!(subject.starts_with("Merge branch 'main' of "), "{subject}");
+            }
+        }
     }
 
     /// A push goes where a branch tracks: one that tracked its base would put
@@ -6560,6 +6857,23 @@ mod tests {
             git_in(&repo, &["log", "-1", "--format=%s"]).await,
             "Merge branch 'side'"
         );
+    }
+
+    /// The panel asks for these to tell whether an operation is still stopped
+    /// where it was, so they have to answer while one is and fail otherwise.
+    #[gpui::test]
+    async fn test_the_commit_a_rebase_is_stopped_on_can_be_asked_for(cx: &mut TestAppContext) {
+        let (_dir, repo, side) = diverged(cx).await;
+        let stopped_on = || repo.show("REBASE_HEAD^{commit}".into());
+        assert!(stopped_on().await.is_err(), "nothing is stopped");
+
+        git_in(&repo, &["checkout", "side"]).await;
+        assert!(!run_in(&repo, &["rebase", "main"]).await.status.success());
+        let commit = stopped_on().await.unwrap();
+        assert_eq!(commit.sha.as_ref(), side.to_string());
+        assert_eq!(commit.message.lines().next(), Some("side change"));
+        let onto = repo.show("HEAD^{commit}".into()).await.unwrap();
+        assert_eq!(onto.sha.as_ref(), head(&repo).await);
     }
 
     #[gpui::test]

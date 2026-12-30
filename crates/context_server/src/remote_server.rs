@@ -516,6 +516,11 @@ pub async fn forward(
             return Ok(None);
         };
         let explanation = match &error {
+            RemoteError::SignInNeeded(_) if server.access.is_none() => {
+                "The server refused the request (401). Check the headers saved for it, or sign \
+                 in, in Zode: Manage Agents, MCP Servers."
+                    .to_string()
+            }
             RemoteError::SignInNeeded(_) => {
                 "Nobody is signed in to this server any more. Sign in again in Zode: Manage \
                  Agents, MCP Servers."

@@ -8,7 +8,8 @@
 //! many small outputs cost what one large output costs.
 //!
 //! What a kernel sends while it runs, and what the user types, is guarded against
-//! a crash and nothing else: it is shown as an editor's REPL always showed it.
+//! a crash and against text that never stops, and nothing else: it is shown as an
+//! editor's REPL always showed it.
 
 use std::{
     collections::HashSet,
@@ -28,6 +29,11 @@ use pulldown_cmark::{CowStr, Event, Parser, Tag};
 /// screen of its text only, so that reading more of it than this changes nothing
 /// that is seen; drawn outside a terminal, this much takes half of `DRAWN_BUDGET`.
 pub(crate) const MAX_TEXT_LENGTH: usize = 1024 * 1024;
+
+/// The most that is kept of what a running kernel printed in one output, in bytes.
+/// Far above what is drawn or scrolled through, as all that is kept is also what
+/// gets saved and copied.
+pub(crate) const MAX_STREAM_TEXT_LENGTH: usize = 8 * MAX_TEXT_LENGTH;
 
 /// Tags in the HTML of one output. The conversion takes time with the square of
 /// how deep tags are nested, and nothing nests deeper than there are tags: at this
@@ -429,17 +435,40 @@ pub(crate) fn cost_of_table(rows: usize, columns: usize, text_length: usize) -> 
 /// The end of a text that is too long to show whole, from the start of a line if
 /// there is one, and whether anything is left out.
 pub(crate) fn end_of_text(text: &str) -> (&str, bool) {
-    if text.len() <= MAX_TEXT_LENGTH {
+    end_within(text, MAX_TEXT_LENGTH)
+}
+
+fn end_within(text: &str, length: usize) -> (&str, bool) {
+    if text.len() <= length {
         return (text, false);
     }
     let end = text
-        .get(text.ceil_char_boundary(text.len() - MAX_TEXT_LENGTH)..)
+        .get(text.ceil_char_boundary(text.len() - length)..)
         .unwrap_or_default();
     let from_a_line = end
         .split_once('\n')
         .map(|(_, lines)| lines)
         .filter(|lines| !lines.is_empty());
     (from_a_line.unwrap_or(end), true)
+}
+
+/// Adds `more` to what a stream printed. Says whether its beginning was dropped.
+pub(crate) fn append_to_stream(text: &mut String, more: &str) -> bool {
+    if text.len().saturating_add(more.len()) <= MAX_STREAM_TEXT_LENGTH {
+        text.push_str(more);
+        return false;
+    }
+    // Cut well below the limit, so that what is kept is not moved again for each
+    // line that follows.
+    let kept_length = MAX_STREAM_TEXT_LENGTH / 4 * 3;
+    if more.len() >= kept_length {
+        *text = end_within(more, kept_length).0.to_string();
+    } else {
+        let dropped = text.len() - end_within(text, kept_length - more.len()).0.len();
+        text.drain(..dropped);
+        text.push_str(more);
+    }
+    true
 }
 
 /// The beginning of a text that is too long to show whole, and whether anything
@@ -1053,6 +1082,53 @@ mod tests {
         let one_line = "a".to_string() + &"é".repeat(MAX_TEXT_LENGTH);
         let (beginning, is_cut) = beginning_of_text(&one_line);
         assert!(is_cut && beginning.len() == MAX_TEXT_LENGTH - 1);
+    }
+
+    #[test]
+    fn test_a_stream_keeps_the_end_of_what_it_printed() {
+        let line = "é".repeat(499) + "\n";
+        let mut text = "first line\n".to_string();
+        let mut printed = text.clone();
+        while printed.len() + line.len() <= MAX_STREAM_TEXT_LENGTH {
+            assert!(!append_to_stream(&mut text, &line));
+            printed.push_str(&line);
+        }
+        let filled = "x".repeat(MAX_STREAM_TEXT_LENGTH - printed.len());
+        assert!(!append_to_stream(&mut text, &filled));
+        printed.push_str(&filled);
+        assert!(text == printed, "text within the limit is changed");
+        assert_eq!(text.len(), MAX_STREAM_TEXT_LENGTH);
+
+        assert!(append_to_stream(&mut text, "\nthe result"));
+        printed.push_str("\nthe result");
+        assert!(text.len() <= MAX_STREAM_TEXT_LENGTH, "{}", text.len());
+        assert!(text.len() > MAX_STREAM_TEXT_LENGTH / 2, "{}", text.len());
+        assert!(
+            printed.ends_with(&text),
+            "something else than the end is kept"
+        );
+        assert!(text.starts_with('é') && text.ends_with("\nthe result"));
+        // Room is left, so that the text is not moved for each line that follows.
+        assert!(!append_to_stream(&mut text, &line));
+    }
+
+    #[test]
+    fn test_a_stream_of_one_long_line_is_cut_between_characters() {
+        // Characters of two bytes, on both sides of an odd number of bytes.
+        for first in ["", "a"] {
+            let mut text = first.to_string();
+            let long = "é".repeat(MAX_STREAM_TEXT_LENGTH);
+            assert!(append_to_stream(&mut text, &long));
+            assert!(text.len() <= MAX_STREAM_TEXT_LENGTH, "{}", text.len());
+            assert!(text.len() > MAX_STREAM_TEXT_LENGTH / 2, "{}", text.len());
+            assert!(long.ends_with(&text));
+
+            let mut text = first.to_string() + &"é".repeat(MAX_STREAM_TEXT_LENGTH / 2);
+            assert!(append_to_stream(&mut text, "ü".repeat(64).as_str()));
+            assert!(text.len() <= MAX_STREAM_TEXT_LENGTH, "{}", text.len());
+            assert!(text.len() > MAX_STREAM_TEXT_LENGTH / 2, "{}", text.len());
+            assert!(text.starts_with('é') && text.ends_with(&"ü".repeat(64)));
+        }
     }
 
     #[test]

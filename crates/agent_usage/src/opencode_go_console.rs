@@ -6,12 +6,14 @@
 use i18n::{Message, mark, tr_message};
 use std::time::Duration;
 
+use chrono::Utc;
 use http_client::http::{HeaderName, HeaderValue};
 
 use crate::{
     Balance, Failure, FailureKind, Money, Outcome, Reading, UsageWindow,
     opencode_go::UNREACHED,
     opencode_go_console_reply::{self as reply, Status},
+    retry_after,
     usage_agents::Reach,
     usage_balance::UnreadBalance,
     usage_http::{self, Reply},
@@ -98,7 +100,7 @@ impl Console<'_> {
         let status = reply.status.as_u16();
         if !reply.status.is_success() {
             return Err(refused(
-                status,
+                &reply,
                 tr_message!("Workspaces fetch failed ({status})", status),
             ));
         }
@@ -134,7 +136,7 @@ impl Console<'_> {
         }
         if !reply.status.is_success() {
             return Err(refused(
-                status,
+                &reply,
                 tr_message!("Usage fetch failed ({status})", status),
             ));
         }
@@ -169,7 +171,7 @@ impl Console<'_> {
             match plan {
                 Ok(Some(windows)) => return Ok(reading(windows, balance)),
                 Ok(None) => balance_alone = balance_alone.or(balance.ok()),
-                Err(failure) => failed = Some(failure),
+                Err(failure) => failed = Some(failure.keeping_wait(failed)),
             }
         }
         if let Some(balance) = balance_alone {
@@ -197,13 +199,19 @@ fn header(value: &str) -> Result<HeaderValue, Failure> {
     })
 }
 
-fn refused(status: u16, message: Message) -> Failure {
-    let kind = match status {
-        401 | 403 => FailureKind::StaleToken,
-        429 => FailureKind::RateLimited,
-        _ => FailureKind::Server,
-    };
-    Failure::new(kind, message)
+fn refused(reply: &Reply, message: Message) -> Failure {
+    match reply.status.as_u16() {
+        401 | 403 => Failure::new(FailureKind::StaleToken, message),
+        429 => {
+            let now = Utc::now();
+            let wait = reply
+                .retry_after
+                .as_deref()
+                .and_then(|value| retry_after::parse(value, now));
+            Failure::new(FailureKind::RateLimited, message).retry_after(wait, now)
+        }
+        _ => Failure::new(FailureKind::Server, message),
+    }
 }
 
 /// Reads with `pasted`, the cookie the user saved, in the workspace set as

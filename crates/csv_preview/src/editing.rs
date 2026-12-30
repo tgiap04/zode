@@ -276,6 +276,29 @@ fn reads_back(text: &str, delimiter: Delimiter, extension: Option<&str>) -> bool
     detected == delimiter || fields(detected) == fields(delimiter)
 }
 
+/// Whether the file with `edits` made to it, opened again, is split by `delimiter`. Unlike
+/// [`keeps_delimiter`] this parses nothing, and so can only tell that there is nothing to check.
+pub(crate) fn is_split_alike(
+    text: &str,
+    edits: &[TextEdit],
+    delimiter: Delimiter,
+    extension: Option<&str>,
+) -> bool {
+    detect_delimiter(&apply(text, edits), extension) == delimiter
+}
+
+/// The first of `candidates` that [`keeps_delimiter`].
+pub(crate) fn first_that_keeps_delimiter(
+    text: &str,
+    candidates: Vec<Vec<TextEdit>>,
+    delimiter: Delimiter,
+    extension: Option<&str>,
+) -> Option<Vec<TextEdit>> {
+    candidates
+        .into_iter()
+        .find(|edits| keeps_delimiter(text, edits, delimiter, extension))
+}
+
 /// Whether `edits` leave a file that is opened by the delimiter the table writes it with. A file
 /// that would already be opened otherwise is not held to that.
 pub(crate) fn keeps_delimiter(

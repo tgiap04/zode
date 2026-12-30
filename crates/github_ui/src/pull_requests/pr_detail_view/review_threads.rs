@@ -2,14 +2,17 @@
 //! and marking them resolved or not.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use editor::Editor;
 use github::{GithubError, GithubResult, ReviewThread, ReviewThreadComment};
-use gpui::{AppContext as _, Context, Entity, Focusable as _, Task, Window};
+use gpui::{App, AppContext as _, Context, Entity, Focusable as _, Task, Window};
+use language::LanguageRegistry;
 
 use super::PullRequestDetailView;
 use crate::github_markdown::GithubMarkdown;
 use crate::github_view_session::session_ended_message;
+use crate::issues::issue_editor::beside_doubt;
 use crate::issues::markdown_editor;
 use crate::markdown_composer::{MarkdownComposer, PreviewSource};
 use i18n::{mark, t, tr};
@@ -31,6 +34,33 @@ pub(crate) struct ReplyBox {
     pub open: bool,
 }
 
+/// A reply box, for the tab that replaces the one it is in.
+pub(super) struct ReplyDraft {
+    thread_id: String,
+    text: String,
+    open: bool,
+    unfolded: bool,
+    in_doubt: Option<String>,
+}
+
+fn new_reply_box(
+    text: &str,
+    open: bool,
+    languages: Option<Arc<LanguageRegistry>>,
+    source: PreviewSource,
+    window: &mut Window,
+    cx: &mut Context<PullRequestDetailView>,
+) -> ReplyBox {
+    let placeholder = t("Reply (markdown). ⌘↩ or Ctrl-↩ sends it.");
+    let editor = markdown_editor(2, placeholder, text, languages, window, cx);
+    let composer = cx.new(|_| MarkdownComposer::new(editor.clone(), source).unframed());
+    ReplyBox {
+        editor,
+        composer,
+        open,
+    }
+}
+
 /// What the user has going on in a thread, kept apart from what GitHub says
 /// so that reading the threads again does not lose it.
 #[derive(Default)]
@@ -39,6 +69,10 @@ pub(crate) struct ThreadControls {
     pub sending: Option<Task<()>>,
     pub resolving: Option<Task<()>>,
     pub error: Option<String>,
+    /// What a reply failed with when GitHub may have it all the same, until
+    /// a reply goes through: a later refusal says nothing of that one, and
+    /// sent again without this warning it could be posted twice.
+    pub reply_in_doubt: Option<String>,
     /// A resolved thread that was opened to be read.
     pub unfolded: bool,
 }
@@ -68,6 +102,24 @@ impl ReviewThreads {
             .iter()
             .filter(|shown| !shown.thread.is_resolved)
             .count()
+    }
+
+    /// The reply boxes that are open, or closed over something typed.
+    pub(super) fn reply_drafts(&self, cx: &App) -> Vec<ReplyDraft> {
+        self.controls
+            .iter()
+            .filter_map(|(thread_id, controls)| {
+                let reply = controls.reply.as_ref()?;
+                let text = reply.editor.read(cx).text(cx);
+                (reply.open || !text.is_empty()).then(|| ReplyDraft {
+                    thread_id: thread_id.clone(),
+                    text,
+                    open: reply.open,
+                    unfolded: controls.unfolded,
+                    in_doubt: controls.reply_in_doubt.clone(),
+                })
+            })
+            .collect()
     }
 
     fn thread(&self, id: &str) -> Option<&ReviewThread> {
@@ -253,25 +305,33 @@ impl PullRequestDetailView {
     /// Opens the thread's reply box, with what was typed there before.
     pub fn start_reply(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let languages = self.languages.clone();
-        let source = PreviewSource {
-            repository: self.key.repository.clone(),
-            backend: self.backend.clone(),
-            session: self.session.clone(),
-        };
+        let source = self.preview_source();
         let controls = self.review_threads.controls_mut(thread_id);
-        let reply = controls.reply.get_or_insert_with(|| {
-            let placeholder = t("Reply (markdown). ⌘↩ or Ctrl-↩ sends it.");
-            let editor = markdown_editor(2, placeholder, "", languages, window, cx);
-            let composer = cx.new(|_| MarkdownComposer::new(editor.clone(), source).unframed());
-            ReplyBox {
-                editor,
-                composer,
-                open: true,
-            }
-        });
+        let reply = controls
+            .reply
+            .get_or_insert_with(|| new_reply_box("", true, languages, source, window, cx));
         reply.open = true;
         window.focus(&reply.editor.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// Makes the reply boxes of the tab this one replaces again.
+    pub(super) fn take_reply_drafts(
+        &mut self,
+        drafts: Vec<ReplyDraft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for draft in drafts {
+            let languages = self.languages.clone();
+            let source = self.preview_source();
+            let reply = new_reply_box(&draft.text, draft.open, languages, source, window, cx);
+            let controls = self.review_threads.controls_mut(&draft.thread_id);
+            controls.reply = Some(reply);
+            controls.unfolded = draft.unfolded;
+            controls.error = draft.in_doubt.clone();
+            controls.reply_in_doubt = draft.in_doubt;
+        }
     }
 
     pub fn close_reply(&mut self, thread_id: &str, cx: &mut Context<Self>) {
@@ -298,7 +358,10 @@ impl PullRequestDetailView {
             return;
         }
         if session_ended {
-            controls.error = Some(session_ended_message(mark("pull request")));
+            controls.error = Some(beside_doubt(
+                session_ended_message(mark("pull request")),
+                controls.reply_in_doubt.as_deref(),
+            ));
             cx.notify();
             return;
         }
@@ -331,8 +394,15 @@ impl PullRequestDetailView {
         let controls = self.review_threads.controls_mut(thread_id);
         controls.sending = None;
         match answer {
-            Err(error) => controls.error = Some(tr!("Could not send the reply: {error}", error)),
+            Err(error) => {
+                let message = tr!("Could not send the reply: {error}", error);
+                if error.may_have_been_applied() {
+                    controls.reply_in_doubt = Some(message.clone());
+                }
+                controls.error = Some(beside_doubt(message, controls.reply_in_doubt.as_deref()));
+            }
             Ok(comment) => {
+                controls.reply_in_doubt = None;
                 // Changed since it was sent, it is the start of another.
                 if let Some(reply) = &mut controls.reply
                     && reply.editor.read(cx).text(cx) == sent

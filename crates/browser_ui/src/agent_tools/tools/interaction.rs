@@ -1,6 +1,6 @@
 //! Acting on a page: clicks, typing, keys and scripts.
 
-use super::{MAX_WAIT, POLL_INTERVAL, annotations, check, checked_ref, run, text};
+use super::{MAX_WAIT, POLL_INTERVAL, annotations, check, checked_ref, from_the_page, run, text};
 use crate::agent_tools::{
     agent_tabs::{AgentTabs, settle},
     page_scripts,
@@ -154,13 +154,20 @@ impl McpServerTool for Eval {
             // reason to keep waiting: the page has already let go of it.
             if let Some(result) = run(&tab, &page_scripts::eval_result(id), cx).await? {
                 if let Some(error) = result.get("error").and_then(|error| error.as_str()) {
-                    anyhow::bail!("The script threw: {error}");
+                    anyhow::bail!(from_the_page(
+                        "The script threw; its error and stack",
+                        error
+                    ));
                 }
                 let value = result
                     .get("ok")
                     .and_then(|value| value.as_str())
                     .unwrap_or("undefined");
-                return Ok(text(value));
+                let url = tab.read_with(cx, |tab, _| tab.url().to_string());
+                return Ok(text(from_the_page(
+                    &format!("Results of the script on {url}"),
+                    value,
+                )));
             }
             cx.background_executor().timer(POLL_INTERVAL).await;
             waited += POLL_INTERVAL;

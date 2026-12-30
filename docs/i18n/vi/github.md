@@ -190,6 +190,8 @@ Thẻ **Stack** ghi pull request đang mở mà pull request này dựa lên (nh
 
 Mỗi thay đổi trên pull request chỉ được gửi một lần. Nếu câu trả lời của GitHub bị mất và Zode không biết thay đổi đã được thực hiện hay chưa, Zode báo cho bạn và đọc lại pull request; các nút trong tab không gửi thêm gì cho đến khi đọc lại thành công. Chưa được thì bấm **Reload**.
 
+Đóng tab issue hay pull request không huỷ bình luận hoặc thay đổi đang được gửi đi. Nếu sau đó nó thất bại, một thông báo nêu repository và số. Đăng nhập lại không thay tab đang gửi dở thứ gì đó. Câu trả lời và bình luận bạn đã gõ vẫn còn khi bạn mở lại, kèm cảnh báo nếu một trong số đó có thể đã được đăng.
+
 ## An toàn
 
 Nội dung issue và pull request do người khác viết, nên Zode hiển thị cẩn thận:

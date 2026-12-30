@@ -27,6 +27,7 @@ Chế độ hạn chế chặn:
 - Cài đặt dự án (`.zode/settings.json`) không được phân tích và áp dụng
 - Language server không được cài và chạy
 - MCP server không được cài và chạy
+- Task có [hook worktree](./tasks.md#worktree-hooks) không được chạy
 
 ## Cấu hình tin cậy rộng cho worktree
 

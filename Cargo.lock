@@ -2345,7 +2345,6 @@ dependencies = [
  "i18n",
  "issue_trackers",
  "log",
- "markdown",
  "menu",
  "parking_lot",
  "project",
@@ -6292,6 +6291,7 @@ dependencies = [
 name = "git_graph"
 version = "0.1.0"
 dependencies = [
+ "agent_ui",
  "anyhow",
  "collections",
  "db",
@@ -6318,6 +6318,7 @@ dependencies = [
  "time",
  "ui",
  "workspace",
+ "zode_actions",
 ]
 
 [[package]]
@@ -8233,7 +8234,6 @@ dependencies = [
  "i18n",
  "issue_trackers",
  "log",
- "markdown",
  "menu",
  "parking_lot",
  "project",
@@ -8245,7 +8245,6 @@ dependencies = [
  "time",
  "ui",
  "ui_input",
- "url",
  "util",
  "uuid",
  "workspace",

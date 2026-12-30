@@ -3,13 +3,14 @@
 use editor::{Editor, EditorEvent, EditorMode, MultiBuffer, actions::SelectAll};
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
 use language::Buffer;
+use text::BufferSnapshot;
 use ui::SharedString;
 use workspace::item::ItemEvent;
 
 use crate::{
     CsvPreviewView,
     selection::{CellPosition, Movement},
-    table_writes::WriteFailure,
+    table_writes::{TableChange, WriteFailure},
     targets::CellTarget,
 };
 
@@ -17,6 +18,9 @@ pub(crate) struct CellEditor {
     pub cell: CellPosition,
     pub target: CellTarget,
     original: SharedString,
+    /// What the editor was opened with, when the table had yet to show something of its own. The
+    /// original is only what it showed then, so whatever is typed counts, even the same again.
+    opened_with: Option<BufferSnapshot>,
     pub editor: Entity<Editor>,
     _subscription: Subscription,
 }
@@ -24,8 +28,18 @@ pub(crate) struct CellEditor {
 impl CellEditor {
     /// What was typed, if it differs from the value the editor was opened on.
     pub(crate) fn changed_value(&self, cx: &ui::App) -> Option<String> {
-        let value = self.editor.read(cx).text(cx);
-        (value != self.original.as_ref()).then_some(value)
+        let editor = self.editor.read(cx);
+        let value = editor.text(cx);
+        let is_typed_in = || {
+            let buffer = editor.buffer().read(cx).as_singleton();
+            let opened_with = self.opened_with.as_ref();
+            opened_with
+                .zip(buffer)
+                .is_some_and(|(opened_with, buffer)| {
+                    buffer.read(cx).version() != *opened_with.version()
+                })
+        };
+        (value != self.original.as_ref() || is_typed_in()).then_some(value)
     }
 }
 
@@ -50,8 +64,11 @@ impl CsvPreviewView {
         let Some(aimed) = self.resolve_aim(cx) else {
             return;
         };
-        let cell = match self.find_cell(&aimed) {
-            Ok(record_index) => self.cell_at(record_index, aimed.column),
+        let (cell, unshown) = match self.find_cell(&aimed) {
+            Ok(record_index) => (
+                self.cell_at(record_index, aimed.column),
+                self.unshown_value(record_index, aimed.column),
+            ),
             Err(failure) => {
                 self.report_unwritten(failure, None, cx);
                 return;
@@ -64,7 +81,7 @@ impl CsvPreviewView {
         let Some(target) = self.cell_target(cell) else {
             return;
         };
-        let original = self.cell_value(cell);
+        let original = unshown.map_or_else(|| self.cell_value(cell), SharedString::from);
         let editor = cx.new(|cx| {
             // The buffer starts out holding the value: filling an empty one would be a step that
             // undo takes back, leaving the cell empty.
@@ -79,6 +96,11 @@ impl CsvPreviewView {
             editor.select_all(&SelectAll, window, cx);
             editor
         });
+        let opened_with = self
+            .has_unshown_changes()
+            .then(|| editor.read(cx).buffer().read(cx).as_singleton())
+            .flatten()
+            .map(|buffer| buffer.read(cx).text_snapshot());
         let subscription = cx.subscribe_in(&editor, window, Self::handle_cell_editor_event);
         window.focus(&editor.focus_handle(cx), cx);
         self.selected = Some(cell);
@@ -89,6 +111,7 @@ impl CsvPreviewView {
             cell,
             target,
             original,
+            opened_with,
             editor,
             _subscription: subscription,
         });
@@ -131,7 +154,8 @@ impl CsvPreviewView {
     }
 
     /// Writes the value being edited, if there is one and it differs. A value that cannot be
-    /// written is reported along with what was typed, and why is returned.
+    /// written is reported along with what was typed, and why is returned; one that has to wait
+    /// is reported when its turn comes.
     pub(crate) fn commit_edit(
         &mut self,
         window: &mut Window,
@@ -139,14 +163,17 @@ impl CsvPreviewView {
     ) -> Option<WriteFailure> {
         let cell_editor = self.end_editing(window, cx)?;
         let failure = cell_editor.changed_value(cx).and_then(|value| {
-            let failure = self
-                .write_cell(&cell_editor.target, &value, window, cx)
-                .err()?;
+            let change = TableChange::Cell {
+                target: cell_editor.target.clone(),
+                value: value.clone(),
+                is_typed: true,
+            };
+            let failure = self.write(change, window, cx).err()?;
             self.report_unwritten(failure, Some(value), cx);
             Some(failure)
         });
         // A write still to be shown brings the rows up to date then.
-        if self.own_write.is_none() {
+        if self.own_write.is_none() && self.waiting.is_empty() {
             self.release_edited_row(cx);
         }
         failure
@@ -182,7 +209,7 @@ impl CsvPreviewView {
             if row != cell_editor.cell.row {
                 self.scroll_to_row(row, cx);
             }
-            cell_editor.cell.row = row;
+            cell_editor.cell = CellPosition::new(row, cell_editor.target.column);
             self.cell_editor = Some(cell_editor);
             return;
         }

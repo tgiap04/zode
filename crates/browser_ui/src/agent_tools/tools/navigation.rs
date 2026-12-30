@@ -1,7 +1,8 @@
 //! Opening, reading, waiting on and closing the agent's tabs.
 
 use super::{
-    MAX_ANSWER_BYTES, MAX_WAIT, POLL_INTERVAL, annotations, checked, checked_ref, run, text,
+    MAX_ANSWER_BYTES, MAX_WAIT, POLL_INTERVAL, annotations, checked, checked_ref, fenced, notice,
+    run, text,
 };
 use crate::{
     agent_tools::{agent_tabs::AgentTabs, page_scripts},
@@ -17,7 +18,6 @@ use context_server::{
 use gpui::{AppContext as _, AsyncApp};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::time::Duration;
 
 /// Open a web page in a browser tab inside Zode, beside your agent tab, and wait for it to load. Later calls reuse your tab unless new_tab is set. Only http and https addresses; a bare host such as localhost:3000 works too. Call browser_snapshot next to read the page.
 #[derive(Deserialize, JsonSchema)]
@@ -74,11 +74,13 @@ impl McpServerTool for Snapshot {
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
         };
+        // The script ran among the page's own, so the address is asked of the tab.
+        let url = tab.read_with(cx, |tab, _| tab.url().to_string());
+        let contents = format!("Title: {}\n\n{}", field("title"), field("text"));
         let mut snapshot = format!(
-            "URL: {}\nTitle: {}\n\n{}",
-            field("url"),
-            field("title"),
-            field("text")
+            "{}\nURL: {url}\n{}",
+            notice("Title and contents of the page"),
+            fenced(&contents)
         );
         if answer.get("truncated").and_then(|value| value.as_bool()) == Some(true) {
             snapshot.push_str("\n… The page is longer; this is its first part.");
@@ -208,27 +210,34 @@ impl McpServerTool for WaitFor {
     }
 
     async fn run(&self, input: WaitForInput, cx: &mut AsyncApp) -> Result<ToolResponse<()>> {
+        // One limit for the whole call: a page in a loop or held by a dialog
+        // never answers the script it was asked to run.
+        let deadline = cx.background_executor().timer(MAX_WAIT);
         let tab = self.0.shown(cx).await?;
         let script = page_scripts::has_text(&input.text);
-        let mut waited = Duration::ZERO;
-        loop {
-            let found = tab
-                .read_with(cx, |tab, cx| {
-                    tab.run_page_script(&script, MAX_ANSWER_BYTES, cx)
-                })
-                .await
-                .ok()
-                .flatten();
-            if found.as_deref() == Some("yes") {
-                return Ok(text(format!("{:?} is on the page.", input.text)));
+        let appeared = std::pin::pin!(async {
+            loop {
+                let found = tab
+                    .read_with(cx, |tab, cx| {
+                        tab.run_page_script(&script, MAX_ANSWER_BYTES, cx)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                if found.as_deref() == Some("yes") {
+                    return;
+                }
+                cx.background_executor().timer(POLL_INTERVAL).await;
             }
-            anyhow::ensure!(
-                waited < MAX_WAIT,
+        });
+        match futures::future::select(appeared, deadline).await {
+            futures::future::Either::Left(_) => {
+                Ok(text(format!("{:?} is on the page.", input.text)))
+            }
+            futures::future::Either::Right(_) => Err(anyhow::anyhow!(
                 "{:?} did not appear within 30 seconds",
                 input.text
-            );
-            cx.background_executor().timer(POLL_INTERVAL).await;
-            waited += POLL_INTERVAL;
+            )),
         }
     }
 }

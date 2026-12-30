@@ -92,6 +92,14 @@ impl TestTerminal {
             .to_string()
     }
 
+    /// How many cells show part of an image, scrollback included.
+    fn image_cell_count(&self) -> usize {
+        (self.term.topmost_line().0..self.term.screen_lines() as i32)
+            .flat_map(|line| (0..self.term.columns()).map(move |column| (line, column)))
+            .filter(|(line, column)| self.image_cell(*line, *column).is_some())
+            .count()
+    }
+
     fn cursor(&self) -> (i32, usize) {
         let point = self.term.grid().cursor.point;
         (point.line.0, point.column.0)
@@ -1333,4 +1341,149 @@ fn deleting_images_has_a_share_of_time_of_its_own_and_stops_with_it() {
     terminal.feed("\x1b_Ga=d\x1b\\");
     assert!(terminal.images.placement(shown).is_none());
     assert!(terminal.filter.placer.delete_budget.spent > Duration::ZERO);
+}
+
+#[test]
+fn a_kitty_transfer_left_unfinished_is_dropped_when_the_program_ends() {
+    let data = base64(&png(10, 20, [1, 2, 3, 255]));
+    let (first, last) = data.split_at(8);
+    let begun = format!("\x1b_Ga=T,f=100,i=2,m=1;{first}\x1b\\");
+    let ended = format!("\x1b_Gm=0;{last}\x1b\\");
+
+    let mut terminal = TestTerminal::new(8, 4);
+    terminal.feed(&begun);
+    terminal.filter.program_ended();
+    terminal.feed(&ended);
+    assert!(terminal.images.state.lock().images.is_empty());
+    assert_eq!(terminal.image_cell_count(), 0);
+    assert!(terminal.take_replies().is_empty());
+
+    // One that was over before the program was is there to stay.
+    let mut terminal = TestTerminal::new(8, 4);
+    terminal.feed(format!("{begun}{ended}"));
+    terminal.filter.program_ended();
+    assert_eq!(terminal.image_row(0), "00 .. .. .. .. .. .. ..");
+    assert_eq!(terminal.images.state.lock().images.len(), 1);
+}
+
+#[test]
+fn a_kitty_transfer_left_unfinished_is_dropped_when_pictures_go_off() {
+    let data = base64(&png(10, 20, [1, 2, 3, 255]));
+    let (first, last) = data.split_at(8);
+    let mut terminal = TestTerminal::new(8, 4);
+    terminal.feed(format!("\x1b_Ga=T,f=100,i=2,m=1;{first}\x1b\\"));
+    terminal.images.set_enabled(false);
+    terminal.feed("text");
+    terminal.images.set_enabled(true);
+    terminal.feed(format!("\x1b_Gm=0;{last}\x1b\\"));
+    assert!(terminal.images.state.lock().images.is_empty());
+    assert_eq!(terminal.image_cell_count(), 0);
+}
+
+#[test]
+fn a_kitty_transfer_left_unfinished_is_dropped_by_a_reset() {
+    let data = base64(&png(10, 20, [1, 2, 3, 255]));
+    let (first, last) = data.split_at(8);
+    let begun = format!("\x1b_Ga=T,f=100,i=2,m=1;{first}\x1b\\");
+    let ended = format!("\x1b_Gm=0;{last}\x1b\\");
+
+    for chunks in [
+        vec![begun.clone(), "\x1bc".to_string(), ended.clone()],
+        vec![format!("{begun}\x1bc{ended}")],
+    ] {
+        let mut terminal = TestTerminal::new(8, 4);
+        for chunk in &chunks {
+            terminal.feed(chunk);
+        }
+        assert!(terminal.images.state.lock().images.is_empty(), "{chunks:?}");
+        assert_eq!(terminal.image_cell_count(), 0, "{chunks:?}");
+        assert!(terminal.take_replies().is_empty(), "{chunks:?}");
+    }
+
+    // One that was over before the reset is cleared off the screen with the
+    // text, and can still be shown by its name.
+    let mut terminal = TestTerminal::new(8, 4);
+    terminal.feed(format!("{begun}{ended}"));
+    terminal.feed("\x1bc");
+    assert_eq!(terminal.image_cell_count(), 0);
+    assert_eq!(terminal.images.state.lock().images.len(), 1);
+    terminal.feed("\x1b_Ga=p,i=2,q=1\x1b\\");
+    assert_eq!(terminal.image_row(0), "00 .. .. .. .. .. .. ..");
+}
+
+/// Cells in the largest picture a screen of 512 by 64 can be given.
+const SCREENFUL: usize = 512 * 64;
+
+#[test]
+fn placements_fill_only_so_many_cells_in_one_chunk_of_output() {
+    let mut terminal = TestTerminal::new(512, 64);
+    terminal.feed(kitty_png("a=t,f=100,i=1,q=2", 10, 20));
+
+    // One below the other, so that each cell is filled once.
+    let show = "\x1b_Ga=p,i=1,c=512,r=64\x1b\\\r\n";
+    terminal.feed(format!("{}{}", show.repeat(40), iterm_file(10, 20)));
+
+    assert_eq!(terminal.image_cell_count(), 32 * SCREENFUL);
+    let mut expected = vec!["\x1b_Gi=1;OK\x1b\\".to_string(); 32];
+    expected.extend(vec![
+        "\x1b_Gi=1;EBUSY:too many images in one piece of output\x1b\\"
+            .to_string();
+        8
+    ]);
+    assert_eq!(terminal.take_replies(), expected);
+    // The one with no name that came after could never be shown later.
+    assert_eq!(terminal.images.state.lock().images.len(), 1);
+
+    // The next chunk has a share of its own.
+    terminal.feed(show);
+    assert_eq!(terminal.take_replies(), ["\x1b_Gi=1;OK\x1b\\"]);
+    assert_eq!(terminal.image_cell_count(), 33 * SCREENFUL);
+}
+
+#[test]
+fn placements_that_leave_the_cursor_where_it_is_are_counted_as_the_screen_they_fill() {
+    let mut terminal = TestTerminal::new(512, 64);
+    terminal.feed(kitty_png("a=t,f=100,i=1,q=2", 10, 20));
+
+    // Far larger than the screen, each a cell to the right of the last.
+    terminal.feed("\x1b_Ga=p,i=1,c=4095,r=1024,C=1\x1b\\\x1b[C".repeat(40));
+
+    let replies = terminal.take_replies();
+    let shown = replies.iter().filter(|reply| reply.ends_with(";OK\x1b\\"));
+    assert_eq!((shown.count(), replies.len()), (32, 40));
+}
+
+#[test]
+fn an_image_that_leaves_the_cursor_where_it_is_fills_no_more_rows_than_the_screen_has() {
+    let mut terminal = TestTerminal::new(8, 4);
+    terminal.feed(kitty_png("a=t,f=100,i=1,q=2", 10, 20));
+    terminal.feed(format!(
+        "\x1b_Ga=p,i=1,c=2,r=10,C=1,q=2\x1b\\{}",
+        "\r\n".repeat(10)
+    ));
+    assert_eq!(terminal.image_cell_count(), 2 * 4);
+}
+
+#[test]
+fn a_placement_taken_away_before_it_is_drawn_leaves_the_cells_as_they_were() {
+    let mut terminal = TestTerminal::new(8, 4);
+    terminal.feed(kitty_png("a=t,f=100,i=1,q=2", 10, 20));
+    terminal.feed("\x1b[2;1Hwxyz\x1b[H");
+    terminal.feed("\x1b_Ga=p,i=1,c=4,r=2,C=1,q=2\x1b\\\x1b_Ga=d\x1b\\");
+
+    assert_eq!(terminal.image_cell_count(), 0);
+    assert_eq!(terminal.text(0), "");
+    assert_eq!(terminal.text(1), "wxyz");
+}
+
+#[test]
+fn a_placement_pushed_out_by_later_ones_of_its_image_is_not_drawn() {
+    let mut terminal = TestTerminal::new(300, 2);
+    terminal.feed(kitty_png("a=t,f=100,i=1,q=2", 10, 20));
+    terminal.feed("\x1b_Ga=p,i=1,C=1,q=2\x1b\\\x1b[C".repeat(MAX_PLACEMENTS_PER_IMAGE + 1));
+
+    assert_eq!(terminal.image_cell(0, 0), None);
+    assert_eq!(terminal.text(0), "");
+    assert!(terminal.image_cell(0, 1).is_some());
+    assert_eq!(terminal.image_cell_count(), MAX_PLACEMENTS_PER_IMAGE);
 }

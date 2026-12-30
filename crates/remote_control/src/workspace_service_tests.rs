@@ -34,8 +34,9 @@ use util::path;
 
 use crate::{
     file_browse::{BrowseError, FileBrowser},
+    workspace_changes::MAX_LISTED_CHANGES,
     workspace_git::RefusingAskPass,
-    workspace_service::{MAX_FILE_DIFF_BYTES, carry_out, look},
+    workspace_service::{MAX_FILE_DIFF_BYTES, carry_out, look, place_of},
     workspace_usage::accounts,
     workspace_writes::WriteOutcome,
 };
@@ -460,6 +461,82 @@ async fn nothing_is_discarded_that_the_device_did_not_see(cx: &mut TestAppContex
     assert_eq!(fixture.states(cx).await, []);
 }
 
+/// Staging and unstaging save what is open and unsaved first, which would put
+/// on disk, and in the index, what the device was never shown.
+#[gpui::test]
+async fn nothing_with_unsaved_edits_is_staged_or_unstaged(cx: &mut TestAppContext) {
+    let (fs, fixture) = fake_repository(cx).await;
+    let buffer = fixture
+        .project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/work/edited.txt"), cx)
+        })
+        .await
+        .expect("opens");
+    let both = paths(&["new.txt", "edited.txt"]);
+    let alone = paths(&["edited.txt"]);
+    let other = paths(&["new.txt"]);
+
+    for is_staging in [true, false] {
+        let change = |paths: &[String]| {
+            let paths = paths.to_vec();
+            if is_staging {
+                WorkspaceChange::Stage { paths }
+            } else {
+                WorkspaceChange::Unstage { paths }
+            }
+        };
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "typed ")], None, cx));
+        let before = fixture.states(cx).await;
+        for files in [&both, &alone] {
+            let refused = fixture
+                .change(change(files), cx)
+                .await
+                .expect_err("it is not saved");
+            assert_eq!(refused.code, workspace_error::CHANGED);
+            assert!(refused.message.contains("unsaved"), "{refused:?}");
+        }
+        assert_eq!(fixture.states(cx).await, before, "none of them");
+        assert_eq!(
+            fs.load(path!("/work/edited.txt").as_ref())
+                .await
+                .expect("reads"),
+            "after\n"
+        );
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), "typed after\n");
+            assert!(buffer.is_dirty());
+        });
+
+        fixture
+            .change(change(&other), cx)
+            .await
+            .expect("one that is not named holds nothing up");
+        buffer
+            .update(cx, |buffer, cx| buffer.reload(cx))
+            .await
+            .expect("reloads");
+        fixture
+            .change(change(&alone), cx)
+            .await
+            .expect("a file that is open and saved is taken");
+        let expected = if is_staging {
+            StagedState::All
+        } else {
+            StagedState::None
+        };
+        let states = fixture.states(cx).await;
+        for name in ["edited.txt", "new.txt"] {
+            assert!(
+                states
+                    .iter()
+                    .any(|(path, _, staged)| path == name && *staged == expected),
+                "{name}: {states:?}"
+            );
+        }
+    }
+}
+
 /// Another git job of the repository runs first, for as long as it likes.
 #[gpui::test]
 async fn a_discard_looks_at_the_files_when_its_turn_comes(cx: &mut TestAppContext) {
@@ -581,6 +658,162 @@ async fn nothing_is_committed_that_the_device_did_not_see(cx: &mut TestAppContex
     assert_eq!(head(&work, "HEAD~1"), before);
 }
 
+/// Opens the folder `nested` of a repository with a change staged in it and,
+/// by `stage_hidden`, one that a device there is not shown. A commit is refused
+/// until `hidden` is unstaged again.
+async fn a_commit_waits_for(
+    hidden: &str,
+    stage_hidden: impl FnOnce(&Path),
+    cx: &mut TestAppContext,
+) {
+    let root = tempfile::tempdir().expect("a folder");
+    let work = real_repository(&dunce::canonicalize(root.path()).expect("a real path"));
+    std::fs::write(work.join("nested/file.txt"), "after\n").expect("written");
+    git(&work, &["add", "."]);
+    stage_hidden(&work);
+    let fixture = open_real(&work.join("nested"), cx).await;
+    let before = head(&work, "HEAD");
+    let index = git(&work, &["ls-files", "--stage"]);
+
+    let refused = fixture
+        .commit("Fix", cx)
+        .await
+        .expect_err("it was not shown");
+    assert_eq!(refused.code, workspace_error::REFUSED);
+    assert!(refused.message.contains("not shown"), "{refused:?}");
+    assert_eq!(head(&work, "HEAD"), before);
+    assert_eq!(git(&work, &["ls-files", "--stage"]), index);
+
+    git(&work, &["reset", "--quiet", "--", hidden]);
+    fixture.rescan(cx).await;
+    fixture.commit("Fix", cx).await.expect("commits");
+    assert_eq!(head(&work, "HEAD~1"), before);
+    assert_eq!(
+        git(&work, &["show", "--format=", "--name-only"]),
+        "nested/file.txt"
+    );
+}
+
+#[gpui::test]
+async fn nothing_is_committed_while_a_file_outside_the_folder_is_staged(cx: &mut TestAppContext) {
+    a_commit_waits_for(
+        "other.txt",
+        |work| {
+            std::fs::write(work.join("other.txt"), "other\n").expect("written");
+            git(work, &["add", "other.txt"]);
+        },
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn nothing_is_committed_while_a_private_file_is_staged(cx: &mut TestAppContext) {
+    a_commit_waits_for(
+        "nested/.env",
+        |work| {
+            std::fs::write(work.join("nested/.env"), "SECRET=1\n").expect("written");
+            git(work, &["add", "--force", "nested/.env"]);
+        },
+        cx,
+    )
+    .await;
+}
+
+/// A repository may tell `git diff` to say nothing of its submodules, which a
+/// commit takes all the same.
+#[gpui::test]
+async fn nothing_is_committed_while_a_submodule_git_is_told_to_overlook_is_staged(
+    cx: &mut TestAppContext,
+) {
+    a_commit_waits_for(
+        "vendor",
+        |work| {
+            let entry = format!("160000,{},vendor", head(work, "HEAD"));
+            git(work, &["update-index", "--add", "--cacheinfo", &entry]);
+            git(work, &["config", "diff.ignoreSubmodules", "all"]);
+        },
+        cx,
+    )
+    .await;
+}
+
+/// Here the folder has not heard yet of a file git has staged: what is listed
+/// comes from a fake disk, and what is staged from git itself.
+#[gpui::test]
+async fn nothing_is_committed_that_was_staged_before_the_listing_knew_of_it(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().expect("a folder");
+    let work = real_repository(&dunce::canonicalize(root.path()).expect("a real path"));
+    let fs = fake_disk_at(&work, cx).await;
+    let fixture = Fixture::open(fs.clone(), &work, cx).await;
+    let stage = WorkspaceChange::Stage {
+        paths: paths(&["new.txt"]),
+    };
+    fixture.change(stage, cx).await.expect("stages");
+    for name in ["new.txt", "late.txt"] {
+        std::fs::write(work.join(name), "new\n").expect("written");
+        git(&work, &["add", name]);
+    }
+    let before = head(&work, "HEAD");
+
+    let changes = fixture.changes(cx).await;
+    let refused = fixture
+        .change(commit("Fix", &changes), cx)
+        .await
+        .expect_err("it was not shown");
+    assert_eq!(refused.code, workspace_error::REFUSED);
+    assert!(refused.message.contains("not shown"), "{refused:?}");
+
+    fs.insert_file(work.join("late.txt"), b"new\n".to_vec())
+        .await;
+    fixture.rescan(cx).await;
+    assert_eq!(
+        code(fixture.change(commit("Fix", &changes), cx).await),
+        workspace_error::CHANGED,
+        "that listing did not have it"
+    );
+    assert_eq!(head(&work, "HEAD"), before);
+    fixture.commit("Fix", cx).await.expect("commits");
+    assert_eq!(
+        git(&work, &["show", "--format=", "--name-only"]),
+        "late.txt\nnew.txt"
+    );
+}
+
+#[gpui::test]
+async fn nothing_is_committed_that_was_cut_from_a_long_listing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().expect("a folder");
+    let work = real_repository(&dunce::canonicalize(root.path()).expect("a real path"));
+    let fs = fake_disk_at(&work, cx).await;
+    let many: serde_json::Map<String, serde_json::Value> = (0..MAX_LISTED_CHANGES)
+        .map(|index| (format!("a{index:04}.txt"), json!("new\n")))
+        .collect();
+    fs.insert_tree(&work, many.into()).await;
+    let fixture = Fixture::open(fs, &work, cx).await;
+    let stage = WorkspaceChange::Stage {
+        paths: paths(&["new.txt"]),
+    };
+    fixture.change(stage, cx).await.expect("stages");
+    std::fs::write(work.join("new.txt"), "new\n").expect("written");
+    git(&work, &["add", "new.txt"]);
+    let before = head(&work, "HEAD");
+
+    let changes = fixture.changes(cx).await;
+    assert!(changes.truncated);
+    assert_eq!(changes.staged_elsewhere, 1);
+    let refused = fixture
+        .change(commit("Fix", &changes), cx)
+        .await
+        .expect_err("it was not shown");
+    assert_eq!(refused.code, workspace_error::REFUSED);
+    assert!(refused.message.contains("not shown"), "{refused:?}");
+    assert_eq!(head(&work, "HEAD"), before);
+}
+
 /// Has `script` run before every commit in `work`.
 fn pre_commit_hook(work: &Path, script: &str) {
     let hook = work.join(".git/hooks/pre-commit");
@@ -609,6 +842,41 @@ async fn what_a_hook_says_of_a_commit_is_passed_on(cx: &mut TestAppContext) {
     assert_eq!(error.code, workspace_error::REFUSED);
     assert!(error.message.contains("the linter said no"), "{error:?}");
     assert_eq!(head(&work, "HEAD"), before);
+}
+
+/// A hook runs for as long as it likes, and may stage what it likes.
+#[gpui::test]
+async fn nothing_is_committed_once_a_hook_stages_what_the_device_may_not_see(
+    cx: &mut TestAppContext,
+) {
+    let root = tempfile::tempdir().expect("a folder");
+    let work = real_repository(&dunce::canonicalize(root.path()).expect("a real path"));
+    std::fs::write(work.join("nested/file.txt"), "after\n").expect("written");
+    git(&work, &["add", "."]);
+    std::fs::write(work.join("other.txt"), "other\n").expect("written");
+    pre_commit_hook(&work, "git add other.txt");
+    let fixture = open_real(&work.join("nested"), cx).await;
+    let before = head(&work, "HEAD");
+    let refused = fixture
+        .commit("Fix", cx)
+        .await
+        .expect_err("it was not shown");
+    assert_eq!(refused.code, workspace_error::REFUSED);
+    assert!(refused.message.contains("not shown"), "{refused:?}");
+    assert_eq!(head(&work, "HEAD"), before);
+
+    // What it stages of the folder itself is committed, as ever.
+    git(&work, &["reset", "--quiet", "--", "other.txt"]);
+    pre_commit_hook(
+        &work,
+        "echo made > nested/made.txt\ngit add nested/made.txt",
+    );
+    fixture.rescan(cx).await;
+    fixture.commit("Fix", cx).await.expect("commits");
+    assert_eq!(
+        git(&work, &["show", "--format=", "--name-only"]),
+        "nested/file.txt\nnested/made.txt"
+    );
 }
 
 /// Waits in real time, for what other processes do.
@@ -826,6 +1094,43 @@ async fn a_folder_that_is_not_open_is_not_found(cx: &mut TestAppContext) {
                 "{root:?}"
             );
         }
+    }
+}
+
+#[gpui::test]
+async fn only_what_is_open_has_a_place_of_its_own(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+    });
+    let files = cx.new(FileBrowser::new);
+    let fs = fake_disk(cx).await;
+    fs.insert_tree(path!("/plain"), json!({ "note.txt": "note\n" }))
+        .await;
+    fs.insert_tree(path!("/loose"), json!({ "note.txt": "note\n" }))
+        .await;
+    let open = [path!("/work"), path!("/plain"), path!("/loose/note.txt")].map(Path::new);
+    let project = Project::test(fs, open, cx).await;
+    cx.run_until_parked();
+    // They are listed in the order they were loaded, which is not the one given.
+    let [repository, plain, loose] = open.map(|path| {
+        project.read_with(cx, |project, cx| {
+            let worktree = project
+                .visible_worktrees(cx)
+                .find(|worktree| worktree.read(cx).abs_path().as_ref() == path)
+                .expect("it is open");
+            worktree.read(cx).id().to_proto().to_string()
+        })
+    });
+    let place = |root: &str| cx.update(|cx| place_of(&files, root, cx));
+
+    let directory = place(&repository).expect("it is open");
+    assert_eq!(Path::new(&directory), Path::new(path!("/work")));
+    for root in [&plain, &loose] {
+        assert_eq!(place(root).expect("it is open"), *root);
+    }
+    for root in ["999".to_string(), format!("{repository:0>65}")] {
+        assert_eq!(code(place(&root)), error_code::NOT_FOUND, "{root}");
     }
 }
 

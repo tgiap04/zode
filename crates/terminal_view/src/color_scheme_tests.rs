@@ -294,6 +294,103 @@ async fn the_config_is_laid_over_its_theme(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_file_that_was_picked_names_a_theme_by_name_only(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    let elsewhere = home().join("elsewhere").join("Night");
+    fs.insert_tree(
+        home(),
+        json!({
+            "bundled": { "Night": NIGHT },
+            "elsewhere": { "Night": NIGHT },
+            "picked": {
+                "by-name": "theme = Night\nforeground = #123456\n",
+                "in-home": "theme = ~/elsewhere/Night\nforeground = #123456\n",
+                "absolute": format!("theme = {}\nforeground = #123456\n", elsewhere.display()),
+                "other-machine":
+                    "theme = \\\\attacker.example\\share\\Night\nforeground = #123456\n",
+            },
+        }),
+    )
+    .await;
+    async fn picked(fs: &FakeFs, name: &str) -> anyhow::Result<TerminalColorScheme> {
+        let source = SchemeSource::GhosttyFile(home().join("picked").join(name));
+        let loaded = load_scheme(fs, &locations(), source, false, &mut Vec::new()).await?;
+        Ok(loaded.colors)
+    }
+
+    let colors = picked(&fs, "by-name").await.expect("a theme in a folder");
+    assert_eq!(colors.background, some("#101010"));
+    assert_eq!(colors.foreground, some("#123456"));
+
+    // The file can come from anywhere, so it does not say which file is read.
+    for name in ["in-home", "absolute", "other-machine"] {
+        let error = picked(&fs, name).await.expect_err(name);
+        assert!(
+            format!("{error:#}").contains("a theme in a theme folder"),
+            "{name}: {error:#}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_users_own_config_names_a_file_on_this_machine_only(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    let elsewhere = home().join("elsewhere").join("Night");
+    fs.insert_tree(home(), json!({ "elsewhere": { "Night": NIGHT } }))
+        .await;
+    async fn own(fs: &FakeFs, theme: &str) -> anyhow::Result<TerminalColorScheme> {
+        let source = SchemeSource::GhosttyConfig {
+            name: "Ghostty config",
+            colors: TerminalColorScheme::default(),
+            theme: some(theme),
+        };
+        let loaded = load_scheme(fs, &locations(), source, false, &mut Vec::new()).await?;
+        Ok(loaded.colors)
+    }
+
+    for theme in ["~/elsewhere/Night", &elsewhere.display().to_string()] {
+        let colors = own(&fs, theme).await.expect(theme);
+        assert_eq!(colors.background, some("#101010"), "{theme}");
+    }
+
+    // Windows asks the machine such a path names to sign the user in.
+    for theme in [
+        r"\\attacker.example\share\Night",
+        r"~/\\attacker.example\share\Night",
+        r"\\?\UNC\attacker.example\share\Night",
+        r"\\.\pipe\Night",
+    ] {
+        let error = own(&fs, theme).await.expect_err(theme);
+        if cfg!(windows) {
+            assert!(
+                format!("{error:#}").contains("not a file on this machine"),
+                "{theme}: {error:#}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[gpui::test]
+async fn a_theme_name_is_not_a_path_on_another_drive(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(home(), json!({ "bundled": { "Night": NIGHT } }))
+        .await;
+    let source = SchemeSource::GhosttyConfig {
+        name: "Ghostty config",
+        colors: TerminalColorScheme::default(),
+        theme: some("C:Night"),
+    };
+    let error = load_scheme(fs.as_ref(), &locations(), source, false, &mut Vec::new())
+        .await
+        .expect_err("a path, not a name");
+    assert!(
+        format!("{error:#}").contains("not a theme name"),
+        "{error:#}"
+    );
+}
+
+#[gpui::test]
 async fn a_file_that_cannot_be_used_is_named_with_the_reason(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(

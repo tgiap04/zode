@@ -13,6 +13,7 @@ use crate::{
 use anyhow::Result;
 use serde_json::Value;
 use std::{
+    cell::OnceCell,
     collections::{HashMap, HashSet},
     io::{ErrorKind, Read as _},
     path::{Path, PathBuf},
@@ -24,7 +25,7 @@ use std::{
 const SESSION_CAP: usize = 1000;
 /// Bytes read from each end of a transcript to list it.
 const LIST_BYTES: u64 = 256 * 1024;
-/// Bytes of one transcript read for a search or a count.
+/// Bytes of one transcript read for a count.
 const WHOLE_BYTES: u64 = 64 * 1024 * 1024;
 /// A transcript kept as one document is read whole, and only up to this.
 const DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
@@ -449,17 +450,38 @@ impl<F: Format> SessionProvider for FileProvider<F> {
         let Some(path) = session.log_path.as_deref() else {
             return Ok(None);
         };
-        let mut said = Vec::new();
-        let mut messages = Messages::new(|_, text| said.push(text));
-        Self::each_value(path, Part::Head(WHOLE_BYTES), |value| {
+        // Each message is looked in as soon as it is whole, so that reading
+        // ends at the first hit or with the budget.
+        let found = OnceCell::new();
+        let mut messages = Messages::new(|_, text| {
+            if !search.is_cancelled()
+                && let Some(snippet) = search.snippet_in(&text)
+            {
+                found.get_or_init(|| TranscriptHit { snippet });
+            }
+        });
+        let mut read = |value: Value| {
             if let Some(entry) = F::entry(&value) {
                 messages.take(entry);
             }
-            !search.is_cancelled()
-        })?;
+            found.get().is_none() && !search.is_cancelled()
+        };
+        if F::is_document(path) {
+            // One document cannot be read in part: it is paid for before it is
+            // opened.
+            let length = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+            if search.spend(length.min(DOCUMENT_BYTES + 1)) {
+                Self::each_value(path, Part::Head(WHOLE_BYTES), read)?;
+            }
+        } else {
+            search.read_transcript(path, |line| match serde_json::from_str(line) {
+                Ok(value) => read(value),
+                Err(_) => true,
+            })?;
+        }
         messages.flush();
         drop(messages);
-        search.search_texts(said.into_iter().map(Ok))
+        Ok(found.into_inner())
     }
 
     fn resume_command(&self, session: &SessionSummary, fork: Fork) -> Option<AgentCommand> {

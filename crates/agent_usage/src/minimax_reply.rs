@@ -6,7 +6,7 @@ use i18n::{Message, mark, tr_message};
 use serde_json::Value;
 
 use crate::{
-    Failure, FailureKind, UsageWindow, WindowKind, usage_http::Reply,
+    Failure, FailureKind, UsageWindow, WindowKind, retry_after, usage_http::Reply,
     usage_outside_text::first_line_without,
 };
 
@@ -33,6 +33,10 @@ impl Sent {
     }
 }
 
+fn refusal(status: u16) -> Message {
+    tr_message!("MiniMax usage fetch failed ({status})", status)
+}
+
 pub(crate) fn invalid() -> Failure {
     Failure::new(FailureKind::Parse, mark("Invalid MiniMax usage response"))
 }
@@ -48,12 +52,15 @@ pub(crate) fn windows(
     match reply.status.as_u16() {
         200..=299 => {}
         401 | 403 => return Err(sent.expired()),
-        status => {
-            return Err(Failure::new(
-                FailureKind::Server,
-                tr_message!("MiniMax usage fetch failed ({status})", status),
-            ));
+        429 => {
+            let now = Utc::now();
+            let wait = reply
+                .retry_after
+                .as_deref()
+                .and_then(|value| retry_after::parse(value, now));
+            return Err(Failure::new(FailureKind::RateLimited, refusal(429)).retry_after(wait, now));
         }
+        status => return Err(Failure::new(FailureKind::Server, refusal(status))),
     }
     let payload: Value = serde_json::from_slice(&reply.body).map_err(|_| invalid())?;
     if !payload.is_object() {

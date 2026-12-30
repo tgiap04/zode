@@ -89,7 +89,7 @@ use std::{
     cmp::{self, min},
     fmt::Display,
     ops::{Deref, RangeInclusive},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitStatus,
     sync::{
         Arc,
@@ -608,6 +608,7 @@ impl TerminalBuilder {
             local_process: options.local_process,
             vi_mode_enabled: false,
             is_remote_terminal: options.is_remote_terminal,
+            started_on_host: None,
             last_mouse_move_time: Instant::now(),
             recent_pty_output: VecDeque::new(),
             program_copy: None,
@@ -880,6 +881,7 @@ impl TerminalBuilder {
                 kept_process: None,
                 vi_mode_enabled: false,
                 is_remote_terminal,
+                started_on_host: None,
                 last_mouse_move_time: Instant::now(),
                 recent_pty_output: VecDeque::new(),
                 program_copy: None,
@@ -1508,6 +1510,9 @@ pub struct Terminal {
     task: Option<TaskState>,
     vi_mode_enabled: bool,
     is_remote_terminal: bool,
+    /// `None` unless Zode started this on a remote host; then the folder it was
+    /// started in, when one was named.
+    started_on_host: Option<Option<PathBuf>>,
     local_process: Option<LocalProcess>,
     /// What runs in a terminal that [`LocalProcess::kept`] is set for.
     kept_process: Option<Arc<PtyProcessInfo>>,
@@ -3416,6 +3421,26 @@ impl Terminal {
         Some(self.template.shell.shell_kind(cfg!(windows)))
     }
 
+    /// Says that Zode started this on a remote host, in `folder` when one was
+    /// named.
+    pub fn set_started_on_host(&mut self, folder: Option<PathBuf>) {
+        self.started_on_host = Some(folder);
+    }
+
+    /// The folder on the remote host this was started in. What runs in it may
+    /// have changed folders since.
+    pub fn started_in(&self) -> Option<&Path> {
+        self.started_on_host.as_ref()?.as_deref()
+    }
+
+    /// Whether this shows a terminal of another computer: there is no process
+    /// for it here, and Zode started none on a remote host.
+    pub fn mirrors_another_computer(&self) -> bool {
+        matches!(self.terminal_type, TerminalType::RemoteBacked { .. })
+            && self.is_remote_terminal
+            && self.started_on_host.is_none()
+    }
+
     pub fn working_directory(&self) -> Option<PathBuf> {
         if self.is_remote_terminal {
             // We can't yet reliably detect the working directory of a shell on the
@@ -3984,6 +4009,48 @@ mod tests {
             ProgramCopy::new("é".repeat(PROGRAM_COPY_MAX_CHARACTERS + 1)),
             ProgramCopy::TooLong(PROGRAM_COPY_MAX_CHARACTERS + 1)
         );
+    }
+
+    #[gpui::test]
+    async fn only_a_terminal_zode_did_not_start_mirrors_another_computer(cx: &mut TestAppContext) {
+        init_test(cx);
+        let surface = |local_process: Option<LocalProcess>, cx: &mut TestAppContext| {
+            let (commands, _sent) = futures::channel::mpsc::unbounded();
+            cx.new(|cx| {
+                TerminalBuilder::new_remote_backed(
+                    commands,
+                    RemoteBackedOptions {
+                        local_process,
+                        ..Default::default()
+                    },
+                    CursorShape::default(),
+                    AlternateScroll::On,
+                    None,
+                    0,
+                    cx.background_executor(),
+                    PathStyle::local(),
+                )
+                .expect("a terminal")
+                .subscribe(cx)
+            })
+        };
+
+        let here = surface(Some(LocalProcess::default()), cx);
+        assert!(!here.read_with(cx, |terminal, _| terminal.mirrors_another_computer()));
+
+        let elsewhere = surface(None, cx);
+        elsewhere.read_with(cx, |terminal, _| {
+            assert!(terminal.mirrors_another_computer());
+            assert_eq!(terminal.started_in(), None);
+        });
+        elsewhere.update(cx, |terminal, _| terminal.set_started_on_host(None));
+        assert!(!elsewhere.read_with(cx, |terminal, _| terminal.mirrors_another_computer()));
+        elsewhere.update(cx, |terminal, _| {
+            terminal.set_started_on_host(Some("/srv/work".into()))
+        });
+        elsewhere.read_with(cx, |terminal, _| {
+            assert_eq!(terminal.started_in(), Some(Path::new("/srv/work")));
+        });
     }
 
     fn init_test(cx: &mut TestAppContext) {

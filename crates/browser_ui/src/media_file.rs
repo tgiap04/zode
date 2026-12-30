@@ -10,7 +10,7 @@ use gpui::{
     http_client::Url,
 };
 use i18n::{Message, mark, t, tr_message};
-use project::{Project, ProjectEntryId, ProjectPath};
+use project::{DownloadTooLarge, Project, ProjectEntryId, ProjectPath};
 use settings::Settings as _;
 use std::{
     cell::RefCell,
@@ -651,7 +651,13 @@ async fn copy_from_project(
             opened
                 .project
                 .update(cx, |project, cx| {
-                    project.download_file(worktree_id, path, destination, cx)
+                    project.download_file_up_to(
+                        worktree_id,
+                        path,
+                        destination,
+                        MAX_REMOTE_FILE_BYTES,
+                        cx,
+                    )
                 })
                 .unwrap_or_else(|error| Task::ready(Err(error)))
         },
@@ -766,7 +772,19 @@ async fn wait_for_copy(
 ) -> Result<()> {
     download(destination.to_path_buf(), cx)
         .await
-        .with_context(|| tr_message!("copying {file_name} from the remote computer", file_name))?;
+        .map_err(|error| {
+            // It grew past the cap since it was scanned.
+            match error
+                .downcast_ref::<DownloadTooLarge>()
+                .map(|too_large| check_remote_size(file_name, too_large.size))
+            {
+                Some(Err(over_the_cap)) => over_the_cap,
+                _ => error.context(tr_message!(
+                    "copying {file_name} from the remote computer",
+                    file_name
+                )),
+            }
+        })?;
     // The request is answered once the file has been sent, which is before it
     // has been written.
     for _ in 0..ARRIVAL_CHECKS {

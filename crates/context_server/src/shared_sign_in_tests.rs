@@ -19,7 +19,15 @@ pub(crate) const ADDRESS: &str = "https://mcp.example.com/mcp";
 pub(crate) struct FakeStore {
     pub(crate) items: SyncMutex<BTreeMap<String, Vec<u8>>>,
     pub(crate) refuses_writes: AtomicBool,
+    /// How many more writes it takes before it refuses them, if it counts.
+    pub(crate) writes_left: SyncMutex<Option<usize>>,
+    /// Deletes of names holding this are refused.
+    pub(crate) refuses_deletes_of: SyncMutex<Option<String>>,
 }
+
+/// The most that Windows Credential Manager takes in one item. The store in
+/// memory refuses more on every system, so that no test passes on one only.
+pub(crate) const LARGEST_ITEM: usize = 2560;
 
 impl FakeStore {
     pub(crate) fn session(&self) -> Option<OAuthSession> {
@@ -51,6 +59,11 @@ impl CredentialsProvider for FakeStore {
     ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
         Box::pin(async move {
             ensure!(!self.refuses_writes.load(Ordering::SeqCst), "refused");
+            ensure!(password.len() <= LARGEST_ITEM, "too large for one item");
+            if let Some(left) = self.writes_left.lock().as_mut() {
+                ensure!(*left > 0, "refused");
+                *left -= 1;
+            }
             self.items.lock().insert(url.to_string(), password.to_vec());
             Ok(())
         })
@@ -62,6 +75,12 @@ impl CredentialsProvider for FakeStore {
         _: &'a AsyncApp,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
         Box::pin(async move {
+            let is_refused = self
+                .refuses_deletes_of
+                .lock()
+                .as_ref()
+                .is_some_and(|held| url.contains(held.as_str()));
+            ensure!(!is_refused, "refused");
             self.items.lock().remove(url);
             Ok(())
         })
@@ -401,6 +420,121 @@ async fn a_renewal_outlives_whoever_asked_for_it(cx: &mut TestAppContext) {
         fixture.store.refresh_token().as_deref(),
         Some("refresh-secret-1")
     );
+}
+
+#[gpui::test]
+async fn a_sign_in_too_long_for_one_item_is_kept_renewed_and_forgotten(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let long_session = |expires_at| OAuthSession {
+        token_endpoint: Url::parse("https://auth.example.com/token").unwrap(),
+        resource: fixture.address.clone(),
+        client_registration: oauth::OAuthClientRegistration {
+            client_id: "zode-client".into(),
+            client_secret: None,
+        },
+        tokens: oauth::OAuthTokens {
+            access_token: "a".repeat(LARGEST_ITEM),
+            refresh_token: Some(format!(
+                "refresh-secret-{}",
+                fixture.server.generation.lock()
+            )),
+            expires_at: Some(expires_at),
+        },
+    };
+    let cx_async = cx.to_async();
+
+    let session = long_session(SystemTime::now() + Duration::from_secs(3600));
+    fixture
+        .sign_ins
+        .save(&fixture.address, &session, &cx_async)
+        .await
+        .unwrap();
+    assert!(fixture.store.items.lock().len() > 1);
+    let read = fixture
+        .sign_ins
+        .load(&fixture.address, &cx_async)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.tokens.access_token, session.tokens.access_token);
+    assert_eq!(read.tokens.refresh_token, session.tokens.refresh_token);
+    assert_eq!(
+        fixture.access(cx).token(None).await,
+        Ok(session.tokens.access_token.clone())
+    );
+
+    // Renewed to tokens that fit one item, its parts are gone.
+    let ended = long_session(SystemTime::now() - Duration::from_secs(5));
+    fixture
+        .sign_ins
+        .save(&fixture.address, &ended, &cx_async)
+        .await
+        .unwrap();
+    let renewed = fixture.access(cx).token(None).await.unwrap();
+    assert_eq!(renewed, fixture.server.access_token());
+    assert_eq!(fixture.store.items.lock().len(), 1);
+    assert_eq!(
+        fixture.store.session().unwrap().tokens.access_token,
+        renewed
+    );
+
+    fixture
+        .sign_ins
+        .save(&fixture.address, &session, &cx_async)
+        .await
+        .unwrap();
+    fixture
+        .sign_ins
+        .sign_out(&fixture.address, &cx_async)
+        .await
+        .unwrap();
+    assert!(fixture.store.items.lock().is_empty());
+}
+
+#[gpui::test]
+async fn a_sign_in_whose_old_parts_cannot_be_deleted_is_saved_and_told_of(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new(cx);
+    let cx_async = cx.to_async();
+    fixture.signed_in(false, cx).await;
+    let mut long = fixture
+        .sign_ins
+        .load(&fixture.address, &cx_async)
+        .await
+        .unwrap()
+        .unwrap();
+    long.tokens.access_token = "a".repeat(LARGEST_ITEM);
+    fixture
+        .sign_ins
+        .save(&fixture.address, &long, &cx_async)
+        .await
+        .unwrap();
+    let running = fixture.access(cx);
+    assert_eq!(running.token(None).await, Ok(long.tokens.access_token));
+    let told_before = fixture
+        .sign_ins
+        .last_change(&fixture.address, &cx_async)
+        .await;
+
+    let parts_of_this_address = format!("{}/", credentials_key(&fixture.address));
+    *fixture.store.refuses_deletes_of.lock() = Some(parts_of_this_address);
+    fixture
+        .sign_ins
+        .sign_in(
+            &fixture.address,
+            &FakeSignIn::metadata(),
+            |url| come_back(url, None),
+            &cx_async,
+        )
+        .await
+        .unwrap();
+
+    let told = fixture
+        .sign_ins
+        .last_change(&fixture.address, &cx_async)
+        .await;
+    assert_ne!(told, told_before, "running agents are told");
+    assert_eq!(running.token(None).await, Ok(fixture.server.access_token()));
 }
 
 #[gpui::test]

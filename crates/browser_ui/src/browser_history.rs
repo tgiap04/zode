@@ -2,7 +2,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     io::Write as _,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError},
@@ -12,11 +12,13 @@ use anyhow::{Context as _, Result};
 use browser_data::profiles::ProfileId;
 use futures::lock::Mutex;
 use gpui::{App, AppContext as _, Task};
-use http_client::Url;
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 
-use crate::browser_url::is_web_url;
+use crate::{
+    address_masking::{masked_address, masked_title},
+    browser_url::is_web_url,
+};
 
 pub(crate) const MAX_SUGGESTIONS: usize = 8;
 /// The most pages kept for a profile; the ones gone to longest ago go first.
@@ -39,6 +41,19 @@ pub(crate) struct Visit {
     pub(crate) last_visit: u64,
 }
 
+impl Visit {
+    /// Takes in what was kept apart of the same address. `titled` is when the
+    /// title held was seen, which a visit without one since does not change.
+    fn merge(&mut self, other: Visit, titled: &mut u64) {
+        if !other.title.is_empty() && (self.title.is_empty() || other.last_visit >= *titled) {
+            self.title = other.title;
+            *titled = other.last_visit;
+        }
+        self.visits = self.visits.saturating_add(other.visits);
+        self.last_visit = self.last_visit.max(other.last_visit);
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct History {
     visited: Vec<Visit>,
@@ -50,7 +65,7 @@ impl History {
         let Some(url) = address_to_keep(url) else {
             return;
         };
-        let title: String = title.trim().chars().take(MAX_TITLE_CHARACTERS).collect();
+        let title = title_to_keep(title.trim(), &url);
         if let Some(visit) = self.visited.iter_mut().find(|visit| visit.url == url) {
             visit.visits = visit.visits.saturating_add(1);
             visit.last_visit = now;
@@ -76,6 +91,34 @@ impl History {
             visits: 1,
             last_visit: now,
         });
+    }
+
+    /// What a file holds, as it would be kept now: one written by an earlier
+    /// version has addresses with their secrets still in them.
+    fn kept_as_now(self) -> Self {
+        let mut visited: Vec<Visit> = Vec::with_capacity(self.visited.len());
+        // Where each address is, and when its title was seen.
+        let mut places = HashMap::<String, (usize, u64)>::new();
+        for mut visit in self.visited {
+            let Some(url) = address_to_keep(&visit.url) else {
+                continue;
+            };
+            visit.title = title_to_keep(&visit.title, &url);
+            visit.url = url;
+            match places.entry(visit.url.clone()) {
+                Entry::Occupied(mut place) => {
+                    let (index, titled) = place.get_mut();
+                    if let Some(held) = visited.get_mut(*index) {
+                        held.merge(visit, titled);
+                    }
+                }
+                Entry::Vacant(place) => {
+                    place.insert((visited.len(), visit.last_visit));
+                    visited.push(visit);
+                }
+            }
+        }
+        Self { visited }
     }
 
     fn forget_oldest(&mut self, among: impl Fn(&Visit) -> bool) {
@@ -155,19 +198,23 @@ fn origin_of(url: &str) -> &str {
     url.get(..end).unwrap_or(url)
 }
 
-/// `url` as it is kept: a web address, without the name and password some
-/// carry in front of the host.
+/// `url` as it is kept: a web address, without the secrets it carries.
 fn address_to_keep(url: &str) -> Option<String> {
     if !is_web_url(url) || url.len() > MAX_ADDRESS_BYTES {
         return None;
     }
-    let mut parsed = Url::parse(url).ok()?;
-    if parsed.username().is_empty() && parsed.password().is_none() {
-        return Some(url.to_string());
-    }
-    parsed.set_username("").ok()?;
-    parsed.set_password(None).ok()?;
-    Some(parsed.to_string())
+    // A mask can be longer than what it stands for, and what is kept has to
+    // pass here again when it is read back.
+    masked_address(url).filter(|address| address.len() <= MAX_ADDRESS_BYTES)
+}
+
+/// `title` as it is kept for the page at `address`, itself as kept. Masked
+/// before it is cut, which may leave too little of a secret to be told for one.
+fn title_to_keep(title: &str, address: &str) -> String {
+    masked_title(title, address)
+        .chars()
+        .take(MAX_TITLE_CHARACTERS)
+        .collect()
 }
 
 /// The history of every profile, on disk or, in tests, in memory.
@@ -316,10 +363,11 @@ fn load(file: &Path) -> Result<History> {
         }
         Err(error) => return Err(error.into()),
     };
-    Ok(serde_json::from_slice(&contents)
+    Ok(serde_json::from_slice::<History>(&contents)
         .context("the browser's history is damaged; starting it over")
         .log_err()
-        .unwrap_or_default())
+        .unwrap_or_default()
+        .kept_as_now())
 }
 
 fn change_file(file: &Path, change: impl FnOnce(&mut History)) -> Result<()> {
@@ -404,6 +452,266 @@ mod tests {
             }],
             "a visit without a title keeps the one the page had"
         );
+    }
+
+    #[test]
+    fn no_secret_of_an_address_is_written_down_or_suggested() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = history_file(folder.path(), &ProfileId::default());
+        for (code, token, at) in [
+            ("first-code-0123456789", "first-token", 10),
+            ("next-code-01234567890", "next-token", 20),
+        ] {
+            change_file(&file, |history| {
+                let url = format!("https://a.test/cb?code={code}&q=rust#access_token={token}");
+                history.visit(&url, "Callback", at)
+            })
+            .unwrap();
+        }
+
+        let written = std::fs::read_to_string(&file).unwrap();
+        for secret in [
+            "first-code-0123456789",
+            "first-token",
+            "next-code-01234567890",
+            "next-token",
+        ] {
+            assert!(!written.contains(secret), "{written}");
+        }
+        let history = load(&file).unwrap();
+        assert_eq!(
+            history.visited,
+            [Visit {
+                url: "https://a.test/cb?code=***&q=rust#access_token=***".into(),
+                title: "Callback".into(),
+                visits: 2,
+                last_visit: 20,
+            }]
+        );
+        assert_eq!(history.suggest("rust", 20).len(), 1);
+        assert!(history.suggest("next-code-01234567890", 20).is_empty());
+    }
+
+    #[test]
+    fn what_an_older_zode_wrote_down_is_masked_when_it_is_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = history_file(folder.path(), &ProfileId::default());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let visit = |url: &str, title: &str, visits: u32, last_visit: u64| Visit {
+            url: url.into(),
+            title: title.into(),
+            visits,
+            last_visit,
+        };
+        let too_long = format!("https://long.test/{}", "x".repeat(MAX_ADDRESS_BYTES));
+        let old = History {
+            visited: vec![
+                visit(
+                    "https://a.test/#access_token=abcdef0123456789",
+                    "Old",
+                    2,
+                    10,
+                ),
+                visit("https://me:hunter2@b.test/", "B", 1, 5),
+                visit(
+                    "https://a.test/#access_token=fedcba9876543210",
+                    "New",
+                    3,
+                    20,
+                ),
+                visit("file:///home/me/notes", "Notes", 1, 5),
+                // Gone to since, so already masked, by a page without a title.
+                visit("https://a.test/#access_token=***", "", 1, 30),
+                visit(&too_long, "Long", 1, 5),
+            ],
+        };
+        std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+
+        let history = load(&file).unwrap();
+
+        assert_eq!(
+            history.visited,
+            [
+                visit("https://a.test/#access_token=***", "New", 6, 30),
+                visit("https://b.test/", "B", 1, 5),
+            ]
+        );
+        assert_eq!(
+            urls(history.suggest("a.test", 30)),
+            ["https://a.test/#access_token=***"]
+        );
+        for secret in ["abcdef0123456789", "fedcba9876543210", "hunter2"] {
+            assert!(history.suggest(secret, 30).is_empty(), "{secret}");
+        }
+
+        change_file(&file, |history| history.visit("https://c.test/", "C", 40)).unwrap();
+        let written = std::fs::read_to_string(&file).unwrap();
+        for gone in ["abcdef0123456789", "fedcba9876543210", "hunter2", "notes"] {
+            assert!(!written.contains(gone), "{gone} in {written}");
+        }
+        assert!(written.contains("https://c.test/"), "{written}");
+    }
+
+    #[test]
+    fn entries_that_become_one_keep_the_newest_title_in_whatever_order_they_are() {
+        let entry = |token: u32, title: &str, last_visit: u64| Visit {
+            url: format!("https://a.test/#token={token}"),
+            title: title.into(),
+            visits: 1,
+            last_visit,
+        };
+        let entries = [entry(1, "Old", 10), entry(2, "", 30), entry(3, "New", 20)];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let visited = order.map(|place: usize| entries[place].clone()).to_vec();
+            assert_eq!(
+                History { visited }.kept_as_now().visited,
+                [Visit {
+                    url: "https://a.test/#token=***".into(),
+                    title: "New".into(),
+                    visits: 3,
+                    last_visit: 30,
+                }],
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_address_given_for_a_title_is_masked_as_the_address_is() {
+        let url = "https://a.test/cb?code=0123456789abcdef&q=1#access_token=abc";
+        let masked = "https://a.test/cb?code=***&q=1#access_token=***";
+        let without_scheme = |url: &'static str| &url["https://".len()..];
+        for (url, title, kept) in [
+            (url, url, masked),
+            (url, without_scheme(url), without_scheme(masked)),
+            (
+                url,
+                "https://b.test/a b?token=abc",
+                "https://b.test/a b?token=***",
+            ),
+            // Another address than the page's own.
+            (
+                url,
+                "https://me:hunter2@b.test/?token=abc",
+                "https://b.test/?token=***",
+            ),
+            // As a browser shows it, with what was percent-encoded read.
+            (
+                "https://a.test/caf%C3%A9?token=abc",
+                "a.test/caf\u{e9}?token=abc",
+                "a.test/caf\u{e9}?token=***",
+            ),
+            // Without its scheme, with another address as a parameter's value.
+            (
+                "https://a.test/cb?next=https://b.test/&token=abc123",
+                "a.test/cb?next=https://b.test/&token=abc123",
+                "a.test/cb?next=https://b.test/&token=***",
+            ),
+            (url, "Sign in - Example", "Sign in - Example"),
+            (url, "Error: no #token=abc", "Error: no #token=abc"),
+            (url, "Why ?token=abc", "Why ?token=abc"),
+            (url, "a.test", "a.test"),
+            ("https://home/", "Home", "Home"),
+        ] {
+            let mut history = History::default();
+            history.visit(url, title, 10);
+            let titles: Vec<&str> = history
+                .visited
+                .iter()
+                .map(|visit| visit.title.as_str())
+                .collect();
+            assert_eq!(titles, [kept], "{title}");
+        }
+    }
+
+    #[test]
+    fn a_title_an_older_zode_took_from_the_address_is_masked_when_it_is_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = history_file(folder.path(), &ProfileId::default());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let visit = |url: &str, title: &str| Visit {
+            url: url.into(),
+            title: title.into(),
+            visits: 1,
+            last_visit: 10,
+        };
+        let filling = "x".repeat(180);
+        let long = format!("https://long.test/{filling}?code={}", "c".repeat(60));
+        // Titles were cut, here inside the value, which leaves too little of
+        // it to be told for a secret.
+        let cut: String = long["https://".len()..]
+            .chars()
+            .take(MAX_TITLE_CHARACTERS)
+            .collect();
+        let old = History {
+            visited: vec![
+                visit(
+                    "https://a.test/data?token=abc123",
+                    "a.test/data?token=abc123",
+                ),
+                visit(&long, &cut),
+                // Its address masked already, by a build that left the title.
+                visit("https://b.test/?sig=***", "b.test/?sig=plain-signature"),
+            ],
+        };
+        std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+
+        let history = load(&file).unwrap();
+
+        let titles: Vec<&str> = history
+            .visited
+            .iter()
+            .map(|visit| visit.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "a.test/data?token=***",
+                &format!("long.test/{filling}?code=***"),
+                "b.test/?sig=***",
+            ]
+        );
+        for secret in ["abc123", "ccccc", "plain-signature"] {
+            assert!(history.suggest(secret, 10).is_empty(), "{secret}");
+        }
+        change_file(&file, |_| {}).unwrap();
+        assert_eq!(load(&file).unwrap(), history);
+    }
+
+    #[test]
+    fn an_address_that_masking_makes_too_long_is_not_kept() {
+        let longest = |parameter: &str| {
+            let start = "https://a.test/";
+            let filled = MAX_ADDRESS_BYTES - start.len() - parameter.len();
+            format!("{start}{}{parameter}", "x".repeat(filled))
+        };
+        let mut history = History::default();
+        // Masked, it is two bytes longer, and could not be read back.
+        history.visit(&longest("?pwd=1"), "", 10);
+        assert_eq!(history.visited, []);
+
+        history.visit(&longest("?pwd=123"), "", 10);
+        assert_eq!(history.visited.len(), 1);
+    }
+
+    #[test]
+    fn a_visit_to_an_address_with_a_secret_is_taken_back_too() {
+        let mut history = History::default();
+        history.visit("https://a.test/cb?token=abc", "", 10);
+        history.record(&NewVisit {
+            url: "https://a.test/done".into(),
+            title: String::new(),
+            at: 11,
+            replaces: Some("https://a.test/cb?token=abc".into()),
+        });
+        assert_eq!(urls(history.suggest("test", 11)), ["https://a.test/done"]);
     }
 
     #[test]

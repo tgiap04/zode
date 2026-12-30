@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use chrono::Utc;
 use futures::FutureExt as _;
 use gpui::{AppContext as _, TestAppContext};
 use http_client::{AsyncBody, FakeHttpClient, RedirectPolicy, Request, Response};
@@ -11,7 +12,7 @@ use crate::{
     opencode_go::fetch,
     usage_machine::{Handed, Machine},
     usage_secrets::{API_KEY, COOKIE},
-    usage_test_server::{Server, answer, handed},
+    usage_test_server::{Answer, Server, answer, handed},
 };
 
 const PASTED: &str =
@@ -536,4 +537,67 @@ async fn a_balance_that_cannot_be_read_says_why(cx: &mut TestAppContext) {
         section.contains("Balance is not included in this usage response."),
         "{section}"
     );
+}
+
+/// A console that answers `limited` with a 429 and each other address as given.
+fn rate_limiting(limited: &'static str, retry_after: Option<&'static str>) -> Server {
+    Server::new(move |sent| {
+        if sent.url.contains(limited) {
+            Answer {
+                retry_after,
+                ..answer(429, "")
+            }
+        } else if sent.url.starts_with("https://opencode.ai/_server?") {
+            answer(200, WORKSPACES)
+        } else {
+            answer(503, "")
+        }
+    })
+}
+
+#[gpui::test]
+async fn a_rate_limit_waits_as_long_as_the_console_says(cx: &mut TestAppContext) {
+    for limited in ["/_server?", "/go/status"] {
+        for (retry_after, wait) in [(Some("90"), Some(90)), (None, None), (Some("soon"), None)] {
+            let server = rate_limiting(limited, retry_after);
+            let before = Utc::now();
+            let outcome = read(&server, PASTED, "", cx).await;
+            let Outcome::Keep(failure) = outcome else {
+                panic!("{limited}: {outcome:?}");
+            };
+            assert_eq!(failure.kind, FailureKind::RateLimited, "{limited}");
+            let waited = failure.retry_at.map(|at| (at - before).num_seconds());
+            match wait {
+                Some(wait) => assert!(
+                    waited.is_some_and(|waited| (wait..=wait + 1).contains(&waited)),
+                    "{limited} {retry_after:?}: {waited:?}"
+                ),
+                None => assert_eq!(waited, None, "{limited} {retry_after:?}"),
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_wait_asked_for_one_workspace_outlasts_another_s_failure(cx: &mut TestAppContext) {
+    let server = Server::new(|sent| {
+        if sent.url.starts_with("https://opencode.ai/_server?") {
+            answer(200, WORKSPACES)
+        } else if sent.header("x-org-id") == Some("wrk_abc123") {
+            Answer {
+                retry_after: Some("90"),
+                ..answer(429, "")
+            }
+        } else {
+            answer(503, "")
+        }
+    });
+
+    let outcome = read(&server, PASTED, "", cx).await;
+
+    let Outcome::Keep(failure) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(failure.kind, FailureKind::RateLimited);
+    assert!(failure.retry_at.is_some());
 }

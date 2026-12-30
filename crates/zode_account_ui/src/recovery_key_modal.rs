@@ -269,7 +269,8 @@ impl RecoveryKeyModal {
         // may have left the clipboard as it was, or (on Windows, which empties
         // it before writing) cleared it, and the take-back only empties a
         // clipboard that still holds the key.
-        if let Err(error) = cx.try_write_to_clipboard(ClipboardItem::new_string(phrase.to_string()))
+        if let Err(error) =
+            cx.write_secret_to_clipboard(ClipboardItem::new_string(phrase.to_string()))
         {
             self.copied_reset = None;
             self.copy_error = Some(
@@ -1183,6 +1184,10 @@ mod tests {
 
         let phrase = copy_the_key(&modal, cx);
         assert_eq!(clipboard_text(cx).as_deref(), Some(phrase.as_str()));
+        assert!(
+            cx.clipboard_holds_a_secret(),
+            "the key is in the clipboard's history"
+        );
 
         cx.executor().advance_clock(CLIPBOARD_LIFETIME / 2);
         cx.run_until_parked();

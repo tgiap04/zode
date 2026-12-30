@@ -7,8 +7,14 @@
 //! checkout is busy -- uncommitted changes, or an agent at work -- gives it a
 //! worktree of its own instead of switching at all.
 
+use std::path::Path;
+
 use anyhow::Context as _;
-use git::{Oid, repository::RepoPath, stash::StashEntry};
+use git::{
+    Oid,
+    repository::{RepoPath, Worktree},
+    stash::StashEntry,
+};
 use gpui::{AsyncApp, Entity, Window};
 use i18n::{mark, t, tr, tr_message, tr_plural, translate};
 use project::git_store::{Repository, RepositoryId};
@@ -17,6 +23,7 @@ use util::ResultExt as _;
 
 use crate::branch_panel::data::checkout_containing;
 use crate::branch_panel::panel::BranchPanel;
+use crate::branch_panel::tree::all_checkouts;
 
 /// What to start on a branch once it is checked out somewhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -523,19 +530,36 @@ impl BranchPanel {
         let Some(repo) = self.repos.iter().find(|repo| repo.id == id) else {
             return 0;
         };
-        agent_ui::all_agent_tabs(cx)
-            .iter()
-            .filter(|view| {
-                let tab = view.read(cx);
-                tab.is_working(cx)
-                    && tab.workspace().upgrade().is_some_and(|workspace| {
-                        let roots = workspace.read(cx).root_paths(cx);
-                        checkout_containing(&repo.worktrees, &roots)
-                            .is_some_and(|checkout| checkout.path.as_path() == repo.path.as_ref())
-                    })
-            })
-            .count()
+        live_agents_in_checkout(&repo.path, &repo.worktrees, cx)
     }
+}
+
+/// `live_agents_in_this_checkout` for a view that has a repository and not the
+/// panel's rows, such as the commit graph. Must not be called from inside an
+/// update of an agent tab or of a workspace.
+pub fn live_agents_in_repository(repository: &Repository, cx: &App) -> usize {
+    let checkouts = all_checkouts(
+        &repository.work_directory_abs_path,
+        None,
+        None,
+        &repository.linked_worktrees,
+    );
+    live_agents_in_checkout(&repository.work_directory_abs_path, &checkouts, cx)
+}
+
+fn live_agents_in_checkout(path: &Path, checkouts: &[Worktree], cx: &App) -> usize {
+    agent_ui::all_agent_tabs(cx)
+        .iter()
+        .filter(|view| {
+            let tab = view.read(cx);
+            tab.is_working(cx)
+                && tab.workspace().upgrade().is_some_and(|workspace| {
+                    let roots = workspace.read(cx).root_paths(cx);
+                    checkout_containing(checkouts, &roots)
+                        .is_some_and(|checkout| checkout.path.as_path() == path)
+                })
+        })
+        .count()
 }
 
 #[cfg(test)]

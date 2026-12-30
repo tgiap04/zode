@@ -173,6 +173,14 @@ impl ReviewView {
             .child(Label::new(t("Comments")))
             .children(self.comments.iter().map(|shown_comment| {
                 let comment = &shown_comment.comment;
+                // A list the host did not read whole is marked by a row that
+                // nobody wrote, at no time.
+                if comment.author.is_empty() && comment.created_at.is_empty() {
+                    return div()
+                        .debug_selector(|| "review-comments-note".into())
+                        .child(muted(shown(&comment.body)))
+                        .into_any_element();
+                }
                 let mut facts = vec![
                     shown(&comment.author),
                     updated_label(&comment.created_at, now),
@@ -188,6 +196,7 @@ impl ReviewView {
                     .border_color(cx.theme().colors().border_variant)
                     .child(muted(facts.join(" · ")))
                     .child(shown_comment.body.clone())
+                    .into_any_element()
             }))
             .children(self.comments_error.clone().map(error_label))
             .children(self.comments_next.clone().map(|next| {

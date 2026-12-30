@@ -347,6 +347,13 @@ pub trait Platform: 'static {
         self.write_to_clipboard(item);
         Ok(())
     }
+    /// Writes a secret, such as a password, to the clipboard and says whether
+    /// that worked. A platform that can keeps it out of the clipboard's
+    /// history and away from the user's other devices; the default writes it
+    /// like anything else.
+    fn write_secret_to_clipboard(&self, item: ClipboardItem) -> Result<()> {
+        self.try_write_to_clipboard(item)
+    }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn read_from_primary(&self) -> Option<ClipboardItem>;

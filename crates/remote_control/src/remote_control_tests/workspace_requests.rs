@@ -402,6 +402,71 @@ async fn a_change_whose_answer_is_lost_is_finished_told_and_never_made_twice(
     );
 }
 
+/// The name a device gives a folder says where its change is kept apart, so
+/// only that of an open folder may get as far as being remembered.
+#[gpui::test]
+async fn a_change_to_a_folder_that_is_not_open_is_refused_and_nothing_of_it_kept(
+    cx: &mut TestAppContext,
+) {
+    let (_rig, browser, mut connected) = greeted(cx).await;
+    let (_fs, _project, root) = open_work(cx).await;
+    open_channel(&mut connected, &browser, cx);
+    let told = |message: &str| {
+        [WorkspaceReply::Error {
+            code: error_code::NOT_FOUND.into(),
+            message: message.into(),
+        }]
+    };
+
+    // The second names the open folder, in more than any id is.
+    for (id, made_up) in [(1, "9".repeat(1000)), (4, format!("{root:0>65}"))] {
+        let operation = format!("made up {id}");
+        let change = stage(&operation, &made_up, "edited.txt");
+        assert_eq!(
+            ask(&mut connected, &browser, id, change, cx),
+            told("there is no such file or folder")
+        );
+        let outcome = WorkspaceRequest::Outcome {
+            operation: operation.clone(),
+        };
+        assert_eq!(
+            ask(&mut connected, &browser, id + 1, outcome, cx),
+            told("this Zode knows of no such change")
+        );
+        let change = stage(&operation, &root, "edited.txt");
+        assert_eq!(
+            ask(&mut connected, &browser, id + 2, change, cx),
+            [WorkspaceReply::Done { version: None }],
+            "the name was not taken"
+        );
+    }
+    let longest = stage("longest", &format!("{root:0>64}"), "new.txt");
+    assert_eq!(
+        ask(&mut connected, &browser, 7, longest, cx),
+        [WorkspaceReply::Done { version: None }]
+    );
+}
+
+#[gpui::test]
+async fn a_change_sent_again_after_its_folder_was_closed_is_still_answered(
+    cx: &mut TestAppContext,
+) {
+    let (_rig, browser, mut connected) = greeted(cx).await;
+    let (_fs, project, root) = open_work(cx).await;
+    open_channel(&mut connected, &browser, cx);
+    let done = [WorkspaceReply::Done { version: None }];
+    let change = || stage("once", &root, "edited.txt");
+    assert_eq!(ask(&mut connected, &browser, 1, change(), cx), done);
+
+    project.update(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next().expect("a folder");
+        let id = worktree.read(cx).id();
+        project.remove_worktree(id, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ask(&mut connected, &browser, 2, change(), cx), done);
+}
+
 /// A merge that GitHub never answers, being waited for.
 async fn merging(
     connected: &mut Connected,
@@ -466,6 +531,155 @@ async fn forgetting_a_device_ends_the_change_it_has_running(cx: &mut TestAppCont
         .update(cx, |host, cx| host.forget_device("browser-1", cx));
     cx.run_until_parked();
     assert!(release.is_canceled());
+}
+
+#[gpui::test]
+async fn turning_remote_control_off_stops_the_change_a_device_has_running(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let (_project, _root, release) = merging(&mut connected, &browser, cx).await;
+    rig.host.update(cx, |host, cx| host.turn_off(cx));
+    cx.run_until_parked();
+    assert!(release.is_canceled(), "nothing waits for GitHub any more");
+}
+
+#[gpui::test]
+async fn switching_the_setting_off_stops_the_change_a_device_has_running(cx: &mut TestAppContext) {
+    let (_rig, browser, mut connected) = greeted(cx).await;
+    let (_project, _root, release) = merging(&mut connected, &browser, cx).await;
+    set_remote_control(cx, false, None);
+    cx.run_until_parked();
+    assert!(release.is_canceled());
+}
+
+#[gpui::test]
+async fn signing_out_stops_the_change_a_device_has_running(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let (_project, _root, release) = merging(&mut connected, &browser, cx).await;
+    rig.account
+        .update(cx, |account, cx| account.sign_out(cx).detach());
+    cx.run_until_parked();
+    assert!(release.is_canceled());
+}
+
+#[gpui::test]
+async fn a_device_forgotten_after_remote_control_was_turned_off_has_nothing_running(
+    cx: &mut TestAppContext,
+) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let (_project, _root, release) = merging(&mut connected, &browser, cx).await;
+    rig.host.update(cx, |host, cx| {
+        host.turn_off(cx);
+        host.forget_device("browser-1", cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        rig.host
+            .read_with(cx, |host, _| host.trusted_devices().is_empty())
+    );
+    assert!(release.is_canceled());
+}
+
+#[gpui::test]
+async fn disconnecting_all_devices_leaves_their_changes_running(cx: &mut TestAppContext) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let (_project, _root, release) = merging(&mut connected, &browser, cx).await;
+    rig.host.update(cx, |host, cx| host.disconnect_all(cx));
+    cx.run_until_parked();
+    assert!(!release.is_canceled());
+}
+
+/// A stage waiting for its turn behind another git job of the repository.
+#[gpui::test]
+async fn a_change_waiting_for_its_turn_is_never_made_once_remote_control_is_off(
+    cx: &mut TestAppContext,
+) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let (_fs, project, root) = open_work(cx).await;
+    open_channel(&mut connected, &browser, cx);
+    let repository = project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .expect("a repository");
+    let (finish, finished) = futures::channel::oneshot::channel::<()>();
+    let before = repository.update(cx, |repository, _| {
+        repository.send_job(None, move |_, _| async move { finished.await.is_ok() })
+    });
+    let stage = stage("slow", &root, "edited.txt");
+    assert_eq!(ask(&mut connected, &browser, 1, stage, cx), []);
+
+    rig.host.update(cx, |host, cx| host.turn_off(cx));
+    cx.run_until_parked();
+    finish.send(()).expect("it waits");
+    assert!(before.await.expect("it ran"));
+    cx.run_until_parked();
+    repository
+        .update(cx, |repository, cx| repository.rescan_and_wait(cx))
+        .await;
+    repository.read_with(cx, |repository, _| {
+        let edited = repository
+            .cached_status()
+            .find(|entry| entry.repo_path.as_unix_str() == "edited.txt")
+            .expect("it is still a change");
+        assert!(!edited.status.staging().has_staged(), "{edited:?}");
+    });
+}
+
+/// Turns remote control off and on again, and connects the browser anew.
+fn off_and_on(rig: &Rig, browser: &Browser, cx: &mut TestAppContext) -> Connected {
+    rig.host.update(cx, |host, cx| host.turn_off(cx));
+    cx.run_until_parked();
+    rig.host
+        .update(cx, |host, cx| host.resume_after_manual_off(cx));
+    cx.run_until_parked();
+    let mut again = open_session(rig, browser, cx);
+    again.send(browser, &hello(1));
+    cx.run_until_parked();
+    open_channel(&mut again, browser, cx);
+    again
+}
+
+#[gpui::test]
+async fn what_was_asked_before_remote_control_went_off_is_not_done_again_once_it_is_on(
+    cx: &mut TestAppContext,
+) {
+    let (rig, browser, mut connected) = greeted(cx).await;
+    let (_project, root, _release) = merging(&mut connected, &browser, cx).await;
+    // One change to a repository at a time, so the merge is given up first.
+    let cancel = WorkspaceRequest::Cancel {
+        operation: "merge".into(),
+    };
+    connected.send_data(&browser, STREAM, &message(2, cancel));
+    cx.run_until_parked();
+    replies(&mut connected, &browser);
+    let stage = stage("finished", &root, "edited.txt");
+    assert_eq!(
+        ask(&mut connected, &browser, 3, stage, cx),
+        [WorkspaceReply::Done { version: None }]
+    );
+
+    let mut again = off_and_on(&rig, &browser, cx);
+    let outcome = WorkspaceRequest::Outcome {
+        operation: "finished".into(),
+    };
+    assert_eq!(
+        ask(&mut again, &browser, 1, outcome, cx),
+        [WorkspaceReply::Done { version: None }]
+    );
+    let merge = WorkspaceChange::Merge {
+        number: 7,
+        head: HEAD.into(),
+        method: MergeChoice::Squash,
+    };
+    assert_eq!(
+        error_of(&ask(
+            &mut again,
+            &browser,
+            2,
+            write("merge", &root, merge),
+            cx
+        )),
+        workspace_error::UNCONFIRMED,
+        "it is remembered as given up, not made again"
+    );
 }
 
 #[gpui::test]

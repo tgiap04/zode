@@ -1,4 +1,7 @@
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use agent_toolkit::{
     accounts::{self, Account, Accounts, Provider},
@@ -29,6 +32,8 @@ mod separate;
 
 /// How long removing an account waits for Codex to forget its sign-in.
 const SIGN_OUT_LIMIT: Duration = Duration::from_secs(10);
+/// The most of what goes with an account that the question about it names.
+const NAMED_AT_MOST: usize = 8;
 
 pub(super) struct AccountsPage {
     workspace: WeakEntity<Workspace>,
@@ -96,6 +101,34 @@ fn read() -> Result<Read> {
 fn change(change: impl FnOnce(&mut Accounts) -> Result<()>) -> Result<Read> {
     agent_toolkit::store::update(&accounts::file(), change)?;
     read()
+}
+
+/// What the question about removing an account says goes with it. `own` is what
+/// only its home holds.
+fn removal_detail(own: &[String]) -> String {
+    if own.is_empty() {
+        return t(
+            "Its sign-in and settings kept by Zode are deleted. Your sessions, and the \
+             account itself, are not.",
+        )
+        .to_string();
+    }
+    let mut names = own
+        .iter()
+        .take(NAMED_AT_MOST)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let unnamed = own.len().saturating_sub(NAMED_AT_MOST);
+    if unnamed > 0 {
+        names = tr!("{names} and {count} more", names, count = unnamed);
+    }
+    tr!(
+        "Its sign-in and settings kept by Zode are deleted, and so is what only this account \
+         has, for good: {names}. What it shares with your own setup, and the account itself, \
+         are not.",
+        names
+    )
 }
 
 /// Removes `account` from the saved list, and says whether it was the one in use
@@ -201,27 +234,52 @@ impl AccountsPage {
     }
 
     fn remove(&mut self, account: Account, window: &mut Window, cx: &mut Context<Self>) {
-        let home = match accounts::home(&accounts::root(), &account) {
+        self.ask_to_remove(accounts::root(), account, window, cx);
+    }
+
+    /// Asks whether to remove `account`, whose home is under `root`, and does
+    /// it when the answer is yes.
+    fn ask_to_remove(
+        &mut self,
+        root: PathBuf,
+        account: Account,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let home = match accounts::home(&root, &account) {
             Ok(home) => home,
             Err(error) => return self.fail(error, cx),
         };
         if let Some(why) = account_launch::in_use(&account.id, &account.label, &home, cx) {
             return self.fail(anyhow::anyhow!(why), cx);
         }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &tr!("Remove the account {name}?", name = account.label),
-            Some(t(
-                "Its sign-in and settings kept by Zode are deleted. Your sessions, and the \
-                 account itself, are not.",
-            )),
-            &[
-                gpui::PromptButton::new(t("Remove")),
-                gpui::PromptButton::cancel(t("Cancel")),
-            ],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
+        // Read now, so that the question names what is there.
+        let own = cx.background_spawn({
+            let (root, account) = (root.clone(), account.clone());
+            async move { accounts::own_entries(&root, &account) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let own = own.await;
+            let asked = this.update_in(cx, |this, window, cx| match own {
+                Ok(own) => Some(window.prompt(
+                    PromptLevel::Warning,
+                    &tr!("Remove the account {name}?", name = account.label),
+                    Some(&removal_detail(&own)),
+                    &[
+                        gpui::PromptButton::new(t("Remove")),
+                        gpui::PromptButton::cancel(t("Cancel")),
+                    ],
+                    cx,
+                )),
+                Err(error) => {
+                    this.fail(error, cx);
+                    None
+                }
+            });
+            // Nothing to ask once the page is gone.
+            let Ok(Some(answer)) = asked else {
+                return;
+            };
             if answer.await != Ok(0) {
                 return;
             }
@@ -246,7 +304,7 @@ impl AccountsPage {
                         sign_out(&account);
                         // The sign-in first: an entry that is left can be
                         // removed again, a sign-in nobody lists cannot.
-                        accounts::delete_home(&accounts::root(), &account)?;
+                        accounts::delete_home(&root, &account)?;
                         let mut was_in_use = false;
                         let read = change(|accounts| {
                             was_in_use = take_out(accounts, &account);

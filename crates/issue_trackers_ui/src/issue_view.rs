@@ -22,10 +22,9 @@ use workspace::{Toast, Workspace};
 use zode_actions::{IssueReference, WorktreeIssue};
 
 use git_ui::branch_panel::create_worktree_for_issue;
-use github_ui::reveal_hidden_characters;
+use github_ui::{RemoteMarkdown, open_remote_link, reveal_hidden_characters};
 
 use crate::connections::Connections;
-use crate::remote_markdown::{RemoteMarkdown, open_link};
 
 /// Opens `id` in its own tab, or brings the tab it already has forward.
 pub(crate) fn open_issue_tab(
@@ -359,7 +358,7 @@ impl IssueView {
 
     pub(crate) fn open_in_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(detail) = &self.detail {
-            open_link(&Default::default(), &detail.url, window, cx);
+            open_remote_link(&Default::default(), &detail.url, window, cx);
         }
     }
 

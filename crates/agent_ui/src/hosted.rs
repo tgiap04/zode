@@ -1,6 +1,8 @@
 //! A tab whose agent the agent host runs, so that it goes on after the app is
 //! quit. Off unless the user turned it on.
 
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{Arc, Mutex};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
@@ -46,13 +48,24 @@ const END_WITHIN: Duration = Duration::from_secs(5);
 
 /// The agents the host runs, with what their tabs left with it. Blocking.
 fn running() -> Result<Vec<(Hosted, Option<HostedTab>)>> {
-    Ok(agent_host::list(&agent_host_directory())?
+    Ok(listed()?
         .into_iter()
         .map(|agent| {
             let tab = HostedTab::from_stored(&agent.note);
             (agent, tab)
         })
         .collect())
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn listed() -> Result<Vec<Hosted>> {
+    agent_host::list(&agent_host_directory())
+}
+
+/// A test never asks the real agent host, as a delete of sessions would here.
+#[cfg(any(test, feature = "test-support"))]
+fn listed() -> Result<Vec<Hosted>> {
+    Ok(Vec::new())
 }
 
 /// What a tab that starts is about.
@@ -203,6 +216,172 @@ fn end_and_wait_in(id: &str, running: impl Fn() -> Result<Vec<Hosted>>) -> Resul
             return Ok(false);
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The agents the host runs in one checkout of this machine, in a tab or not,
+/// and none of those in a checkout nested in it.
+#[derive(Clone)]
+pub struct BackgroundAgents {
+    folder: PathBuf,
+    other_checkouts: Vec<PathBuf>,
+}
+
+impl BackgroundAgents {
+    pub fn in_checkout(folder: PathBuf, other_checkouts: &[PathBuf]) -> Self {
+        Self {
+            folder,
+            other_checkouts: other_checkouts.to_vec(),
+        }
+    }
+
+    /// One value for each, true when a tab shows it.
+    pub fn attached(&self, cx: &App) -> Task<Result<Vec<bool>>> {
+        let (this, host) = (self.clone(), AgentHost::current(cx));
+        cx.background_spawn(async move {
+            Ok(this
+                .running(&host)?
+                .iter()
+                .map(|agent| agent.attached)
+                .collect())
+        })
+    }
+
+    /// Ends them all: true once every one is gone.
+    pub fn end(&self, cx: &App) -> Task<Result<bool>> {
+        let (this, host) = (self.clone(), AgentHost::current(cx));
+        cx.background_spawn(async move {
+            let mut ended = true;
+            for agent in this.running(&host)? {
+                ended &= host.end(&agent.id)?;
+            }
+            Ok(ended)
+        })
+    }
+
+    /// Puts agents that no tab shows in the place of the agent host: each one's
+    /// folder, and whether it ends when told to. Returns those still running.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stand_in(
+        agents: Vec<(PathBuf, bool)>,
+        cx: &mut App,
+    ) -> Arc<Mutex<Vec<(PathBuf, bool)>>> {
+        let agents = Arc::new(Mutex::new(agents));
+        cx.set_global(StandInAgents(agents.clone()));
+        agents
+    }
+
+    fn running(&self, host: &AgentHost) -> Result<Vec<Hosted>> {
+        Ok(in_folder(
+            host.agents()?,
+            &self.folder,
+            &self.other_checkouts,
+        ))
+    }
+}
+
+fn in_folder(agents: Vec<Hosted>, folder: &Path, other_checkouts: &[PathBuf]) -> Vec<Hosted> {
+    // One that holds `folder`, as the main checkout may, takes nothing from it.
+    let nested: Vec<&PathBuf> = other_checkouts
+        .iter()
+        .filter(|other| is_inside(other, folder) && !is_inside(folder, other))
+        .collect();
+    agents
+        .into_iter()
+        .filter(|agent| {
+            agent.working_directory.as_deref().is_some_and(|directory| {
+                is_inside(directory, folder)
+                    && !nested.iter().any(|other| is_inside(directory, other))
+            })
+        })
+        .collect()
+}
+
+/// Whether `directory` is `folder` or under it. Windows takes either case for
+/// the same folder, and a process keeps the one it was given.
+pub fn is_inside(directory: &Path, folder: &Path) -> bool {
+    let plain = |path: &Path| {
+        let path = dunce::simplified(path);
+        if cfg!(windows) {
+            PathBuf::from(path.to_string_lossy().to_lowercase())
+        } else {
+            path.to_path_buf()
+        }
+    };
+    plain(directory).starts_with(plain(folder))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Default)]
+struct StandInAgents(Arc<Mutex<Vec<(PathBuf, bool)>>>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl gpui::Global for StandInAgents {}
+
+/// Where [`BackgroundAgents`] asks: the agent host, or what a test puts in its
+/// place. A test build has no way to the real one.
+enum AgentHost {
+    #[cfg(not(any(test, feature = "test-support")))]
+    Process,
+    #[cfg(any(test, feature = "test-support"))]
+    StandIn(StandInAgents),
+}
+
+impl AgentHost {
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn current(_: &App) -> Self {
+        Self::Process
+    }
+
+    /// With no stand-in set, one that runs nothing.
+    #[cfg(any(test, feature = "test-support"))]
+    fn current(cx: &App) -> Self {
+        Self::StandIn(
+            cx.try_global::<StandInAgents>()
+                .cloned()
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Blocking.
+    fn agents(&self) -> Result<Vec<Hosted>> {
+        match self {
+            #[cfg(not(any(test, feature = "test-support")))]
+            Self::Process => agent_host::list(&agent_host_directory()),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::StandIn(StandInAgents(agents)) => Ok(agents
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(folder, _)| Hosted {
+                    id: folder.to_string_lossy().into_owned(),
+                    label: String::new(),
+                    working_directory: Some(folder.clone()),
+                    pid: 0,
+                    attached: false,
+                    ending: false,
+                    note: String::new(),
+                    foreground: None,
+                })
+                .collect()),
+        }
+    }
+
+    /// True once the agent is gone. Blocking.
+    fn end(&self, id: &str) -> Result<bool> {
+        match self {
+            #[cfg(not(any(test, feature = "test-support")))]
+            Self::Process => end_and_wait(id),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::StandIn(StandInAgents(agents)) => {
+                let mut agents = agents
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let before = agents.len();
+                agents.retain(|(folder, ends)| !(*ends && folder.to_string_lossy() == id));
+                Ok(agents.len() < before)
+            }
+        }
     }
 }
 
@@ -384,6 +563,60 @@ mod tests {
             find(&silent(false), &wanted(Some("a"), "s", None)),
             Match::Free(0)
         );
+    }
+
+    fn working_in(id: &str, folder: Option<&str>) -> Hosted {
+        Hosted {
+            id: id.into(),
+            label: String::new(),
+            working_directory: folder.map(PathBuf::from),
+            pid: 1,
+            attached: false,
+            ending: false,
+            note: String::new(),
+            foreground: None,
+        }
+    }
+
+    fn found(agents: Vec<Hosted>, folder: &str, other_checkouts: &[&str]) -> Vec<String> {
+        let other_checkouts: Vec<PathBuf> = other_checkouts.iter().map(PathBuf::from).collect();
+        in_folder(agents, Path::new(folder), &other_checkouts)
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect()
+    }
+
+    #[test]
+    fn an_agent_is_in_a_checkout_by_the_folder_it_works_in() {
+        let agents = vec![
+            working_in("root", Some("/work/wt")),
+            working_in("below", Some("/work/wt/src")),
+            working_in("nested", Some("/work/wt/inner/src")),
+            working_in("beside", Some("/work/wt-2")),
+            working_in("above", Some("/work")),
+            working_in("nowhere", None),
+        ];
+        // The main checkout holds this one, which takes nothing from it.
+        assert_eq!(
+            found(agents, "/work/wt", &["/work", "/work/wt/inner"]),
+            ["root", "below"]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_folder_is_the_same_folder_however_it_is_written() {
+        let agents = vec![
+            working_in("cased", Some(r"C:\Work\WT\src")),
+            working_in("verbatim", Some(r"\\?\C:\work\wt")),
+            working_in("elsewhere", Some(r"D:\work\wt")),
+        ];
+        assert_eq!(found(agents, "c:/work/wt", &[]), ["cased", "verbatim"]);
+    }
+
+    #[gpui::test]
+    fn a_test_that_puts_no_stand_in_asks_no_agent_host(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| assert!(matches!(AgentHost::current(cx), AgentHost::StandIn(_))));
     }
 
     #[test]

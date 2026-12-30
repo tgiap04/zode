@@ -96,7 +96,7 @@ Trong tab Git Graph, bấm chuột phải vào một commit, ở dòng của nó
 - **Copy SHA** sao chép mã hash đầy đủ của commit.
 - **Open** mở diff của commit.
 
-Không cherry-pick hay revert được merge commit ở đây, và ba mục đầu không chạy khi đang có [merge, rebase, cherry-pick hoặc revert dở dang](#paused-git-operations). Cherry-pick hoặc revert gặp xung đột sẽ dừng lại chờ bạn hoàn tất.
+Không cherry-pick hay revert được merge commit ở đây, và ba mục đầu không chạy khi đang có [merge, rebase, cherry-pick hoặc revert dở dang](#paused-git-operations). Cherry-pick hoặc revert gặp xung đột sẽ dừng lại chờ bạn hoàn tất. Khi có agent đang chạy trong checkout, **Check Out Commit**, **Cherry-Pick** và **Revert** hỏi trước.
 
 Các thao tác này cũng dùng được trong dự án từ xa và chạy trên máy chủ. Nếu máy chủ đang chạy Zode bản cũ, bạn sẽ được báo như vậy; hãy kết nối lại để cập nhật.
 
@@ -233,6 +233,8 @@ Khi một task trải qua nhiều repository của dự án, {#action git::Commi
 - Với pull request, mỗi repository phải đang ở một nhánh riêng. Repository đang ở nhánh mặc định được để nguyên, không commit hay push gì.
 - Chúng được xử lý lần lượt, repository nằm bên trong repository khác đi trước. Cái lỗi không chặn những cái còn lại; dòng của nó ghi lý do, và **Try Again** làm tiếp phần còn dở. Repository có một cái lỗi nằm bên trong thì được để nguyên. Khi hook từ chối commit, những gì Zode đã stage cho nó được unstage lại.
 - Nhánh được push lên remote mà nó theo dõi, hoặc lên `origin` dưới đúng tên của nó. Khi cấu hình Git của bạn đẩy nó đi nơi khác (`remote.pushDefault`, `pushRemote` hoặc `pushurl`), Zode không push mà báo cho bạn.
+- Khi lần commit này cũng sẽ kết thúc một merge, cherry-pick hay revert đang dừng dở ở repository nào, Zode nêu tên các repository đó và hỏi trước. **Leave Out** bỏ đánh dấu chúng; bấm **Commit** lần nữa cho phần còn lại.
+- Repository đổi nhánh sau khi bạn bấm **Commit**, chẳng hạn trong lúc Zode đang hỏi, thì được để nguyên, và dòng của nó ghi lý do.
 
 ### Hoàn tác một commit
 
@@ -279,7 +281,7 @@ Khi đã chọn agent mà để trống ô tên, Zode tự nghĩ ra tên nhánh.
 Worktree mới chỉ có những gì đã commit, nên thiếu các file như `.env`. Có hai cách đưa chúng sang:
 
 - **Sao chép**: liệt kê file trong `.worktreeinclude` ở gốc repository, theo cú pháp của `.gitignore`. Những file mà Git bỏ qua sẽ được chép từ checkout chính. Hãy commit file này để mọi người cùng có.
-- **Liên kết**: liệt kê thư mục trong [`git_worktree_shared_directories`](./reference/all-settings.md#git-worktree-shared-directories), ví dụ `node_modules`. Các worktree dùng chung thư mục của checkout chính, không chép gì, và sửa ở một nơi thì nơi nào cũng thấy. Thư mục mà Git không bỏ qua ở repository nào thì repository đó không được liên kết. Trên Windows, thư mục từng có file trong một commit nào đó cũng bị bỏ qua và Zode sẽ báo: checkout commit ấy trong worktree sẽ sửa file của checkout chính.
+- **Liên kết**: liệt kê thư mục trong [`git_worktree_shared_directories`](./reference/all-settings.md#git-worktree-shared-directories), ví dụ `node_modules`. Các worktree dùng chung thư mục của checkout chính, không chép gì, và sửa ở một nơi thì nơi nào cũng thấy. Thư mục mà Git không bỏ qua ở repository nào thì repository đó không được liên kết. Trên Windows, thư mục từng có file trong một commit nào đó cũng bị bỏ qua và Zode sẽ báo: checkout commit ấy trong worktree sẽ sửa file của checkout chính. Khi mẫu ignore của bạn khớp thư mục dùng chung nhưng không khớp liên kết trỏ tới nó (ví dụ `target/`), Zode thêm một dòng cho nó vào `.git/info/exclude` của repository. Dòng này áp dụng cho mọi checkout của repository, kể cả checkout chính, và cho mọi nhánh. Nó vẫn còn sau khi gỡ worktree; nếu không cần nữa thì bạn tự xoá.
 
 Nếu có thứ không đưa sang được, worktree vẫn được tạo và một thông báo cho biết còn thiếu gì. Với project remote, thông tin này chỉ có trong log của remote server. Gỡ worktree thì chỉ gỡ liên kết, còn nội dung được trỏ tới vẫn nguyên.
 
@@ -303,9 +305,11 @@ Zode chưa hỏi GitHub gì cho đến khi bạn mở tab GitHub và đăng nh�
 
 ### Gỡ worktree
 
+Khi bạn xoá worktree từ thẻ của nó hoặc từ bộ chọn worktree, Zode hỏi trước. File Git ignore trong đó, như `.env` đã chép sang hay cơ sở dữ liệu cục bộ, bị xoá cùng thư mục. Agent còn đang chạy trong worktree bị dừng trước khi gỡ, kể cả agent chạy nền không có tab. Nếu worktree đang ở HEAD tách rời mà các commit cuối không nằm trên nhánh hay tag nào, câu hỏi cho biết có bao nhiêu commit, và **Create Branch** giữ chúng trên một nhánh mới trước khi worktree bị gỡ. Khi không đếm được, chẳng hạn trong dự án từ xa, Zode báo là không kiểm tra được. Thông báo "The worktree was not removed" nghĩa là có agent trong đó không chịu dừng hoặc không liên lạc được, HEAD đã dịch chuyển trong lúc đang xoá worktree, hoặc một nhánh trùng tên được đề nghị đã được tạo trong lúc Zode đang hỏi: hãy gỡ worktree lại.
+
 Task gắn [hook `delete_worktree`](./tasks.md#worktree-hooks) chạy trong worktree trước khi Zode gỡ nó, dù bạn gỡ từ thẻ, từ bộ chọn worktree hay khi dọn các worktree đã xong việc. Nếu task lỗi, hoặc sau 60 giây vẫn chưa xong, Zode hiện phần cuối output và hỏi bạn có vẫn gỡ worktree không. Trước khi chạy task, Zode kiểm tra xem Git có từ chối gỡ không, vì worktree còn thay đổi chưa commit, còn file chưa được theo dõi, có submodule hoặc đang bị khoá. Nếu có, Zode hiện lý do của Git, không chạy task và không gỡ gì. Khi không kiểm tra được, chẳng hạn vì remote server là bản cũ, Zode hỏi bạn trước.
 
-Khi dọn dẹp, Zode xem lại từng worktree ngay trước lúc gỡ, và giữ lại worktree đã được dùng tiếp từ khi danh sách hiện ra.
+Khi dọn dẹp, Zode xem lại từng worktree ngay trước lúc gỡ, và giữ lại worktree đã được dùng tiếp từ khi danh sách hiện ra. Worktree đang mở tab agent, có agent chạy nền, hoặc có terminal đang làm việc trong đó cũng được bỏ qua. Shell trên máy từ xa được tính là làm việc ở thư mục nó khởi động; shell chuyển vào worktree sau đó thì Zode không thấy. Khi còn mở một terminal mà Zode không biết thư mục, Zode không đề nghị dọn gì. Tab hiển thị terminal của một máy khác thì không tính.
 
 Muốn biết worktree chiếm bao nhiêu đĩa, chọn **Show Size** trong menu của thẻ, hoặc **Show Sizes** khi hộp thoại dọn dẹp hỏi. Zode không đi theo liên kết và không tính phần dữ liệu Git mà các worktree dùng chung. Project remote không có tính năng này.
 
@@ -343,6 +347,8 @@ Khi một lần merge, rebase, cherry-pick hoặc revert dừng giữa chừng, 
 - **Continue** làm tiếp với message Git đã chuẩn bị sẵn, không mở trình soạn thảo nào. Nút bị khoá cho tới khi mọi file xung đột đã được giải quyết và stage.
 - **Skip** (rebase, cherry-pick và revert) bỏ qua commit mà Git đang dừng ở đó. Zode hỏi lại trước: phần xung đột đã giải quyết và các thay đổi đã stage sẽ mất, riêng rebase mất mọi thay đổi trên file đang được theo dõi.
 - **Abort** đưa nhánh về đúng chỗ trước khi thao tác bắt đầu. Zode hỏi lại trước: phần xung đột đã giải quyết và các thay đổi đã stage sẽ mất, riêng rebase mất mọi thay đổi trên file đang được theo dõi.
+
+Câu hỏi của **Skip** và **Abort** nêu commit mà thao tác đang dừng ở đó. Nếu lúc bạn trả lời thao tác đã đi tiếp, chẳng hạn do agent làm tiếp, thì không có gì được chạy.
 
 Nếu Git từ chối một bước, bấm **View Log** trên thông báo để xem Git in ra gì.
 

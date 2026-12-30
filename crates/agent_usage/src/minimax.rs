@@ -143,7 +143,9 @@ async fn with_cookie(
         match answered {
             Ok(windows) => return Ok(windows),
             Err(failure) if failure.kind == FailureKind::StaleToken => expired = Some(failure),
-            Err(failure) => failed = Some(failure),
+            // A wait the server asked for is not lost to what another
+            // address answers.
+            Err(failure) => failed = Some(failure.keeping_wait(failed)),
         }
     }
     // The cookie is blamed only when no address failed for another reason, so

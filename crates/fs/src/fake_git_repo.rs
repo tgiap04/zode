@@ -264,10 +264,16 @@ impl FakeGitRepository {
                     commit,
                     expected_old,
                 } => {
-                    if let Some(expected_old) = expected_old
-                        && state.refs.get(&ref_name) != Some(&expected_old)
-                    {
-                        bail!("cannot lock ref '{ref_name}': is not '{expected_old}'");
+                    if let Some(expected_old) = expected_old {
+                        // As Git reads it, zeros alone stand for "no ref of that name".
+                        let holds = if expected_old.bytes().all(|byte| byte == b'0') {
+                            !state.refs.contains_key(&ref_name)
+                        } else {
+                            state.refs.get(&ref_name) == Some(&expected_old)
+                        };
+                        if !holds {
+                            bail!("cannot lock ref '{ref_name}': is not '{expected_old}'");
+                        }
                     }
                     state.refs.insert(ref_name, commit);
                 }

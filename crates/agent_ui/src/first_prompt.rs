@@ -4,7 +4,7 @@
 //! Such a session always keeps its CLI's permission prompts, whatever the
 //! checkout is set to: nobody chose to skip them for this launch.
 
-use std::{path::Path, time::Duration};
+use std::{borrow::Cow, path::Path, time::Duration};
 
 use gpui::{AsyncWindowContext, Entity, WeakEntity};
 use i18n::{mark, tr_message};
@@ -42,10 +42,28 @@ pub(crate) fn runs_through_cmd(binary: &Path) -> bool {
     })
 }
 
+/// `prompt` as an agent may be given it. Codex runs one that starts with `!` in a
+/// shell, outside its sandbox and without asking, and other CLIs are said to
+/// have such a mode, so for every agent words of Zode's own go first, as in
+/// [`agent_toolkit::orchestration::worker_prompt`]. Neither blank space nor what
+/// a paste drops keeps a `!` from being the first character.
+fn as_given(prompt: &str) -> Cow<'_, str> {
+    // U+FEFF is blank space to what a CLI written in JavaScript trims.
+    let first = prompt.trim_start_matches(|character: char| {
+        character.is_whitespace() || character.is_control() || character == '\u{feff}'
+    });
+    if first.starts_with('!') {
+        format!("Your task:\n\n{prompt}").into()
+    } else {
+        prompt.into()
+    }
+}
+
 /// The arguments that start `agent` on `prompt`, which go after every other.
 /// The CLI then takes it when it is ready, after any question of its own such
 /// as whether to trust the folder. `None` when the prompt has to be typed.
 pub(crate) fn prompt_args(agent: &AgentId, binary: &Path, prompt: &str) -> Option<Vec<String>> {
+    let prompt = as_given(prompt);
     if runs_through_cmd(binary) || prompt.len() > MAX_ARGUMENT_BYTES || prompt.contains('\0') {
         return None;
     }
@@ -174,7 +192,8 @@ pub(crate) async fn submit_now(
         !menu,
         mark("The agent is asking something. Answer it first.")
     );
-    let pasted = view.update(cx, |view, cx| view.paste_prompt(prompt, cx))?;
+    let prompt = as_given(prompt);
+    let pasted = view.update(cx, |view, cx| view.paste_prompt(&prompt, cx))?;
     anyhow::ensure!(pasted, mark("The agent is no longer running"));
     let pasted_at = view.read_with(cx, |view, cx| view.last_input_at(cx))?;
     cx.background_executor().timer(BEFORE_ENTER).await;
@@ -251,6 +270,8 @@ pub(crate) async fn open_with_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_handoff::tests::{running_agent, typed_into};
+    use gpui::{TestAppContext, VisualContext as _, VisualTestContext};
 
     fn args(agent: &'static str, binary: &str, prompt: &str) -> Option<Vec<String>> {
         prompt_args(&AgentId(agent.into()), Path::new(binary), prompt)
@@ -295,5 +316,173 @@ mod tests {
         assert!(asks_before_starting("Please log in to continue"));
         assert!(!asks_before_starting("1 catalog in 3 places"));
         assert!(!asks_before_starting("> Try \"fix the tests\""));
+    }
+
+    /// Every CLI that takes its prompt on the command line, and what goes
+    /// before it there.
+    const TAKING_AN_ARGUMENT: [(&str, &[&str]); 6] = [
+        (CLAUDE_CODE_AGENT_ID, &[]),
+        (CODEX_AGENT_ID, &[]),
+        (CURSOR_AGENT_ID, &[]),
+        (GEMINI_AGENT_ID, &["-i"]),
+        (COPILOT_AGENT_ID, &["-i"]),
+        (OPENCODE_AGENT_ID, &["--prompt"]),
+    ];
+
+    fn argument(flags: &[&str], prompt: &str) -> Vec<String> {
+        flags
+            .iter()
+            .chain([&prompt])
+            .map(|argument| argument.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn no_agent_is_given_a_prompt_that_opens_a_shell() {
+        for (agent, flags) in TAKING_AN_ARGUMENT {
+            for prompt in [
+                "!ls",
+                " !ls",
+                "\t!ls",
+                "\n\r\n!ls",
+                "\u{1}!ls",
+                "\u{a0}!ls",
+                // Blank to what a CLI written in JavaScript trims.
+                "\u{feff}!ls",
+            ] {
+                assert_eq!(
+                    args(agent, "agent.exe", prompt).unwrap(),
+                    argument(flags, &format!("Your task:\n\n{prompt}")),
+                    "{agent}: {prompt:?}"
+                );
+            }
+            for prompt in [
+                "say !ls",
+                "fix the tests!  ",
+                "a\n!ls",
+                "/review",
+                "# note",
+                "",
+            ] {
+                assert_eq!(
+                    args(agent, "agent.exe", prompt).unwrap(),
+                    argument(flags, prompt),
+                    "{agent}"
+                );
+            }
+            assert_eq!(
+                args(agent, "agent.exe", "-!ls").unwrap(),
+                argument(flags, " -!ls"),
+                "{agent}"
+            );
+        }
+    }
+
+    /// A tab of `agent` on the terminal of `other`.
+    fn running_beside(
+        other: &Entity<AgentView>,
+        agent: &str,
+        cx: &mut VisualTestContext,
+    ) -> Entity<AgentView> {
+        let (project, workspace, terminal) = other.read_with(cx, |view, _| {
+            let terminal = view.terminal().cloned().expect("it shows a terminal");
+            (view.project().clone(), view.workspace(), terminal)
+        });
+        let beside = cx.new_window_entity(|_, cx| {
+            AgentView::test_new(
+                AgentId::new(agent.to_string()),
+                zode_actions::agent::AgentViewMode::Terminal,
+                project,
+                workspace,
+                SessionOrigin::default(),
+                cx,
+            )
+        });
+        beside.update(cx, |view, cx| {
+            view.simulate_terminal(terminal, cx);
+            view.simulate_cli_alive(true, cx);
+        });
+        cx.run_until_parked();
+        beside
+    }
+
+    /// [`running_agent`], as a tab of Codex.
+    async fn running_codex(
+        bracketed: bool,
+        cx: &mut TestAppContext,
+    ) -> (Entity<AgentView>, &mut VisualTestContext) {
+        let (claude, cx) = running_agent(bracketed, cx).await;
+        let codex = running_beside(&claude, CODEX_AGENT_ID, cx);
+        (codex, cx)
+    }
+
+    /// What typing `prompt` into `view` and sending it writes to the terminal.
+    async fn sent(
+        view: &Entity<AgentView>,
+        prompt: &'static str,
+        cx: &mut VisualTestContext,
+    ) -> String {
+        let weak = view.downgrade();
+        let sending = cx.spawn(|mut cx| async move { submit_now(&weak, prompt, &mut cx).await });
+        cx.executor().advance_clock(BEFORE_ENTER);
+        cx.run_until_parked();
+        sending.await.expect("it is sent");
+        String::from_utf8_lossy(&typed_into(view, cx).concat()).into_owned()
+    }
+
+    #[gpui::test]
+    async fn a_first_prompt_pasted_into_codex_opens_no_shell(cx: &mut TestAppContext) {
+        let (view, cx) = running_codex(true, cx).await;
+        let weak = view.downgrade();
+        let sending =
+            cx.spawn(|mut cx| async move { submit_when_ready(&weak, "!ls", false, &mut cx).await });
+        cx.executor().advance_clock(POLL);
+        cx.run_until_parked();
+        cx.executor().advance_clock(BEFORE_ENTER);
+        cx.run_until_parked();
+        sending.await.expect("it is sent");
+        assert_eq!(
+            String::from_utf8_lossy(&typed_into(&view, cx).concat()),
+            "\u{1b}[200~Your task:\n\n!ls\u{1b}[201~\r"
+        );
+
+        for (prompt, pasted) in [
+            (" !ls", "Your task:\n\n !ls"),
+            ("\t!ls", "Your task:\n\n\t!ls"),
+            // The paste drops the control character before it.
+            ("\u{1}!ls", "Your task:\n\n!ls"),
+            ("say !ls\nnow", "say !ls\nnow"),
+            ("fix the tests", "fix the tests"),
+        ] {
+            assert_eq!(
+                sent(&view, prompt, cx).await,
+                format!("\u{1b}[200~{pasted}\u{1b}[201~\r"),
+                "{prompt:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn a_prompt_typed_on_one_line_opens_no_shell_either(cx: &mut TestAppContext) {
+        let (view, cx) = running_codex(false, cx).await;
+        assert_eq!(sent(&view, " \n !ls -a", cx).await, "Your task: !ls -a\r");
+        assert_eq!(sent(&view, "say !ls", cx).await, "say !ls\r");
+    }
+
+    #[gpui::test]
+    async fn no_agent_is_typed_a_prompt_that_opens_a_shell(cx: &mut TestAppContext) {
+        let (claude, cx) = running_agent(true, cx).await;
+        // One the user added themselves, which takes no prompt as an argument.
+        let custom = running_beside(&claude, "my-own-agent", cx);
+        for view in [claude, custom] {
+            assert_eq!(
+                sent(&view, " !ls", cx).await,
+                "\u{1b}[200~Your task:\n\n !ls\u{1b}[201~\r"
+            );
+            assert_eq!(
+                sent(&view, "say !ls\nnow", cx).await,
+                "\u{1b}[200~say !ls\nnow\u{1b}[201~\r"
+            );
+        }
     }
 }

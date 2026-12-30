@@ -206,9 +206,15 @@ harm. They are made on this machine, whatever the phone claims.
   symlinks, are neither shown nor written.
 - A file, the staged changes or a pull request that is no longer what the phone
   showed is left alone, and so is a file with unsaved edits here.
+- A commit takes everything that is staged, so the phone's commit is refused
+  while something is staged that it was not shown: a file outside the open
+  folder, a private or excluded file, or one left out of a very long list. A file
+  outside the folder, private or excluded that a pre-commit hook stages refuses
+  it too. Commit on this machine, or unstage the file there first.
 - A push goes only to the remote and branch the phone showed, and never to the
   branch a new one was made from.
-- A change is stopped after 10 minutes, and when you forget the device.
+- A change is stopped after 10 minutes, when you forget the device, and when
+  remote control is turned off or you sign out.
 - A change is made once, even if it arrives twice.
 - A passphrase or a sign-in is never asked for on the phone, and no token is sent
   to it. Its GitHub actions are made with the sign-in of this Zode, in your name.
@@ -224,11 +230,16 @@ changing a project, do not pair it, or leave the project in Restricted Mode.
 | A file changed on this machine meanwhile is not saved over            | `a_file_changed_on_the_computer_meanwhile_is_not_saved_over` (`crates/remote_control`)          |
 | Nothing is discarded that the device did not see                      | `nothing_is_discarded_that_the_device_did_not_see` (`crates/remote_control`)                    |
 | Nothing is committed that the device did not see                      | `nothing_is_committed_that_the_device_did_not_see` (`crates/remote_control`)                    |
+| Nothing is committed while a file outside the folder is staged        | `nothing_is_committed_while_a_file_outside_the_folder_is_staged` (`crates/remote_control`)      |
+| Nothing is committed while a private file is staged                   | `nothing_is_committed_while_a_private_file_is_staged` (`crates/remote_control`)                 |
 | A push does not go to the branch a new one was made from              | `a_push_never_goes_to_the_branch_a_new_one_was_made_from` (`crates/remote_control`)             |
 | Forgetting a device ends the change it has running                    | `forgetting_a_device_ends_the_change_it_has_running` (`crates/remote_control`)                  |
 | A change whose answer is lost is finished, told, and never made twice | `a_change_whose_answer_is_lost_is_finished_told_and_never_made_twice` (`crates/remote_control`) |
 | Nothing is merged or reviewed that the device did not see             | `nothing_is_said_or_merged_about_what_the_device_did_not_see` (`crates/remote_control`)         |
 | What git asks for is refused, and has to be answered on the computer  | `what_git_asks_for_is_refused_and_told_to_be_done_on_the_computer` (`crates/remote_control`)    |
+
+What the repository's own hooks change or add inside the open folder is committed
+with it, though the phone did not see it.
 
 ### If a device is lost
 

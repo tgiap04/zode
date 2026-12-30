@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::{
     accounts::{self, Provider},
-    mcp_servers::{McpServer, McpTransport, clean_name, is_name, new_server, transport_from_json},
+    mcp_servers::{
+        McpServer, McpTransport, clean_name, free_name, is_name, new_server, transport_from_json,
+    },
 };
 
 /// One file an agent keeps servers in.
@@ -342,12 +344,7 @@ pub fn add(servers: &mut Vec<McpServer>, picked: Vec<McpServer>) {
         if is_in(&server, servers) {
             continue;
         }
-        let name = server.name.clone();
-        let mut number = 2;
-        while servers.iter().any(|known| known.name == server.name) {
-            server.name = format!("{name}-{number}");
-            number += 1;
-        }
+        server.name = free_name(servers, &server.name);
         servers.push(server);
     }
 }

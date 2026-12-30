@@ -105,9 +105,9 @@ Tab agent mở trong project local hoặc WSL được Zode cấp các công c�
 | `browser_set_viewport`     | Hiển thị trang theo [cỡ thiết bị](#device-sizes)                                                                    |
 | `browser_close`            | Đóng tab hiện tại của agent, trừ khi tab còn ghi chú thiết kế bạn chưa gửi                                          |
 
-Hai danh sách giữ lại những dòng mới nhất, tối đa 200 dòng, và báo khi đã bị cắt. Nếu tắt cài đặt `browser.devtools_capture`, Zode không ghi lại console lẫn request, và hai công cụ này sẽ báo như vậy.
+Hai danh sách giữ lại những dòng mới nhất, tối đa 200 dòng, và báo khi đã bị cắt. Nếu tắt cài đặt `browser.devtools_capture`, Zode không ghi lại console lẫn request, và hai công cụ này sẽ báo như vậy. Địa chỉ trong hai danh sách được che phần bí mật, giống như [lịch sử](#the-toolbar).
 
-Các công cụ chỉ chạm được vào những tab agent tự mở bằng `browser_open`, không bao giờ đụng tới tab của bạn. Chúng dùng hồ sơ mà tab mới trong project đang dùng, cùng cookie của hồ sơ đó, nên trang nào bạn đã đăng nhập trong Zode thì agent cũng đang ở trạng thái đăng nhập: agent chạy ở chế độ không hỏi quyền có thể thao tác trên trang đó với tư cách của bạn. Chữ agent đọc được là của trang web, không phải của bạn, và có thể tìm cách điều khiển agent.
+Các công cụ chỉ chạm được vào những tab agent tự mở bằng `browser_open`, không bao giờ đụng tới tab của bạn. Chúng dùng hồ sơ mà tab mới trong project đang dùng, cùng cookie của hồ sơ đó, nên trang nào bạn đã đăng nhập trong Zode thì agent cũng đang ở trạng thái đăng nhập: agent chạy ở chế độ không hỏi quyền có thể thao tác trên trang đó với tư cách của bạn. Chữ agent đọc được là của trang web, không phải của bạn, và có thể tìm cách điều khiển agent. Khi đưa chữ lấy từ trang cho agent, Zode đánh dấu đó là nội dung của trang.
 
 Claude Code, Codex, Copilot và opencode có các công cụ này. Antigravity thì không, vì nó không nhận được MCP server cho riêng một phiên. Agent sẽ hỏi trước lần đầu dùng mỗi công cụ, như với mọi công cụ MCP khác, trừ khi chạy ở chế độ không hỏi quyền. Trong Claude Code, gõ `/mcp` để kiểm tra; server có tên `zode`.
 
@@ -129,7 +129,7 @@ Lùi, tiến, tải lại (thành nút dừng khi đang tải), ô địa chỉ,
 
 Khi bạn gõ, ô địa chỉ gợi ý tối đa tám trang mà [hồ sơ](#profiles) của tab đã ghé, khớp theo tiêu đề và địa chỉ, trang ghé nhiều và gần đây nhất đứng trước. Bấm `up` hoặc `down` để chọn rồi `enter` để tới đó, hoặc bấm chuột vào dòng gợi ý. `escape` đóng danh sách. Chưa chọn dòng nào thì `enter` đi theo đúng chữ bạn gõ.
 
-Một trang được tính là đã ghé khi tab dừng ở đó một giây. Sau đó nếu trang đổi địa chỉ mà không tải lại thì chỉ có thêm một mục, theo địa chỉ mới nhất. Mỗi hồ sơ giữ 2.000 trang gần nhất trong một file trên máy bạn, trong đó mỗi trang web tối đa 200. Trang trong tab do agent mở thì không được lưu. **Clear browsing data** xoá lịch sử này.
+Một trang được tính là đã ghé khi tab dừng ở đó một giây. Sau đó nếu trang đổi địa chỉ mà không tải lại thì chỉ có thêm một mục, theo địa chỉ mới nhất. Mỗi hồ sơ giữ 2.000 trang gần nhất trong một file trên máy bạn, trong đó mỗi trang web tối đa 200. Trang trong tab do agent mở thì không được lưu. **Clear browsing data** xoá lịch sử này. Địa chỉ được lưu không kèm phần bí mật. Tên người dùng và mật khẩu đứng trước tên máy chủ bị bỏ. Giá trị của những tham số chỉ dùng để chứa bí mật, như token, password, secret hay chữ ký, được thay bằng `***`. Giá trị của `code`, `key`, `state`, `nonce`, `auth`, `session`, `sessionid` và `sid` chỉ bị thay khi dài từ 16 ký tự trở lên. Phần sau dấu `#` cũng vậy, kể cả hash route. Tiêu đề trang mà bản thân nó là một địa chỉ, như trang không có tiêu đề riêng có thể được gán, cũng được che như vậy. Gợi ý nào từng có giá trị như thế thì mở ra với `***` ở chỗ đó. Địa chỉ do bản Zode cũ hơn lưu cũng được che như vậy khi lịch sử được đọc, và được lưu ở dạng đã che vào lần thay đổi kế tiếp.
 
 | Việc                | macOS                                | Linux, Windows               |
 | ------------------- | ------------------------------------ | ---------------------------- |
@@ -182,13 +182,13 @@ Zode có thể đề nghị lưu mật khẩu bạn dùng để đăng nhập, r
 }
 ```
 
-Mật khẩu được mã hoá trên máy này, mỗi hồ sơ một phần riêng, khoá nằm trong keychain của hệ thống. Mật khẩu chỉ được điền khi bạn chọn, và chỉ trên trang nó được lưu cho. Agent không có công cụ nào đọc mật khẩu đã lưu, nhưng agent đọc được những gì có trên trang nó mở, kể cả ô đã điền sẵn.
+Mật khẩu được mã hoá trên máy này, mỗi hồ sơ một phần riêng, khoá nằm trong keychain của hệ thống. Mật khẩu chỉ được điền khi bạn chọn, và chỉ trên trang nó được lưu cho. Agent không có công cụ nào đọc mật khẩu đã lưu, nhưng agent đọc được những gì có trên trang nó mở, kể cả ô đã điền sẵn. Mật khẩu đã chép sẽ bị xoá khỏi clipboard sau một phút, hoặc khi bạn thoát Zode, trừ khi bạn đã chép thứ khác sau đó. Trên Windows, nó còn không được đưa vào lịch sử clipboard và không bị gửi sang các thiết bị khác của bạn.
 
 **Passwords** trong cửa sổ quản lý liệt kê các mật khẩu, chép một cái, thêm bằng tay, và nhập file CSV mà trình duyệt và trình quản lý mật khẩu xuất ra. Nhập xong hãy xoá file đó: nó không được mã hoá.
 
 ### Extension
 
-Trên Windows và Linux, hồ sơ có thể dùng extension Chrome, như React DevTools. Trong **Extensions**, dán link của extension trên Chrome Web Store, hoặc chọn thư mục của extension bạn đang viết. Trước khi bạn thêm, Zode liệt kê mọi trang nó đọc được, những gì khác nó làm được và những quyền nó có thể xin sau này.
+Trên Windows và Linux, hồ sơ có thể dùng extension Chrome, như React DevTools. Trong **Extensions**, dán link của extension trên Chrome Web Store, hoặc chọn thư mục của extension bạn đang viết. Trước khi bạn thêm, Zode liệt kê mọi trang nó đọc được, những gì khác nó làm được và những quyền nó có thể xin sau này. Nếu thêm vào sẽ thay một extension đã cài trong hồ sơ, Zode nêu tên và phiên bản của extension đó, và bản mới tiếp nhận những gì bản cũ đã lưu.
 
 Nút extension trên thanh công cụ liệt kê các extension đang dùng và mở trang hoặc phần tuỳ chọn của chúng. Extension không tự cập nhật; muốn có bản mới nhất thì thêm lại. Những phần của Chrome mà Zode không có, như popup trên thanh công cụ của extension, được mở thành một trang, và extension phụ thuộc vào chúng có thể không chạy.
 
@@ -208,7 +208,7 @@ Vài điều nên biết:
 - Tab đang phát âm thanh hoặc video không bị [giải phóng khi ẩn](#memory), để khỏi bị ngắt.
 - File mà engine không hiển thị được vẫn nằm trong tab của nó kèm một thông báo. File không bị lưu vào thư mục tải xuống.
 - Tab của file chỉ hiện đúng file đó: bấm link hay thả một file khác vào không đưa tab sang file khác trên máy bạn.
-- Với dự án ở xa, file được chép về máy bạn trước nên mở chậm hơn một chút. File trên 100 MiB bị từ chối, và file thứ tư cũng bị từ chối khi ba file khác còn đang chép. Bản chép bị xoá khi đóng tab, và tab như vậy không tự mở lại sau khi khởi động lại.
+- Với dự án ở xa, file được chép về máy bạn trước nên mở chậm hơn một chút. File trên 100 MiB bị từ chối, và file thứ tư cũng bị từ chối khi ba file khác còn đang chép. Giới hạn này cũng chặn file đã lớn lên sau khi dự án liệt kê nó. Bản chép bị xoá khi đóng tab, và tab như vậy không tự mở lại sau khi khởi động lại.
 - Mất kết nối tới máy ở xa thì bản chép đang dở dừng lại và tab cho biết lý do. Kết nối lại rồi mở file lần nữa.
 - Khách trong một dự án chia sẻ vẫn nhận file như trước, không phải trong tab trình duyệt.
 - Đổi tên hoặc chuyển file thì tab vẫn trỏ tới đường dẫn cũ.

@@ -12,8 +12,8 @@ use git_graph_core::{
     AllCommitCount, GraphData, LANE_WIDTH, LEFT_PADDING, ROW_VERTICAL_PADDING, accent_colors_count,
 };
 use git_ui::{
-    commit_tooltip::CommitAvatar, commit_view::CommitView, git_panel::report_operation,
-    git_status_icon,
+    branch_panel::live_agents_in_repository, commit_tooltip::CommitAvatar, commit_view::CommitView,
+    git_panel::report_operation, git_status_icon,
 };
 use gpui::{
     Anchor, AnyElement, App, AsyncWindowContext, Bounds, ClickEvent, ClipboardItem, DefiniteLength,
@@ -1213,6 +1213,9 @@ impl GitGraph {
         let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |_, cx| {
             let result: anyhow::Result<Option<OperationOutcome>> = async {
+                if !may_change_files_under_agents(&repository, action, cx).await? {
+                    return Ok(None);
+                }
                 if action == CommitAction::Checkout
                     && !may_leave_detached_head(&repository, sha, cx).await?
                 {
@@ -4161,6 +4164,65 @@ mod tests {
     }
 }
 
+/// Whether `action` may rewrite the files of the repository's checkout. Asks
+/// while agents are at work in it, as switching branches does.
+async fn may_change_files_under_agents(
+    repository: &Entity<Repository>,
+    action: CommitAction,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<bool> {
+    let live = cx.update(|_, cx| live_agents_in_repository(repository.read(cx), cx))?;
+    if live == 0 {
+        return Ok(true);
+    }
+    let agents = match live {
+        1 => t("An agent is running in this checkout.").to_string(),
+        live => tr_plural!(
+            live,
+            "{count} agent is running in this checkout.",
+            "{count} agents are running in this checkout."
+        ),
+    };
+    let (question, effect, confirm) = match action {
+        CommitAction::Checkout => (
+            t("Check out while agents are running?"),
+            t(
+                "Checking out changes the files under them mid-task, and what they commit from then on is on no branch.",
+            ),
+            t("Check Out Anyway"),
+        ),
+        CommitAction::CherryPick => (
+            t("Cherry-pick while agents are running?"),
+            t(
+                "Cherry-picking changes the files under them mid-task, and adds a commit to what they are working on.",
+            ),
+            t("Cherry-Pick Anyway"),
+        ),
+        CommitAction::Revert => (
+            t("Revert while agents are running?"),
+            t(
+                "Reverting changes the files under them mid-task, and adds a commit to what they are working on.",
+            ),
+            t("Revert Anyway"),
+        ),
+    };
+    let detail = format!("{agents} {effect}");
+    let answer = cx.update(|window, cx| {
+        window.prompt(
+            PromptLevel::Warning,
+            question,
+            Some(&detail),
+            &[
+                PromptButton::new(confirm),
+                PromptButton::cancel(t("Cancel")),
+            ],
+            cx,
+        )
+    })?;
+    // A prompt dropped without an answer is not a yes.
+    Ok(answer.await.ok() == Some(0))
+}
+
 /// Whether `target` may be checked out. Asks when that leaves commits which
 /// only a detached HEAD holds, and which Git throws away in time.
 async fn may_leave_detached_head(
@@ -4517,6 +4579,119 @@ mod commit_menu_tests {
         ] {
             choose(item, &graph, cx);
         }
+        assert!(commands(&fs).is_empty(), "{:?}", commands(&fs));
+    }
+
+    /// An agent tab in `workspace`, as one whose CLI is running or has ended,
+    /// with the graph left in front of it.
+    fn agent_tab(
+        workspace: &Entity<Workspace>,
+        graph: &Entity<GitGraph>,
+        alive: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().clone();
+            let weak_workspace = workspace.weak_handle();
+            let view = cx.new(|cx| {
+                let mut view = agent_ui::AgentView::test_new(
+                    project::AgentId::new(project::CLAUDE_CODE_AGENT_ID.to_string()),
+                    zode_actions::agent::AgentViewMode::Terminal,
+                    project,
+                    weak_workspace,
+                    agent_ui::SessionOrigin::new(agent_ui::SessionIntent::Untracked, None),
+                    cx,
+                );
+                view.simulate_cli_alive(alive, cx);
+                view
+            });
+            workspace.add_item_to_active_pane(Box::new(view), None, false, window, cx);
+            workspace.activate_item(graph, true, true, window, cx);
+        });
+        redraw(graph, cx);
+    }
+
+    const ACTIONS: [(&str, &str, &str, &str); 3] = [
+        (
+            "MENU_ITEM-Check Out Commit",
+            "checkout --detach",
+            "Check out while agents are running?",
+            "Check Out Anyway",
+        ),
+        (
+            "MENU_ITEM-Cherry-Pick",
+            "cherry-pick",
+            "Cherry-pick while agents are running?",
+            "Cherry-Pick Anyway",
+        ),
+        (
+            "MENU_ITEM-Revert",
+            "revert",
+            "Revert while agents are running?",
+            "Revert Anyway",
+        ),
+    ];
+
+    #[gpui::test]
+    async fn a_running_agent_is_asked_about_before_anything_changes(cx: &mut TestAppContext) {
+        let (fs, workspace, graph, cx) = graph(cx).await;
+        agent_tab(&workspace, &graph, true, cx);
+        let sha = oid(2);
+
+        for (item, command, question, anyway) in ACTIONS {
+            let before = commands(&fs);
+            right_click(PLAIN_ROW, true, &graph, cx);
+            choose(item, &graph, cx);
+            let (asked, detail) = cx.pending_prompt().expect("the user is asked");
+            assert_eq!(asked, question);
+            assert!(
+                detail.starts_with("An agent is running in this checkout."),
+                "{detail}"
+            );
+            assert_eq!(commands(&fs), before, "nothing runs while it asks");
+            cx.simulate_prompt_answer("Cancel");
+            redraw(&graph, cx);
+            assert_eq!(commands(&fs), before, "{item}");
+
+            right_click(PLAIN_ROW, true, &graph, cx);
+            choose(item, &graph, cx);
+            cx.simulate_prompt_answer(anyway);
+            redraw(&graph, cx);
+            assert_eq!(commands(&fs).last(), Some(&format!("{command} {sha}")));
+            assert!(!cx.has_pending_prompt(), "asked once");
+        }
+    }
+
+    #[gpui::test]
+    async fn an_agent_whose_cli_has_ended_is_not_asked_about(cx: &mut TestAppContext) {
+        let (fs, workspace, graph, cx) = graph(cx).await;
+        agent_tab(&workspace, &graph, false, cx);
+
+        for (item, command, _, _) in ACTIONS {
+            right_click(PLAIN_ROW, true, &graph, cx);
+            choose(item, &graph, cx);
+            assert!(!cx.has_pending_prompt(), "{item}");
+            assert_eq!(commands(&fs).last(), Some(&format!("{command} {}", oid(2))));
+        }
+    }
+
+    #[gpui::test]
+    async fn a_running_agent_is_asked_about_before_the_commits_left_behind(
+        cx: &mut TestAppContext,
+    ) {
+        let (fs, workspace, graph, cx) = graph(cx).await;
+        agent_tab(&workspace, &graph, true, cx);
+        detach(&fs, 1);
+        redraw(&graph, cx);
+
+        right_click(PLAIN_ROW, true, &graph, cx);
+        choose("MENU_ITEM-Check Out Commit", &graph, cx);
+        cx.simulate_prompt_answer("Check Out Anyway");
+        redraw(&graph, cx);
+        let (question, _) = cx.pending_prompt().expect("and about the commit");
+        assert_eq!(question, "Leave 1 commit behind?");
+        cx.simulate_prompt_answer("Cancel");
+        redraw(&graph, cx);
         assert!(commands(&fs).is_empty(), "{:?}", commands(&fs));
     }
 

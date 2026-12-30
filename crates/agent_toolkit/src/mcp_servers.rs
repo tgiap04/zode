@@ -30,6 +30,11 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signed_in: bool,
     pub transport: McpTransport,
+    /// Zode made the name up from the command or the address, so the name
+    /// alone does not say which server of a list this is. Set on what
+    /// [`parse`] gives and read by [`merge`] only: a list never keeps it.
+    #[serde(skip)]
+    pub name_is_derived: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -91,14 +96,16 @@ impl McpServer {
         let McpTransport::Http { headers, .. } = &self.transport else {
             return None;
         };
-        // The one way to tell from outside that a directory was given.
-        let data_dir = paths::data_dir();
-        let is_custom = *paths::config_dir() == data_dir.join("config");
-        Some(SignedInServer {
-            url: url.to_string(),
-            headers: headers.clone(),
-            user_data_dir: is_custom.then(|| data_dir.clone()),
-        })
+        Some(SignedInServer::new(url, headers, false))
+    }
+
+    /// How the forwarder is told about a server whose headers the agent is not
+    /// to hold. Nobody has to be signed in to it.
+    pub fn behind_headers(&self) -> Option<SignedInServer> {
+        let McpTransport::Http { url, headers } = &self.transport else {
+            return None;
+        };
+        (!headers.is_empty()).then(|| SignedInServer::new(url, headers, true))
     }
 
     /// What the server runs or where it is, without its keys: neither the
@@ -402,8 +409,8 @@ pub fn sign_in_locks() -> PathBuf {
     paths::data_dir().join("agent_mcp_sign_ins")
 }
 
-/// A server that `zode --run-mcp` speaks to for an agent, adding the token the
-/// agent is not shown.
+/// A server that `zode --run-mcp` speaks to for an agent, adding what the agent
+/// is not shown: the token of a sign-in, or the user's headers.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename = "signed_in")]
 pub struct SignedInServer {
@@ -414,6 +421,24 @@ pub struct SignedInServer {
     /// are.
     #[serde(default)]
     pub user_data_dir: Option<PathBuf>,
+    /// The server is forwarded to for its headers alone, which then all go as
+    /// they are.
+    #[serde(default)]
+    pub without_sign_in: bool,
+}
+
+impl SignedInServer {
+    fn new(url: &str, headers: &BTreeMap<String, String>, without_sign_in: bool) -> Self {
+        // The one way to tell from outside that a directory was given.
+        let data_dir = paths::data_dir();
+        let is_custom = *paths::config_dir() == data_dir.join("config");
+        Self {
+            url: url.to_string(),
+            headers: headers.clone(),
+            user_data_dir: is_custom.then(|| data_dir.clone()),
+            without_sign_in,
+        }
+    }
 }
 
 /// What became of a described server.
@@ -458,9 +483,21 @@ pub fn run(file: &Path) -> Result<Started> {
 }
 
 /// Adds `added`, replacing a server of the same name but keeping which agents
-/// it was switched off for, and the sign-in when the address is the same.
+/// it was switched off for, and the sign-in when the address is the same. A
+/// name that [`parse`] made up replaces only the very same server: any other
+/// one stays, and the new one is numbered.
 pub fn merge(servers: &mut Vec<McpServer>, added: Vec<McpServer>) {
     for mut server in added {
+        if std::mem::take(&mut server.name_is_derived) {
+            let known = servers.iter().find(|known| {
+                is_numbered_from(&known.name, &server.name)
+                    && is_same_server(&known.transport, &server.transport)
+            });
+            server.name = match known {
+                Some(known) => known.name.clone(),
+                None => free_name(servers, &server.name),
+            };
+        }
         match servers.iter_mut().find(|known| known.name == server.name) {
             Some(known) => {
                 server.disabled_agents = std::mem::take(&mut known.disabled_agents);
@@ -474,6 +511,53 @@ pub fn merge(servers: &mut Vec<McpServer>, added: Vec<McpServer>) {
     }
 }
 
+/// Whether both run the same command with the same arguments, or are at the
+/// same address.
+fn is_same_server(one: &McpTransport, other: &McpTransport) -> bool {
+    use McpTransport::{Http, Sse, Stdio};
+    match (one, other) {
+        (
+            Stdio { command, args, .. },
+            Stdio {
+                command: other_command,
+                args: other_args,
+                ..
+            },
+        ) => command == other_command && args == other_args,
+        (
+            Http { url, .. } | Sse { url, .. },
+            Http { url: other_url, .. } | Sse { url: other_url, .. },
+        ) => url == other_url,
+        _ => false,
+    }
+}
+
+/// `name`, or the first of `name-2`, `name-3` and so on that no server has.
+pub(crate) fn free_name(servers: &[McpServer], name: &str) -> String {
+    let mut candidate = name.to_string();
+    let mut number = 2;
+    while servers.iter().any(|known| known.name == candidate) {
+        candidate = numbered_name(name, number);
+        number += 1;
+    }
+    candidate
+}
+
+fn numbered_name(name: &str, number: usize) -> String {
+    let suffix = format!("-{number}");
+    let kept: String = name.chars().take(LONGEST_NAME - suffix.len()).collect();
+    format!("{kept}{suffix}")
+}
+
+/// Whether [`free_name`] can have given `name` for `base`.
+fn is_numbered_from(name: &str, base: &str) -> bool {
+    name == base
+        || name
+            .rsplit_once('-')
+            .and_then(|(_, number)| number.parse().ok())
+            .is_some_and(|number| name == numbered_name(base, number))
+}
+
 /// Reads what people have at hand: a URL, a command line, an `mcpServers`
 /// block, or the `claude mcp add` / `codex mcp add` line a README gives.
 pub fn parse(input: &str) -> Result<Vec<McpServer>> {
@@ -483,7 +567,7 @@ pub fn parse(input: &str) -> Result<Vec<McpServer>> {
         parse_json(input)?
     } else if is_url(input) {
         let url = input.to_string();
-        vec![new_server(
+        vec![new_server_with_derived_name(
             name_from_url(&url),
             McpTransport::Http {
                 url,
@@ -565,11 +649,13 @@ fn is_url(text: &str) -> bool {
         && !text.contains(char::is_whitespace)
 }
 
+const LONGEST_NAME: usize = 64;
+
 /// Codex takes the name as a bare TOML key and the other CLIs build tool names
 /// from it, so it is held to what all of them accept.
 pub fn is_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 64
+        && name.len() <= LONGEST_NAME
         && name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
@@ -596,7 +682,14 @@ pub(crate) fn new_server(name: String, transport: McpTransport) -> Result<McpSer
         disabled_agents: BTreeSet::new(),
         signed_in: false,
         transport,
+        name_is_derived: false,
     })
+}
+
+fn new_server_with_derived_name(name: String, transport: McpTransport) -> Result<McpServer> {
+    let mut server = new_server(name, transport)?;
+    server.name_is_derived = true;
+    Ok(server)
 }
 
 pub(crate) fn clean_name(raw: &str) -> String {
@@ -644,9 +737,8 @@ fn from_command_line(words: &[String]) -> Result<McpServer> {
         .fold(last, |name, suffix| {
             name.strip_suffix(suffix).unwrap_or(name)
         });
-    let name = clean_name(last);
-    new_server(
-        name,
+    new_server_with_derived_name(
+        clean_name(last),
         McpTransport::Stdio {
             command: command.clone(),
             args: args.to_vec(),
@@ -1040,8 +1132,116 @@ mod tests {
         servers[0].signed_in = true;
         merge(&mut servers, parse("https://mcp.linear.app/mcp").unwrap());
         assert!(servers[0].signed_in);
-        merge(&mut servers, parse("https://mcp.linear.app/v2").unwrap());
+        add_line(
+            &mut servers,
+            "claude mcp add -t http linear https://mcp.linear.app/v2",
+        );
+        assert_eq!(names(&servers), ["linear"]);
         assert!(!servers[0].signed_in, "nobody signed in there");
+    }
+
+    fn add_line(servers: &mut Vec<McpServer>, line: &str) {
+        merge(servers, parse(line).unwrap());
+    }
+
+    fn names(servers: &[McpServer]) -> Vec<&str> {
+        servers.iter().map(|server| server.name.as_str()).collect()
+    }
+
+    #[test]
+    fn two_commands_with_one_derived_name_both_stay() {
+        let mut servers = parse("docker run -i --rm mcp/github").unwrap();
+        servers[0].disabled_agents.insert("codex-acp".into());
+        let McpTransport::Stdio { env, .. } = &mut servers[0].transport else {
+            panic!("a command line");
+        };
+        env.insert("GITHUB_TOKEN".into(), "made-up".into());
+        add_line(&mut servers, "docker run -i --rm mcp/postgres");
+
+        assert_eq!(names(&servers), ["run", "run-2"]);
+        assert!(
+            servers[0].transport
+                == stdio(
+                    "docker",
+                    &["run", "-i", "--rm", "mcp/github"],
+                    &[("GITHUB_TOKEN", "made-up")]
+                )
+        );
+        assert!(!servers[0].serves("codex-acp"));
+        assert!(
+            servers[1].serves("codex-acp"),
+            "not the first one's exception"
+        );
+        assert!(
+            servers[1].transport == stdio("docker", &["run", "-i", "--rm", "mcp/postgres"], &[])
+        );
+    }
+
+    #[test]
+    fn two_addresses_with_one_derived_name_both_stay() {
+        let mut servers = parse("https://a.workers.dev/mcp").unwrap();
+        servers[0].signed_in = true;
+        add_line(&mut servers, "https://b.workers.dev/mcp");
+
+        assert_eq!(names(&servers), ["workers", "workers-2"]);
+        assert_eq!(
+            servers[0].sign_in_address(),
+            Some("https://a.workers.dev/mcp")
+        );
+        assert!(servers[0].signed_in);
+        assert!(!servers[1].signed_in);
+    }
+
+    #[test]
+    fn the_same_line_again_updates_its_server_in_place() {
+        let mut servers = parse("docker run -i --rm mcp/github").unwrap();
+        add_line(&mut servers, "docker run -i --rm mcp/postgres");
+        assert_eq!(names(&servers), ["run", "run-2"]);
+        servers[1].disabled_agents.insert("codex-acp".into());
+        add_line(&mut servers, "docker run -i --rm mcp/postgres");
+        assert_eq!(names(&servers), ["run", "run-2"]);
+        assert!(!servers[1].serves("codex-acp"));
+
+        // With the plain name free again, it is still the one already there.
+        servers.remove(0);
+        add_line(&mut servers, "docker run -i --rm mcp/postgres");
+        assert_eq!(names(&servers), ["run-2"]);
+        assert!(!servers[0].serves("codex-acp"));
+    }
+
+    #[test]
+    fn a_derived_name_takes_the_next_that_is_free() {
+        let mut servers = parse("docker run -i --rm mcp/github").unwrap();
+        add_line(&mut servers, "claude mcp add run-2 other");
+        add_line(&mut servers, "docker run -i --rm mcp/postgres");
+        assert_eq!(names(&servers), ["run", "run-2", "run-3"]);
+        assert!(servers[1].transport == stdio("other", &[], &[]));
+    }
+
+    #[test]
+    fn a_numbered_name_is_no_longer_than_a_name_may_be() {
+        let long = "a".repeat(64);
+        let mut servers = parse(&format!("run {long}")).unwrap();
+        add_line(&mut servers, &format!("walk {long}"));
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[1].name, format!("{}-2", "a".repeat(62)));
+        add_line(&mut servers, &format!("walk {long}"));
+        assert_eq!(servers.len(), 2);
+    }
+
+    #[test]
+    fn a_name_its_author_gave_replaces_the_server_that_has_it() {
+        for line in [
+            "claude mcp add run other",
+            "codex mcp add run other",
+            r#"{"mcpServers": {"run": {"command": "other"}}}"#,
+            r#"claude mcp add-json run '{"command":"other"}'"#,
+        ] {
+            let mut servers = parse("docker run -i --rm mcp/github").unwrap();
+            add_line(&mut servers, line);
+            assert_eq!(names(&servers), ["run"], "{line}");
+            assert!(servers[0].transport == stdio("other", &[], &[]), "{line}");
+        }
     }
 
     #[test]
@@ -1062,6 +1262,54 @@ mod tests {
             assert!(error.contains("not an http(s) URL"), "{error}");
             assert!(!error.contains("secret"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_server_with_headers_is_described_to_be_forwarded_with_no_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("server.json");
+        let servers = parse(
+            r#"{"web": {"url": "https://x.dev/mcp", "headers": {
+                "Authorization": "Bearer s3cret", "X-Key": "k3y"}}}"#,
+        )
+        .unwrap();
+        let described = servers[0].behind_headers().expect("it has headers");
+        std::fs::write(&file, serde_json::to_string(&described).unwrap()).unwrap();
+        let Started::Forward(read) = run(&file).unwrap() else {
+            panic!("it is not a program");
+        };
+        assert!(read.without_sign_in);
+        assert_eq!(read.url, "https://x.dev/mcp");
+        assert_eq!(
+            read.headers,
+            BTreeMap::from([
+                ("Authorization".to_string(), "Bearer s3cret".to_string()),
+                ("X-Key".to_string(), "k3y".to_string()),
+            ])
+        );
+
+        // Nothing to carry: the agent is given the address itself.
+        assert!(one("https://x.dev/mcp").behind_headers().is_none());
+        assert!(one("npx x").behind_headers().is_none());
+    }
+
+    #[test]
+    fn a_description_from_before_the_flag_still_uses_the_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("server.json");
+        std::fs::write(
+            &file,
+            r#"{"type":"signed_in","url":"https://x.dev/mcp","headers":{"X-Key":"k3y"}}"#,
+        )
+        .unwrap();
+        let Started::Forward(read) = run(&file).unwrap() else {
+            panic!("it is not a program");
+        };
+        assert!(!read.without_sign_in);
+
+        let mut server = one("https://x.dev/mcp");
+        server.signed_in = true;
+        assert!(!server.behind_sign_in().unwrap().without_sign_in);
     }
 
     #[test]

@@ -458,6 +458,9 @@ pub struct Repository {
     active_jobs: HashMap<JobId, JobInfo>,
     pending_ops: SumTree<PendingOps>,
     job_id: JobId,
+    /// Everyone waiting for a scan that has not started yet. Kept here rather than with the
+    /// queued job, because the queue drops that job when a newer one replaces it.
+    scan_waiters: Vec<oneshot::Sender<ScanResult>>,
     askpass_delegates: Arc<Mutex<HashMap<u64, AskPassDelegate>>>,
     latest_askpass_id: u64,
     repository_state: Shared<Task<Result<RepositoryState, String>>>,
@@ -576,6 +579,9 @@ pub enum GitStoreEvent {
 impl EventEmitter<RepositoryEvent> for Repository {}
 impl EventEmitter<JobsUpdated> for Repository {}
 impl EventEmitter<GitStoreEvent> for GitStore {}
+
+/// How a scan ended. The error is shared, as several callers may wait for one scan.
+type ScanResult = Result<(), Arc<anyhow::Error>>;
 
 pub struct GitJob {
     job: Box<dyn FnOnce(RepositoryState, &mut AsyncApp) -> Task<()>>,
@@ -2041,7 +2047,7 @@ impl GitStore {
     }
 
     fn wait_for_repository_scans(
-        scans: Vec<oneshot::Receiver<Result<()>>>,
+        scans: Vec<oneshot::Receiver<ScanResult>>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         cx.background_spawn(async move {
@@ -2049,8 +2055,7 @@ impl GitStore {
                 match scan.await {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => log::warn!("git repository scan failed: {error:#}"),
-                    // Superseded by a newer scan of the same repository; that one is still
-                    // queued, so the state this caller waits for is on its way regardless.
+                    // The repository was dropped or could not be opened: no scan will come.
                     Err(oneshot::Canceled) => {}
                 }
             }
@@ -4679,6 +4684,7 @@ impl Repository {
             latest_askpass_id: 0,
             job_sender,
             job_id: 0,
+            scan_waiters: Default::default(),
             active_jobs: Default::default(),
             initial_graph_data: Default::default(),
             next_graph_generation: 0,
@@ -4722,6 +4728,7 @@ impl Repository {
             latest_askpass_id: 0,
             active_jobs: Default::default(),
             job_id: 0,
+            scan_waiters: Default::default(),
             initial_graph_data: Default::default(),
             next_graph_generation: 0,
             graph_use_clock: 0,
@@ -8157,72 +8164,112 @@ impl Repository {
 
     /// Queues a re-read of this repository from disk.
     ///
-    /// The returned receiver resolves when that scan finishes. Callers that only want the
-    /// state eventually current can drop it; a caller showing progress needs it, because no
-    /// repository event marks the end of a scan -- `compute_snapshot` emits
+    /// The returned receiver resolves when a scan that started after this call finishes, which
+    /// is a newer one when the keyed queue drops this scan in its favour. Callers that only
+    /// want the state eventually current can drop it; a caller showing progress needs it,
+    /// because no repository event marks the end of a scan -- `compute_snapshot` emits
     /// `GitWorktreeListChanged` (and its siblings) only when a value actually changed, so a
-    /// scan that finds nothing different is silent. A `Canceled` receiver means the keyed
-    /// queue dropped this scan in favour of a newer one, which is the scan to wait on.
+    /// scan that finds nothing different is silent. A `Canceled` receiver means no scan will
+    /// come: the repository was dropped, or could not be opened.
     fn schedule_scan(
         &mut self,
         updates_tx: Option<mpsc::UnboundedSender<DownstreamUpdate>>,
         cx: &mut Context<Self>,
-    ) -> oneshot::Receiver<Result<()>> {
+    ) -> oneshot::Receiver<ScanResult> {
+        let (scan_tx, scan_rx) = oneshot::channel();
+        if self.job_sender.is_closed() {
+            return scan_rx;
+        }
+        self.scan_waiters.push(scan_tx);
+
         let this = cx.weak_entity();
         let git_store = self.git_store.clone();
         let work_directory_abs_path = self.work_directory_abs_path.clone();
-        self.send_keyed_job(
+        drop(self.send_keyed_job(
             Some(GitJobKey::ReloadGitState),
             None,
             |state, mut cx| async move {
                 log::debug!("run scheduled git status scan");
 
-                let Some(this) = this.upgrade() else {
-                    return Ok(());
+                let Ok(waiters) = this.update(&mut cx, |this, _| mem::take(&mut this.scan_waiters))
+                else {
+                    return;
                 };
-                let RepositoryState::Local(LocalRepositoryState { backend, fs, .. }) = state else {
-                    bail!("not a local repository")
-                };
-                let snapshot = match compute_snapshot(this.clone(), backend.clone(), &mut cx).await
-                {
-                    Ok(snapshot) => snapshot,
-                    Err(error) => {
-                        // A checkout deleted from under the project fails every scan from
-                        // then on, so its last snapshot -- still listing it -- would be
-                        // shown for good. Only a directory that is really gone counts:
-                        // any other failure may pass.
-                        if !fs.is_dir(&work_directory_abs_path).await {
-                            log::info!(
-                                "forgetting the repository at {}: its directory is gone",
-                                work_directory_abs_path.display()
-                            );
-                            git_store
-                                .update(&mut cx, |store, cx| {
-                                    store.forget_repositories_under(&work_directory_abs_path, cx)
-                                })
-                                .ok();
-                        }
-                        return Err(error);
-                    }
-                };
-                this.update(&mut cx, |this, cx| {
-                    this.clear_pending_ops(cx);
-                });
-                if let Some(updates_tx) = updates_tx {
-                    updates_tx
-                        .unbounded_send(DownstreamUpdate::UpdateRepository(snapshot))
+                let result = Self::scan(
+                    this,
+                    git_store,
+                    work_directory_abs_path,
+                    state,
+                    updates_tx,
+                    &mut cx,
+                )
+                .await
+                .map_err(Arc::new);
+                for waiter in waiters {
+                    // Fails for a caller that only wanted the scan to happen.
+                    waiter.send(result.clone()).ok();
+                }
+            },
+        ));
+        scan_rx
+    }
+
+    /// Holds no strong handle across the git commands, so that a repository dropped meanwhile
+    /// is released at once; the scan then ends without an error.
+    async fn scan(
+        this: WeakEntity<Self>,
+        git_store: WeakEntity<GitStore>,
+        work_directory_abs_path: Arc<Path>,
+        state: RepositoryState,
+        updates_tx: Option<mpsc::UnboundedSender<DownstreamUpdate>>,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let RepositoryState::Local(LocalRepositoryState { backend, fs, .. }) = state else {
+            bail!("not a local repository")
+        };
+        let snapshot = match compute_snapshot(this.clone(), backend, cx).await {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => return Ok(()),
+            Err(_) if this.upgrade().is_none() => return Ok(()),
+            Err(error) => {
+                // A checkout deleted from under the project fails every scan from
+                // then on, so its last snapshot -- still listing it -- would be
+                // shown for good. Only a directory that is really gone counts:
+                // any other failure may pass.
+                if !fs.is_dir(&work_directory_abs_path).await {
+                    log::info!(
+                        "forgetting the repository at {}: its directory is gone",
+                        work_directory_abs_path.display()
+                    );
+                    git_store
+                        .update(cx, |store, cx| {
+                            store.forget_repositories_under(&work_directory_abs_path, cx)
+                        })
                         .ok();
                 }
-                Ok(())
-            },
-        )
+                return Err(error);
+            }
+        };
+        if this
+            .update(cx, |this, cx| this.clear_pending_ops(cx))
+            .is_err()
+        {
+            return Ok(());
+        }
+        if let Some(updates_tx) = updates_tx {
+            updates_tx
+                .unbounded_send(DownstreamUpdate::UpdateRepository(snapshot))
+                .ok();
+        }
+        Ok(())
     }
 
     /// Re-reads the repository from git -- branches, head, worktrees, status --
     /// resolving once that read is done, for a caller that shows it spinning.
     ///
     /// The same keyed scan a file event schedules, so pressing a reload button
-    /// while one is queued coalesces into it instead of queueing another.
+    /// while one is queued coalesces into it instead of queueing another. The read
+    /// waited for always starts after this call, so it sees what the caller changed.
     ///
     /// Only a local repository can be read from here; on a guest or a remote
     /// project this resolves at once and reads nothing, see [`Self::can_rescan`].
@@ -8239,8 +8286,7 @@ impl Repository {
             match scan.await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => log::warn!("git repository scan failed: {error:#}"),
-                // Superseded by a newer scan of the same repository, which is still
-                // queued and brings the same state in.
+                // The repository was dropped or could not be opened: no scan will come.
                 Err(oneshot::Canceled) => {}
             }
         })
@@ -8271,8 +8317,16 @@ impl Repository {
     ) -> mpsc::UnboundedSender<GitJob> {
         let (job_tx, mut job_rx) = mpsc::unbounded::<GitJob>();
 
-        cx.spawn(async move |_, cx| {
-            let state = state.await.map_err(|err| anyhow::anyhow!(err))?;
+        cx.spawn(async move |this, cx| {
+            let state = match state.await {
+                Ok(state) => state,
+                Err(error) => {
+                    // No scan will ever take the waiters of those still queued.
+                    drop(job_rx);
+                    this.update(cx, |this, _| this.scan_waiters.clear()).ok();
+                    bail!(error);
+                }
+            };
             if let Some(git_hosting_provider_registry) =
                 cx.update(|cx| GitHostingProviderRegistry::try_global(cx))
             {
@@ -9235,19 +9289,23 @@ fn proto_to_commit_details(proto: &proto::GitCommitDetails) -> CommitDetails {
 /// running the git commands on the background thread. We update branch, head,
 /// remotes, and worktrees first so the UI can react sooner, then compute file
 /// state and emit those events immediately after.
+///
+/// `None` when the repository was dropped meanwhile.
 async fn compute_snapshot(
-    this: Entity<Repository>,
+    this: WeakEntity<Repository>,
     backend: Arc<dyn GitRepository>,
     cx: &mut AsyncApp,
-) -> Result<RepositorySnapshot> {
-    let (id, work_directory_abs_path, prev_snapshot) = this.update(cx, |this, _| {
+) -> Result<Option<RepositorySnapshot>> {
+    let Ok((id, work_directory_abs_path, prev_snapshot)) = this.update(cx, |this, _| {
         this.paths_needing_status_update.clear();
         (
             this.id,
             this.work_directory_abs_path.clone(),
             this.snapshot.clone(),
         )
-    });
+    }) else {
+        return Ok(None);
+    };
 
     let head_commit_future = {
         let backend = backend.clone();
@@ -9294,7 +9352,7 @@ async fn compute_snapshot(
         })
         .await?;
 
-    let snapshot = this.update(cx, |this, cx| {
+    let Ok(snapshot) = this.update(cx, |this, cx| {
         let head_changed =
             branch != this.snapshot.branch || head_commit != this.snapshot.head_commit;
         let branch_list_changed = *branch_list != *this.snapshot.branch_list;
@@ -9326,7 +9384,9 @@ async fn compute_snapshot(
         }
 
         this.snapshot.clone()
-    });
+    }) else {
+        return Ok(None);
+    };
 
     let (statuses, diff_stats, stash_entries, operation) = cx
         .background_spawn({
@@ -9387,25 +9447,27 @@ async fn compute_snapshot(
     let (merge_details, conflicts_changed) = merge_details;
     log::debug!("new merge details: {merge_details:?}");
 
-    Ok(this.update(cx, |this, cx| {
-        if conflicts_changed
-            || operation != this.snapshot.operation
-            || statuses_by_path != this.snapshot.statuses_by_path
-        {
-            cx.emit(RepositoryEvent::StatusesChanged);
-        }
-        if stash_entries != this.snapshot.stash_entries {
-            cx.emit(RepositoryEvent::StashEntriesChanged);
-        }
+    Ok(this
+        .update(cx, |this, cx| {
+            if conflicts_changed
+                || operation != this.snapshot.operation
+                || statuses_by_path != this.snapshot.statuses_by_path
+            {
+                cx.emit(RepositoryEvent::StatusesChanged);
+            }
+            if stash_entries != this.snapshot.stash_entries {
+                cx.emit(RepositoryEvent::StashEntriesChanged);
+            }
 
-        this.snapshot.scan_id += 1;
-        this.snapshot.merge = merge_details;
-        this.snapshot.operation = operation;
-        this.snapshot.statuses_by_path = statuses_by_path;
-        this.snapshot.stash_entries = stash_entries;
+            this.snapshot.scan_id += 1;
+            this.snapshot.merge = merge_details;
+            this.snapshot.operation = operation;
+            this.snapshot.statuses_by_path = statuses_by_path;
+            this.snapshot.stash_entries = stash_entries;
 
-        this.snapshot.clone()
-    }))
+            this.snapshot.clone()
+        })
+        .ok())
 }
 
 fn status_from_proto(

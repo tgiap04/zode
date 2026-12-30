@@ -255,7 +255,7 @@ Mỗi tab giữ một id suốt thời gian nó còn mở; chừng nào Zode cò
 
 `zode agent send` không chuyển bạn sang tab khác. Một thông báo cho biết có chữ đang chờ, kèm nút đưa bạn tới tab đó.
 
-`zode agent start --prompt` gửi prompt ngay khi agent sẵn sàng nhận. Agent mở kiểu này vẫn hỏi xin phép trước khi làm, kể cả ở checkout bạn đã tắt việc hỏi.
+`zode agent start --prompt` gửi prompt ngay khi agent sẵn sàng nhận. Agent mở kiểu này vẫn hỏi xin phép trước khi làm, kể cả ở checkout bạn đã tắt việc hỏi. Vì vậy chỉ Claude Code, Codex, Gemini CLI, Qwen Code và goose được [khởi chạy kiểu này](../managing-agents.md#automations); các agent khác bị từ chối kèm lý do. Prompt bắt đầu bằng `!` được gửi sau dòng chữ `Your task:`, với mọi agent. Không có `--prompt` thì những điều này không áp dụng.
 
 ### Những gì bị từ chối
 
@@ -288,7 +288,7 @@ Lệnh thất bại sẽ in lý do ra standard error và thoát với mã `1`, c
 
 ### Khi Zode không trả lời
 
-Các lệnh này không bao giờ tự mở Zode. Zode phải đang chạy sẵn, và lệnh báo lỗi nếu 10 giây không nghe thấy gì. Zode cũ hơn lệnh `zode` thì không trả lời được các lệnh này; hãy cập nhật Zode. Trên macOS, không gọi được tới bản phát triển chưa đóng gói thành `Zode.app`, và `--user-data-dir` bị từ chối: macOS chuyển lệnh cho bất kỳ Zode nào đang chạy, nên có thể tới nhầm chỗ.
+Các lệnh này không bao giờ tự mở Zode. Zode phải đang chạy sẵn, và lệnh báo lỗi nếu 10 giây không nghe thấy gì. Zode cũ hơn lệnh `zode` thì không trả lời được các lệnh này; hãy cập nhật Zode. Trên macOS, không gọi được tới bản phát triển chưa đóng gói thành `Zode.app`. Trên macOS và Windows, `--user-data-dir` bị từ chối: lệnh có thể tới một Zode đang dùng thư mục dữ liệu người dùng khác.
 
 Với dự án mở qua SSH, ghi `--cwd` và `--repo` theo đường dẫn trên máy từ xa. Terminal trong cửa sổ nổi không được liệt kê.
 

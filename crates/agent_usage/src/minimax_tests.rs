@@ -10,7 +10,7 @@ use crate::minimax_cookie::Cookie;
 use crate::{
     FailureKind, Reading, UsageWindow, WindowKind,
     usage_machine::{Machine, Saved},
-    usage_test_server::{Sent, Server, answer, handed},
+    usage_test_server::{Answer, Sent, Server, answer, handed},
 };
 
 const KEY: &str = "made-up-minimax-key";
@@ -260,6 +260,69 @@ async fn one_host_turning_the_cookie_away_does_not_call_it_expired(cx: &mut Test
     );
 }
 
+fn seconds_waited(outcome: Outcome, since: DateTime<Utc>) -> (FailureKind, Option<i64>) {
+    match outcome {
+        Outcome::Keep(failure) => (
+            failure.kind,
+            failure.retry_at.map(|at| (at - since).num_seconds()),
+        ),
+        other => panic!("not kept: {other:?}"),
+    }
+}
+
+#[gpui::test]
+async fn a_rate_limit_waits_as_long_as_minimax_says(cx: &mut TestAppContext) {
+    for (status, retry_after, wait) in [
+        (429, Some("90"), Some(90)),
+        (429, None, None),
+        (429, Some("soon"), None),
+        (503, Some("90"), None),
+    ] {
+        let server = Server::new(move |_| Answer {
+            retry_after,
+            ..answer(status, "{}")
+        });
+        let before = Utc::now();
+        let outcome = read(&server, with_key(), cx).await;
+        let (kind, waited) = seconds_waited(outcome, before);
+        assert_eq!(
+            kind == FailureKind::RateLimited,
+            status == 429,
+            "{status}: {kind:?}"
+        );
+        match wait {
+            Some(wait) => assert!(
+                waited.is_some_and(|waited| (wait..=wait + 1).contains(&waited)),
+                "{status} {retry_after:?}: {waited:?}"
+            ),
+            None => assert_eq!(waited, None, "{status} {retry_after:?}"),
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_wait_asked_for_at_one_address_outlasts_another_s_failure(cx: &mut TestAppContext) {
+    for limited in [CN_PLAN, CN_LEGACY] {
+        let server = Server::new(move |sent| {
+            if sent.url == limited {
+                Answer {
+                    retry_after: Some("90"),
+                    ..answer(429, "{}")
+                }
+            } else {
+                answer(503, "{}")
+            }
+        });
+
+        let before = Utc::now();
+        let outcome = read(&server, in_china(with_cookie(COOKIE_HEADER)), cx).await;
+
+        let (kind, waited) = seconds_waited(outcome, before);
+        assert_eq!(kind, FailureKind::RateLimited, "{limited}");
+        assert!(waited.is_some(), "{limited}");
+    }
+}
+
 #[gpui::test]
 async fn each_refusal_says_what_it_is(cx: &mut TestAppContext) {
     use FailureKind::*;
@@ -280,7 +343,7 @@ async fn each_refusal_says_what_it_is(cx: &mut TestAppContext) {
         (
             429,
             String::new(),
-            Server,
+            RateLimited,
             "MiniMax usage fetch failed (429)",
         ),
         (

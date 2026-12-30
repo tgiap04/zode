@@ -254,6 +254,8 @@ Where themes are looked for:
 - **Kitty** — the first `kitty.conf` found in `$XDG_CONFIG_HOME/kitty`, `~/.config/kitty` and, on macOS, `~/Library/Preferences/kitty`. `KITTY_CONFIG_DIRECTORY` replaces them all. It is not looked for on Windows. A Kitty theme file picked with **Choose a file…** works too.
 - **Warp** — `~/.warp/themes` on macOS, `~/.local/share/warp-terminal/themes` on Linux, `%APPDATA%\warp\Warp\data\themes` on Windows.
 
+Your Ghostty config may name its theme by a path, which has to be a file on this machine: a network path such as `\\server\share\…` is refused. A file you pick with **Choose a file…** may name a theme only by its bare name, which is looked up in the theme folders.
+
 What is not carried over:
 
 - The selection is drawn see-through, as Zode draws every selection, so it looks fainter than in Ghostty. The color of selected text is saved but not used.
@@ -409,6 +411,8 @@ What is drawn:
 - PNG, JPEG, GIF (the first frame), BMP and still WebP files, and the raw pixels Sixel and Kitty send.
 - One picture of up to 8 megapixels, with no side longer than 8,192 pixels, sent in up to 8 MiB. iTerm2's parts (`MultipartFile`, `FilePart`, `FileEnd`) together are held to the same size.
 - A picture covers at most 1,024 rows. The pictures in one burst of output scroll the terminal by at most 4,096 lines; the ones after that are left out.
+- The pictures in one burst of output can cover at most about a million cells (1,048,576), each counted up to one screenful; the ones after that are left out. A picture placed without moving the cursor covers no more rows than the screen has.
+- A picture deleted or replaced within the same burst of output that placed it is not drawn. The text there stays, but for one cell, which is left blank.
 - Each terminal keeps up to 32 MB of decoded pictures and 1,024 pictures. Past that the oldest go, and where they were is left blank.
 
 What is not: animated WebP files, lossless WebP files whose code tables would take their decoder more than 32 MB (none of the encoders tried writes one), Kitty pictures sent as a file name or through shared memory (use `kitten icat --transfer-mode=stream`), and animations. Kitty's Unicode placeholders are not supported: a program that asks for a picture to be shown through them is answered with an error, so that it can print text instead. A program that asks the terminal what it supports is told about Sixel.

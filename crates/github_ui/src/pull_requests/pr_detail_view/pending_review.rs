@@ -158,7 +158,7 @@ impl PullRequestDetailView {
         }
     }
 
-    fn preview_source(&self) -> PreviewSource {
+    pub(super) fn preview_source(&self) -> PreviewSource {
         PreviewSource {
             repository: self.key.repository.clone(),
             backend: self.backend.clone(),
@@ -389,28 +389,31 @@ impl PullRequestDetailView {
     }
 
     /// Takes over what was written in `previous`, the tab this one replaces:
-    /// its review, and what is in its comment box. The boxes are made again,
-    /// for this tab's sign-in.
+    /// its review, its reply boxes, and what is in its comment box. The boxes
+    /// are made again, for this tab's sign-in.
     pub(super) fn take_draft(
         &mut self,
         previous: &Entity<Self>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (tab, open, review, comment) = previous.update(cx, |previous, cx| {
-            let comment = previous
-                .comment_editor
-                .as_ref()
-                .map(|editor| editor.read(cx).text(cx))
-                .unwrap_or_default();
-            let open = previous.file_diffs.open.clone();
-            (
-                previous.tab,
-                open,
-                std::mem::take(&mut previous.review),
-                comment,
-            )
-        });
+        let (tab, open, review, replies, comment, in_doubt) =
+            previous.update(cx, |previous, cx| {
+                let comment = previous
+                    .comment_editor
+                    .as_ref()
+                    .map(|editor| editor.read(cx).text(cx))
+                    .unwrap_or_default();
+                let open = previous.file_diffs.open.clone();
+                (
+                    previous.tab,
+                    open,
+                    std::mem::take(&mut previous.review),
+                    previous.review_threads.reply_drafts(cx),
+                    comment,
+                    previous.comment_in_doubt.clone(),
+                )
+            });
         self.tab = tab;
         self.file_diffs.open = open;
         let PendingReview {
@@ -447,9 +450,12 @@ impl PullRequestDetailView {
             let (editor, composer) = self.review_editor(t("Summary (markdown)"), &text, window, cx);
             SummaryBox { editor, composer }
         });
+        self.take_reply_drafts(replies, window, cx);
         if !comment.is_empty() {
             self.comment_editor(window, cx)
                 .update(cx, |editor, cx| editor.set_text(comment, window, cx));
+            self.comment_error = in_doubt.clone();
+            self.comment_in_doubt = in_doubt;
         }
     }
 

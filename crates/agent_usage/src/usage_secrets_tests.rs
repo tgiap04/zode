@@ -626,3 +626,116 @@ async fn a_save_replaces_a_note_that_cannot_be_made_out(cx: &mut TestAppContext)
     assert_eq!(saved(cx).await, Ok(Some(written)));
     assert_eq!(presence(cx), SecretState::Saved);
 }
+
+/// Starts a save of five thousand bytes of `filler` and leaves it at the store,
+/// half written, as while the store asks the user.
+fn save_left_half_way(
+    keychain: &MemoryKeychain,
+    filler: char,
+    cx: &mut TestAppContext,
+) -> (Task<Result<()>>, futures::channel::oneshot::Sender<()>) {
+    let release = keychain.pause_write("/2");
+    let value = cookie(filler, 5000);
+    let saving = cx.spawn(|cx| async move { write("minimax", COOKIE, &value, &cx).await });
+    cx.run_until_parked();
+    (saving, release)
+}
+
+/// The file the processes of one channel lock to change the note.
+fn note_lock(cx: &mut TestAppContext) -> std::path::PathBuf {
+    cx.update(|cx| crate::usage_secret_changes::Locks::of_the_channel(cx))
+        .note_file()
+        .expect("a test has a lock of its own")
+}
+
+#[gpui::test]
+async fn a_save_in_another_process_leaves_the_entries_of_one_under_way(cx: &mut TestAppContext) {
+    let keychain = MemoryKeychain::install(cx);
+    let (first, release) = save_left_half_way(&keychain, 'a', cx);
+    assert!(
+        agent_toolkit::store::try_lock(&note_lock(cx))
+            .unwrap()
+            .is_some(),
+        "the note is held while the store is asked"
+    );
+    let mine = cx.update(crate::usage_secret_slots::take_held);
+
+    save("_token=other", cx).await.unwrap();
+    cx.update(|cx| cx.set_global(mine));
+    release.send(()).ok();
+    first.await.unwrap();
+
+    restart(cx);
+    assert_eq!(saved(cx).await, Ok(Some(cookie('a', 5000))));
+    assert_eq!(keychain.urls().len(), 4, "three parts and what checks them");
+    assert_eq!(presence(cx), SecretState::Saved);
+}
+
+#[gpui::test]
+async fn a_delete_in_another_process_leaves_the_entries_of_a_save_under_way(
+    cx: &mut TestAppContext,
+) {
+    let keychain = MemoryKeychain::install(cx);
+    save("_token=old", cx).await.unwrap();
+    let (saving, release) = save_left_half_way(&keychain, 'a', cx);
+    let mine = cx.update(crate::usage_secret_slots::take_held);
+
+    remove(cx).await.unwrap();
+    assert_eq!(
+        saved(cx).await,
+        Ok(None),
+        "the old one is not used meanwhile"
+    );
+    cx.update(|cx| cx.set_global(mine));
+    release.send(()).ok();
+    saving.await.unwrap();
+
+    restart(cx);
+    assert_eq!(saved(cx).await, Ok(Some(cookie('a', 5000))));
+    assert_eq!(keychain.urls().len(), 4, "three parts and what checks them");
+    assert_eq!(presence(cx), SecretState::Saved);
+}
+
+#[gpui::test]
+async fn a_save_refused_beside_another_takes_only_its_own_entries_along(cx: &mut TestAppContext) {
+    let keychain = MemoryKeychain::install(cx);
+    let (first, release) = save_left_half_way(&keychain, 'a', cx);
+    let mine = cx.update(crate::usage_secret_slots::take_held);
+
+    keychain.refuse_writes(Some(HEAD));
+    assert!(save("_token=other", cx).await.is_err());
+    keychain.refuse_writes(None);
+    assert_eq!(
+        keychain.urls().len(),
+        1,
+        "the first part of the one under way"
+    );
+    cx.update(|cx| cx.set_global(mine));
+    release.send(()).ok();
+    first.await.unwrap();
+
+    restart(cx);
+    assert_eq!(saved(cx).await, Ok(Some(cookie('a', 5000))));
+    assert_eq!(keychain.urls().len(), 4, "three parts and what checks them");
+}
+
+/// Another process is changing the note: nothing is read of it until then.
+#[gpui::test]
+async fn a_save_waits_while_another_process_changes_the_note(cx: &mut TestAppContext) {
+    let keychain = MemoryKeychain::install(cx);
+    let held = agent_toolkit::store::lock(&note_lock(cx)).unwrap();
+    let (done, is_done) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let waited_for = is_done
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_err();
+        drop(held);
+        waited_for
+    });
+
+    save("_token=made-up", cx).await.unwrap();
+    done.send(()).ok();
+
+    assert!(holder.join().expect("the thread ends"), "it did not wait");
+    assert_eq!(keychain.urls().len(), 2);
+}

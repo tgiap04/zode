@@ -2,6 +2,7 @@
 //! WebView2 on Windows) or, on Linux, on an installed Chromium. Nothing starts until a tab is shown: a restored or
 //! long-hidden tab holds only its URL.
 
+mod address_masking;
 mod address_suggestions;
 mod agent_tools;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]

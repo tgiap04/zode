@@ -26,6 +26,8 @@ pub(crate) struct TestPlatform {
     active_display: Rc<dyn PlatformDisplay>,
     active_cursor: Mutex<CursorStyle>,
     current_clipboard_item: Mutex<Option<ClipboardItem>>,
+    /// Whether what is on the clipboard was written as a secret.
+    pub(crate) clipboard_holds_a_secret: Mutex<bool>,
     /// When set, a clipboard write fails with this message and leaves the
     /// clipboard as it was, as Windows does while another program holds it.
     pub(crate) clipboard_write_error: RefCell<Option<String>>,
@@ -172,6 +174,7 @@ impl TestPlatform {
             active_window: Default::default(),
             expect_restart: Default::default(),
             current_clipboard_item: Mutex::new(None),
+            clipboard_holds_a_secret: Mutex::new(false),
             clipboard_write_error: Default::default(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             current_primary_item: Mutex::new(None),
@@ -590,6 +593,13 @@ impl Platform for TestPlatform {
             anyhow::bail!("{error}");
         }
         *self.current_clipboard_item.lock() = Some(item);
+        *self.clipboard_holds_a_secret.lock() = false;
+        Ok(())
+    }
+
+    fn write_secret_to_clipboard(&self, item: ClipboardItem) -> Result<()> {
+        self.try_write_to_clipboard(item)?;
+        *self.clipboard_holds_a_secret.lock() = true;
         Ok(())
     }
 

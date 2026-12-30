@@ -13,7 +13,7 @@ use super::*;
 use crate::{
     opencode_go_keys::{data_directory, key_from_auth_file, key_from_database},
     usage_machine::{Machine, Saved},
-    usage_test_server::{Server, handed},
+    usage_test_server::{Answer, Server, answer, handed},
 };
 
 const SAVED_KEY: &str = "sk-made-up-saved";
@@ -362,6 +362,62 @@ async fn a_transport_error_is_tried_three_times_400ms_apart(cx: &mut TestAppCont
         failure.message.as_str(),
         "OpenCode Go usage request failed (network error)"
     );
+}
+
+#[gpui::test]
+async fn a_wait_asked_of_the_key_or_the_console_outlasts_the_other_s_failure(
+    cx: &mut TestAppContext,
+) {
+    let home = tempfile::tempdir().unwrap();
+    for (key_status, console_status, waits) in [
+        (500, 429, true),
+        (401, 429, true),
+        (429, 500, true),
+        (429, 401, true),
+        (500, 503, false),
+    ] {
+        let server = Server::new(move |sent| {
+            let status = if sent.url.ends_with("/zen/go/v1/usage") {
+                key_status
+            } else {
+                console_status
+            };
+            Answer {
+                retry_after: (status == 429).then_some("90"),
+                ..answer(status, "")
+            }
+        });
+        let handed = handed(
+            Machine::test(home.path(), &[]),
+            &[(API_KEY, SAVED_KEY), (COOKIE, "auth=made-up-auth")],
+        );
+        let before = Utc::now();
+
+        let outcome = read(&server, handed, cx).await;
+
+        let Outcome::Keep(failure) = outcome else {
+            panic!("{key_status}/{console_status}: {outcome:?}");
+        };
+        assert_eq!(server.sent().len(), 2, "both are asked");
+        let waited = failure.retry_at.map(|at| (at - before).num_seconds());
+        if waits {
+            assert_eq!(
+                failure.kind,
+                FailureKind::RateLimited,
+                "{key_status}/{console_status}"
+            );
+            assert!(
+                waited.is_some_and(|waited| (90..=91).contains(&waited)),
+                "{key_status}/{console_status}: {waited:?}"
+            );
+        } else {
+            assert_eq!(
+                failure.message.as_str(),
+                "OpenCode Go usage request failed (500)",
+                "the key's failure is the one told"
+            );
+        }
+    }
 }
 
 #[gpui::test]

@@ -1,5 +1,6 @@
 //! The browser tabs one agent opened, which are the only tabs its tools reach.
 
+use super::tools::from_the_page;
 use crate::{
     BrowserView, browser_profiles,
     browser_url::{is_page_url, resolve_address_input},
@@ -56,7 +57,11 @@ impl PageState {
     pub(crate) fn describe(&self) -> String {
         let mut text = format!("URL: {}", self.url);
         if let Some(title) = self.title.as_deref().filter(|title| !title.is_empty()) {
-            text.push_str(&format!("\nTitle: {title}"));
+            text.push('\n');
+            text.push_str(&from_the_page(
+                "Details of the page",
+                &format!("Title: {title}"),
+            ));
         }
         if !self.loaded {
             text.push_str("\nThe page was still loading after 30 seconds.");

@@ -1,7 +1,7 @@
 //! Drives the table the way a user does, through the real default keymap, and checks what
 //! reaches the buffer.
 
-use std::{sync::Arc, time::Duration};
+use std::{cell::Cell, sync::Arc, time::Duration};
 
 use editor::Editor;
 use gpui::{
@@ -28,11 +28,43 @@ use crate::{
 };
 
 mod filter_keys;
+mod large_files;
 mod links;
 mod moves;
 mod random_edits;
 mod shown_rows;
 mod table_gaps;
+
+thread_local! {
+    static IS_IN_BACKGROUND: Cell<bool> = const { Cell::new(false) };
+    static LONGEST_PARSED_HERE: Cell<usize> = const { Cell::new(0) };
+    static PARSED_IN_BACKGROUND: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Lasts for as long as work is done that the application does off the UI thread.
+pub(crate) struct BackgroundWork;
+
+impl BackgroundWork {
+    pub(crate) fn begin() -> Self {
+        IS_IN_BACKGROUND.set(true);
+        Self
+    }
+}
+
+impl Drop for BackgroundWork {
+    fn drop(&mut self) {
+        IS_IN_BACKGROUND.set(false);
+    }
+}
+
+/// Called with the length of every text that is parsed.
+pub(crate) fn note_parse(length: usize) {
+    if IS_IN_BACKGROUND.get() {
+        PARSED_IN_BACKGROUND.set(PARSED_IN_BACKGROUND.get() + 1);
+    } else {
+        LONGEST_PARSED_HERE.set(LONGEST_PARSED_HERE.get().max(length));
+    }
+}
 
 struct Preview {
     workspace: Entity<Workspace>,
@@ -1988,9 +2020,19 @@ impl Preview {
 
 #[gpui::test]
 async fn no_write_lands_outside_its_target_whatever_changes_underneath(cx: &mut TestAppContext) {
+    write_whatever_changes_underneath(open_preview("random.csv", "id,b,c\n", cx).await);
+}
+
+#[gpui::test]
+async fn no_write_to_a_large_file_lands_outside_its_target(cx: &mut TestAppContext) {
+    let mut preview = open_preview("random.csv", "id,b,c\n", cx).await;
+    preview.treat_as_large();
+    write_whatever_changes_underneath(preview);
+}
+
+fn write_whatever_changes_underneath(mut preview: Preview) {
     const SEEDS: [u64; 3] = [0x1234_5678_9abc_def1, 0x9e37_79b9_7f4a_7c15, 41];
     const STEPS: usize = 100;
-    let mut preview = open_preview("random.csv", "id,b,c\n", cx).await;
     let (mut written, mut refused) = (0, 0);
 
     for seed in SEEDS {

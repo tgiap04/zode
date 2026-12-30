@@ -153,11 +153,36 @@ macro_rules! tr_plural {
 #[macro_export]
 macro_rules! tr_message {
     ($text:literal, $($name:ident $(= $value:expr)?),+ $(,)?) => {
-        $crate::Message::new(
-            ::std::format!($text, $($name = $crate::value_or_name!($name $(, $value)?)),+),
-            $crate::tr!($text, $($name $(= $value)?),+),
+        $crate::tr_message_from_one_reading!(
+            $text; ; $($name = $crate::value_or_name!($name $(, $value)?),)+
         )
     };
+}
+
+/// [`tr_message!`] once its values are told apart. Both texts are written from
+/// one reading of each value: a value may be what a call gives, and one that is
+/// moved can be given once only. Each is held under a name of this macro's own:
+/// under its own name, a value named like a constant would be matched against
+/// that constant instead.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! tr_message_from_one_reading {
+    ($text:literal; $($name:ident = $held:ident,)*;) => {
+        $crate::Message::new(
+            ::std::format!($text, $($name = $held),*),
+            $crate::tr!($text, $($name = *$held),*),
+        )
+    };
+    ($text:literal; $($name:ident = $held:ident,)*; $next:ident = $value:expr, $($rest:tt)*) => {{
+        // A `match` keeps what the value borrows alive, which a `let` would not.
+        #[allow(clippy::match_single_binding)]
+        let message = match &$value {
+            value_held_by_tr_message => $crate::tr_message_from_one_reading!(
+                $text; $($name = $held,)* $next = value_held_by_tr_message,; $($rest)*
+            ),
+        };
+        message
+    }};
 }
 
 /// What [`tr_message!`] makes. `{}` writes the English words, `{:#}` the shown ones, also
@@ -544,6 +569,53 @@ mod tests {
         let nested = tr_message!("Remove {name}?", name = Message::from("Cancel"));
         assert_eq!(nested.to_string(), "Remove Cancel?");
         assert_eq!(nested.shown(), tr!("Remove {name}?", name = "Huỷ"));
+    }
+
+    #[test]
+    fn a_message_reads_each_of_its_values_once() {
+        let mut reads = 0;
+        let mut name = || {
+            reads += 1;
+            "main"
+        };
+        let message = tr_message!("Remove {name}?", name = name());
+        assert_eq!(message.to_string(), "Remove main?");
+        assert_eq!(reads, 1);
+
+        let moved = vec!["main".to_string()];
+        let message = tr_message!(
+            "Remove {name}?",
+            name = moved.into_iter().collect::<String>()
+        );
+        assert_eq!(message.to_string(), "Remove main?");
+
+        let _language = set_language_for_test("vi");
+        let folder = std::path::PathBuf::from("src");
+        let error = anyhow::Error::from(Message::from("Cancel"));
+        let message = tr_message!(
+            "could not read {path}: {error}",
+            path = folder.display(),
+            error
+        );
+        assert_eq!(message.to_string(), "could not read src: Cancel");
+        assert_eq!(message.shown(), "không đọc được src: Huỷ");
+    }
+
+    /// A value that is a constant is named like one, and is not a pattern.
+    #[test]
+    fn a_message_takes_a_value_named_like_a_constant() {
+        const BLOCK_BYTES: usize = 16;
+        let message = tr_message!(
+            "a block is {BLOCK_BYTES} bytes, this one is {count}, of {BLOCK_BYTES}",
+            BLOCK_BYTES,
+            count = 3
+        );
+        assert_eq!(
+            message.to_string(),
+            "a block is 16 bytes, this one is 3, of 16"
+        );
+        let renamed = tr_message!("a block is {size} bytes", size = BLOCK_BYTES);
+        assert_eq!(renamed.to_string(), "a block is 16 bytes");
     }
 
     #[test]

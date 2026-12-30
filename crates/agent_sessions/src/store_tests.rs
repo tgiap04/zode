@@ -341,6 +341,194 @@ fn a_huge_transcript_is_read_from_its_ends_only() {
     );
 }
 
+fn droid_message(role: &str, content: &str) -> serde_json::Value {
+    serde_json::json!({ "type": "message", "message": { "role": role, "content": content } })
+}
+
+/// A store of one session for each body, listed with the newest first.
+fn droid_sessions(root: &Path, bodies: &[&[serde_json::Value]]) -> Vec<SessionSummary> {
+    for (index, body) in bodies.iter().enumerate() {
+        let id = format!("s{index}");
+        let mut all =
+            vec![serde_json::json!({ "type": "session_start", "id": id, "cwd": "/repo" })];
+        all.extend_from_slice(body);
+        write(
+            &root.join(format!("sessions/-repo/{id}.jsonl")),
+            &lines(&all),
+        );
+    }
+    let mut listed = DroidProvider::new(root.to_path_buf()).list().unwrap();
+    listed.sort_by(|left, right| left.id.cmp(&right.id));
+    assert_eq!(listed.len(), bodies.len(), "{listed:#?}");
+    listed
+}
+
+fn hit(
+    provider: &dyn SessionProvider,
+    session: &SessionSummary,
+    search: &TranscriptSearch,
+) -> Option<String> {
+    provider
+        .search_transcript(session, search)
+        .unwrap()
+        .map(|hit| hit.snippet)
+}
+
+#[test]
+fn a_search_pays_for_what_it_reads_and_stops_reading_when_that_is_spent() {
+    let root = tempfile::tempdir().unwrap();
+    let output = serde_json::json!({ "type": "tool_result", "output": "x".repeat(64 * 1024) });
+    let sessions = droid_sessions(
+        root.path(),
+        &[
+            &[output, droid_message("user", "the needle")],
+            &[droid_message("user", "another needle")],
+        ],
+    );
+    let provider = DroidProvider::new(root.path().to_path_buf());
+
+    let search = TranscriptSearch::with_budget("needle", 1024).unwrap();
+    assert_eq!(
+        hit(&provider, &sessions[0], &search),
+        None,
+        "the tool output spent the budget before the message was reached"
+    );
+    assert_eq!(hit(&provider, &sessions[1], &search), None);
+
+    let search = TranscriptSearch::with_budget("needle", 1024 * 1024).unwrap();
+    assert_eq!(
+        hit(&provider, &sessions[0], &search).as_deref(),
+        Some("the needle")
+    );
+    assert_eq!(
+        hit(&provider, &sessions[1], &search).as_deref(),
+        Some("another needle")
+    );
+}
+
+#[test]
+fn a_line_too_long_to_hold_is_paid_for_too() {
+    let root = tempfile::tempdir().unwrap();
+    let pasted = droid_message("user", &"x".repeat(3 * 1024 * 1024));
+    let sessions = droid_sessions(
+        root.path(),
+        &[&[pasted, droid_message("user", "the needle")]],
+    );
+    let provider = DroidProvider::new(root.path().to_path_buf());
+    let search = TranscriptSearch::with_budget("needle", 1024 * 1024).unwrap();
+    assert_eq!(hit(&provider, &sessions[0], &search), None);
+    let search = TranscriptSearch::new("needle").unwrap();
+    assert_eq!(
+        hit(&provider, &sessions[0], &search).as_deref(),
+        Some("the needle")
+    );
+}
+
+#[test]
+fn a_search_reads_no_further_than_the_first_message_that_has_the_words() {
+    let root = tempfile::tempdir().unwrap();
+    let output = serde_json::json!({ "type": "tool_result", "output": "x".repeat(64 * 1024) });
+    let sessions = droid_sessions(
+        root.path(),
+        &[
+            &[
+                droid_message("user", "first needle"),
+                droid_message("assistant", "second needle"),
+                output,
+            ],
+            &[droid_message("user", "another needle")],
+        ],
+    );
+    let provider = DroidProvider::new(root.path().to_path_buf());
+    let search = TranscriptSearch::with_budget("needle", 1024).unwrap();
+    assert_eq!(
+        hit(&provider, &sessions[0], &search).as_deref(),
+        Some("first needle")
+    );
+    assert_eq!(
+        hit(&provider, &sessions[1], &search).as_deref(),
+        Some("another needle"),
+        "what came after the hit was never read, so it cost nothing"
+    );
+}
+
+#[test]
+fn a_message_under_way_when_the_budget_runs_out_is_still_searched() {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = droid_sessions(
+        root.path(),
+        &[&[droid_message(
+            "user",
+            &format!("needle {}", "x".repeat(4096)),
+        )]],
+    );
+    let provider = DroidProvider::new(root.path().to_path_buf());
+    let search = TranscriptSearch::with_budget("needle", 200).unwrap();
+    assert!(hit(&provider, &sessions[0], &search).is_some());
+}
+
+#[test]
+fn a_search_reads_one_session_only_up_to_its_cap() {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
+    let root = tempfile::tempdir().unwrap();
+    let sessions = droid_sessions(root.path(), &[&[droid_message("user", "early words")]]);
+    let path = sessions[0].log_path.clone().unwrap();
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(64 * 1024 * 1024)).unwrap();
+    write!(file, "\n{}\n", droid_message("user", "late needle")).unwrap();
+    let provider = DroidProvider::new(root.path().to_path_buf());
+    let search = TranscriptSearch::new("needle").unwrap();
+    assert_eq!(hit(&provider, &sessions[0], &search), None);
+}
+
+#[test]
+fn a_whole_document_is_paid_for_by_its_size() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["session-1", "session-2"] {
+        let document = serde_json::json!({
+            "sessionId": name,
+            "summary": "x".repeat(64 * 1024),
+            "messages": [
+                gemini_context(),
+                { "id": "m1", "type": "user", "content": "the needle" },
+            ],
+        });
+        write(
+            &root.path().join(format!("web/chats/{name}.json")),
+            &document.to_string(),
+        );
+    }
+    let provider = GeminiProvider::new(root.path().to_path_buf());
+    let sessions = provider.list().unwrap();
+    assert_eq!(sessions.len(), 2, "{sessions:#?}");
+    let search = TranscriptSearch::with_budget("needle", 1024).unwrap();
+    assert_eq!(
+        hit(&provider, &sessions[0], &search).as_deref(),
+        Some("the needle"),
+        "the read that crosses the line is still allowed"
+    );
+    assert_eq!(hit(&provider, &sessions[1], &search), None);
+}
+
+#[test]
+fn a_search_finds_a_message_as_it_ended_up() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        &root.path().join("web/chats/session-1.jsonl"),
+        &lines(&[
+            serde_json::json!({ "sessionId": "g-1" }),
+            gemini_context(),
+            serde_json::json!({ "id": "m1", "type": "gemini", "content": "Drafting it" }),
+            serde_json::json!({ "id": "m1", "type": "gemini", "content": "Added the footer" }),
+        ]),
+    );
+    let provider = GeminiProvider::new(root.path().to_path_buf());
+    let session = only(&provider);
+    assert!(found(&provider, &session, "the footer"));
+    assert!(!found(&provider, &session, "drafting"));
+}
+
 /// Writes `text` and has the file look as old as before.
 fn write_unnoticed(path: &Path, text: &str) {
     let modified = std::fs::metadata(path).unwrap().modified().unwrap();

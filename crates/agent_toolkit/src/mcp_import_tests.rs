@@ -356,3 +356,13 @@ fn characters_that_hide_or_reorder_are_made_visible() {
         );
     }
 }
+
+#[test]
+fn a_name_that_is_taken_is_numbered_within_the_length_a_name_may_be() {
+    let long = "a".repeat(64);
+    let server = |command: &str| new_server(long.clone(), stdio(command, &[], &[])).unwrap();
+    let mut servers = vec![server("one")];
+    add(&mut servers, vec![server("two")]);
+    assert!(servers.iter().all(|server| is_name(&server.name)));
+    assert_eq!(servers[1].name, format!("{}-2", "a".repeat(62)));
+}

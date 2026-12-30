@@ -48,7 +48,7 @@ You can also type another project and press Enter: `group/project` on GitLab, `w
 
 The list shows open, merged or closed reviews: everyone's, those you wrote, or those waiting for your review. **Load More** fetches the next page.
 
-A review's tab shows its description and comments, state, branches, reviewers and approvals, checks or pipeline with links, and the changed files with their diffs.
+A review's tab shows its description and comments, state, branches, reviewers and approvals, checks or pipeline with links, and the changed files with their diffs. On Gitea and Forgejo, Zode reads up to 300 reviews, and the line comments of 30 of them; when there are more, the tab says that comments, reviewers or approvals may be missing. On Bitbucket, Gitea and Forgejo, the list of checks says when there are more checks than it shows.
 
 - **Approve** and **Merge** apply to the commit you are looking at. When new commits have arrived since, nothing is sent: press **Reload**, read them and try again.
 - **Merge** offers only the ways the project allows, and asks before it merges. **Close** asks too.

@@ -234,6 +234,7 @@ pkg-config = "0.3.22"
 [dev-dependencies]
 tempfile.workspace = true
 browser_ui = { workspace = true, features = ["test-support"] }
+agent_ui = { workspace = true, features = ["test-support"] }
 agent_usage = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["input-latency-histogram", "test-support"] }

@@ -49,7 +49,9 @@ use image::ImageView;
 
 mod limits;
 use limits::COST_OF_ERROR;
-pub(crate) use limits::{COST_OF_OUTPUT, NotMarkdown, OutputLimits, Refusal, beginning_of_text};
+pub(crate) use limits::{
+    COST_OF_OUTPUT, NotMarkdown, OutputLimits, Refusal, append_to_stream, beginning_of_text,
+};
 use limits::{can_convert_html, cost_of_text, end_of_text};
 
 mod markdown;
@@ -168,8 +170,7 @@ pub enum Output {
         display_id: Option<String>,
     },
     ClearOutputWaitMarker,
-    /// What stands in for an output of a notebook's file, under a line that says
-    /// what of it is missing.
+    /// What is shown of an output, under a line that says what of it is missing.
     Noted {
         note: SharedString,
         output: Box<Output>,
@@ -191,6 +192,9 @@ const RICHER_FORM_NOT_SHOWN: &str =
 
 const BEGINNING_LEFT_OUT: &str =
     mark("The beginning of this output is left out. It is kept in the file.");
+
+const BEGINNING_DROPPED: &str =
+    mark("The beginning of this output was dropped, as it is too long to keep.");
 
 /// The line that stands for the outputs a cell has no room to draw.
 pub(crate) fn outputs_not_shown(count: usize) -> String {
@@ -503,6 +507,30 @@ impl Output {
                     .join("\n")
             }
             _ => "an output without text".to_string(),
+        }
+    }
+
+    /// Whether this shows what a stream printed, to which more can be added.
+    pub(crate) fn is_stream(&self) -> bool {
+        match self {
+            Output::Stream { .. } => true,
+            Output::Noted { output, .. } => output.is_stream(),
+            _ => false,
+        }
+    }
+
+    /// Says above what a stream printed that its beginning is no longer kept.
+    pub(crate) fn note_dropped_beginning(&mut self) {
+        let dropped = SharedString::from(translate(BEGINNING_DROPPED));
+        match self {
+            Output::Noted { note, .. } => *note = dropped,
+            output => {
+                let stream = std::mem::replace(output, Output::NotShown);
+                *output = Output::Noted {
+                    note: dropped,
+                    output: Box::new(stream),
+                };
+            }
         }
     }
 

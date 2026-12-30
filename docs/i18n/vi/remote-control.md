@@ -179,8 +179,9 @@ agent. Mục này chỉ để xem, và để trống khi thanh trạng thái kh�
 - Pull request đã checkout trong Zode thì phải push trên máy tính, vì phần push
   cần lên đúng nhánh của pull request đó và Zode hỏi lại trước khi đẩy.
 - Bạn bỏ hay commit đúng những gì điện thoại đang hiện. Nếu lúc đó file hoặc
-  phần đã stage trên A đã khác, hay file định bỏ đang có phần sửa chưa lưu, thì
-  A không làm gì và danh sách được tải lại.
+  phần đã stage trên A đã khác, hay file định stage, unstage hoặc bỏ đang có phần sửa chưa lưu, thì
+  A không làm gì và danh sách được tải lại. Điện thoại không commit được khi có
+  file đã stage mà nó không hiện.
 - Việc nào chạy lâu, chẳng hạn commit có hook chậm, thì bấm **Dừng** được. Quá
   10 phút A cũng tự dừng. Hãy xem lại dự án trước khi làm lại, vì có thể một
   phần đã xong.

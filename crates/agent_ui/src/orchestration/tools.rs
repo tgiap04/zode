@@ -1221,6 +1221,7 @@ mod tests {
             boss: Entity<AgentView>,
             caller: Caller,
             fs: std::sync::Arc<FakeFs>,
+            #[cfg_attr(not(unix), allow(dead_code))]
             bin: tempfile::TempDir,
         }
 

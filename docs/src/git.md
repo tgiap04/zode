@@ -96,7 +96,7 @@ In the Git Graph tab, right-click a commit, on its row or on the lines beside it
 - **Copy SHA** copies the full commit hash.
 - **Open** opens the commit's diff.
 
-A merge commit can't be cherry-picked or reverted here, and none of the first three runs while a [merge, rebase, cherry-pick or revert is paused](#paused-git-operations). A cherry-pick or revert that hits conflicts stays paused for you to finish.
+A merge commit can't be cherry-picked or reverted here, and none of the first three runs while a [merge, rebase, cherry-pick or revert is paused](#paused-git-operations). A cherry-pick or revert that hits conflicts stays paused for you to finish. While an agent is running in the checkout, **Check Out Commit**, **Cherry-Pick** and **Revert** ask first.
 
 These work in remote projects too, where they run on the host. A host running an older Zode says so instead; reconnect to update it.
 
@@ -233,6 +233,8 @@ When one task spans several repositories of a project, {#action git::CommitSever
 - For a pull request, each repository must be on a branch of its own. One that is on the default branch is left as it is, with nothing committed or pushed.
 - They go one after the other, a repository inside another first. One that fails does not stop the others; its row says why, and **Try Again** takes up what is left. A repository with a failed one inside it is left as it is. When a hook refuses a commit, what Zode staged for it is unstaged again.
 - A branch goes to the remote it tracks, or to `origin` under its own name. When your Git configuration sends it elsewhere (`remote.pushDefault`, `pushRemote` or `pushurl`), Zode does not push it and says so.
+- When the commit would also finish a merge, cherry-pick or revert that a repository is stopped in, Zode names those repositories and asks first. **Leave Out** unticks them; press **Commit** again for the rest.
+- A repository that switches branches after you press **Commit**, while Zode is asking for instance, is left as it is, and its row says so.
 
 ### Undoing a Commit
 
@@ -279,7 +281,7 @@ With an agent chosen and the name left empty, Zode makes up a branch name. Once 
 A new worktree has only what is committed, so files such as `.env` are missing from it. There are two ways to have them there:
 
 - **Copies**: list the files in a `.worktreeinclude` file at the root of the repository, with the syntax of `.gitignore`. Those Git ignores are copied from the main checkout. Commit the file so that everyone has it.
-- **Links**: list directories in [`git_worktree_shared_directories`](./reference/all-settings.md#git-worktree-shared-directories), such as `node_modules`. Each worktree shares the main checkout's directory, so nothing is copied, and a change in one shows in all. A directory that Git does not ignore in a repository is passed over there. On Windows, so is one that some commit of the repository has files in, and a notification says so: checking that commit out in the worktree would change the main checkout's files.
+- **Links**: list directories in [`git_worktree_shared_directories`](./reference/all-settings.md#git-worktree-shared-directories), such as `node_modules`. Each worktree shares the main checkout's directory, so nothing is copied, and a change in one shows in all. A directory that Git does not ignore in a repository is passed over there. On Windows, so is one that some commit of the repository has files in, and a notification says so: checking that commit out in the worktree would change the main checkout's files. When your ignore patterns cover a shared directory but not a link to it (`target/`, for example), Zode adds a line for it to the repository's `.git/info/exclude`. The line applies to every checkout of the repository, the main one included, and to every branch. It stays after the worktree is removed; delete it by hand if you no longer want it.
 
 If something could not be brought along, the worktree is still made and a notification says what is missing. In a remote project it is only in the log of the remote server. Removing a worktree removes the links and leaves what they point to.
 
@@ -303,9 +305,11 @@ Nothing is asked of GitHub until you have opened the GitHub tab and signed in th
 
 ### Removing a Worktree
 
+Deleting a worktree from its card or from the worktree picker asks first. Files Git ignores in it, such as a copied `.env` or local databases, are deleted with the folder. An agent still running in the worktree is stopped before it is removed, including one kept running in the background with no tab. If the worktree is at a detached HEAD whose last commits no branch or tag holds, the question says how many, and **Create Branch** keeps them on a new branch before the worktree goes. When Zode cannot count them, as in a remote project, it says it could not check. "The worktree was not removed" means that an agent in it did not stop or could not be reached, that HEAD moved while the worktree was being deleted, or that a branch with the offered name was made while the question was open: remove the worktree again.
+
 A task with the [`delete_worktree` hook](./tasks.md#worktree-hooks) runs in a worktree before Zode removes it, whether from its card, the worktree picker or the clean-up of finished worktrees. If the task fails, or has not ended after 60 seconds, Zode shows the end of its output and asks whether to remove the worktree anyway. Before the task runs, Zode checks whether Git would refuse the removal, because the worktree has uncommitted changes or untracked files, holds a submodule or is locked. If so, it shows Git's reason, and neither runs the task nor removes anything. When it cannot check, as with an older remote server, it asks first.
 
-The clean-up looks at each worktree again just before it removes it, and keeps one that has been used since the list was shown.
+The clean-up looks at each worktree again just before it removes it, and keeps one that has been used since the list was shown. It also skips a worktree with an agent tab open in it, an agent kept running in the background in it, or a terminal working in it. A shell on a remote host counts as working in the folder it was started in; one that changes into the worktree later is not seen. While a terminal is open whose folder Zode does not know, nothing is offered. A tab that mirrors a terminal of another computer does not count.
 
 To see what a worktree takes on disk, choose **Show Size** in its card's menu, or **Show Sizes** when the clean-up asks. Links are not followed, and the Git objects that worktrees share are not counted. This is not offered in remote projects.
 
@@ -343,6 +347,8 @@ While a merge, rebase, cherry-pick or revert is stopped part way, whether Zode o
 - **Continue** takes it on with the message Git prepared; no editor opens. It stays disabled until every conflicted file is resolved and staged.
 - **Skip** (rebase, cherry-pick and revert) leaves out the commit Git stopped on. It asks first: resolved conflicts and staged changes are lost, and a rebase drops every change to tracked files.
 - **Abort** puts the branch back where it was before the operation started. It asks first: resolved conflicts and staged changes are lost, and a rebase drops every change to tracked files.
+
+The questions of **Skip** and **Abort** name the commit the operation is stopped on. If the operation has moved on by the time you answer, for example because an agent took it further, nothing is run.
 
 If Git refuses a step, **View Log** on the notification shows what it printed.
 

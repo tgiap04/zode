@@ -336,6 +336,7 @@ impl Bitbucket {
         let mut url = self.pull_request_url(&project, number, &["statuses"])?;
         url.query_pairs_mut().append_pair("pagelen", "100");
         let mut checks = Vec::new();
+        let mut has_more = false;
         for _ in 0..MAX_PAGES {
             let (values, next) = self.page(url).await?;
             checks.extend(values.iter().map(|status| Check {
@@ -348,10 +349,14 @@ impl Bitbucket {
                 },
                 url: optional(&status["url"]),
             }));
+            has_more = next.is_some();
             match next {
                 Some(next) => url = self.page_url(&next)?,
                 None => break,
             }
+        }
+        if has_more {
+            checks.insert(0, Check::more_on_the_host());
         }
         Ok(checks)
     }

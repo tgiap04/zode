@@ -40,6 +40,7 @@ mod stale_worktrees;
 mod state;
 mod tree;
 
+pub use branch_switch::live_agents_in_repository;
 pub use checkout_notes::linked_issue;
 pub use create_worktree_modal::create_worktree_for_issue;
 pub use panel::{BranchPanel, Toggle, ToggleFocus, register};

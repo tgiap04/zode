@@ -193,6 +193,12 @@ pub struct KittyChunks {
 }
 
 impl KittyChunks {
+    /// Lets go of a transfer that no more chunks are coming for.
+    pub fn abandon(&mut self) {
+        self.pending = None;
+        self.discarding = false;
+    }
+
     /// The command and its whole payload, once its last chunk is in.
     pub fn receive(&mut self, body: &[u8]) -> Option<(KittyCommand, Vec<u8>)> {
         let (command, payload) = KittyCommand::parse(body);
@@ -200,8 +206,7 @@ impl KittyChunks {
         // half way. Taken for its next chunk, this command would be lost and
         // every one after it read as the wrong thing.
         if command.starts_anew {
-            self.pending = None;
-            self.discarding = false;
+            self.abandon();
         }
         if self.discarding {
             self.discarding = command.more;
@@ -395,6 +400,20 @@ mod tests {
         let (command, payload) = chunks.receive(b"a=q,i=1;AAAA").expect("complete");
         assert_eq!(command.action, KittyAction::Query);
         assert_eq!(payload, b"AAAA");
+    }
+
+    #[test]
+    fn an_abandoned_transfer_is_let_go_of_whole() {
+        let mut chunks = KittyChunks::default();
+        assert_eq!(chunks.receive(b"a=T,i=1,m=1;AAAA"), None);
+        chunks.abandon();
+        assert!(chunks.pending.is_none());
+
+        // One that was being thrown away no longer takes what follows it.
+        chunks.discarding = true;
+        chunks.abandon();
+        let (_, payload) = chunks.receive(b"m=0;BBBB").expect("complete");
+        assert_eq!(payload, b"BBBB");
     }
 
     #[test]

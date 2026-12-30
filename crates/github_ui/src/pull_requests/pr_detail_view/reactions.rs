@@ -69,6 +69,20 @@ impl ReactionBoard {
         Some(shown)
     }
 
+    /// A change has not been answered.
+    pub(crate) fn is_writing(&self) -> bool {
+        self.subjects
+            .values()
+            .any(|subject| !subject.sent.is_empty())
+    }
+
+    /// Why changes were taken back, on whatever subject.
+    pub(crate) fn errors(&self) -> impl Iterator<Item = &String> {
+        self.subjects
+            .values()
+            .filter_map(|subject| subject.error.as_ref())
+    }
+
     /// Why the last change to the subject's reactions was taken back.
     pub(crate) fn error(&self, subject_id: &str) -> Option<&str> {
         self.subjects.get(subject_id)?.error.as_deref()

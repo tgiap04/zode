@@ -9,7 +9,7 @@ use crate::{
     FailureKind, Reading, UsageWindow, WindowKind,
     usage_machine::Machine,
     usage_test_cli::FakePrograms,
-    usage_test_server::{Server, handed},
+    usage_test_server::{Answer, Server, answer, handed},
     zcode_credentials::tests::write,
 };
 
@@ -313,7 +313,7 @@ async fn each_failure_keeps_the_numbers_and_says_why(cx: &mut TestAppContext) {
         (
             429,
             "{}",
-            FailureKind::Unknown,
+            FailureKind::RateLimited,
             "Kimi usage request failed (HTTP 429)",
         ),
         (
@@ -339,6 +339,35 @@ async fn each_failure_keeps_the_numbers_and_says_why(cx: &mut TestAppContext) {
         let outcome = read(&server, given(home.path(), &[]), cx).await;
         assert!(!format!("{outcome:?}").contains(TOKEN));
         assert_eq!(kept(outcome), (kind, message.to_string()), "{status}");
+    }
+}
+
+#[gpui::test]
+async fn a_rate_limit_waits_as_long_as_kimi_says(cx: &mut TestAppContext) {
+    let home = signed_in(TOKEN);
+    for (status, retry_after, wait) in [
+        (429, Some("90"), Some(90)),
+        (429, None, None),
+        (429, Some("soon"), None),
+        (503, Some("90"), None),
+    ] {
+        let server = Server::new(move |_| Answer {
+            retry_after,
+            ..answer(status, "{}")
+        });
+        let before = Utc::now();
+        let outcome = read(&server, given(home.path(), &[]), cx).await;
+        let Outcome::Keep(failure) = outcome else {
+            panic!("{status}: {outcome:?}");
+        };
+        let waited = failure.retry_at.map(|at| (at - before).num_seconds());
+        match wait {
+            Some(wait) => assert!(
+                waited.is_some_and(|waited| (wait..=wait + 1).contains(&waited)),
+                "{status} {retry_after:?}: {waited:?}"
+            ),
+            None => assert_eq!(waited, None, "{status} {retry_after:?}"),
+        }
     }
 }
 

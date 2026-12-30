@@ -45,6 +45,11 @@ impl AccountKey {
         }))
     }
 
+    /// The most telling thing the sign-in said, which outlasts the others.
+    pub(crate) fn most_telling(&self) -> Option<u64> {
+        self.0.iter().find_map(|hash| hash.map(NonZeroU64::get))
+    }
+
     /// By the first thing both say: a sign-in can leave out at one read what it
     /// said at another.
     pub(crate) fn is_same(&self, other: &Self) -> bool {
@@ -155,6 +160,20 @@ impl Failure {
             .and_then(|wait| chrono::Duration::from_std(wait).ok())
             .and_then(|wait| now.checked_add_signed(wait));
         self
+    }
+
+    /// Which of two failures of one read to report: a wait the server asked
+    /// for is not lost to what another request answers.
+    pub(crate) fn keeping_wait(self, held: Option<Self>) -> Self {
+        match held {
+            Some(held)
+                if held.kind == FailureKind::RateLimited
+                    && self.kind != FailureKind::RateLimited =>
+            {
+                held
+            }
+            _ => self,
+        }
     }
 
     pub fn on_plan(mut self, plan: Option<SharedString>) -> Self {

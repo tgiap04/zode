@@ -11,6 +11,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+use util::ResultExt as _;
 
 /// What an agent's launch gains to reach its MCP servers.
 #[derive(Debug, Default, PartialEq)]
@@ -60,6 +61,7 @@ pub(crate) fn zode_server(name: &str, zode: &str, socket: &Path) -> McpServer {
             args: vec!["--nc".to_string(), socket.to_string_lossy().into_owned()],
             env: Default::default(),
         },
+        name_is_derived: false,
     }
 }
 
@@ -199,8 +201,10 @@ fn opencode_entry(server: &McpServer, standalone: bool) -> Value {
 /// it: by `zode --run-mcp`, or inside WSL, where `zode` cannot start it, by `sh`.
 /// Which of them hold a key is not guessed: any argument can be one.
 ///
-/// Headers with keys have no such way round. On this machine they are set as
-/// variables of Codex; into WSL variables travel on a command line too.
+/// A header Codex adds itself comes from its command line or from a variable of
+/// its own, which what it starts can read. So `zode --run-mcp` speaks to a
+/// server that has headers, and inside WSL, where it cannot, the server is left
+/// out.
 fn codex_launch(
     servers: &[McpServer],
     config_file: &dyn Fn(&str) -> (PathBuf, String),
@@ -217,7 +221,7 @@ fn codex_launch(
             log::warn!("Codex takes no SSE servers; leaving out {}", server.name);
             continue;
         }
-        let entry = codex_entry(server, config_file, command_line, launch.env.len(), &list)
+        let entry = codex_entry(server, config_file, command_line, &list)
             // The name is part of a path and of the command line. The list can
             // be edited by hand.
             .filter(|_| agent_toolkit::mcp_servers::is_name(&server.name))
@@ -233,7 +237,6 @@ fn codex_launch(
                 .push(format!("mcp_servers.{}.{key}={value}", server.name));
         }
         launch.files.extend(entry.file);
-        launch.env.extend(entry.env);
     }
     launch
 }
@@ -242,7 +245,6 @@ fn codex_launch(
 struct CodexEntry {
     settings: Vec<(&'static str, String)>,
     file: Option<(PathBuf, String)>,
-    env: Vec<(String, String)>,
 }
 
 /// `None` for a server that cannot be described without a key of it on a
@@ -251,11 +253,16 @@ fn codex_entry(
     server: &McpServer,
     config_file: &dyn Fn(&str) -> (PathBuf, String),
     command_line: CommandLine,
-    variables: usize,
     list: &dyn Fn(&[String]) -> String,
 ) -> Option<CodexEntry> {
     let mut entry = CodexEntry::default();
-    match &server.transport {
+    // What has `zode` do what a file says.
+    let run_mcp = |contents: String| {
+        let (path, agent_path) = config_file(&format!("codex-{}.json", server.name));
+        let args = vec!["--run-mcp".to_string(), agent_path];
+        (args, path, contents)
+    };
+    let (runner, (args, path, contents)) = match &server.transport {
         McpTransport::Stdio { command, args, env } => {
             let misread = command_line.through_cmd
                 && std::iter::once(command)
@@ -266,49 +273,32 @@ fn codex_entry(
                 entry.settings.push(("args", list(args)));
                 return Some(entry);
             }
-            let (runner, args, path, contents) = match command_line.zode {
-                Some(zode) => {
-                    let (path, agent_path) = config_file(&format!("codex-{}.json", server.name));
-                    let args = vec!["--run-mcp".to_string(), agent_path];
-                    (zode, args, path, json!(server.transport).to_string())
-                }
+            match command_line.zode {
+                Some(zode) => (zode, run_mcp(json!(server.transport).to_string())),
                 None => {
                     let (path, agent_path) = config_file(&format!("codex-{}.sh", server.name));
-                    (
-                        "sh",
-                        vec![agent_path],
-                        path,
-                        shell_script(command, args, env)?,
-                    )
+                    let script = shell_script(command, args, env)?;
+                    ("sh", (vec![agent_path], path, script))
                 }
-            };
-            entry.settings.push(("command", toml_string(runner)));
-            entry.settings.push(("args", list(&args)));
-            entry.file = Some((path, contents));
+            }
         }
-        McpTransport::Http { url, headers } => {
-            if holds_a_key(url) || (command_line.zode.is_none() && !headers.is_empty()) {
+        McpTransport::Http { url, headers } if headers.is_empty() => {
+            if holds_a_key(url) {
                 return None;
             }
             entry.settings.push(("url", toml_string(url)));
-            let mut named = Vec::new();
-            for (header, value) in headers {
-                let variable = format!("ZODE_MCP_HEADER_{}", variables + entry.env.len());
-                named.push(format!(
-                    "{}={}",
-                    toml_string(header),
-                    toml_string(&variable)
-                ));
-                entry.env.push((variable, value.clone()));
-            }
-            if !named.is_empty() {
-                entry
-                    .settings
-                    .push(("env_http_headers", format!("{{{}}}", named.join(", "))));
-            }
+            return Some(entry);
+        }
+        McpTransport::Http { .. } => {
+            let zode = command_line.zode?;
+            let described = server.behind_headers()?;
+            (zode, run_mcp(serde_json::to_string(&described).log_err()?))
         }
         McpTransport::Sse { .. } => return None,
-    }
+    };
+    entry.settings.push(("command", toml_string(runner)));
+    entry.settings.push(("args", list(&args)));
+    entry.file = Some((path, contents));
     Some(entry)
 }
 
@@ -376,6 +366,10 @@ fn toml_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_toolkit::mcp_servers::Started;
+    use context_server::remote_server::RemoteServer;
+    use http_client::{FakeHttpClient, Response};
+    use std::sync::{Arc, Mutex};
     use workspace::AGENT_BROWSER_MCP_SERVER_NAME as SERVER;
 
     fn launch(agent: &'static str) -> Option<McpLaunch> {
@@ -632,10 +626,10 @@ mod tests {
     fn a_codex_server_with_keys_is_run_from_a_file() {
         let launch = codex(&user_servers(), Some("/bin/zode"), false);
         assert!(!launch.args.iter().any(|arg| arg.contains("s3cret")));
-        assert_eq!(
-            launch.env,
-            [("ZODE_MCP_HEADER_0".to_string(), "Bearer s3cret".to_string())],
-            "what the server is given is not given to Codex"
+        assert!(
+            launch.env.is_empty(),
+            "what a server is given is not given to Codex: {:?}",
+            launch.env
         );
         let file = Path::new("/tmp/x").join("codex-db.json");
         assert_eq!(
@@ -651,14 +645,120 @@ mod tests {
             json!({"type": "stdio", "command": "npx", "args": ["db"],
                 "env": {"DB_KEY": "s3cret", "PATH": "/x"}})
         );
+        let file = Path::new("/tmp/x").join("codex-web.json");
         assert_eq!(
             arguments_of(&launch, "web"),
             [
-                "url='https://mcp.example.com'",
-                "env_http_headers={'Authorization'='ZODE_MCP_HEADER_0'}"
+                "command='/bin/zode'".to_string(),
+                format!("args=['--run-mcp', '{}']", file.display()),
             ]
         );
         assert!(arguments_of(&launch, "old").is_empty());
+    }
+
+    #[gpui::test]
+    async fn a_codex_server_with_headers_gets_them_from_the_forwarder_alone() {
+        let servers = agent_toolkit::mcp_servers::parse(
+            r#"{"web": {"url": "https://mcp.example.com/mcp", "headers":
+                    {"Authorization": "Bearer s3cret", "X-Key": "k3y"}},
+                "open": {"url": "https://open.example.com/mcp"}}"#,
+        )
+        .unwrap();
+        let launch = codex(&servers, Some("/bin/zode"), false);
+        assert!(launch.env.is_empty(), "{:?}", launch.env);
+        let command_line = launch.args.join(" ");
+        for kept in ["s3cret", "k3y", "Authorization", "X-Key", "ZODE_MCP_HEADER"] {
+            assert!(!command_line.contains(kept), "{kept}: {command_line}");
+        }
+        assert_eq!(
+            arguments_of(&launch, "open"),
+            ["url='https://open.example.com/mcp'"]
+        );
+        let [(path, contents)] = &launch.files[..] else {
+            panic!("one description: {}", launch.files.len());
+        };
+        assert!(command_line.contains(&path.display().to_string()));
+
+        // What `zode --run-mcp` does with that file.
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("web.json");
+        std::fs::write(&file, contents).unwrap();
+        let Started::Forward(server) = agent_toolkit::mcp_servers::run(&file).unwrap() else {
+            panic!("it is not a program");
+        };
+        assert!(server.without_sign_in);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let http_client = FakeHttpClient::create({
+            let asked = asked.clone();
+            move |request| {
+                asked
+                    .lock()
+                    .unwrap()
+                    .push((request.uri().to_string(), request.headers().clone()));
+                async {
+                    anyhow::Ok(
+                        Response::builder()
+                            .header("content-type", "application/json")
+                            .body(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.into())?,
+                    )
+                }
+            }
+        });
+        let remote = RemoteServer::new(
+            http_client,
+            url::Url::parse(&server.url).unwrap(),
+            &server.headers,
+            None,
+        )
+        .unwrap();
+        remote
+            .send(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        let asked = asked.lock().unwrap();
+        let (address, headers) = &asked[0];
+        assert_eq!(address, "https://mcp.example.com/mcp");
+        assert_eq!(headers["authorization"], "Bearer s3cret");
+        assert_eq!(headers["x-key"], "k3y");
+        let printed = format!("{headers:?}");
+        assert!(
+            !printed.contains("s3cret") && !printed.contains("k3y"),
+            "a request written to a log hides them: {printed}"
+        );
+    }
+
+    #[test]
+    fn a_codex_server_with_headers_may_have_a_key_in_its_address() {
+        let servers = agent_toolkit::mcp_servers::parse(
+            r#"{"azure": {"url": "https://x.dev/mcp?code=s3cret", "headers": {"X-Key": "k3y"}}}"#,
+        )
+        .unwrap();
+        let launch = codex(&servers, Some("/bin/zode"), false);
+        assert!(launch.left_out.is_empty(), "{:?}", launch.left_out);
+        assert!(
+            !launch
+                .args
+                .iter()
+                .any(|arg| arg.contains("s3cret") || arg.contains("x.dev"))
+        );
+        assert!(launch.files[0].1.contains("s3cret"));
+    }
+
+    #[test]
+    fn no_agent_is_given_a_header_on_its_command_line_or_in_a_variable() {
+        for agent in [
+            CLAUDE_CODE_AGENT_ID,
+            CODEX_AGENT_ID,
+            COPILOT_AGENT_ID,
+            OPENCODE_AGENT_ID,
+        ] {
+            let launch = launch_all(agent, false);
+            let told = format!("{:?} {:?}", launch.args, launch.env);
+            assert!(!told.contains("s3cret"), "{agent}: {told}");
+        }
     }
 
     #[test]

@@ -847,6 +847,10 @@ impl Platform for WindowsPlatform {
         write_to_clipboard(item)
     }
 
+    fn write_secret_to_clipboard(&self, item: ClipboardItem) -> Result<()> {
+        write_secret_to_clipboard(item)
+    }
+
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         read_from_clipboard()
     }
@@ -1607,7 +1611,10 @@ unsafe extern "system" fn window_procedure(
 
 #[cfg(test)]
 mod tests {
-    use crate::{read_from_clipboard, write_to_clipboard};
+    use crate::{
+        clipboard_holds_a_secret, read_from_clipboard, write_secret_to_clipboard,
+        write_to_clipboard,
+    };
     use gpui::ClipboardItem;
 
     #[test]
@@ -1623,6 +1630,17 @@ mod tests {
         let item = ClipboardItem::new_string_with_json_metadata("abcdef".to_string(), vec![3, 4]);
         write_to_clipboard(item.clone()).expect("writing to the clipboard");
         assert_eq!(read_from_clipboard(), Some(item));
+        assert!(!clipboard_holds_a_secret());
+
+        // In this test and not one of its own: two would share the clipboard.
+        let secret = ClipboardItem::new_string("a secret".to_string());
+        write_secret_to_clipboard(secret.clone()).expect("writing to the clipboard");
+        assert_eq!(read_from_clipboard(), Some(secret));
+        assert!(clipboard_holds_a_secret());
+
+        let item = ClipboardItem::new_string("12345".to_string());
+        write_to_clipboard(item).expect("writing to the clipboard");
+        assert!(!clipboard_holds_a_secret());
     }
 }
 

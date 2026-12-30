@@ -32,6 +32,7 @@ use crate::{
     pairing_flow::{PairingHistory, PendingDecision},
     remote_control_settings::RemoteControlSettings,
     terminal_mirror::{TerminalMirror, TerminalMirrorEvent},
+    workspace_writes::WriteLedger,
 };
 
 /// A device that is in control of this Zode right now.
@@ -213,6 +214,9 @@ pub struct RemoteHost {
     /// hosted, kept while the host is stopped so turning remote control off and
     /// on does not clear them. Another account starts fresh.
     resting_pairing: Option<(String, PairingHistory)>,
+    /// The changes devices asked of a host that stopped, and whose they were,
+    /// so that none is made again, or beside one that is still stopping.
+    resting_writes: Option<(String, WriteLedger)>,
     state: HostState,
     /// The account this host is running for, or has halted for. Starting is
     /// not attempted again for the same account until the setting is switched
@@ -302,6 +306,7 @@ impl RemoteHost {
             running: None,
             resting_trust: None,
             resting_pairing: None,
+            resting_writes: None,
             state: HostState::Disabled,
             serving: None,
             startup: None,
@@ -436,9 +441,11 @@ impl RemoteHost {
             user_id,
             trust,
             pairing,
+            workspace_writes,
             ..
         } = hosting;
         self.resting_pairing = Some((user_id.clone(), pairing.into_history()));
+        self.resting_writes = Some((user_id.clone(), workspace_writes));
         self.rest_pins(user_id, trust, cx);
     }
 
@@ -557,10 +564,14 @@ impl RemoteHost {
                 running.forget_push_keys(device_id, cx);
             }
             Some(forgotten)
-        } else if let Some(RestingTrust::Loaded { store, .. }) = self.resting_trust.as_mut() {
-            Some(forget_pin(store, device_id, cx))
         } else {
-            None
+            if let Some((_, writes)) = self.resting_writes.as_mut() {
+                writes.forget(|device| device == device_id);
+            }
+            match self.resting_trust.as_mut() {
+                Some(RestingTrust::Loaded { store, .. }) => Some(forget_pin(store, device_id, cx)),
+                _ => None,
+            }
         };
         if let Some(forgotten) = forgotten {
             self.finish_forgetting(forgotten, cx);
@@ -878,6 +889,10 @@ impl RemoteHost {
             Some((kept_for, history)) if kept_for == user_id => history,
             _ => PairingHistory::default(),
         };
+        let workspace_writes = match self.resting_writes.take() {
+            Some((kept_for, writes)) if kept_for == user_id => writes,
+            _ => WriteLedger::default(),
+        };
         self.running = Some(Hosting::new(HostingParts {
             user_id,
             keypair,
@@ -893,6 +908,7 @@ impl RemoteHost {
             plan: self.account.read(cx).plan().cloned(),
             sessions_available: self.sessions_available,
             pairing_history,
+            workspace_writes,
             app_version: self.app_version.clone(),
             housekeeping,
             subscriptions,
@@ -906,7 +922,9 @@ impl RemoteHost {
     fn stop(&mut self, state: HostState, cx: &mut Context<Self>) -> bool {
         let stopped_hosting = self.running.take();
         let was_hosting = stopped_hosting.is_some();
-        if let Some(hosting) = stopped_hosting {
+        if let Some(mut hosting) = stopped_hosting {
+            // A change is made in a task nobody holds, so it has to be told.
+            hosting.workspace_writes.stop_all();
             self.keep_trust(hosting, cx);
         }
         let was_active =

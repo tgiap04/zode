@@ -10,15 +10,22 @@ use git::repository::FetchOptions;
 use github::{
     ChecksState, FakeGithubBackend, FakeWrite, GithubBackend, GithubError, MergeMethod,
     MergeStateStatus, Mergeable, PullRequestDetails, PullRequestState, RepositoryId,
-    RepositoryVisibility, fake_pull_request, fake_pull_request_details,
+    RepositoryVisibility, ReviewEvent, fake_pull_request, fake_pull_request_details,
 };
-use gpui::{App, AppContext as _, AsyncApp, Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, TestAppContext, VisualTestContext, WeakEntity,
+    Window,
+};
 use ui::Color;
-use workspace::Workspace;
+use workspace::notifications::NotificationId;
+use workspace::{SplitDirection, Workspace, move_item};
 
 use crate::github_markdown::GithubMarkdown;
 use crate::github_view::{AuthState, DetailKey, GithubSection, ProjectAccess};
-use crate::github_view_session::{end_test_session, session_ended_message, test_session};
+use crate::github_view_session::{
+    SessionAccount, SessionStamp, end_test_session, hold_session, session_ended_message,
+    test_session,
+};
 use crate::issues::issues_test_support::{
     context, init, repository, signed_in_github_tab, workspace_window,
 };
@@ -26,6 +33,7 @@ use crate::pull_requests::check_link::{CheckLink, check_link, check_link_host};
 use crate::pull_requests::fork_checkout::ForkWarning;
 use crate::pull_requests::pr_checkout::CheckoutSource;
 use crate::pull_requests::pr_detail_view::PullRequestTab;
+use crate::pull_requests::pr_labels::short_oid;
 use crate::pull_requests::{
     CheckoutBlocker, CheckoutGit, CheckoutOutcome, CheckoutRequest, MergeAvailability, MergeDialog,
     MergePhase, PullRequestDetailView, PullRequestList, PullRequestMine, checkout_blocker,
@@ -1526,4 +1534,224 @@ async fn reload_spins_until_the_details_land(cx: &mut TestAppContext) {
         !view.read_with(cx, |view, _| view.is_reloading()),
         "stopped once read"
     );
+}
+
+/// Does `write` in the pull request's tab and closes the tab in the same turn,
+/// so nothing the write started has run by the time it is gone.
+pub(super) fn close_the_tab_after(
+    workspace: &Entity<Workspace>,
+    view: Entity<PullRequestDetailView>,
+    cx: &mut VisualTestContext,
+    write: impl FnOnce(&mut PullRequestDetailView, &mut Window, &mut Context<PullRequestDetailView>),
+) -> WeakEntity<PullRequestDetailView> {
+    let closed = view.downgrade();
+    workspace.update_in(cx, move |workspace, window, cx| {
+        view.update(cx, |view, cx| write(view, window, cx));
+        let pane = workspace.pane_for(&view).expect("the tab is in a pane");
+        pane.update(cx, |pane, cx| {
+            pane.remove_item(view.entity_id(), false, false, window, cx)
+        });
+    });
+    cx.update(|_, _| {});
+    closed
+}
+
+fn send_a_comment(
+    view: &mut PullRequestDetailView,
+    window: &mut Window,
+    cx: &mut Context<PullRequestDetailView>,
+) {
+    let editor = view.comment_editor(window, cx);
+    editor.update(cx, |editor, cx| editor.set_text("On my way", window, cx));
+    view.send_comment(window, cx);
+}
+
+fn submit_a_review(
+    view: &mut PullRequestDetailView,
+    window: &mut Window,
+    cx: &mut Context<PullRequestDetailView>,
+) {
+    view.open_review_form(window, cx);
+    let summary = view.review.summary.as_ref().expect("the form is open");
+    let editor = summary.editor.clone();
+    editor.update(cx, |editor, cx| editor.set_text("Looks close.", window, cx));
+    view.submit_review(ReviewEvent::Comment, window, cx);
+}
+
+pub(super) fn said(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<NotificationId> {
+    workspace.read_with(cx, |workspace, _| workspace.notification_ids())
+}
+
+pub(super) fn notice(message: String) -> NotificationId {
+    NotificationId::named(message.into())
+}
+
+async fn opened_with<'a>(
+    fake: &Arc<FakeGithubBackend>,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Workspace>,
+    Entity<PullRequestDetailView>,
+    &'a mut VisualTestContext,
+) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let view = open(&workspace, fake.clone(), 7, cx);
+    (workspace, view, cx)
+}
+
+fn pull_request_7() -> Arc<FakeGithubBackend> {
+    Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), details(7)))
+}
+
+fn comment_sent() -> FakeWrite {
+    FakeWrite::AddComment(repository(), 7, "On my way".to_string())
+}
+
+/// Replaced while its comment is on the way, the tab would hand the text to a
+/// new one, from which it could be sent a second time.
+#[gpui::test]
+async fn a_tab_whose_comment_is_on_its_way_is_not_replaced(cx: &mut TestAppContext) {
+    let fake = pull_request_7();
+    let (workspace, view, cx) = opened_with(&fake, cx).await;
+
+    let again = workspace.update_in(cx, |workspace, window, cx| {
+        view.update(cx, |view, cx| send_a_comment(view, window, cx));
+        let account = SessionAccount {
+            login: "hubot".into(),
+            token: None,
+        };
+        let session = SessionStamp::new(view.entity_id(), account);
+        end_test_session(cx);
+        hold_session(view.entity_id(), session.clone(), cx);
+        open_pull_request_detail(workspace, fake.clone(), session, key(7), window, cx)
+    });
+    assert_eq!(again, view, "the comment is still on its way");
+    cx.run_until_parked();
+
+    assert_eq!(fake.writes(), [comment_sent()]);
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.items_of_type::<PullRequestDetailView>(cx).count(),
+            1
+        );
+    });
+}
+
+#[gpui::test]
+async fn closing_the_tab_does_not_drop_a_comment_that_was_sent(cx: &mut TestAppContext) {
+    let fake = pull_request_7();
+    let (workspace, view, cx) = opened_with(&fake, cx).await;
+
+    let closed = close_the_tab_after(&workspace, view, cx, send_a_comment);
+    cx.run_until_parked();
+
+    assert_eq!(fake.writes(), [comment_sent()]);
+    assert!(said(&workspace, cx).is_empty(), "nothing went wrong");
+    assert!(
+        closed.upgrade().is_none(),
+        "the tab is let go once it is sent"
+    );
+}
+
+#[gpui::test]
+async fn closing_the_tab_does_not_drop_a_review_still_checking_the_head(cx: &mut TestAppContext) {
+    let fake = pull_request_7();
+    let (workspace, view, cx) = opened_with(&fake, cx).await;
+
+    let closed = close_the_tab_after(&workspace, view, cx, submit_a_review);
+    cx.run_until_parked();
+
+    let writes = fake.writes();
+    assert!(
+        matches!(writes.as_slice(), [FakeWrite::SubmitReview(_, 7, _)]),
+        "{writes:?}"
+    );
+    assert!(said(&workspace, cx).is_empty());
+    assert!(closed.upgrade().is_none());
+}
+
+#[gpui::test]
+async fn what_a_closed_tabs_writes_could_not_do_is_said(cx: &mut TestAppContext) {
+    let mut draft = details(7);
+    draft.pull_request.is_draft = false;
+    let fake = Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), draft));
+    let (workspace, view, cx) = opened_with(&fake, cx).await;
+    let error = GithubError::Forbidden {
+        message: "Resource not accessible".to_string(),
+    };
+    fake.fail_next_lifecycle_write(error.clone());
+    fake.fail_next_review(error.clone());
+    let lifecycle = fake.hold_next_lifecycle_write();
+
+    let closed = close_the_tab_after(&workspace, view, cx, |view, window, cx| {
+        view.convert_to_draft(cx);
+        submit_a_review(view, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(closed.upgrade().is_some(), "a write is still on its way");
+    lifecycle.send(()).ok();
+    cx.run_until_parked();
+
+    let said = said(&workspace, cx);
+    for message in [
+        format!("octo/repo#7: Could not turn it into a draft: {error}"),
+        format!("octo/repo#7: Could not send the review: {error}"),
+    ] {
+        assert!(
+            said.contains(&notice(message.clone())),
+            "{message}: {said:?}"
+        );
+    }
+    assert!(closed.upgrade().is_none());
+}
+
+#[gpui::test]
+async fn a_review_held_back_by_a_moved_head_is_said_once_the_tab_is_closed(
+    cx: &mut TestAppContext,
+) {
+    let fake = pull_request_7();
+    let (workspace, view, cx) = opened_with(&fake, cx).await;
+    let shown = details(7).pull_request.head_ref_oid;
+    let pushed = "0123456789abcdef0123456789abcdef01234567";
+    fake.push_to_pull_request(&repository(), 7, pushed);
+
+    close_the_tab_after(&workspace, view, cx, submit_a_review);
+    cx.run_until_parked();
+
+    assert!(fake.writes().is_empty());
+    let message = format!(
+        "octo/repo#7: Nothing was sent. The pull request moved on: its head is now {}, and your \
+         review is of {}.",
+        short_oid(pushed),
+        short_oid(&shown)
+    );
+    assert_eq!(said(&workspace, cx), [notice(message)]);
+}
+
+/// Moving a tab to another pane takes it out of one, which is not closing it.
+#[gpui::test]
+async fn a_tab_moved_while_writing_shows_its_failure_itself(cx: &mut TestAppContext) {
+    let fake = pull_request_7();
+    let (workspace, view, cx) = opened_with(&fake, cx).await;
+    fake.fail_next_review(GithubError::Forbidden {
+        message: "Resource not accessible".to_string(),
+    });
+    let release = fake.hold_next_review_write();
+    view.update_in(cx, |view, window, cx| submit_a_review(view, window, cx));
+    cx.run_until_parked();
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.pane_for(&view).expect("the tab is in a pane");
+        let other = workspace.split_pane(pane.clone(), SplitDirection::Right, window, cx);
+        move_item(&pane, &other, view.entity_id(), 0, true, window, cx);
+    });
+    release.send(()).ok();
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| assert!(view.review.error.is_some()));
+    assert!(said(&workspace, cx).is_empty());
 }

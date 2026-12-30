@@ -29,6 +29,9 @@ const FILE: &str = "agent_usage_resets.json";
 const KEY_CHECK: &str = "the key of the note of resets";
 /// Numbers read sooner than this after a reset may still be those before it.
 const SETTLING: TimeDelta = TimeDelta::seconds(60);
+/// The longest limit a reset lifts is a week, and a day of slack. An attempt
+/// older than this is about a limit that has refilled by itself since.
+const HELD_TO: TimeDelta = TimeDelta::days(8);
 
 /// One reset that was asked for and not heard of since.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +226,12 @@ impl Held {
             anyhow::bail!("it cannot be told who is signed in");
         };
         let mut contents = self.load()?;
+        let now = Utc::now();
+        // Before the key is looked at: under another one an attempt is never
+        // closed, and would block every reset from then on.
+        contents
+            .attempts
+            .retain(|attempt| now - attempt.at < HELD_TO);
         let key_check = usage_sign_in::hashed(KEY_CHECK, &self.numbers);
         if contents.key_check != key_check {
             // Under another key the same person goes by another name, and the
@@ -233,7 +242,6 @@ impl Held {
             );
             contents.key_check = key_check;
         }
-        let now = Utc::now();
         // A time ahead of the clock, which was set back, is no wait.
         let too_soon = |at: DateTime<Utc>| at <= now && offered_at < at + SETTLING;
         let open = contents

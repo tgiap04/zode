@@ -381,3 +381,31 @@ async fn a_refusal_uses_bitbuckets_words(cx: &mut TestAppContext) {
     assert_eq!(error.to_string(), "Bitbucket rejected the request: bad …");
     assert_hidden(&error);
 }
+
+#[gpui::test]
+async fn statuses_that_are_not_listed_are_told_of(cx: &mut TestAppContext) {
+    let next = "https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests/4/statuses?page=2";
+    let status = json!({ "name": "CI", "state": "SUCCESSFUL" });
+    // Past the cap, and then the cap exactly.
+    for (cut, expected) in [(true, 11), (false, 10)] {
+        let server = Server::default();
+        for page in 1..=10 {
+            let mut answer = json!({ "values": [status.clone()] });
+            if cut || page < 10 {
+                answer["next"] = json!(next);
+            }
+            server.answer(200, answer);
+        }
+        let checks = host(KIND, &server, cx)
+            .checks(app(), 4)
+            .await
+            .expect("read");
+        assert_eq!(server.sent().len(), 10);
+        assert_eq!(checks.len(), expected);
+        if cut {
+            assert_eq!(checks[0].name, "There are more checks than are listed here");
+            assert_eq!(checks[0].state, CheckState::Running, "not passed");
+        }
+        assert_eq!(checks[expected - 1].name, "CI");
+    }
+}

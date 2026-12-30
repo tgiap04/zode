@@ -173,15 +173,26 @@ pub(crate) async fn look(
 }
 
 /// What two changes in the folder `root` and in another are kept apart by: its
-/// repository, or the folder itself.
-pub(crate) fn place_of(files: &Entity<FileBrowser>, root: &str, cx: &App) -> String {
-    Folder::find(files, root, cx)
-        .and_then(|folder| folder.repository(cx))
-        .map(|shown| {
+/// repository, or the folder itself. Only what is open here has one, so that a
+/// name a device made up is never kept.
+pub(crate) fn place_of(
+    files: &Entity<FileBrowser>,
+    root: &str,
+    cx: &App,
+) -> Result<String, BrowseError> {
+    let repository = match Folder::find(files, root, cx) {
+        Ok(folder) => folder.repository(cx).ok(),
+        // One file opened by itself: what is asked of it is refused as such.
+        Err(error) if error.code == workspace_error::UNSUPPORTED => None,
+        Err(error) => return Err(error),
+    };
+    Ok(repository.map_or_else(
+        || root.to_string(),
+        |shown| {
             let directory = &shown.repository.read(cx).work_directory_abs_path;
             directory.to_string_lossy().into_owned()
-        })
-        .unwrap_or_else(|_| root.to_string())
+        },
+    ))
 }
 
 /// Makes `change` in the folder `root`, if that folder may be changed, and
@@ -295,10 +306,10 @@ async fn make(
     let repository = &shown.repository;
     let made = match change {
         WorkspaceChange::Stage { paths } => {
-            workspace_changes::stage(&shown, &paths, true, cx).await
+            workspace_changes::stage(&folder.project, &shown, &paths, true, cx).await
         }
         WorkspaceChange::Unstage { paths } => {
-            workspace_changes::stage(&shown, &paths, false, cx).await
+            workspace_changes::stage(&folder.project, &shown, &paths, false, cx).await
         }
         WorkspaceChange::Discard { files } => {
             let git = Git::of(&folder.project, repository, cx).await;

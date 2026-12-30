@@ -89,6 +89,7 @@ impl CatalogEntry {
                 url: self.url.to_string(),
                 headers: BTreeMap::new(),
             },
+            name_is_derived: false,
         }
     }
 

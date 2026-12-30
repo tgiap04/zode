@@ -19,7 +19,9 @@ Zode does not see what you type there.
 Each account has a config folder of its own inside Zode's data folder, which is
 passed to the CLI as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Sessions, skills and
 similar folders are links to your own, so every account sees the same history,
-and settings files are copied over when yours change or are deleted. Settings
+and settings files are copied over when yours change or are deleted. If the copy
+in an account's folder was changed there, Zode keeps it as `<name>.set-aside`
+(then `<name>.set-aside-2`, and so on) before replacing it, unless that content is already set aside. Settings
 that choose a sign-in, a provider or another address to send requests to stay
 behind. Your own sign-in is never changed.
 
@@ -32,6 +34,10 @@ behind. Your own sign-in is never changed.
   that reaches the limit moves too; see [Usage limits](#usage-limits).
 - An account cannot be removed while an agent runs under it, in a tab or in the
   background, or while a terminal is signing in to it.
+- Removing a Claude Code or Codex account also deletes, for good, what only that
+  account's folder holds, such as `file-history`, `plans` or `history.jsonl`. The
+  question lists those entries, at most 8 and then how many more there are. What
+  the account shares with your own setup is kept.
 - Removing a Codex account whose sign-in Codex keeps in the system's keyring also
   runs `codex logout` for that account. If that fails, the account is removed all
   the same and the keyring entry stays.
@@ -100,23 +106,42 @@ URL, a command, an `mcpServers` block, or the `claude mcp add` line from a
 README, or add one of the **Well-known servers** with one click. A server can be
 switched off as a whole or for single agents.
 
+A server you add by pasting a URL or a command takes its name from that text. If a
+different server already has that name, the new one gets a number after it. A name
+you give yourself, in an `mcpServers` block or with `claude mcp add <name>`,
+replaces the server that has it.
+
 Servers in an agent's own settings are left alone and keep working. Changes
 apply to agents started afterwards. The list, with any keys in it, is stored as
 text in `agent_mcp_servers.json` in Zode's settings folder.
 
+The config each agent tab is given for its servers sits in a private
+`zode-mcp-*` folder in the temporary folder, removed when the tab closes. One
+left by a Zode that was killed is removed at the next start. Folders left by
+older versions of Zode stay, and you can delete them by hand while no Zode is
+running.
+
 Codex takes servers on its command line only, which other programs can read, so
 Zode hands it the ones that run a command through a private file. A remote server
-cannot be handed over that way. It is left out for that launch, and Zode says so:
+with headers goes the same way: Codex runs `zode --run-mcp`, which speaks to the
+server itself, so neither the headers nor the address are on Codex's command line
+or in its environment. Zode makes those requests with its own proxy settings and
+refuses a redirect to another origin. Inside WSL such a server is left out for that
+launch, and Zode says so. If such a server refuses a request (401), the agent is
+told to check the headers saved for it, or to sign in.
+
+A remote server without headers is named on Codex's command line. It is left out,
+and Zode says so:
 
 - when its address contains a user name, a password or anything after a `?`,
   which is where keys are given
-- inside WSL, when it has headers
-- for a Codex installed by npm on Windows, when its address or header names
-  contain characters such as `&` or `%`
+- for a Codex installed by npm on Windows, when its address contains characters
+  such as `&` or `%`
 
 Zode cannot tell a key in the path of an address, as in
-`https://example.com/mcp/<key>`, from the rest of it. Such an address is on
-Codex's command line, where other programs on the computer can read it.
+`https://example.com/mcp/<key>`, from the rest of it. The address of a server
+without headers is on Codex's command line, where other programs on the computer
+can read it.
 
 Codex does not support SSE servers.
 
@@ -173,14 +198,26 @@ the folder's full path, choose the agents, and press
 **Install** on the ones you want. Nothing is installed until you do, and nothing
 in the repository is run.
 
+**Show Files** lists what a skill would install, with sizes, and opens any of those
+files read-only. Opening one closes the window; reopen **Skills** and the same list
+is there. What gets installed is the copy that was fetched and shown, even if the
+repository has moved on since. If the fetched files change after they were listed, **Install** refuses until you list them again, hidden or not.
+
 A repository over 500 MB, or one that takes over two minutes to fetch, is given
 up on. An address with a user name, a password or a `?` in it is refused: leave
 the sign-in to git's credential helper.
 
-**Update** and **Remove** are offered for skills Zode installed. A skill that got
+**Update** and **Remove** are offered for skills Zode installed. **Update** fetches
+the skill again and shows the old and the new commit and the files added, changed
+and removed. Nothing is replaced until you press **Replace**, and if nothing changed
+it says the skill is up to date. For a skill from a folder, or one installed by an
+earlier version of Zode, the installed version is unknown and every file is listed.
+An update applies to every agent the skill is installed in; if any of those copies
+was edited, none is replaced. A copy you remove while Zode is asking is not put back, and Zode names its agent. A skill that got
 another name in its repository is updated in the folder it was installed in. A skill you
 have changed since is not overwritten or removed, nor is one of the same name
-that came from elsewhere.
+that came from elsewhere. **Update** and **Remove** also refuse when the skill's
+folder holds a `.git` or anything else Zode did not install.
 
 ## Tokens & Cost
 
@@ -210,10 +247,13 @@ An optional command runs in the project first, and the run is skipped if it
 fails. The agent opens in a tab of the project; a project that is not open is
 opened behind your current window.
 
+A first prompt that starts with `!` is sent after the words `Your task:`, for
+every agent, so that no CLI reads it as a shell command.
+
 **Model** and **Effort** launch the agent's CLI with a model or an effort other
-than the one you have set for it. They are checked when you save: Claude Code,
-Codex and Copilot CLI take both, OpenCode 1 takes a model only, and other agents
-take neither.
+than the one you have set for it. They are checked when you save. Of the agents
+[an automation can start](#automations), Claude Code and Codex take both, and
+the others take neither.
 
 With **A worktree for each run** on, every agent works on a new branch, named
 after the automation, in a folder of its own, made as for an
@@ -232,11 +272,35 @@ run it, and takes over once the first is quit.
 
 While 16 agents started by automations or by other agents are running,
 automations start no more. New issues and pull requests wait for the next look.
+Only an agent that is working or starting counts, so one that was idle can take
+the number past 16 when it goes back to work.
 
-Agents started this way always ask for permission, even in a checkout set to
-skip the prompts and after a restart, until you turn the prompts off in that
-tab. So one can stop and wait for you. For the GitHub triggers,
-remember that anyone who can open an issue decides what the agent reads.
+An agent that an automation or another agent starts must ask for permission, even
+in a checkout set to skip the prompts. Zode can make only these ask:
+
+- **Claude Code** runs in its default permission mode. Your own allow rules still
+  apply.
+- **Codex** asks for approval on request, in a read-only sandbox. What that
+  sandbox permits, and commands your own rules allow, still run unasked.
+- **Gemini CLI** and **Qwen Code** run in their default approval mode. What you
+  have already allowed in them still runs unasked.
+- **goose** runs in approve mode. Tools you marked "Always Allow" still run.
+  It is told by an environment variable, which a Windows computer reached over
+  SSH is not handed, so goose is not started this way there.
+
+Every other agent, GitHub Copilot and OpenCode among them, is not started this
+way. Nor is any agent when Zode cannot save the record that nobody watches it.
+The tab, the run history and the answer to the agent that asked say why.
+
+A conversation started this way keeps asking wherever it is opened again: from the
+run history or the session history, in a fork, in a hand-off to another agent and
+after a restart, until you turn the prompts off for it yourself. So one can stop
+and wait for you. For the GitHub triggers, remember that anyone who can open an
+issue decides what the agent reads.
+
+A conversation you start yourself with the same agent in the same folder while
+such a run is under way is treated the same until you turn the prompts off for
+it, because Zode cannot tell the two apart.
 
 Under each automation is how its last run went. **History** lists its runs, the
 newest first, 20 at a time: when each was, what started it, how it ended, how
@@ -303,13 +367,13 @@ effort, the one it starts runs with. Zode passes them to that agent's CLI as
 launch flags, and they stay with the tab while Zode is open. A task that waits
 gets them when it starts.
 
-| Agent          | Model     | Effort                                                                  |
-| -------------- | --------- | ----------------------------------------------------------------------- |
-| Claude Code    | `--model` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max`                     |
-| Codex          | `--model` | `-c model_reasoning_effort=`: `minimal` to `max`, `ultra`, `persistent` |
-| GitHub Copilot | `--model` | `--effort`: `none`, `minimal`, and Claude Code's                        |
-| OpenCode 1     | `--model` | none                                                                    |
-| OpenCode 2     | none      | none                                                                    |
+| Agent       | Model     | Effort                                                                  |
+| ----------- | --------- | ----------------------------------------------------------------------- |
+| Claude Code | `--model` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max`                     |
+| Codex       | `--model` | `-c model_reasoning_effort=`: `minimal` to `max`, `ultra`, `persistent` |
+| Gemini CLI  | none      | none                                                                    |
+| Qwen Code   | none      | none                                                                    |
+| goose       | none      | none                                                                    |
 
 Asking for what a CLI has no flag for is refused, and nothing is started. A
 model name is passed on as written, so a name the CLI or your account does not
@@ -341,8 +405,9 @@ trust the new folder.
 worktree has in the **Branches** panel, so you see how far it is. See
 [Notes and Status](./git.md#notes-and-status).
 
-Every agent started this way uses tokens of its own, and always asks for
-permission. For Claude Code, Codex, GitHub Copilot and OpenCode.
+Every agent started this way uses tokens of its own and must ask for permission,
+so only the agents that [can be made to ask](#automations) are started. The tools
+are for Claude Code, Codex, GitHub Copilot and OpenCode.
 
 ## Agents that use simulators
 
@@ -427,7 +492,7 @@ After a restart, an agent that kept running:
   them back.
 - shows its state from its screen instead of its hooks.
 - may lose its MCP servers when it starts a new conversation, until it is
-  restarted.
+  restarted. This also holds for the start after a crash.
 
 A session is not opened a second time while an agent in another tab or in the
 background is on it, or may be: close that tab, or stop the agent on the

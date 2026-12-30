@@ -6,7 +6,7 @@ use super::{
 };
 use anyhow::{Context as _, Result};
 use futures::{
-    FutureExt as _, TryFutureExt as _,
+    AsyncRead, FutureExt as _, TryFutureExt as _,
     channel::mpsc::{self},
 };
 use gpui::{App, BackgroundExecutor, Entity, EntityId, Task, Window};
@@ -297,25 +297,13 @@ impl WslRunningKernel {
 
             match process.try_status() {
                 Ok(Some(status)) => {
-                    let mut stderr_content = String::new();
-                    if let Some(mut stderr) = process.stderr.take() {
-                        use futures::AsyncReadExt;
-                        let mut buf = Vec::new();
-                        if stderr.read_to_end(&mut buf).await.is_ok() {
-                            stderr_content = String::from_utf8_lossy(&buf).to_string();
-                        }
-                    }
-
-                    let mut stdout_content = String::new();
-                    if let Some(mut stdout) = process.stdout.take() {
-                        use futures::AsyncReadExt;
-                        let mut buf = Vec::new();
-                        if stdout.read_to_end(&mut buf).await.is_ok() {
-                            stdout_content = String::from_utf8_lossy(&buf).to_string();
-                        }
-                    }
-
-                    anyhow::bail!(tr_message!("WSL kernel process exited prematurely with status: {status}\nstderr: {stderr_content}\nstdout: {stdout_content}", status = format_args!("{:?}", status), stderr_content, stdout_content));
+                    return Err(early_exit_error(
+                        status,
+                        process.stderr.take(),
+                        process.stdout.take(),
+                        cx.background_executor(),
+                    )
+                    .await);
                 }
                 Ok(None) => {}
                 Err(_) => {}
@@ -375,6 +363,36 @@ impl WslRunningKernel {
             }) as Box<dyn RunningKernel>)
         })
     }
+}
+
+/// Why a kernel that exited right after its start did so, with what it printed.
+async fn early_exit_error(
+    status: impl Debug,
+    stderr: Option<impl AsyncRead + Unpin + Send + 'static>,
+    stdout: Option<impl AsyncRead + Unpin + Send + 'static>,
+    executor: &BackgroundExecutor,
+) -> anyhow::Error {
+    let tail = KernelOutputTail::default();
+    // A task for each pipe, as for a native kernel.
+    let errors = executor.spawn(read_output_lines(stderr, {
+        let tail = tail.clone();
+        move |line| {
+            log::warn!("wsl kernel stderr: {line}");
+            tail.push(line);
+        }
+    }));
+    let printed = executor.spawn(read_output_lines(stdout, {
+        let tail = tail.clone();
+        move |line| tail.push(line)
+    }));
+    let error = anyhow::anyhow!(tr_message!(
+        "WSL kernel process exited prematurely with status: {status}",
+        status = format_args!("{:?}", status)
+    ));
+    let reading = async {
+        futures::join!(errors, printed);
+    };
+    tail.explain_exit(error, reading, executor).await
 }
 
 impl WslRunningKernel {
@@ -569,6 +587,9 @@ pub async fn wsl_kernel_specifications(
 mod tests {
     use super::*;
 
+    use gpui::TestAppContext;
+    use std::{pin::Pin, task::Poll, time::Duration};
+
     #[test]
     fn test_kernelspecs_that_cannot_be_read_are_not_logged() {
         let kernelspecs = r#"{"kernelspecs": {"python3": {"spec": {
@@ -589,5 +610,91 @@ mod tests {
         assert!(!description.contains("secret"), "{description}");
         assert!(!description.contains("Welcome"), "{description}");
         assert!(description.contains("line 1 column 1"), "{description}");
+    }
+
+    /// The output of a process that has ended while a child of it keeps the pipe
+    /// open: what is there arrives, and nothing ends it.
+    struct HeldOpen(futures::io::Cursor<Vec<u8>>);
+
+    impl AsyncRead for HeldOpen {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            context: &mut std::task::Context<'_>,
+            buffer: &mut [u8],
+        ) -> Poll<std::io::Result<usize>> {
+            match Pin::new(&mut self.0).poll_read(context, buffer) {
+                Poll::Ready(Ok(0)) => Poll::Pending,
+                read => read,
+            }
+        }
+    }
+
+    fn held_open(output: impl Into<Vec<u8>>) -> Option<HeldOpen> {
+        Some(HeldOpen(futures::io::Cursor::new(output.into())))
+    }
+
+    #[gpui::test]
+    async fn test_an_early_exit_is_reported_while_the_output_is_held_open(cx: &mut TestAppContext) {
+        let executor = cx.executor();
+        let report = cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                let executor = cx.background_executor().clone();
+                let error = early_exit_error(
+                    "exit status: 3",
+                    held_open("no module named ipykernel\n"),
+                    held_open("a greeting\n"),
+                    &executor,
+                )
+                .await;
+                format!("{error:#}")
+            })
+        });
+        cx.run_until_parked();
+        executor.advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+
+        let report = report.now_or_never().expect("the launch is still waiting");
+        assert!(report.contains("exit status: 3"), "{report}");
+        assert!(report.contains("no module named ipykernel"), "{report}");
+        assert!(report.contains("a greeting"), "{report}");
+    }
+
+    #[gpui::test]
+    async fn test_an_early_exit_reports_only_the_last_of_the_output(cx: &mut TestAppContext) {
+        let printed: String = (0..1000).map(|line| format!("line {line};\n")).collect();
+        let endless_line = [b"\xff".as_slice(), &vec![b'x'; 1024 * 1024]].concat();
+
+        let many_lines = early_exit_error(
+            "status",
+            Some(futures::io::Cursor::new(printed.into_bytes())),
+            None::<futures::io::Empty>,
+            &cx.executor(),
+        )
+        .await;
+        let one_line = early_exit_error(
+            "status",
+            None::<futures::io::Empty>,
+            Some(futures::io::Cursor::new(endless_line)),
+            &cx.executor(),
+        )
+        .await;
+        let silent = early_exit_error(
+            "status",
+            None::<futures::io::Empty>,
+            None::<futures::io::Empty>,
+            &cx.executor(),
+        )
+        .await;
+
+        let many_lines = format!("{many_lines:#}");
+        assert!(many_lines.contains("line 999;"), "{many_lines}");
+        assert!(!many_lines.contains("line 0;"), "{}", many_lines.len());
+        let one_line = format!("{one_line:#}");
+        assert!(one_line.len() < 512 * 1024, "{}", one_line.len());
+        assert!(one_line.ends_with('x'));
+        assert_eq!(
+            format!("{silent:#}"),
+            "WSL kernel process exited prematurely with status: \"status\""
+        );
     }
 }

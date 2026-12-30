@@ -71,6 +71,10 @@ const ANCHOR_SEARCH_LINES: i32 = 4096;
 /// by. The anchors of any more would be out of reach of the search above,
 /// and a few bytes ask for a thousand lines.
 const MAX_LINE_FEEDS_PER_CHUNK: u32 = ANCHOR_SEARCH_LINES as u32;
+/// How many cells the images of one chunk of output may be given, each counted
+/// as far as it fits on the screen. A few bytes ask for a screenful, and they
+/// are filled with the terminal locked.
+const MAX_CELLS_PER_CHUNK: u64 = 1 << 20;
 const BACKSPACE: u8 = 0x08;
 
 /// How long images may be decoded for in any stretch of `DECODE_WINDOW`. That
@@ -301,6 +305,14 @@ impl TerminalImages {
         self.state.lock().metrics = metrics;
     }
 
+    fn metrics(&self) -> CellMetrics {
+        self.state.lock().metrics
+    }
+
+    fn has_placement(&self, placement: u32) -> bool {
+        self.state.lock().placements.contains_key(&placement)
+    }
+
     /// Looks a placement up without counting its image as drawn.
     #[cfg(test)]
     pub fn placement(&self, placement: u32) -> Option<PlacedImage> {
@@ -359,7 +371,7 @@ impl TerminalImages {
         height: Dimension,
         preserve_aspect_ratio: bool,
     ) -> ImageExtent {
-        let metrics = self.state.lock().metrics;
+        let metrics = self.metrics();
         image_extent(
             image_width,
             image_height,
@@ -586,6 +598,8 @@ struct ImagePlacer {
     output_start: usize,
     /// How many line feeds were written for images into that output.
     line_feeds: u32,
+    /// How many cells the images of that output were given.
+    filled_cells: u64,
     /// How much of that output is accounted for, as the program's own or as
     /// written here.
     output_counted: usize,
@@ -656,7 +670,7 @@ impl ImagePlacer {
                 }
             }
             ImageSequence::Kitty(body) => self.on_kitty(body, output),
-            ImageSequence::Reset => {}
+            ImageSequence::Reset => self.kitty_chunks.abandon(),
         }
     }
 
@@ -719,7 +733,21 @@ impl ImagePlacer {
                 CursorAfter::RightOfLastRow => last_row,
                 CursorAfter::BelowImage => last_row + 1,
             };
+        let metrics = self.images.metrics();
+        let screen_rows = metrics.rows.max(1);
+        // One that leaves the cursor alone made no room below the screen, and
+        // output that scrolls it up afterwards is not to give it more rows
+        // than were counted. The rows of any other past a screenful are held
+        // to `MAX_LINE_FEEDS_PER_CHUNK`.
+        let rows = match cursor_after {
+            CursorAfter::Unmoved => extent.rows.min(screen_rows),
+            CursorAfter::RightOfLastRow | CursorAfter::BelowImage => extent.rows,
+        };
+        let filled_cells = self.filled_cells
+            + u64::from(rows.min(screen_rows))
+                * u64::from(extent.columns.min(metrics.columns.max(1)));
         let anchor = (line_feeds <= MAX_LINE_FEEDS_PER_CHUNK
+            && filled_cells <= MAX_CELLS_PER_CHUNK
             && self.pending_anchors.len() < ANCHOR_COUNT as usize)
             .then(|| char::from_u32(ANCHOR_BASE + self.next_anchor))
             .flatten();
@@ -733,6 +761,7 @@ impl ImagePlacer {
         };
         self.next_anchor = (self.next_anchor + 1) % ANCHOR_COUNT;
         self.line_feeds = line_feeds;
+        self.filled_cells = filled_cells;
 
         let row = match cursor_after {
             CursorAfter::Unmoved => 0,
@@ -747,7 +776,7 @@ impl ImagePlacer {
             character,
             placement,
             columns: extent.columns,
-            rows: extent.rows,
+            rows,
             row,
             emitted: self.emitted + (output.len() - self.output_start) as u64,
         });
@@ -919,6 +948,12 @@ impl ImagePlacer {
         // overlap the later one is on top.
         found.sort_unstable_by_key(|(_, _, anchor)| anchor.emitted);
         for (line, column, anchor) in found {
+            // Taken away by the output that followed it: there is no image to
+            // fill cells with, only the character it left to take out.
+            if !self.images.has_placement(anchor.placement) {
+                grid[Line(line)][Column(column)] = Cell::default();
+                continue;
+            }
             let first_line = highest_image_line(line, &scroll_region, top, bottom);
             let last_column = columns.min(column + anchor.columns as usize) - 1;
             for row in 0..anchor.rows {
@@ -1007,6 +1042,7 @@ impl ImageOutputFilter {
                 emitted: 0,
                 output_start: 0,
                 line_feeds: 0,
+                filled_cells: 0,
                 output_counted: 0,
                 changed_without_output: false,
                 decode_budget: DecodeBudget::new(Instant::now()),
@@ -1027,8 +1063,10 @@ impl ImageOutputFilter {
         placer.output_start = output.len();
         placer.output_counted = output.len();
         placer.line_feeds = 0;
+        placer.filled_cells = 0;
         if !placer.images.is_enabled() {
             placer.iterm_multipart.abandon();
+            placer.kitty_chunks.abandon();
         }
         // Turned off, the sequences go to the parser, which drops them. One
         // that was already being read is finished first, or its end would be
@@ -1048,6 +1086,7 @@ impl ImageOutputFilter {
     /// Call when the program whose output this is has ended.
     pub fn program_ended(&mut self) {
         self.placer.iterm_multipart.abandon();
+        self.placer.kitty_chunks.abandon();
     }
 
     /// Call once the parser has been handed everything [`Self::filter`]

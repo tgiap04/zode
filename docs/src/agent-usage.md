@@ -75,15 +75,15 @@ own template. For example:
 }
 ```
 
-| Placeholder                           | What it becomes                  |
-| ------------------------------------- | -------------------------------- |
-| `{provider}`, `{plan}`                | The agent's name and plan        |
-| `{buckets}`                           | Every window with its percentage |
-| `{5h}`, `{5h.reset}`, `{5h.resetAt}`  | The 5-hour window                |
-| `{7d}`, `{7d.reset}`, `{7d.resetAt}`  | The weekly window                |
-| `{30d}`, `{30d.reset}`, `{30d.resetAt}` | The monthly window             |
-| `{fable}`, `{fable.reset}`, `{fable.resetAt}` | Claude's Fable window    |
-| `{balance}`                           | DeepSeek's balance, else empty   |
+| Placeholder                                   | What it becomes                  |
+| --------------------------------------------- | -------------------------------- |
+| `{provider}`, `{plan}`                        | The agent's name and plan        |
+| `{buckets}`                                   | Every window with its percentage |
+| `{5h}`, `{5h.reset}`, `{5h.resetAt}`          | The 5-hour window                |
+| `{7d}`, `{7d.reset}`, `{7d.resetAt}`          | The weekly window                |
+| `{30d}`, `{30d.reset}`, `{30d.resetAt}`       | The monthly window               |
+| `{fable}`, `{fable.reset}`, `{fable.resetAt}` | Claude's Fable window            |
+| `{balance}`                                   | DeepSeek's balance, else empty   |
 
 A percentage includes the `%` sign and follows `agent_usage_percent`. `.reset`
 is a countdown, `.resetAt` is a local time such as `14:30`. A part in `[...]`
@@ -138,7 +138,9 @@ Using one spends one of the account's resets, and you cannot undo it. Zode
 always asks first. If Zode cannot confirm what happened, it says the reset may
 have been used. **Retry** sends the same request again, so it does not spend a
 second reset. It stays, even when the account's list no longer shows that reset,
-until the service says how it ended or the limit is lifted.
+until the service says how it ended or the limit is lifted. A try that has had no
+answer for 8 days is forgotten: the weekly limit has refilled by then, and the
+next press is a new reset.
 
 ## Right-click menu
 
@@ -322,12 +324,12 @@ shown without a key.
 The accounts page of **Manage Agents** has a **Usage sources** section. Four of
 its cards take a key or cookie:
 
-| Card            | What you can save       | Other fields                        |
-| --------------- | ----------------------- | ----------------------------------- |
-| DeepSeek API    | API key                 |                                     |
-| MiniMax         | Session cookie, API key | Endpoint, group ID, model names     |
-| OpenCode Go     | API key, session cookie | Workspace ID                        |
-| GLM Coding Plan | API key                 | Plan site                           |
+| Card            | What you can save       | Other fields                    |
+| --------------- | ----------------------- | ------------------------------- |
+| DeepSeek API    | API key                 |                                 |
+| MiniMax         | Session cookie, API key | Endpoint, group ID, model names |
+| OpenCode Go     | API key, session cookie | Workspace ID                    |
+| GLM Coding Plan | API key                 | Plan site                       |
 
 Gemini, Antigravity, Grok, Cursor, GitHub Copilot and Mistral Vibe have a card
 that says whether their CLI is signed in, how to sign in, and what was last read.
@@ -377,16 +379,17 @@ are less than 24 hours old and the window has not reset.
 The state folder is `~/.local/state/Zode` on macOS, `~/.local/state/zode` on
 Linux and `%LOCALAPPDATA%\Zode` on Windows.
 
-| File or place               | What it holds                                             |
-| --------------------------- | --------------------------------------------------------- |
-| `agent_usage.json`          | Claude and Codex: percentages, reset times, plan, read times, a hashed account. No money |
-| `agent_usage.key`           | A random value for this installation, used for the hashes |
-| `agent_usage_readings.json` | The history below                                         |
+| File or place               | What it holds                                                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `agent_usage.json`          | Claude and Codex: percentages, reset times, plan, read times, a hashed account. No money                              |
+| `agent_usage.key`           | A random value for this installation, used for the hashes                                                             |
+| `agent_usage_readings.json` | The history below                                                                                                     |
 | `agent_usage_resets.json`   | Resets being used or used: provider, hashed person, request and reset ids, the kind of reset, times. No token or name |
-| System credential store     | Keys and cookies you saved                                |
-| Zode's database             | Which keys are saved, and that you hid the setup card     |
+| System credential store     | Keys and cookies you saved                                                                                            |
+| Zode's database             | Which keys are saved, and that you hid the setup card                                                                 |
 
-Lock files sit beside the JSON files. Token totals for the spend estimate are
+Lock files sit beside the JSON files; those for saved keys and cookies sit in the
+database folder. Token totals for the spend estimate are
 cached with those of the **Tokens & Cost** page. Programs that Zode
 runs for usage start in a `usage-probe` folder in Zode's temporary folder.
 
@@ -396,9 +399,17 @@ runs for usage start in a `usage-probe` folder in Zode's temporary folder.
 agent, account and window, and longer after a break: a stretch without a reading
 counts as one day at most. A file from another version, or a damaged one, is
 renamed to end in `other-version.json` or `damaged.json`, and a new one begins. Accounts are hashes: no names or e-mail addresses. A
-remote host's readings include the name the host is shown by. Removing an account
-removes its history. **Quota history** on the **Tokens & Cost** page draws one
-chart per account.
+remote host's readings include the name the host is shown by.
+
+Removing a Claude or Codex account removes its history. **Quota history** on the
+**Tokens & Cost** page draws one chart per account. Zode keeps no account list
+for the other agents: it tells their accounts apart by the sign-in, key or
+cookie that answered, and labels every chart but that of the one signed in now
+**Another sign-in**. A new key or a re-pasted cookie can start a new chart, as
+can a rewritten sign-in that names no user. Copilot and Muse name no account, so
+each has one chart, as does Antigravity when its sign-in is in the keychain.
+History recorded before Zode told these accounts apart is drawn on the chart of
+the account seen first.
 
 ## Remote windows
 

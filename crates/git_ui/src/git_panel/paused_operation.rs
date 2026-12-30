@@ -2,7 +2,8 @@
 //! in the panel, with the ways on and back.
 
 use git::repository::{GitOperation, OperationOutcome, OperationStep};
-use i18n::{t, tr, tr_plural};
+use gpui::AsyncWindowContext;
+use i18n::{t, tr, tr_message, tr_plural};
 use ui::Callout;
 
 use super::*;
@@ -39,6 +40,152 @@ pub fn report_operation(
         }
         Err(error) => show_error_toast(workspace, command.to_string(), error, cx),
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct NamedCommit {
+    hash: String,
+    subject: String,
+}
+
+/// Where a paused operation stands, to tell whether it is still where the user
+/// was asked about it.
+#[derive(PartialEq, Eq)]
+struct Stop {
+    head: NamedCommit,
+    /// The commit Git stopped on, or is merging in. Some stops of a sequence
+    /// have none.
+    commit: Option<NamedCommit>,
+}
+
+impl Stop {
+    async fn read(
+        repository: &Entity<Repository>,
+        operation: GitOperation,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Result<Self> {
+        let stopped_on = match operation {
+            GitOperation::Merge => "MERGE_HEAD^{commit}",
+            GitOperation::Rebase => "REBASE_HEAD^{commit}",
+            GitOperation::CherryPick => "CHERRY_PICK_HEAD^{commit}",
+            GitOperation::Revert => "REVERT_HEAD^{commit}",
+        };
+        let head = read_commit(repository, "HEAD^{commit}", cx).await?;
+        let commit = match read_commit(repository, stopped_on, cx).await {
+            Ok(commit) => Some(commit),
+            Err(error) => {
+                log::debug!("no commit at {stopped_on}: {error:#}");
+                None
+            }
+        };
+        Ok(Self { head, commit })
+    }
+
+    fn describe(&self, operation: GitOperation) -> String {
+        match (&self.commit, operation) {
+            (Some(NamedCommit { hash, subject }), GitOperation::Merge) => {
+                tr!("Merging {hash}: {subject}", hash, subject)
+            }
+            (Some(NamedCommit { hash, subject }), _) => {
+                tr!("Stopped on {hash}: {subject}", hash, subject)
+            }
+            (None, _) => tr!(
+                "HEAD is at {hash}: {subject}",
+                hash = self.head.hash,
+                subject = self.head.subject
+            ),
+        }
+    }
+}
+
+async fn read_commit(
+    repository: &Entity<Repository>,
+    revision: &str,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<NamedCommit> {
+    let details = repository
+        .update(cx, |repository, _| repository.show(revision.to_string()))
+        .await??;
+    Ok(NamedCommit {
+        hash: details.sha.chars().take(7).collect(),
+        subject: details
+            .message
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+enum Stepped {
+    Declined,
+    MovedOn,
+    Ran(OperationOutcome),
+}
+
+/// Runs `step`, first asking about it when it throws work away. An agent or a
+/// terminal can take the operation on while the question is open, so it runs
+/// only at the stop the question was about.
+async fn ask_and_step(
+    repository: &Entity<Repository>,
+    operation: GitOperation,
+    step: OperationStep,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<Stepped> {
+    if let Some((question, button, detail)) = confirmation(operation, step) {
+        let asked = Stop::read(repository, operation, cx).await?;
+        let detail = format!("{}\n\n{detail}", asked.describe(operation));
+        let answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                &question,
+                Some(&detail),
+                &[
+                    gpui::PromptButton::new(button),
+                    gpui::PromptButton::cancel(t("Cancel")),
+                ],
+                cx,
+            )
+        })?;
+        // A prompt dropped without an answer is not a yes.
+        if answer.await.ok() != Some(0) {
+            return Ok(Stepped::Declined);
+        }
+        let Some(current) = repository.read_with(cx, |repository, _| repository.operation) else {
+            anyhow::bail!(tr_message!(
+                "This checkout is no longer in the middle of a {command}.",
+                command = operation.command()
+            ));
+        };
+        if current != operation || Stop::read(repository, operation, cx).await? != asked {
+            return Ok(Stepped::MovedOn);
+        }
+    }
+    let outcome = repository
+        .update(cx, |repository, _| {
+            repository.step_operation(operation, step)
+        })
+        .await??;
+    Ok(Stepped::Ran(outcome))
+}
+
+fn show_moved_on(workspace: &WeakEntity<Workspace>, operation: GitOperation, cx: &mut App) {
+    let message = tr!(
+        "This {command} has moved on since you were asked, so nothing was run. Look again.",
+        command = operation.command()
+    );
+    workspace
+        .update(cx, |workspace, cx| {
+            let toast = StatusToast::new(message, cx, |this, _| {
+                this.icon(
+                    Icon::new(IconName::Warning)
+                        .size(IconSize::Small)
+                        .color(Color::Warning),
+                )
+            });
+            workspace.toggle_status_toast(toast, cx)
+        })
+        .log_err();
 }
 
 /// What is asked before a step that throws work away: the question, what is
@@ -190,35 +337,22 @@ impl GitPanel {
         let Some(operation) = repository.read(cx).operation else {
             return;
         };
-        let answer = confirmation(operation, step).map(|(question, button, detail)| {
-            window.prompt(
-                PromptLevel::Warning,
-                &question,
-                Some(&detail),
-                &[
-                    gpui::PromptButton::new(button),
-                    gpui::PromptButton::cancel(t("Cancel")),
-                ],
-                cx,
-            )
-        });
         let workspace = self.workspace.clone();
-        self.operation_step = Some(cx.spawn(async move |this, cx| {
-            let confirmed = match answer {
-                // A prompt dropped without an answer is not a yes.
-                Some(answer) => answer.await.ok() == Some(0),
-                None => true,
+        self.operation_step = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = match ask_and_step(&repository, operation, step, cx).await {
+                Ok(Stepped::Declined) => None,
+                Ok(Stepped::MovedOn) => {
+                    cx.update(|_, cx| show_moved_on(&workspace, operation, cx))
+                        .log_err();
+                    None
+                }
+                Ok(Stepped::Ran(outcome)) => Some(Ok(outcome)),
+                Err(error) => Some(Err(error)),
             };
-            if confirmed {
-                let result = repository
-                    .update(cx, |repository, _| {
-                        repository.step_operation(operation, step)
-                    })
-                    .await
-                    .map_err(anyhow::Error::from)
-                    .and_then(|result| result);
+            if let Some(result) = result {
                 let command = format!("{} {}", operation.command(), step.flag());
-                cx.update(|cx| report_operation(&workspace, &command, result, cx));
+                cx.update(|_, cx| report_operation(&workspace, &command, result, cx))
+                    .log_err();
             }
             this.update(cx, |this, cx| {
                 this.operation_step = None;
@@ -415,5 +549,163 @@ mod tests {
             settle(&panel, cx);
             assert_eq!(commands(&fs).last().map(String::as_str), Some(command));
         }
+    }
+
+    const FIRST: &str = "1111111111111111111111111111111111111111";
+    const THIRD: &str = "3333333333333333333333333333333333333333";
+    const SEVENTH: &str = "7777777777777777777777777777777777777777";
+
+    /// Where the fake checkout's HEAD is, and the commit `reference` names as
+    /// the one Git stopped on.
+    fn stop_at(fs: &FakeFs, head: &str, reference: &str, commit: Option<&str>) {
+        fs.with_git_state(path!("/repo/.git").as_ref(), true, |state| {
+            state.refs.insert("HEAD".into(), head.into());
+            match commit {
+                Some(commit) => state.refs.insert(reference.into(), commit.into()),
+                None => state.refs.remove(reference),
+            };
+        })
+        .expect("the fake repository exists");
+    }
+
+    const MOVED_ON: &str =
+        "This rebase has moved on since you were asked, so nothing was run. Look again.";
+
+    #[gpui::test]
+    async fn the_question_names_the_commit_it_is_about(cx: &mut TestAppContext) {
+        let (fs, panel, cx) = panel(cx).await;
+        for (operation, reference, button, line, command) in [
+            (
+                GitOperation::Rebase,
+                "REBASE_HEAD",
+                "git-operation-skip",
+                "Stopped on 3333333: initial commit",
+                "rebase --skip",
+            ),
+            (
+                GitOperation::Merge,
+                "MERGE_HEAD",
+                "git-operation-abort",
+                "Merging 3333333: initial commit",
+                "merge --abort",
+            ),
+            (
+                GitOperation::CherryPick,
+                "CHERRY_PICK_HEAD",
+                "git-operation-abort",
+                "Stopped on 3333333: initial commit",
+                "cherry-pick --abort",
+            ),
+            (
+                GitOperation::Revert,
+                "REVERT_HEAD",
+                "git-operation-skip",
+                "Stopped on 3333333: initial commit",
+                "revert --skip",
+            ),
+        ] {
+            stop_at(&fs, FIRST, reference, Some(THIRD));
+            pause(&fs, operation, false, &panel, cx);
+            click(button, &panel, cx);
+            let (_, detail) = cx.pending_prompt().expect("it asks first");
+            assert!(detail.contains(line), "{operation:?}: {detail}");
+            let confirm = match (operation, button) {
+                (_, "git-operation-skip") => "Skip Commit",
+                (GitOperation::Merge, _) => "Abort Merge",
+                _ => "Abort Cherry-Pick",
+            };
+            cx.simulate_prompt_answer(confirm);
+            settle(&panel, cx);
+            assert_eq!(
+                commands(&fs).last().map(String::as_str),
+                Some(command),
+                "the stop is the one asked about, so the step runs"
+            );
+            stop_at(&fs, FIRST, reference, None);
+        }
+    }
+
+    #[gpui::test]
+    async fn a_stop_without_a_commit_of_its_own_is_named_by_head(cx: &mut TestAppContext) {
+        let (fs, panel, cx) = panel(cx).await;
+        stop_at(&fs, FIRST, "REVERT_HEAD", None);
+        pause(&fs, GitOperation::Revert, false, &panel, cx);
+        click("git-operation-abort", &panel, cx);
+        let (_, detail) = cx.pending_prompt().expect("it asks first");
+        assert!(
+            detail.contains("HEAD is at 1111111: initial commit"),
+            "{detail}"
+        );
+        cx.simulate_prompt_answer("Abort Revert");
+        settle(&panel, cx);
+        assert_eq!(commands(&fs), ["revert --abort"]);
+    }
+
+    #[gpui::test]
+    async fn a_stop_that_moved_while_asking_is_left_alone(cx: &mut TestAppContext) {
+        let (fs, panel, cx) = panel(cx).await;
+        for (button, confirm) in [
+            ("git-operation-skip", "Skip Commit"),
+            ("git-operation-abort", "Abort Rebase"),
+        ] {
+            for (head_then, commit_then) in [
+                // Continued elsewhere, and stopped again further on.
+                (SEVENTH, Some(SEVENTH)),
+                // Skipped elsewhere: HEAD stays, the commit is another one.
+                (FIRST, Some(SEVENTH)),
+                // Committed by hand at the same stop.
+                (SEVENTH, Some(THIRD)),
+                (FIRST, None),
+            ] {
+                stop_at(&fs, FIRST, "REBASE_HEAD", Some(THIRD));
+                pause(&fs, GitOperation::Rebase, false, &panel, cx);
+                click(button, &panel, cx);
+                assert!(cx.has_pending_prompt(), "it asks first");
+                stop_at(&fs, head_then, "REBASE_HEAD", commit_then);
+                settle(&panel, cx);
+                cx.simulate_prompt_answer(confirm);
+                settle(&panel, cx);
+
+                assert!(commands(&fs).is_empty(), "{:?}", commands(&fs));
+                assert_eq!(toast(&panel, cx).as_deref(), Some(MOVED_ON));
+                assert!(shows("git-paused-operation", cx), "it is still paused");
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn another_operation_started_while_asking_is_left_alone(cx: &mut TestAppContext) {
+        let (fs, panel, cx) = panel(cx).await;
+        // No commit of either's own, and HEAD where it was: only the kind differs.
+        stop_at(&fs, FIRST, "REBASE_HEAD", None);
+        pause(&fs, GitOperation::Rebase, false, &panel, cx);
+        click("git-operation-abort", &panel, cx);
+        pause(&fs, GitOperation::Merge, false, &panel, cx);
+        cx.simulate_prompt_answer("Abort Rebase");
+        settle(&panel, cx);
+
+        assert!(commands(&fs).is_empty(), "{:?}", commands(&fs));
+        assert_eq!(toast(&panel, cx).as_deref(), Some(MOVED_ON));
+    }
+
+    #[gpui::test]
+    async fn an_operation_gone_while_asking_runs_nothing(cx: &mut TestAppContext) {
+        let (fs, panel, cx) = panel(cx).await;
+        stop_at(&fs, FIRST, "REBASE_HEAD", Some(THIRD));
+        pause(&fs, GitOperation::Rebase, false, &panel, cx);
+        click("git-operation-abort", &panel, cx);
+        fs.with_git_state(path!("/repo/.git").as_ref(), true, |state| {
+            state.operation = None;
+        })
+        .expect("the fake repository exists");
+        settle(&panel, cx);
+        cx.simulate_prompt_answer("Abort Rebase");
+        settle(&panel, cx);
+
+        assert!(commands(&fs).is_empty(), "{:?}", commands(&fs));
+        assert_eq!(
+            toast(&panel, cx).as_deref(),
+            Some("git rebase --abort failed")
+        );
     }
 }

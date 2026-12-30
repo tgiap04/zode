@@ -71,7 +71,9 @@ nó trong danh sách hội thoại và các file mang tên nó, cùng các cuộ
 thoại subagent mà nó đã chạy. Nếu `agy` đang mở cuộc hội thoại đó, hoặc đang
 ghi vào danh sách, Zode dừng, không đổi gì và báo lý do. **Cả hai đều không
 thể hoàn tác.** Xoá hàng loạt sẽ nói rõ điều này mỗi khi đợt xoá có một
-phiên opencode hoặc Antigravity.
+phiên opencode hoặc Antigravity. **Delete all sessions for this project** để lại
+các cuộc hội thoại còn thuộc về thư mục khác, hoặc Zode không xác định được
+có thuộc hay không, và câu hỏi cho biết có bao nhiêu cuộc.
 
 Xoá một phiên đang chạy trong tab sẽ dừng agent và đóng tab trước, rồi
 đợi agent thoát hẳn để nó không ghi phiên trở lại. Nếu sau vài giây
@@ -94,8 +96,9 @@ chạy ở chỗ khác.
 
 Nút lọc thu hẹp danh sách theo agent, theo lần hoạt động gần nhất, và theo
 việc có tab nào đang hiển thị phiên đó không. Ô tìm kiếm tìm chữ trong nội dung đã
-trao đổi. Bấm vào một dòng để đọc vài câu cuối giữa bạn và agent; việc đọc
-không khởi chạy gì cả.
+trao đổi. Một lần tìm đọc nhiều nhất 64 MB của một phiên và 512 MB tất cả, tính cả
+output của công cụ, nên với lịch sử lớn hơn thì có phiên không được tìm tới. Bấm
+vào một dòng để đọc vài câu cuối giữa bạn và agent; việc đọc không khởi chạy gì cả.
 
 ## Các CLI khác
 

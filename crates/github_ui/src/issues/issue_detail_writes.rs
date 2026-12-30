@@ -5,16 +5,24 @@
 //! back and whatever GitHub silently ignored is said.
 
 use std::collections::HashSet;
+use std::future::Future;
 
 use editor::Editor;
-use github::{Comment, GithubFuture, GithubUser, Issue, IssueState, IssueUpdate, StateReason};
+use futures::channel::oneshot;
+use github::{
+    Comment, GithubError, GithubFuture, GithubResult, GithubUser, Issue, IssueState, IssueUpdate,
+    StateReason,
+};
 use gpui::{App, AppContext as _, Context, Entity, Window};
+use workspace::notifications::NotificationId;
+use workspace::{MultiWorkspace, Toast};
 
-use crate::github_view_session::session_ended_message;
+use crate::github_view::DetailKey;
+use crate::github_view_session::{is_live_session, report_if_revoked, session_ended_message};
 use crate::issues::IssueDetailView;
 use crate::issues::assignee_picker::{AssigneePicker, AssigneePickerEvent, AssigneeSource};
 use crate::issues::issue_detail_view::{IssueComment, IssueEdit};
-use crate::issues::issue_editor::{markdown_editor, single_line_editor};
+use crate::issues::issue_editor::{beside_doubt, markdown_editor, single_line_editor};
 use crate::issues::paged_reads::{MAX_OPTION_PAGES, options_note, read_pages};
 use crate::markdown_composer::{MarkdownComposer, PreviewSource};
 use crate::untrusted_text::reveal_hidden_characters;
@@ -30,7 +38,77 @@ const SENT_COMMENT_AFTER_OLDER: &str = mark(
      “Load more comments” has read them.",
 );
 
+/// What a save came to.
+enum SaveAnswer {
+    /// The check found the issue changed, or could not be made.
+    Stopped(GithubResult<Issue>),
+    SessionEnded,
+    Saved(GithubResult<Issue>),
+}
+
+/// Runs a write to its end even when the tab that asked for it is closed: the
+/// task the tab keeps only waits for the answer. With the tab gone nobody
+/// waits, and `unheard` is given the answer instead.
+pub(crate) fn outliving_the_tab<T: 'static>(
+    write: impl Future<Output = T> + 'static,
+    unheard: impl FnOnce(T, &mut App) + 'static,
+    cx: &Context<IssueDetailView>,
+) -> oneshot::Receiver<T> {
+    let (answer, answered) = oneshot::channel();
+    cx.spawn(async move |tab, cx| {
+        let result = write.await;
+        // A closed tab's task is dropped only when the executor next comes to
+        // it, so it can still be there to take an answer it will never show.
+        let unsent = if tab.upgrade().is_none() {
+            Some(result)
+        } else {
+            answer.send(result).err()
+        };
+        if let Some(result) = unsent {
+            cx.update(|cx| unheard(result, cx));
+        }
+    })
+    .detach();
+    answered
+}
+
+impl DetailKey {
+    /// Says why a write of a tab that has since been closed did not happen.
+    pub(crate) fn report_closed_tab_failure(&self, message: &str, cx: &mut App) {
+        let message = format!("{}#{}: {message}", self.repository, self.number);
+        log::error!("{message}");
+        let id = NotificationId::named(message.clone().into());
+        for window in cx.windows() {
+            let Some(window) = window.downcast::<MultiWorkspace>() else {
+                continue;
+            };
+            let shown = window.update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.show_toast(Toast::new(id.clone(), message.clone()), cx);
+                });
+            });
+            if let Err(error) = shown {
+                log::error!("could not show that a write failed: {error:#}");
+            }
+        }
+    }
+}
+
 impl IssueDetailView {
+    pub(crate) fn report_unheard<T>(
+        &self,
+        describe: impl FnOnce(&GithubError) -> String + 'static,
+    ) -> impl FnOnce(GithubResult<T>, &mut App) + 'static {
+        let key = self.key.clone();
+        let session = self.session.clone();
+        move |result, cx| {
+            if let Err(error) = result {
+                report_if_revoked(&error, &session, cx);
+                key.report_closed_tab_failure(&describe(&error), cx);
+            }
+        }
+    }
+
     pub(crate) fn show_issue(&mut self, issue: Issue, cx: &mut Context<Self>) {
         let body = issue.body.clone().unwrap_or_default();
         self.body = Some(self.body_markdown(&body, cx));
@@ -159,24 +237,79 @@ impl IssueDetailView {
         if self.edit.is_some() {
             return;
         }
+        let body = issue.body.as_deref().unwrap_or_default();
+        let edit = self.new_edit(&issue.title, body, issue.updated_at.clone(), window, cx);
+        self.edit = Some(edit);
+        cx.notify();
+    }
+
+    fn new_edit(
+        &self,
+        title: &str,
+        body: &str,
+        base_updated_at: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> IssueEdit {
         let languages = self.languages.clone();
-        let text = issue.body.clone().unwrap_or_default();
-        let body = markdown_editor(8, t("Description (markdown)"), &text, languages, window, cx);
+        let body = markdown_editor(8, t("Description (markdown)"), body, languages, window, cx);
         let source = PreviewSource {
             repository: self.key.repository.clone(),
             backend: self.backend.clone(),
             session: self.session.clone(),
         };
         let description = cx.new(|_| MarkdownComposer::new(body.clone(), source));
-        self.edit = Some(IssueEdit {
-            title: single_line_editor(t("Title"), &issue.title, window, cx),
+        IssueEdit {
+            title: single_line_editor(t("Title"), title, window, cx),
             body,
             description,
-            base_updated_at: issue.updated_at.clone(),
+            base_updated_at,
             error: None,
             saving: false,
+        }
+    }
+
+    /// A write asked for from this tab has not been answered. Replaced by
+    /// another tab before then, what was written or changed could be sent a
+    /// second time.
+    pub(crate) fn is_writing(&self) -> bool {
+        self.sending_comment || self.is_busy() || self.epic.writing
+    }
+
+    /// Takes over what was being written in `previous`, the tab this one
+    /// replaces: the comment in its box, and the title and description of an
+    /// open edit. The boxes are made again, for this tab's sign-in. The edit
+    /// keeps the `updated_at` it was begun on, so that what someone changed
+    /// meanwhile is still noticed before it is overwritten.
+    pub(crate) fn take_draft(
+        &mut self,
+        previous: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = previous.read(cx);
+        let comment = previous
+            .comment_editor
+            .as_ref()
+            .map(|editor| editor.read(cx).text(cx))
+            .filter(|comment| !comment.is_empty());
+        let in_doubt = previous.comment_in_doubt.clone();
+        let edit = previous.edit.as_ref().map(|edit| {
+            (
+                edit.title.read(cx).text(cx),
+                edit.body.read(cx).text(cx),
+                edit.base_updated_at.clone(),
+            )
         });
-        cx.notify();
+        if let Some(comment) = comment {
+            let editor = self.comment_editor(window, cx);
+            editor.update(cx, |editor, cx| editor.set_text(comment, window, cx));
+            self.comment_error = in_doubt.clone();
+            self.comment_in_doubt = in_doubt;
+        }
+        if let Some((title, body, base_updated_at)) = edit {
+            self.edit = Some(self.new_edit(&title, &body, base_updated_at, window, cx));
+        }
     }
 
     pub fn cancel_editing(&mut self, cx: &mut Context<Self>) {
@@ -210,48 +343,53 @@ impl IssueDetailView {
         let backend = self.backend.clone();
         let key = self.key.clone();
         let mark = self.supersede_issue_reads();
-        self.edit_task = Some(cx.spawn(async move |this, cx| {
+        let session = self.session.clone();
+        let app = cx.to_async();
+        let save = async move {
             let current = backend.issue(&key.repository, key.number).await;
-            match current {
-                Ok(current) if current.updated_at == base => {}
-                other => {
-                    this.update(cx, |this, cx| this.edit_stopped(other, mark, cx))
-                        .ok();
-                    return;
-                }
+            if !current
+                .as_ref()
+                .is_ok_and(|current| current.updated_at == base)
+            {
+                return SaveAnswer::Stopped(current);
             }
             // A sign-out may land while the issue is read again.
-            let live = this
-                .update(cx, |this, cx| {
-                    let live = !this.session_ended(cx);
-                    if !live && let Some(edit) = &mut this.edit {
-                        edit.saving = false;
-                        edit.error = Some(session_ended_message("issue"));
-                        cx.notify();
-                    }
-                    live
-                })
-                .unwrap_or(false);
-            if !live {
-                return;
+            if !app.update(|cx| is_live_session(&session, cx)) {
+                return SaveAnswer::SessionEnded;
             }
             let update = IssueUpdate {
                 title: Some(title),
                 body: Some(body),
                 ..IssueUpdate::default()
             };
-            let saved = backend
-                .update_issue(&key.repository, key.number, update)
-                .await;
-            this.update(cx, |this, cx| match saved {
-                Ok(issue) => {
+            SaveAnswer::Saved(
+                backend
+                    .update_issue(&key.repository, key.number, update)
+                    .await,
+            )
+        };
+        let saved = outliving_the_tab(save, self.report_unheard_save(), cx);
+        self.edit_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(answer) = saved.await else {
+                return;
+            };
+            this.update(cx, |this, cx| match answer {
+                SaveAnswer::Stopped(current) => this.edit_stopped(current, mark, cx),
+                SaveAnswer::SessionEnded => {
+                    if let Some(edit) = &mut this.edit {
+                        edit.saving = false;
+                        edit.error = Some(session_ended_message("issue"));
+                        cx.notify();
+                    }
+                }
+                SaveAnswer::Saved(Ok(issue)) => {
                     this.edit = None;
                     // What the save answered is newer than any Reload asked
                     // for before it landed.
                     this.supersede_issue_reads();
                     this.show_issue(issue, cx);
                 }
-                Err(error) => {
+                SaveAnswer::Saved(Err(error)) => {
                     this.note_error(&error, cx);
                     if let Some(edit) = &mut this.edit {
                         edit.saving = false;
@@ -263,6 +401,33 @@ impl IssueDetailView {
             .ok();
         }));
         cx.notify();
+    }
+
+    fn report_unheard_save(&self) -> impl FnOnce(SaveAnswer, &mut App) + 'static {
+        let key = self.key.clone();
+        let session = self.session.clone();
+        move |answer, cx| {
+            let message = match answer {
+                SaveAnswer::Stopped(Ok(_)) => {
+                    t("Not saved: someone changed this issue on GitHub after you started editing.")
+                        .to_string()
+                }
+                SaveAnswer::Stopped(Err(error)) => {
+                    report_if_revoked(&error, &session, cx);
+                    tr!("Could not check the issue before saving: {error}", error)
+                }
+                SaveAnswer::SessionEnded => tr!(
+                    "Could not save: {error}",
+                    error = session_ended_message("issue")
+                ),
+                SaveAnswer::Saved(Err(error)) => {
+                    report_if_revoked(&error, &session, cx);
+                    tr!("Could not save: {error}", error)
+                }
+                SaveAnswer::Saved(Ok(_)) => return,
+            };
+            key.report_closed_tab_failure(&message, cx);
+        }
     }
 
     /// The edit could not go ahead: the check failed, or found the issue
@@ -465,8 +630,12 @@ impl IssueDetailView {
         self.write_notice = None;
         let backend = self.backend.clone();
         let key = self.key.clone();
+        let written =
+            outliving_the_tab(write, self.report_unheard(|error| format!("{error:#}")), cx);
         self.write_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let written = write.await;
+            let Ok(written) = written.await else {
+                return;
+            };
             let read_back = match &written {
                 // Any Reload still on its way was asked for before the
                 // change landed; it is dropped, and one asked for from here
@@ -624,14 +793,20 @@ impl IssueDetailView {
         self.comment_error = None;
         let backend = self.backend.clone();
         let key = self.key.clone();
+        let sent = outliving_the_tab(
+            backend.add_comment(&key.repository, key.number, text.clone()),
+            self.report_unheard(|error| tr!("Could not send the comment: {error}", error)),
+            cx,
+        );
         self.comment_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let sent = backend
-                .add_comment(&key.repository, key.number, text.clone())
-                .await;
+            let Ok(sent) = sent.await else {
+                return;
+            };
             this.update_in(cx, |this, window, cx| {
                 this.sending_comment = false;
                 match sent {
                     Ok(comment) => {
+                        this.comment_in_doubt = None;
                         // Typing went on while the comment was on its way:
                         // that text is not the comment just sent.
                         if editor.read(cx).text(cx) == text {
@@ -646,7 +821,12 @@ impl IssueDetailView {
                     }
                     Err(error) => {
                         this.note_error(&error, cx);
-                        this.comment_error = Some(tr!("Could not send the comment: {error}", error))
+                        let message = tr!("Could not send the comment: {error}", error);
+                        if error.may_have_been_applied() {
+                            this.comment_in_doubt = Some(message.clone());
+                        }
+                        this.comment_error =
+                            Some(beside_doubt(message, this.comment_in_doubt.as_deref()));
                     }
                 }
                 cx.notify();

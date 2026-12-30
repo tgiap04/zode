@@ -426,6 +426,13 @@ impl BranchPanel {
         let Some(repo) = self.repository(id, cx) else {
             return;
         };
+        let Some(project) = self
+            .workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).project().clone())
+        else {
+            return;
+        };
 
         // Sibling worktrees of the same repository, so a session in one that
         // happens to nest under this path is not swept up with it -- see
@@ -449,12 +456,7 @@ impl BranchPanel {
         // make opening this menu the thing that pays for the first sweep.
         // An empty plan is the correct answer for that reader: today's
         // prompt, unchanged.
-        let lives_on = self.workspace.upgrade().map_or(
-            checkout_deletion::SessionsLiveOn::Elsewhere,
-            |workspace| {
-                checkout_deletion::SessionsLiveOn::of(workspace.read(cx).project().read(cx))
-            },
-        );
+        let lives_on = checkout_deletion::SessionsLiveOn::of(project.read(cx));
         let index = self
             .session_store
             .as_ref()
@@ -479,16 +481,15 @@ impl BranchPanel {
             .and_then(|repo| repo.worktrees.iter().find(|worktree| worktree.path == path))
             .and_then(|worktree| worktree.branch_name())
             .map(str::to_string);
-        let detail = checkout_deletion::confirm_detail(&label, &path, branch.as_deref(), &plan);
-        let choices = checkout_deletion::confirm_choices(&plan, branch.is_some());
-        let buttons = checkout_deletion::prompt_buttons(&choices);
-        let prompt = window.prompt(
-            gpui::PromptLevel::Warning,
-            t("Delete this worktree?"),
-            Some(&detail),
-            &buttons,
-            cx,
-        );
+        let pending = checkout_deletion::PendingDelete {
+            repository: repo.clone(),
+            project,
+            path: path.clone(),
+            label,
+            listed_branch: branch,
+            other_live_worktrees,
+            plan,
+        };
 
         let panel_workspace = self.workspace.clone();
         // Captured here, not re-derived inside the spawned task: reaching a
@@ -499,33 +500,52 @@ impl BranchPanel {
         let window_handle = window.window_handle().downcast::<MultiWorkspace>();
 
         cx.spawn_in(window, async move |panel, cx| {
-            let Some(choice) = checkout_deletion::choice_for(&choices, prompt.await.ok()) else {
-                return;
+            let agreed = match pending.ask(cx).await {
+                Ok(Some(agreed)) => agreed,
+                Ok(None) => return,
+                Err(error) => {
+                    panel
+                        .update_in(cx, |panel, window, cx| {
+                            panel.report_failure(
+                                gpui::Task::ready(Err(error)),
+                                "update-ref",
+                                window,
+                                cx,
+                            );
+                        })
+                        .ok();
+                    return;
+                }
             };
+            let choice = agreed.choice;
 
             let may_go =
                 crate::delete_hook::before_removal(&panel_workspace, &repo, &path, &worktrees, cx)
                     .await;
             let result = match may_go {
                 Ok(None) => return,
-                Ok(Some(_removal)) => {
-                    let receiver =
-                        repo.update(cx, |repo, _| repo.remove_worktree(path.clone(), false));
-                    // The channel closing means the repository went away
-                    // mid-delete; there is nothing to report and nothing to
-                    // retry.
-                    let Ok(result) = receiver.await else { return };
-                    result
-                }
+                Ok(Some(_removal)) => match pending.make_way(&agreed, cx).await {
+                    Ok(()) => {
+                        let receiver =
+                            repo.update(cx, |repo, _| repo.remove_worktree(path.clone(), false));
+                        // The channel closing means the repository went away
+                        // mid-delete; there is nothing to report and nothing
+                        // to retry.
+                        let Ok(result) = receiver.await else { return };
+                        result
+                    }
+                    Err(error) => Err(error),
+                },
                 Err(refusal) => Err(refusal),
             };
+            let plan = pending.plan;
 
             // Only once the worktree is gone: git refuses to delete a branch
             // still checked out anywhere, and `-d` keeps one holding commits
             // that are not merged, so nothing here can lose work.
             if result.is_ok()
                 && choice.delete_branch
-                && let Some(branch) = branch
+                && let checkout_deletion::CheckoutHead::Branch(branch) = agreed.head
             {
                 let receiver = repo.update(cx, |repo, _| repo.delete_branch(false, branch));
                 let deleted = receiver
@@ -533,12 +553,7 @@ impl BranchPanel {
                     .unwrap_or_else(|_| Err(anyhow::anyhow!(mark("the repository went away"))));
                 panel
                     .update_in(cx, |panel, window, cx| {
-                        panel.report_failure(
-                            gpui::Task::ready(deleted),
-                            "git branch -d",
-                            window,
-                            cx,
-                        );
+                        panel.report_failure(gpui::Task::ready(deleted), "branch -d", window, cx);
                     })
                     .ok();
             }
@@ -553,7 +568,7 @@ impl BranchPanel {
                         panel.prune_checkout_state(&path, cx);
                         panel.report_failure(
                             gpui::Task::ready(result),
-                            "git worktree remove",
+                            "worktree remove",
                             window,
                             cx,
                         );
@@ -564,8 +579,8 @@ impl BranchPanel {
             }
 
             // From here the removal succeeded and the reader asked for the
-            // combined delete: stop the checkout's agents, then take their
-            // sessions, before the row disappears from the tree.
+            // combined delete: close the checkout's agent tabs, then take
+            // their sessions, before the row disappears from the tree.
             let Some(workspace) = panel_workspace.upgrade() else {
                 panel
                     .update_in(cx, |panel, _window, cx| {
@@ -592,11 +607,9 @@ impl BranchPanel {
                 })
                 .unwrap_or_default();
 
-            // The agents are ended and waited on before any session goes: one
-            // still writing would put its session back. The checkout itself
-            // is already gone either way -- git removed it above, before any
-            // agent was touched, so an agent outliving the wait costs only
-            // its sessions, which stay for the history to delete later.
+            // The agents were ended before the removal. Waited on again for
+            // one started since: one still writing would put its session
+            // back, so its sessions stay for the history to delete later.
             let exited = cx.update(|_window, cx| {
                 checkout_deletion::stop_agents_and_wait(&tabs, &plan.targets, cx)
             });
