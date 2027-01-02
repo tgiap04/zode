@@ -6,6 +6,7 @@
 use crate::database_panel::DatabasePanel;
 use crate::password_prompt::PasswordPrompt;
 use crate::safe_mode::SafetyLevel;
+use crate::share_result::open_workspace_dialog;
 use crate::tree_menus::icon_entry;
 use gpui::{Pixels, Point, Window};
 use i18n::t;
@@ -184,8 +185,11 @@ impl DatabasePanel {
         };
         let panel = cx.weak_entity();
 
-        self.workspace
-            .update(cx, |workspace, cx| {
+        open_workspace_dialog(
+            self.workspace.clone(),
+            window,
+            cx,
+            move |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, move |window, cx| {
                     PasswordPrompt::new(
                         config.name.clone().into(),
@@ -204,7 +208,7 @@ impl DatabasePanel {
                         cx,
                     )
                 });
-            })
-            .ok();
+            },
+        );
     }
 }

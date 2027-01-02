@@ -19,7 +19,7 @@ use gpui::{App, Window, actions};
 use i18n::{mark, t, tr, translate};
 use ui::prelude::*;
 use workspace::Workspace;
-use zode_account::{Account, AccountStatus, PlanSource, PlanStatus, PlanSummary, PlanTier};
+use zode_account::{Account, AccountStatus, PlanLevel, PlanSource, PlanStatus, PlanSummary};
 use zode_sync::{SyncSession, SyncStatus};
 
 pub use account_menu_header::{AccountHeaderText, account_header_text, account_menu_header};
@@ -255,8 +255,8 @@ pub fn sync_summary(status: &SyncStatus) -> Option<SharedString> {
 
 /// One line naming the plan, for the account menu.
 pub fn plan_summary(plan: &PlanSummary) -> SharedString {
-    match plan.tier {
-        PlanTier::Free => match plan.limits.sync_devices.max {
+    match plan.shown_level() {
+        PlanLevel::Free => match plan.limits.sync_devices.max {
             Some(max) => tr!(
                 "Plan: Free · {used} of {max} synced devices",
                 used = plan.limits.sync_devices.used,
@@ -265,29 +265,41 @@ pub fn plan_summary(plan: &PlanSummary) -> SharedString {
             .into(),
             None => t("Plan: Free").into(),
         },
-        PlanTier::Pro => {
-            let when = if plan.source == PlanSource::Lifetime {
-                Some(t("lifetime").to_string())
-            } else if plan.status == PlanStatus::Canceling {
-                plan.ends_at
-                    .as_ref()
-                    .and_then(|at| short_date(at))
-                    .map(|date| tr!("ends {date}", date))
-            } else {
-                plan.renews_at
-                    .as_ref()
-                    .and_then(|at| short_date(at))
-                    .map(|date| tr!("renews {date}", date))
-            };
-            match when {
-                Some(when) => tr!("Plan: Pro ({when})", when).into(),
-                None => t("Plan: Pro").into(),
-            }
-        }
-        PlanTier::Team => match &plan.team {
+        // `shown_level` never gives `Unknown`.
+        PlanLevel::Pro | PlanLevel::Unknown => match paid_period(plan) {
+            Some(when) => tr!("Plan: Pro ({when})", when).into(),
+            None => t("Plan: Pro").into(),
+        },
+        PlanLevel::ProPlus => match paid_period(plan) {
+            Some(when) => tr!("Plan: Pro Plus ({when})", when).into(),
+            None => t("Plan: Pro Plus").into(),
+        },
+        PlanLevel::Team => match &plan.team {
             Some(team) => tr!("Plan: Team \u{2014} {team}", team = team.name).into(),
             None => t("Plan: Team").into(),
         },
+        PlanLevel::Business => match &plan.team {
+            Some(team) => tr!("Plan: Business \u{2014} {team}", team = team.name).into(),
+            None => t("Plan: Business").into(),
+        },
+    }
+}
+
+/// How long a personal plan is good for: for ever, until it renews, or until
+/// it ends.
+fn paid_period(plan: &PlanSummary) -> Option<String> {
+    if plan.source == PlanSource::Lifetime {
+        Some(t("lifetime").to_string())
+    } else if plan.status == PlanStatus::Canceling {
+        plan.ends_at
+            .as_ref()
+            .and_then(|at| short_date(at))
+            .map(|date| tr!("ends {date}", date))
+    } else {
+        plan.renews_at
+            .as_ref()
+            .and_then(|at| short_date(at))
+            .map(|date| tr!("renews {date}", date))
     }
 }
 
@@ -336,11 +348,14 @@ pub fn plan_menu(plan: Option<&PlanSummary>) -> PlanMenu {
             upgrade: true,
             manage: true,
         },
-        Some(plan) => PlanMenu {
-            line: Some(plan_summary(plan)),
-            upgrade: plan.tier == PlanTier::Free,
-            manage: plan.tier != PlanTier::Free,
-        },
+        Some(plan) => {
+            let free = plan.shown_level() == PlanLevel::Free;
+            PlanMenu {
+                line: Some(plan_summary(plan)),
+                upgrade: free,
+                manage: !free,
+            }
+        }
     }
 }
 
@@ -359,11 +374,13 @@ pub fn status_summary(status: &AccountStatus) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zode_account::{PlanLimits, SyncDeviceUsage, TeamSummary};
+    use zode_account::{PlanLimits, PlanTier, SyncDeviceUsage, TeamSummary};
 
     fn plan(tier: PlanTier, source: PlanSource) -> PlanSummary {
         PlanSummary {
             tier,
+            level: tier.into(),
+            supporter: false,
             source,
             status: PlanStatus::Active,
             renews_at: None,
@@ -377,6 +394,7 @@ mod tests {
                 relay_daily_bytes: Some(5_368_709_120),
                 team_vault: false,
                 push_notifications: true,
+                share: None,
             },
             team: None,
             grandfather_env_until: None,
@@ -465,6 +483,7 @@ mod tests {
         team.team = Some(TeamSummary {
             id: "t1".into(),
             name: "Acme".into(),
+            handle: None,
             role: "member".into(),
             key_version: 1,
         });
@@ -489,6 +508,98 @@ mod tests {
         assert!(free.upgrade && !free.manage);
         let pro = plan_menu(Some(&plan(PlanTier::Pro, PlanSource::Subscription)));
         assert!(!pro.upgrade && pro.manage);
+    }
+
+    fn at_level(tier: PlanTier, level: PlanLevel, source: PlanSource) -> PlanSummary {
+        PlanSummary {
+            level,
+            ..plan(tier, source)
+        }
+    }
+
+    #[test]
+    fn pro_plus_is_named_as_itself() {
+        let mut pro_plus = at_level(PlanTier::Pro, PlanLevel::ProPlus, PlanSource::Subscription);
+        assert_eq!(plan_summary(&pro_plus), "Plan: Pro Plus");
+
+        pro_plus.renews_at = Some("2026-12-03T10:00:00.000Z".into());
+        assert_eq!(plan_summary(&pro_plus), "Plan: Pro Plus (renews 3 Dec)");
+
+        pro_plus.status = PlanStatus::Canceling;
+        pro_plus.ends_at = Some("2027-01-15T00:00:00.000Z".into());
+        assert_eq!(plan_summary(&pro_plus), "Plan: Pro Plus (ends 15 Jan)");
+
+        let lifetime = at_level(PlanTier::Pro, PlanLevel::ProPlus, PlanSource::Lifetime);
+        assert_eq!(plan_summary(&lifetime), "Plan: Pro Plus (lifetime)");
+    }
+
+    #[test]
+    fn business_names_the_team() {
+        let mut business = at_level(PlanTier::Team, PlanLevel::Business, PlanSource::TeamSeat);
+        assert_eq!(plan_summary(&business), "Plan: Business");
+        business.team = Some(TeamSummary {
+            id: "t1".into(),
+            name: "Acme".into(),
+            handle: None,
+            role: "member".into(),
+            key_version: 1,
+        });
+        assert_eq!(plan_summary(&business), "Plan: Business — Acme");
+    }
+
+    #[test]
+    fn a_plan_this_build_does_not_know_reads_as_its_tier() {
+        for (tier, source) in [
+            (PlanTier::Free, PlanSource::Free),
+            (PlanTier::Pro, PlanSource::Subscription),
+            (PlanTier::Team, PlanSource::TeamSeat),
+        ] {
+            let unknown = at_level(tier, PlanLevel::Unknown, source);
+            assert_eq!(
+                plan_menu(Some(&unknown)),
+                plan_menu(Some(&plan(tier, source))),
+                "{tier:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_paying_account_is_offered_its_billing_page_and_never_an_upgrade() {
+        for (tier, level) in [
+            (PlanTier::Pro, PlanLevel::ProPlus),
+            (PlanTier::Team, PlanLevel::Business),
+        ] {
+            let menu = plan_menu(Some(&at_level(tier, level, PlanSource::Subscription)));
+            assert!(!menu.upgrade && menu.manage, "{level:?}");
+        }
+
+        // The buttons follow the plan named on the line above them.
+        let menu = plan_menu(Some(&at_level(
+            PlanTier::Free,
+            PlanLevel::Pro,
+            PlanSource::Subscription,
+        )));
+        assert!(!menu.upgrade && menu.manage);
+    }
+
+    #[test]
+    fn the_plan_line_is_shown_in_the_language_of_the_interface() {
+        let _language = i18n::set_language_for_test("vi");
+        let mut pro_plus = at_level(PlanTier::Pro, PlanLevel::ProPlus, PlanSource::Subscription);
+        assert_eq!(plan_summary(&pro_plus), "Gói: Pro Plus");
+        pro_plus.source = PlanSource::Lifetime;
+        assert!(plan_summary(&pro_plus).starts_with("Gói: Pro Plus ("));
+
+        let mut business = at_level(PlanTier::Team, PlanLevel::Business, PlanSource::TeamSeat);
+        assert_eq!(plan_summary(&business), "Gói: Business");
+        business.team = Some(TeamSummary {
+            id: "t1".into(),
+            name: "Acme".into(),
+            handle: None,
+            role: "member".into(),
+            key_version: 1,
+        });
+        assert_eq!(plan_summary(&business), "Gói: Business — Acme");
     }
 
     #[test]

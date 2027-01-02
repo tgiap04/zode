@@ -116,17 +116,41 @@ finishes the job.
 
 ## Your plan
 
-Sync, `.env` sync and remote control run on Zode's hosted service, and how much
-of it an account can use depends on its plan. The account menu names the plan —
-for example _Plan: Free · 2 of 2 synced devices_ or _Plan: Pro (renews 3 Dec)_ —
-with **Upgrade…** or **Manage Plan…** beside it. Both open the website in your
+Sync, `.env` sync, remote control and [share links](./sharing-links.md) run on
+Zode's hosted service, and how much of it an account can use depends on its plan.
+
+|                         | Free    | Pro      | Pro Plus | Team     |
+| ----------------------- | ------- | -------- | -------- | -------- |
+| Synced devices          | 2       | no limit | no limit | no limit |
+| `.env` sync             | no      | yes      | yes      | yes      |
+| Remote control, per day | 5 GiB   | no limit | no limit | no limit |
+| Live share links        | 5       | 100      | 1,000    | 1,000    |
+| Longest life of a link  | 30 days | 90 days  | no end   | no end   |
+| Largest link            | 1 MiB   | 5 MiB    | 25 MiB   | 25 MiB   |
+| Password on a link      | no      | no       | yes      | yes      |
+| Links for chosen people | no      | yes      | yes      | yes      |
+| Links for teams         | no      | no       | no       | yes      |
+| Shared team files       | no      | no       | no       | yes      |
+
+The account menu names the plan — for example _Plan: Free · 2 of 2 synced
+devices_ or _Plan: Pro Plus (renews 3 Dec)_ — with **Upgrade…** or
+**Manage Plan…** beside it. A tag in the status bar says the same in short:
+`FREE`, `PRO`, `PRO+`, `TEAM` or `LIFETIME`. These open the website in your
 browser. Paying happens there, through Polar; the editor never sees a card or a
 payment.
 
-The editor reads the plan from `api.zodekit.com` at four moments only: when
+Where the website offers a free trial, it is for a first subscription to Pro or
+Pro Plus, once per account. Cancel before it ends and nothing is charged.
+
+The lifetime plan is no longer sold. An account that bought it keeps what Pro
+Plus covers for as long as Zode runs the hosted services, and the editor names
+it _Plan: Pro Plus (lifetime)_. It does not include a team.
+
+The editor reads the plan from `api.zodekit.com` at six moments only: when
 you sign in, once when the editor starts with a saved sign-in, when you open the
-account menu or a sync window, and right after a request your plan refused. Never
-on a timer, and never on a machine that has not signed in. The answer
+account menu or a sync window (or make a share link before the plan is known), right after you
+make or delete a link, right after a request your plan refused, and when sharing
+with your team finds that you are no longer in it. Never on a timer, and never on a machine that has not signed in. The answer
 holds the tier, its limits and your team's name, and it is kept in memory only.
 Nothing about how you use the editor is sent to get it.
 
@@ -138,8 +162,11 @@ to do instead of failing with a code:
 - **`.env` sync on Free** uploads nothing. Files already stored stay readable
   and removable.
 - **Remote control** on Free pauses after 5 GiB through the relay in a day. It
-  resets at 00:00 UTC; Pro and Team have no daily limit.
+  resets at 00:00 UTC; paid plans have no daily limit.
 - **Push notifications** from remote control are on every plan, Free included.
+- **A share link** past a limit of the plan is not created. Links you already
+  have keep working. After Pro Plus or Team ends, those longer than your plan
+  allows end [90 days later](./sharing-links.md).
 - **Shared team files** are read-only once the team's plan ends. A member past
   the seats the team pays for is told to ask the owner to add one.
 

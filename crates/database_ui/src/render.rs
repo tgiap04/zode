@@ -54,6 +54,11 @@ impl DatabasePanel {
                 }),
             )
             .on_action(
+                cx.listener(|this, _: &actions::ShareResultAsLink, window, cx| {
+                    this.share_result_as_link(window, cx)
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &actions::RefreshDatabase, _window, cx| {
                     this.refresh_active(cx)
                 }),

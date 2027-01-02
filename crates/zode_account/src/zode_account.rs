@@ -29,11 +29,13 @@ use std::sync::LazyLock;
 use gpui::{App, AppContext as _, Entity};
 use zode_env_vars::{EnvVar, env_var};
 
-pub use account::{Account, AccountStatus, AccountStatusChanged, AccountUser, ApiCredential};
+pub use account::{
+    Account, AccountStatus, AccountStatusChanged, AccountUser, ApiCredential, SignInFailed,
+};
 pub use device_flow::DeviceFlowError;
 pub use plan::{
-    PlanLimit, PlanLimitReason, PlanLimits, PlanSource, PlanStatus, PlanSummary, PlanTier,
-    SyncDeviceUsage, TeamSummary,
+    PlanLevel, PlanLimit, PlanLimitReason, PlanLimits, PlanSource, PlanStatus, PlanSummary,
+    PlanTier, ShareLimits, ShareLinkUsage, SyncDeviceUsage, TeamSummary,
 };
 pub use tokens::StoredTokens;
 

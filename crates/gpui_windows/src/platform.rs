@@ -701,8 +701,12 @@ impl Platform for WindowsPlatform {
         let url_string = url.to_string();
         self.background_executor()
             .spawn(async move {
+                // A fragment can hold a secret, such as the key of a share link.
                 open_target(&url_string)
-                    .with_context(|| format!("Opening url: {}", url_string))
+                    .with_context(|| {
+                        let without_fragment = url_string.split('#').next().unwrap_or_default();
+                        format!("Opening url: {without_fragment}")
+                    })
                     .log_err();
             })
             .detach();

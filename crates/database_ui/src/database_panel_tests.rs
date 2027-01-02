@@ -8538,3 +8538,2396 @@ async fn dragging_a_squeezed_statement_moves_its_edge_with_the_pointer(cx: &mut 
         "the statement gave up {travelled:?} to a 40px drag"
     );
 }
+
+/// The "Share Result as Link" command, from the grid to the clipboard, against
+/// a share service that records what it was sent.
+mod share_links {
+    use super::*;
+    use crate::query::{Page, PageOrigin, QueryState};
+    use credentials_provider::CredentialsProvider;
+    use database::protocol::{Cell, ResultColumn, ResultSet};
+    use futures::channel::oneshot;
+    use futures::{AsyncReadExt as _, FutureExt as _};
+    use gpui::{AsyncApp, ClipboardItem, Entity, Focusable as _, VisualTestContext};
+    use http_client::{FakeHttpClient, Response};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use zode_account::{Account, AccountStatus, AccountUser};
+    use zode_share_ui::ShareLinkModal;
+
+    const PASSWORD: &str = "hunter2-hunter2";
+
+    struct NoKeychain;
+
+    impl CredentialsProvider for NoKeychain {
+        fn read_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _cx: &'a AsyncApp,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<Option<(String, Vec<u8>)>>> + 'a>> {
+            async { Ok(None) }.boxed_local()
+        }
+
+        fn write_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _username: &'a str,
+            _password: &'a [u8],
+            _cx: &'a AsyncApp,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + 'a>> {
+            async { Ok(()) }.boxed_local()
+        }
+
+        fn delete_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _cx: &'a AsyncApp,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + 'a>> {
+            async { Ok(()) }.boxed_local()
+        }
+    }
+
+    #[derive(Default)]
+    struct Service {
+        /// The bodies of the uploads, one per link asked for.
+        uploads: Mutex<Vec<Vec<u8>>>,
+        /// What an upload is answered with; a created link when `None`.
+        refusal: Mutex<Option<(u16, &'static str)>>,
+        /// The `limits.share` of the plan; no plan at all when `None`.
+        share_limits: Mutex<Option<serde_json::Value>>,
+        /// Held open until the test lets the session be renewed.
+        renewal: Mutex<Option<oneshot::Receiver<()>>>,
+        /// Held open until the test lets the upload be answered.
+        upload_held: Mutex<Option<oneshot::Receiver<()>>>,
+        /// The upload arrives and its answer does not.
+        answer_lost: Mutex<bool>,
+        /// The links asked to be deleted.
+        deleted: Mutex<Vec<String>>,
+        /// Deleting is answered with a server error.
+        delete_fails: Mutex<bool>,
+        /// Asking to sign in is answered with a server error.
+        sign_in_fails: Mutex<bool>,
+        /// The person presses Deny on the page of the code.
+        sign_in_denied: Mutex<bool>,
+        /// How many times the plan was asked for.
+        plan_reads: Mutex<usize>,
+        /// The links listed for the account.
+        links: Mutex<Vec<serde_json::Value>>,
+        list_reads: Mutex<usize>,
+        /// Listing is refused as if nobody were signed in.
+        session_refused: Mutex<bool>,
+        /// Listing is answered with a server error.
+        list_fails: Mutex<bool>,
+        /// Held open until the test lets the list be answered.
+        list_held: Mutex<Option<oneshot::Receiver<()>>>,
+        /// Held open until the test lets the revocation be answered.
+        delete_held: Mutex<Option<oneshot::Receiver<()>>>,
+        /// The links asked to be renamed, each with what was sent for it.
+        renamed: Mutex<Vec<(String, serde_json::Value)>>,
+        /// Renaming is answered with a server error.
+        rename_fails: Mutex<bool>,
+        /// Laid over the plan's body, for a plan that is not Free.
+        plan_extra: Mutex<Option<serde_json::Value>>,
+        /// Held open until the test lets the plan be read.
+        plan_held: Mutex<Option<oneshot::Receiver<()>>>,
+        /// Held open until the test lets a team be found.
+        team_held: Mutex<Option<oneshot::Receiver<()>>>,
+        /// What a change of who may open a link is answered with.
+        audience_answer: Mutex<Option<(u16, serde_json::Value)>>,
+        /// Held open until the test lets that change be answered.
+        audience_held: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl Service {
+        fn uploads(&self) -> usize {
+            self.uploads.lock().expect("not poisoned").len()
+        }
+
+        /// The `meta` part and the `blob` part of the only upload.
+        fn upload(&self) -> (serde_json::Value, Vec<u8>) {
+            let uploads = self.uploads.lock().expect("not poisoned");
+            assert_eq!(uploads.len(), 1, "one upload");
+            let body = &uploads[0];
+            let after = |marker: &[u8]| {
+                body.windows(marker.len())
+                    .position(|window| window == marker)
+                    .map(|at| at + marker.len())
+                    .expect("the part is there")
+            };
+            let meta_start = after(b"Content-Type: application/json\r\n\r\n");
+            let meta_end = meta_start
+                + body[meta_start..]
+                    .windows(4)
+                    .position(|window| window == b"\r\n--")
+                    .expect("the meta part ends");
+            let blob_start = after(b"Content-Type: application/octet-stream\r\n\r\n");
+            let blob_end = body
+                .windows(4)
+                .rposition(|window| window == b"\r\n--")
+                .expect("the body is closed");
+            (
+                serde_json::from_slice(&body[meta_start..meta_end]).expect("meta is JSON"),
+                body[blob_start..blob_end].to_vec(),
+            )
+        }
+
+        fn http_client(self: &Arc<Self>) -> Arc<dyn http_client::HttpClient> {
+            let service = self.clone();
+            FakeHttpClient::create(move |mut request| {
+                let service = service.clone();
+                async move {
+                    let path = request.uri().path().to_string();
+                    let mut body = Vec::new();
+                    request.body_mut().read_to_end(&mut body).await?;
+                    if request.method().as_str() == "DELETE" {
+                        service.deleted.lock().expect("not poisoned").push(path);
+                        let held = service.delete_held.lock().expect("not poisoned").take();
+                        if let Some(held) = held {
+                            held.await?;
+                        }
+                        let fails = *service.delete_fails.lock().expect("not poisoned");
+                        return Ok(Response::builder()
+                            .status(if fails { 500 } else { 200 })
+                            .body(r#"{"ok":true}"#.to_string().into())?);
+                    }
+                    if request.method().as_str() == "PATCH" {
+                        let sent = serde_json::from_slice(&body)?;
+                        service
+                            .renamed
+                            .lock()
+                            .expect("not poisoned")
+                            .push((path, sent));
+                        let held = service.audience_held.lock().expect("not poisoned").take();
+                        if let Some(held) = held {
+                            held.await?;
+                        }
+                        let answer = service
+                            .audience_answer
+                            .lock()
+                            .expect("not poisoned")
+                            .clone();
+                        if let Some((status, answer)) = answer {
+                            return Ok(Response::builder()
+                                .status(status)
+                                .body(answer.to_string().into())?);
+                        }
+                        let fails = *service.rename_fails.lock().expect("not poisoned");
+                        return Ok(Response::builder()
+                            .status(if fails { 500 } else { 200 })
+                            .body("{}".to_string().into())?);
+                    }
+                    let (status, answer) = match path.as_str() {
+                        "/api/shares" if request.method().as_str() == "GET" => {
+                            *service.list_reads.lock().expect("not poisoned") += 1;
+                            let held = service.list_held.lock().expect("not poisoned").take();
+                            if let Some(held) = held {
+                                held.await?;
+                            }
+                            let fails = *service.list_fails.lock().expect("not poisoned");
+                            let links = service.links.lock().expect("not poisoned").clone();
+                            let refused = *service.session_refused.lock().expect("not poisoned");
+                            (
+                                match (refused, fails) {
+                                    (true, _) => 401,
+                                    (_, true) => 500,
+                                    _ => 200,
+                                },
+                                serde_json::Value::from(links).to_string(),
+                            )
+                        }
+                        "/api/shares" => {
+                            service.uploads.lock().expect("not poisoned").push(body);
+                            let held = service.upload_held.lock().expect("not poisoned").take();
+                            if let Some(held) = held {
+                                held.await?;
+                            }
+                            if *service.answer_lost.lock().expect("not poisoned") {
+                                anyhow::bail!("the connection was reset");
+                            }
+                            match *service.refusal.lock().expect("not poisoned") {
+                                Some((status, answer)) => (status, answer.to_string()),
+                                None => (
+                                    201,
+                                    serde_json::json!({
+                                        "id": "abc",
+                                        "url": created_url(),
+                                    })
+                                    .to_string(),
+                                ),
+                            }
+                        }
+                        "/api/account/plan" => {
+                            *service.plan_reads.lock().expect("not poisoned") += 1;
+                            let held = service.plan_held.lock().expect("not poisoned").take();
+                            if let Some(held) = held {
+                                held.await?;
+                            }
+                            let extra = service.plan_extra.lock().expect("not poisoned").clone();
+                            match service.share_limits.lock().expect("not poisoned").clone() {
+                                Some(share) => (200, plan_body(share, extra)),
+                                None => (404, String::new()),
+                            }
+                        }
+                        "/api/shares/teams/core-sun" => {
+                            let held = service.team_held.lock().expect("not poisoned").take();
+                            if let Some(held) = held {
+                                held.await?;
+                            }
+                            (200, core_sun().to_string())
+                        }
+                        path if path.starts_with("/api/shares/teams/") => {
+                            (404, r#"{"error":"team_not_found"}"#.to_string())
+                        }
+                        "/api/auth/device/refresh" => {
+                            let held = service.renewal.lock().expect("not poisoned").take();
+                            if let Some(held) = held {
+                                held.await?;
+                            }
+                            (
+                                200,
+                                serde_json::json!({
+                                    "access_token": "renewed",
+                                    "refresh_token": "next",
+                                    "expires_in": 3600,
+                                })
+                                .to_string(),
+                            )
+                        }
+                        "/api/auth/device/token" => {
+                            let denied = *service.sign_in_denied.lock().expect("not poisoned");
+                            let error = if denied {
+                                "access_denied"
+                            } else {
+                                "authorization_pending"
+                            };
+                            (400, serde_json::json!({ "error": error }).to_string())
+                        }
+                        "/api/auth/device/code"
+                            if *service.sign_in_fails.lock().expect("not poisoned") =>
+                        {
+                            (500, String::new())
+                        }
+                        "/api/auth/device/logout" => (200, String::new()),
+                        "/api/auth/device/code" => (
+                            200,
+                            serde_json::json!({
+                                "device_code": "device",
+                                "user_code": "ABCD-EFGH",
+                                "verification_uri": "https://zodekit.com/device",
+                                "verification_uri_complete": "https://zodekit.com/device?c=1",
+                                "expires_in": 600,
+                                "interval": 600,
+                            })
+                            .to_string(),
+                        ),
+                        _ => (404, String::new()),
+                    };
+                    Ok(Response::builder().status(status).body(answer.into())?)
+                }
+            })
+        }
+    }
+
+    fn created_url() -> String {
+        format!(
+            "{}/share/query/abc",
+            zode_account::web_url().trim_end_matches('/')
+        )
+    }
+
+    fn core_sun() -> serde_json::Value {
+        serde_json::json!({ "id": "team-core", "handle": "core-sun", "name": "Core Sun" })
+    }
+
+    fn plan_body(share: serde_json::Value, extra: Option<serde_json::Value>) -> String {
+        let mut body = serde_json::json!({
+            "tier": "free",
+            "source": "free",
+            "status": "active",
+            "limits": {
+                "syncDevices": { "used": 1, "max": 2 },
+                "envSync": false,
+                "relayDailyBytes": 1,
+                "teamVault": false,
+                "share": share,
+            },
+        });
+        if let (Some(body), Some(serde_json::Value::Object(extra))) = (body.as_object_mut(), extra)
+        {
+            body.extend(extra);
+        }
+        body.to_string()
+    }
+
+    /// A plan without limits, on a server that can restrict links.
+    fn roomy() -> serde_json::Value {
+        serde_json::json!({
+            "activeLinks": { "used": 1, "max": null },
+            "maxExpiryDays": null,
+            "maxBytes": null,
+            "password": true,
+            "people": true,
+            "teams": true,
+        })
+    }
+
+    fn user() -> AccountUser {
+        AccountUser {
+            id: "u-ada".into(),
+            email: "ada@example.com".into(),
+            name: None,
+            avatar_url: None,
+        }
+    }
+
+    /// Three rows with every kind of cell that is written differently.
+    fn three_rows() -> ResultSet {
+        let column = |name: &str, type_name: &str| ResultColumn {
+            name: name.into(),
+            type_name: type_name.into(),
+        };
+        let number = |value: &str| Cell::Number {
+            value: value.into(),
+        };
+        ResultSet {
+            columns: vec![column("id", "int8"), column("value", "")],
+            rows: vec![
+                vec![number("9007199254740993"), Cell::Null],
+                vec![number("2"), Cell::Bool { value: true }],
+                vec![number("3"), Cell::Binary { byte_len: 4 }],
+            ],
+            truncated: false,
+            elapsed_ms: 1,
+        }
+    }
+
+    struct Shared<'a> {
+        workspace: Entity<workspace::Workspace>,
+        panel: Entity<DatabasePanel>,
+        account: Entity<Account>,
+        service: Arc<Service>,
+        cx: &'a mut VisualTestContext,
+    }
+
+    impl Shared<'_> {
+        fn modal(&mut self) -> Option<Entity<ShareLinkModal>> {
+            self.workspace.read_with(self.cx, |workspace, cx| {
+                workspace.active_modal::<ShareLinkModal>(cx)
+            })
+        }
+
+        fn run(&mut self) {
+            self.cx.run_until_parked();
+            draw_again(self.cx);
+        }
+
+        /// The command, as the palette and the key bindings send it.
+        fn share(&mut self) {
+            self.cx
+                .dispatch_action(zode_actions::database::ShareResultAsLink);
+            self.run();
+        }
+
+        fn press_enter(&mut self) {
+            self.cx.dispatch_action(menu::Confirm);
+            self.run();
+        }
+
+        fn press_escape(&mut self) {
+            self.cx.dispatch_action(menu::Cancel);
+            self.run();
+        }
+
+        /// Clicks `selector`, `across` of the way along it.
+        fn click(&mut self, selector: &'static str, across: f32) {
+            let bounds = bounds_of(self.cx, selector);
+            let at = gpui::point(
+                bounds.origin.x + bounds.size.width * across,
+                bounds.center().y,
+            );
+            self.cx.simulate_click(at, gpui::Modifiers::none());
+            self.run();
+        }
+
+        /// Clicks the tick box of a row the checkbox draws at its left edge.
+        fn tick(&mut self, selector: &'static str) {
+            let bounds = bounds_of(self.cx, selector);
+            let at = gpui::point(bounds.origin.x + gpui::px(6.), bounds.center().y);
+            self.cx.simulate_click(at, gpui::Modifiers::none());
+            self.run();
+        }
+
+        fn clipboard(&mut self) -> Option<String> {
+            self.cx.read_from_clipboard().and_then(|item| item.text())
+        }
+
+        /// The uploaded rows, opened with the key in the link that was copied.
+        fn shared_payload(&mut self, password: Option<&str>) -> serde_json::Value {
+            let link = self.clipboard().expect("a link was copied");
+            let (address, key) = link.split_once('#').expect("a key after the hash");
+            assert_eq!(address, created_url());
+            let (meta, blob) = self.service.upload();
+            let password = password
+                .map(|password| (password, meta["password"]["salt"].as_str().expect("a salt")));
+            let plaintext =
+                zode_share::open("query", key, password, &blob).expect("the key opens it");
+            serde_json::from_slice(&plaintext).expect("JSON")
+        }
+    }
+
+    fn page_of(result: ResultSet) -> Page {
+        Page {
+            result,
+            sql: "select secret from vault".into(),
+            offset: 0,
+            limit: 200,
+            selected_row: None,
+            selection: Default::default(),
+            browse: None,
+            connection: None,
+            origin: PageOrigin {
+                ran_at: "2026-12-31T10:00:00Z".parse().expect("a time"),
+                ..Default::default()
+            },
+            kind: crate::safe_mode::StatementKind::Read,
+            edits: Default::default(),
+        }
+    }
+
+    /// A panel showing `result`, signed in to a service that answers, on a
+    /// personal plan that has been read.
+    async fn showing(cx: &mut TestAppContext, result: ResultSet) -> Shared<'_> {
+        let mut shared = showing_without_a_plan(cx, result).await;
+        read_plan(&mut shared, roomy());
+        shared
+    }
+
+    async fn showing_without_a_plan(cx: &mut TestAppContext, result: ResultSet) -> Shared<'_> {
+        // Its own, or the uploads of a test running beside this one are told here.
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let (workspace, panel, cx) = workspace_with_panel(cx).await;
+        let service = Arc::new(Service::default());
+        let account = cx.update(|_window, cx| {
+            let client = service.http_client();
+            let account = cx.new(|_| {
+                Account::for_test_with(
+                    AccountStatus::SignedIn(user()),
+                    client,
+                    Arc::new(NoKeychain),
+                )
+            });
+            account.update(cx, |account, _| account.set_tokens_for_test());
+            Account::set_global(account.clone(), cx);
+            account
+        });
+        // The grid is drawn only where there is a connection to have read it.
+        list_connections(cx, &["a"]);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.query = QueryState::Done(page_of(result));
+            window.focus(&panel.focus_handle(cx), cx);
+            cx.notify();
+        });
+        let mut shared = Shared {
+            workspace,
+            panel,
+            account,
+            service,
+            cx,
+        };
+        shared.run();
+        shared
+    }
+
+    fn read_plan(shared: &mut Shared<'_>, share: serde_json::Value) {
+        *shared.service.share_limits.lock().expect("not poisoned") = Some(share);
+        shared
+            .account
+            .update(shared.cx, |account, cx| account.refresh_plan(cx));
+        shared.run();
+        shared.account.read_with(shared.cx, |account, _| {
+            assert!(account.plan().is_some(), "the plan was read");
+        });
+    }
+
+    #[gpui::test]
+    async fn the_command_copies_a_link_to_the_page_without_the_statement(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        assert!(shared.modal().is_some(), "the command opened the window");
+        assert_eq!(shared.service.uploads(), 0, "nothing is sent by opening");
+
+        shared.press_enter();
+
+        let payload = shared.shared_payload(None);
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "v": 1,
+                "columns": [
+                    { "name": "id", "type": "int8" },
+                    { "name": "value", "type": "" },
+                ],
+                "rows": [
+                    ["9007199254740993", null],
+                    ["2", "true"],
+                    ["3", "<binary 4 bytes>"],
+                ],
+                "ranAt": "2026-12-31T10:00:00.000Z",
+                "truncated": false,
+            })
+        );
+        assert_eq!(
+            shared.service.upload().0,
+            serde_json::json!({ "kind": "query", "expiresInDays": 30 })
+        );
+        assert!(shared.modal().is_some(), "the link is there to see");
+    }
+
+    #[gpui::test]
+    async fn a_made_link_stays_on_screen_to_copy_and_open(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        assert!(shared.cx.debug_bounds("share-made-link").is_none());
+        shared.press_enter();
+        let link = shared.clipboard().expect("copied as soon as it is made");
+        assert!(shared.cx.debug_bounds("share-made-link").is_some());
+        assert!(
+            shared.cx.debug_bounds("share-password").is_none(),
+            "nothing is left to choose"
+        );
+        assert_eq!(notifications(&mut shared), 0, "the window says it itself");
+
+        shared
+            .cx
+            .write_to_clipboard(ClipboardItem::new_string("something else".into()));
+        shared.click("share-copy-link", 0.5);
+        assert_eq!(shared.clipboard().as_deref(), Some(link.as_str()));
+        assert!(shared.modal().is_some(), "copying closes nothing");
+
+        shared.click("share-open-link", 0.5);
+        assert_eq!(shared.cx.opened_url().as_deref(), Some(link.as_str()));
+        assert!(shared.modal().is_some(), "nor does opening");
+
+        // Pressed once more by somebody still waiting for the link.
+        shared.press_enter();
+        assert!(shared.modal().is_some(), "the link is not taken away");
+        assert_eq!(shared.service.uploads(), 1, "and no second one is made");
+
+        shared.click("share-done", 0.5);
+        assert!(shared.modal().is_none());
+        assert_eq!(deleted(&shared), Vec::<String>::new());
+    }
+
+    #[gpui::test]
+    async fn a_link_takes_the_name_typed_for_it(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        shared.click("share-name", 0.3);
+        shared.cx.simulate_input("  Q4 orders ");
+        shared.run();
+        // On to the password, and back.
+        shared.cx.dispatch_action(menu::SelectNext);
+        shared.cx.simulate_input(PASSWORD);
+        shared.cx.dispatch_action(menu::SelectPrevious);
+        shared.cx.simulate_input("2026");
+        shared.run();
+        shared.press_enter();
+
+        let (meta, blob) = shared.service.upload();
+        assert_eq!(meta["name"], "Q4 orders 2026");
+        assert!(meta["password"].is_object());
+        assert!(!blob.windows(9).any(|bytes| bytes == b"Q4 orders"));
+        let payload = shared.shared_payload(Some(PASSWORD));
+        assert!(
+            !payload.to_string().contains("Q4 orders"),
+            "whoever opens the link is not told its name"
+        );
+    }
+
+    /// Closing the window takes back an upload nobody waited for, which a link
+    /// already handed over is not.
+    #[gpui::test]
+    async fn closing_after_the_link_is_made_keeps_it(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        shared.press_enter();
+        shared.press_escape();
+
+        assert!(shared.modal().is_none());
+        assert_eq!(deleted(&shared), Vec::<String>::new());
+        assert!(shared.clipboard().is_some());
+    }
+
+    /// The password of the last link must not end up on the next one unasked.
+    #[gpui::test]
+    async fn sharing_again_after_a_link_is_made_starts_afresh(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let floating = floating_database(&mut shared, three_rows());
+        share_from(&mut shared, floating);
+        shared.click("share-password", 0.3);
+        shared.cx.simulate_input(PASSWORD);
+        shared.run();
+        shared.press_enter();
+        assert!(shared.cx.debug_bounds("share-made-link").is_some());
+        shared.service.uploads.lock().expect("not poisoned").clear();
+
+        select_in(&mut shared, floating, 1);
+        share_from(&mut shared, floating);
+        assert!(
+            shared.cx.debug_bounds("share-made-link").is_none(),
+            "the form is back"
+        );
+        assert!(dialog_has_the_keys(&mut shared));
+        shared.press_enter();
+
+        let (meta, _) = shared.service.upload();
+        assert_eq!(meta.get("password"), None);
+        assert_eq!(
+            shared.shared_payload(None)["rows"],
+            serde_json::json!([["2", "true"]])
+        );
+    }
+
+    #[gpui::test]
+    async fn a_selection_is_all_that_goes_and_the_statement_goes_when_ticked(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.panel.update(shared.cx, |panel, _| {
+            if let QueryState::Done(page) = &mut panel.query {
+                page.selection.select_only(1);
+            }
+        });
+        shared.share();
+        shared.tick("share-include-extra");
+        // The last of the choices: as long as the plan allows.
+        shared.click("share-expiry", 0.93);
+        shared.press_enter();
+
+        let payload = shared.shared_payload(None);
+        assert_eq!(payload["rows"], serde_json::json!([["2", "true"]]));
+        assert_eq!(payload["truncated"], true, "two rows were left out");
+        assert_eq!(payload["sql"], "select secret from vault");
+        assert_eq!(
+            shared.service.upload().0,
+            serde_json::json!({ "kind": "query" })
+        );
+    }
+
+    #[gpui::test]
+    async fn the_cell_menu_entry_opens_the_window(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.panel.update_in(shared.cx, |panel, window, cx| {
+            panel.deploy_cell_menu(2, 0, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
+        });
+        shared.run();
+        shared.cx.dispatch_action(menu::SelectLast);
+        shared.press_enter();
+
+        assert!(shared.modal().is_some(), "confirming the entry shares");
+        shared.press_enter();
+        assert_eq!(
+            shared.shared_payload(None)["rows"],
+            serde_json::json!([["3", "<binary 4 bytes>"]]),
+            "the row the menu was opened over"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_refusal_by_the_plan_is_shown_and_nothing_is_copied(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        *shared.service.refusal.lock().expect("not poisoned") = Some((
+            402,
+            r#"{"error":"share_quota_exceeded","limit":5,"used":5}"#,
+        ));
+        shared.share();
+        shared.press_enter();
+
+        let modal = shared.modal().expect("the window stays for another try");
+        modal.read_with(shared.cx, |modal, _| {
+            let sentence = modal.refusal().expect("a refusal").message().to_string();
+            assert!(
+                sentence.contains('5') && sentence.contains("plan"),
+                "{sentence}"
+            );
+            assert!(!sentence.contains("sign in"), "{sentence}");
+        });
+        assert!(shared.cx.debug_bounds("share-refusal").is_some(), "drawn");
+        assert_eq!(shared.clipboard(), None);
+    }
+
+    #[gpui::test]
+    async fn closing_the_window_before_the_upload_sends_nothing(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let (release, held) = oneshot::channel();
+        *shared.service.renewal.lock().expect("not poisoned") = Some(held);
+        shared.account.update(shared.cx, |account, _| {
+            account.set_expired_tokens_for_test()
+        });
+
+        shared.share();
+        shared.press_enter();
+        assert_eq!(shared.service.uploads(), 0, "waiting for the session");
+        shared.press_escape();
+        assert!(shared.modal().is_none());
+
+        release.send(()).expect("the renewal is waiting");
+        shared.run();
+        assert_eq!(shared.service.uploads(), 0, "the window was closed");
+        assert_eq!(shared.clipboard(), None);
+    }
+
+    /// The same wait with the window left open, so that the test above cannot
+    /// pass because nothing would have been sent anyway.
+    #[gpui::test]
+    async fn a_slow_session_renewal_still_ends_in_a_link(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let (release, held) = oneshot::channel();
+        *shared.service.renewal.lock().expect("not poisoned") = Some(held);
+        shared.account.update(shared.cx, |account, _| {
+            account.set_expired_tokens_for_test()
+        });
+
+        shared.share();
+        shared.press_enter();
+        release.send(()).expect("the renewal is waiting");
+        shared.run();
+
+        assert_eq!(shared.service.uploads(), 1);
+        assert!(shared.clipboard().is_some());
+    }
+
+    /// The plan read here only words the notes. A plan that says there is no
+    /// password, and no plan at all, both leave the server to decide.
+    #[gpui::test]
+    async fn a_password_can_be_sent_whatever_the_plan_says(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        read_plan(
+            &mut shared,
+            serde_json::json!({
+                "activeLinks": { "used": 5, "max": 5 },
+                "maxExpiryDays": 30,
+                "maxBytes": 1,
+                "password": false,
+            }),
+        );
+        *shared.service.refusal.lock().expect("not poisoned") =
+            Some((402, r#"{"error":"share_password_not_in_plan"}"#));
+        shared.share();
+        shared.click("share-password", 0.3);
+        shared.cx.simulate_input(PASSWORD);
+        shared.run();
+        shared.press_enter();
+
+        assert_eq!(shared.service.uploads(), 1, "the server was asked");
+        let (meta, _) = shared.service.upload();
+        assert_eq!(meta["password"]["iterations"], 600_000);
+        assert!(shared.cx.debug_bounds("share-refusal").is_some());
+    }
+
+    #[gpui::test]
+    async fn without_a_plan_a_password_link_is_made(cx: &mut TestAppContext) {
+        let mut shared = showing_without_a_plan(cx, three_rows()).await;
+        shared.share();
+        shared.press_enter();
+        assert_eq!(shared.service.uploads(), 0, "nobody said who it is for");
+        assert!(drawn(&mut shared, "audience-problem"));
+
+        shared.click("audience-choice", ANYONE);
+        shared.click("share-password", 0.3);
+        shared.cx.simulate_input(PASSWORD);
+        shared.run();
+        shared.press_enter();
+
+        assert_eq!(
+            shared.shared_payload(Some(PASSWORD))["rows"]
+                .as_array()
+                .map(Vec::len),
+            Some(3)
+        );
+    }
+
+    const ANYONE: f32 = 0.25;
+    const CHOSEN: f32 = 0.75;
+
+    /// Puts the account on a Team plan, as the team `Mine`.
+    fn on_a_team_plan(shared: &Shared<'_>) {
+        *shared.service.share_limits.lock().expect("not poisoned") = Some(roomy());
+        *shared.service.plan_extra.lock().expect("not poisoned") = Some(serde_json::json!({
+            "tier": "team",
+            "plan": "team",
+            "source": "team_seat",
+            "team": { "id": "team-mine", "name": "Mine", "handle": "mine", "role": "member", "keyVersion": 1 },
+        }));
+    }
+
+    fn sent_audience(shared: &Shared<'_>) -> serde_json::Value {
+        shared.service.upload().0["audience"].clone()
+    }
+
+    #[gpui::test]
+    async fn a_personal_plan_shares_with_anyone_and_says_so_to_no_server(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        assert!(!drawn(&mut shared, "audience-box"));
+        shared.press_enter();
+        assert_eq!(sent_audience(&shared), serde_json::Value::Null);
+    }
+
+    /// The plan arriving late must not have made the link public meanwhile.
+    #[gpui::test]
+    async fn a_team_plan_shares_with_its_team_however_late_it_is_read(cx: &mut TestAppContext) {
+        let mut shared = showing_without_a_plan(cx, three_rows()).await;
+        on_a_team_plan(&shared);
+        let (release, held) = oneshot::channel();
+        *shared.service.plan_held.lock().expect("not poisoned") = Some(held);
+        shared.share();
+        shared.press_enter();
+        assert_eq!(shared.service.uploads(), 0, "waiting for the plan");
+        assert!(!drawn(&mut shared, "audience-problem"), "nothing is wrong");
+
+        release.send(()).expect("the plan is being read");
+        shared.run();
+        assert!(drawn(&mut shared, "audience-remove-0"), "its own team");
+        shared.press_enter();
+        assert_eq!(
+            sent_audience(&shared),
+            serde_json::json!({ "emails": [], "teamIds": ["team-mine"] })
+        );
+    }
+
+    #[gpui::test]
+    async fn a_plan_read_late_leaves_what_was_chosen_by_hand(cx: &mut TestAppContext) {
+        let mut shared = showing_without_a_plan(cx, three_rows()).await;
+        on_a_team_plan(&shared);
+        let (release, held) = oneshot::channel();
+        *shared.service.plan_held.lock().expect("not poisoned") = Some(held);
+        shared.share();
+        shared.click("audience-choice", ANYONE);
+        release.send(()).expect("the plan is being read");
+        shared.run();
+        assert!(!drawn(&mut shared, "audience-remove-0"));
+        shared.press_enter();
+        assert_eq!(sent_audience(&shared), serde_json::Value::Null);
+    }
+
+    /// A server from before links could be restricted would refuse them all.
+    #[gpui::test]
+    async fn a_team_plan_on_a_server_that_cannot_restrict_starts_from_anyone(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shared = showing_without_a_plan(cx, three_rows()).await;
+        on_a_team_plan(&shared);
+        let mut share = roomy();
+        if let Some(share) = share.as_object_mut() {
+            share.remove("people");
+            share.remove("teams");
+        }
+        read_plan(&mut shared, share);
+        shared.share();
+        shared.press_enter();
+        assert_eq!(sent_audience(&shared), serde_json::Value::Null);
+    }
+
+    #[gpui::test]
+    async fn another_account_does_not_inherit_the_team(cx: &mut TestAppContext) {
+        let mut shared = showing_without_a_plan(cx, three_rows()).await;
+        on_a_team_plan(&shared);
+        read_plan(&mut shared, roomy());
+        shared.share();
+        assert!(drawn(&mut shared, "audience-remove-0"));
+        *shared.service.plan_extra.lock().expect("not poisoned") = None;
+        let signing_out = shared
+            .account
+            .update(shared.cx, |account, cx| account.sign_out(cx));
+        signing_out.await;
+        shared.account.update(shared.cx, |account, cx| {
+            account.set_tokens_for_test();
+            let other = AccountUser {
+                id: "u-bob".into(),
+                ..user()
+            };
+            account.set_status_for_test(AccountStatus::SignedIn(other), cx);
+        });
+        shared.run();
+        assert!(
+            !drawn(&mut shared, "audience-box"),
+            "back to what suits the plan"
+        );
+        shared.press_enter();
+        assert_eq!(sent_audience(&shared), serde_json::Value::Null);
+    }
+
+    fn sign_in_as_bob(shared: &mut Shared<'_>) {
+        shared.account.update(shared.cx, |account, cx| {
+            account.set_status_for_test(
+                AccountStatus::SignedIn(AccountUser {
+                    id: "u-bob".into(),
+                    ..user()
+                }),
+                cx,
+            )
+        });
+        shared.run();
+    }
+
+    #[gpui::test]
+    async fn another_account_keeps_the_people_and_not_the_team(cx: &mut TestAppContext) {
+        let mut shared = showing_without_a_plan(cx, three_rows()).await;
+        on_a_team_plan(&shared);
+        read_plan(&mut shared, roomy());
+        shared.share();
+        shared.click("audience-box", 0.3);
+        shared.cx.simulate_input("lan@x.vn");
+        shared.press_enter();
+
+        *shared.service.plan_extra.lock().expect("not poisoned") = None;
+        sign_in_as_bob(&mut shared);
+        shared.click("share-primary", 0.5);
+        assert_eq!(
+            sent_audience(&shared),
+            serde_json::json!({ "emails": ["lan@x.vn"], "teamIds": [] }),
+            "never open to anyone once somebody was chosen"
+        );
+    }
+
+    /// The only reader was a team the next account may not share with. What is
+    /// left is nobody, and not anybody.
+    #[gpui::test]
+    async fn another_account_does_not_open_what_was_restricted_by_hand(cx: &mut TestAppContext) {
+        let mut shared = showing_without_a_plan(cx, three_rows()).await;
+        on_a_team_plan(&shared);
+        read_plan(&mut shared, roomy());
+        shared.share();
+        shared.click("audience-choice", CHOSEN);
+
+        *shared.service.plan_extra.lock().expect("not poisoned") = None;
+        let signing_out = shared
+            .account
+            .update(shared.cx, |account, cx| account.sign_out(cx));
+        signing_out.await;
+        shared
+            .account
+            .update(shared.cx, |account, _| account.set_tokens_for_test());
+        sign_in_as_bob(&mut shared);
+        assert!(!drawn(&mut shared, "audience-remove-0"), "not Bob's team");
+        assert!(drawn(&mut shared, "audience-box"), "still restricted");
+        shared.click("share-primary", 0.5);
+        assert_eq!(shared.service.uploads(), 0, "for nobody yet");
+        assert!(drawn(&mut shared, "audience-problem"));
+
+        shared.click("audience-choice", ANYONE);
+        shared.click("share-primary", 0.5);
+        assert_eq!(sent_audience(&shared), serde_json::Value::Null);
+    }
+
+    #[gpui::test]
+    async fn a_team_being_looked_up_is_back_in_the_box_for_another_account(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shared = showing(cx, three_rows()).await;
+        let (_release, held) = oneshot::channel();
+        *shared.service.team_held.lock().expect("not poisoned") = Some(held);
+        shared.share();
+        shared.click("audience-choice", CHOSEN);
+        shared.cx.simulate_input("@core-sun");
+        shared.press_enter();
+        sign_in_as_bob(&mut shared);
+        shared.click("share-primary", 0.5);
+        assert!(drawn(&mut shared, "audience-remove-0"), "looked up again");
+        assert_eq!(shared.service.uploads(), 0);
+    }
+
+    /// The plan is read again after the refusal, and says Free by then.
+    #[gpui::test]
+    async fn a_refused_team_link_never_turns_public_by_itself(cx: &mut TestAppContext) {
+        let mut shared = showing_without_a_plan(cx, three_rows()).await;
+        on_a_team_plan(&shared);
+        read_plan(&mut shared, roomy());
+        *shared.service.refusal.lock().expect("not poisoned") =
+            Some((402, r#"{"error":"share_teams_not_in_plan"}"#));
+        *shared.service.plan_extra.lock().expect("not poisoned") = None;
+        shared.share();
+        shared.press_enter();
+        assert!(drawn(&mut shared, "share-refusal"));
+        assert!(drawn(&mut shared, "audience-remove-0"), "still its team's");
+
+        shared.service.uploads.lock().expect("not poisoned").clear();
+        shared.press_enter();
+        assert_eq!(
+            sent_audience(&shared),
+            serde_json::json!({ "emails": [], "teamIds": ["team-mine"] })
+        );
+    }
+
+    #[gpui::test]
+    async fn return_adds_what_is_typed_before_it_makes_the_link(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        shared.click("audience-choice", CHOSEN);
+        shared.press_enter();
+        assert_eq!(shared.service.uploads(), 0);
+        assert!(drawn(&mut shared, "audience-problem"), "for nobody");
+
+        shared.cx.simulate_input("Lan@x.vn; minh@x.vn sai@");
+        shared.press_enter();
+        assert_eq!(shared.service.uploads(), 0, "it only added them");
+        assert!(drawn(&mut shared, "audience-remove-1"));
+        assert!(!drawn(&mut shared, "audience-remove-2"));
+        assert!(drawn(&mut shared, "audience-problem"), "one is wrong");
+        shared.click("share-primary", 0.5);
+        assert_eq!(
+            shared.service.uploads(),
+            0,
+            "what is wrong is not passed over"
+        );
+
+        for _ in "sai@".chars() {
+            shared.cx.dispatch_action(editor::actions::Backspace);
+        }
+        shared.run();
+        shared.click("audience-remove-0", 0.5);
+        shared.click("share-primary", 0.5);
+        assert_eq!(
+            sent_audience(&shared),
+            serde_json::json!({ "emails": ["minh@x.vn"], "teamIds": [] })
+        );
+    }
+
+    #[gpui::test]
+    async fn return_still_works_after_the_box_is_put_away(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        shared.click("audience-choice", CHOSEN);
+        shared.click("audience-choice", ANYONE);
+        shared.press_enter();
+        assert_eq!(sent_audience(&shared), serde_json::Value::Null);
+    }
+
+    #[gpui::test]
+    async fn making_the_link_takes_in_what_is_still_in_the_box(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        shared.click("audience-choice", CHOSEN);
+        shared.cx.simulate_input("lan@x.vn");
+        shared.run();
+        shared.click("share-primary", 0.5);
+        assert_eq!(
+            sent_audience(&shared),
+            serde_json::json!({ "emails": ["lan@x.vn"], "teamIds": [] })
+        );
+    }
+
+    #[gpui::test]
+    async fn a_team_is_looked_up_before_the_link_is_made(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let (release, held) = oneshot::channel();
+        *shared.service.team_held.lock().expect("not poisoned") = Some(held);
+        shared.share();
+        shared.click("audience-choice", CHOSEN);
+        shared.cx.simulate_input("@core-sun");
+        shared.run();
+        shared.click("share-primary", 0.5);
+        assert_eq!(shared.service.uploads(), 0, "not known yet");
+        assert!(!drawn(&mut shared, "audience-remove-0"));
+
+        // Typed while the answer is on its way, which it must not disturb.
+        shared.click("audience-box", 0.3);
+        shared.cx.simulate_input("lan@x.vn");
+        release.send(()).expect("the team is being looked up");
+        shared.run();
+        assert!(
+            drawn(&mut shared, "audience-remove-0"),
+            "named before it is used"
+        );
+        assert_eq!(shared.service.uploads(), 0, "and nothing is sent by that");
+        shared.click("share-primary", 0.5);
+        assert_eq!(
+            sent_audience(&shared),
+            serde_json::json!({ "emails": ["lan@x.vn"], "teamIds": ["team-core"] })
+        );
+    }
+
+    #[gpui::test]
+    async fn a_team_that_is_not_there_stays_in_the_box(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        shared.click("audience-choice", CHOSEN);
+        shared.cx.simulate_input("lan@x.vn @nobody");
+        shared.press_enter();
+        assert!(drawn(&mut shared, "audience-problem"));
+        shared.click("share-primary", 0.5);
+        assert_eq!(shared.service.uploads(), 0, "it is asked about again");
+        assert!(drawn(&mut shared, "audience-problem"));
+    }
+
+    #[gpui::test]
+    async fn closing_during_a_look_up_is_quiet(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let (release, held) = oneshot::channel();
+        *shared.service.team_held.lock().expect("not poisoned") = Some(held);
+        shared.share();
+        shared.click("audience-choice", CHOSEN);
+        shared.cx.simulate_input("@core-sun");
+        shared.press_enter();
+        shared.press_escape();
+        assert!(shared.modal().is_none());
+        // Cancelled with the window, so that there may be nobody to tell.
+        release.send(()).ok();
+        shared.run();
+        assert_eq!(shared.service.uploads(), 0);
+    }
+
+    fn with_audience(id: &str, audience: serde_json::Value) -> serde_json::Value {
+        let mut link = listed(id, Some("Q3 orders"), false);
+        link["audience"] = audience;
+        link
+    }
+
+    fn two_readers() -> serde_json::Value {
+        serde_json::json!({ "emails": ["lan@x.vn", "minh@x.vn"], "teams": [core_sun()] })
+    }
+
+    async fn managing_readers(
+        cx: &mut TestAppContext,
+        audience: serde_json::Value,
+        answer: (u16, serde_json::Value),
+    ) -> Shared<'_> {
+        let mut shared = showing(cx, three_rows()).await;
+        *shared.service.links.lock().expect("not poisoned") =
+            vec![with_audience("a", audience), listed("b", None, false)];
+        *shared.service.audience_answer.lock().expect("not poisoned") = Some(answer);
+        manage(&mut shared);
+        shared
+    }
+
+    #[gpui::test]
+    async fn who_can_open_a_listed_link_is_changed_by_what_differs(cx: &mut TestAppContext) {
+        let only = |emails: &[&str]| serde_json::json!({ "emails": emails, "teams": [] });
+        let answer = serde_json::json!({ "audience": only(&["minh@x.vn", "hoa@x.vn"]) });
+        let mut shared = managing_readers(cx, two_readers(), (200, answer)).await;
+        assert!(
+            !drawn(&mut shared, "audience-b"),
+            "a link that does not say"
+        );
+        shared.click("audience-a", 0.5);
+        // The team, then the first address.
+        shared.click("audience-remove-0", 0.5);
+        shared.click("audience-remove-0", 0.5);
+        shared.click("audience-box", 0.3);
+        shared.cx.simulate_input("hoa@x.vn");
+        shared.press_enter();
+        assert!(renamed(&shared).is_empty(), "added, and not saved yet");
+        shared.click("save-audience", 0.5);
+        assert_eq!(
+            renamed(&shared),
+            [(
+                "/api/shares/a/audience".to_string(),
+                serde_json::json!({
+                    "addEmails": ["hoa@x.vn"],
+                    "removeEmails": ["lan@x.vn"],
+                    "removeTeamIds": ["team-core"],
+                })
+            )]
+        );
+        assert!(drawn(&mut shared, "shared-link-a"), "back to the list");
+
+        // What the server answered is what the next change starts from.
+        shared.click("audience-a", 0.5);
+        assert!(drawn(&mut shared, "audience-remove-1"));
+        assert!(!drawn(&mut shared, "audience-remove-2"));
+        shared.click("save-audience", 0.5);
+        assert_eq!(
+            renamed(&shared).len(),
+            1,
+            "nothing differs, nothing is sent"
+        );
+    }
+
+    #[gpui::test]
+    async fn opening_a_link_to_anyone_is_asked_about_first(cx: &mut TestAppContext) {
+        let answer = (200, serde_json::json!({ "audience": null }));
+        let mut shared = managing_readers(cx, two_readers(), answer).await;
+        shared.click("audience-a", 0.5);
+        shared.click("audience-choice", ANYONE);
+        shared.click("save-audience", 0.5);
+        assert!(renamed(&shared).is_empty(), "asked first");
+        shared.cx.simulate_prompt_answer("Cancel");
+        shared.run();
+        assert!(renamed(&shared).is_empty());
+
+        shared.click("save-audience", 0.5);
+        shared.cx.simulate_prompt_answer("Let Anyone Open It");
+        shared.run();
+        assert_eq!(
+            renamed(&shared)[0].1,
+            serde_json::json!({ "access": "anyone" })
+        );
+        assert!(drawn(&mut shared, "shared-link-a"));
+    }
+
+    #[gpui::test]
+    async fn a_change_that_was_refused_leaves_the_list_as_it_was(cx: &mut TestAppContext) {
+        let refused = (
+            402,
+            serde_json::json!({ "error": "share_people_not_in_plan" }),
+        );
+        let mut shared = managing_readers(cx, two_readers(), refused).await;
+        for (status, error) in [
+            (402, "share_people_not_in_plan"),
+            (409, "link_is_public"),
+            (404, "not_found"),
+        ] {
+            *shared.service.audience_answer.lock().expect("not poisoned") =
+                Some((status, serde_json::json!({ "error": error })));
+            shared.click("audience-a", 0.5);
+            shared.cx.simulate_input("hoa@x.vn");
+            shared.run();
+            shared.click("save-audience", 0.5);
+            assert!(drawn(&mut shared, "shared-links-problem"), "{error}");
+            assert!(drawn(&mut shared, "audience-remove-3"), "to be tried again");
+            assert_eq!(drawn(&mut shared, "shared-links-plans"), status == 402);
+            shared.press_escape();
+            shared.click("audience-a", 0.5);
+            assert!(drawn(&mut shared, "audience-remove-2"));
+            assert!(!drawn(&mut shared, "audience-remove-3"), "{error}");
+            shared.press_escape();
+        }
+    }
+
+    /// The answer was lost and the change was not: the list says so.
+    #[gpui::test]
+    async fn a_change_nobody_confirmed_is_read_back(cx: &mut TestAppContext) {
+        let lost = (503, serde_json::json!({}));
+        let mut shared = managing_readers(cx, two_readers(), lost).await;
+        *shared.service.links.lock().expect("not poisoned") =
+            vec![with_audience("a", serde_json::Value::Null)];
+        let reads = *shared.service.list_reads.lock().expect("not poisoned");
+        shared.click("audience-a", 0.5);
+        shared.click("audience-choice", ANYONE);
+        shared.click("save-audience", 0.5);
+        shared.cx.simulate_prompt_answer("Let Anyone Open It");
+        shared.run();
+
+        assert!(drawn(&mut shared, "shared-links-problem"));
+        assert_eq!(
+            *shared.service.list_reads.lock().expect("not poisoned"),
+            reads + 1
+        );
+        assert!(!drawn(&mut shared, "save-audience"), "back to the list");
+        shared.click("audience-a", 0.5);
+        assert!(!drawn(&mut shared, "audience-box"), "open to anyone by now");
+    }
+
+    /// The connection that lost the answer is as likely to lose the list.
+    #[gpui::test]
+    async fn a_change_nobody_confirmed_is_said_when_the_list_cannot_be_read_either(
+        cx: &mut TestAppContext,
+    ) {
+        let lost = (503, serde_json::json!({}));
+        let mut shared = managing_readers(cx, two_readers(), lost).await;
+        *shared.service.list_fails.lock().expect("not poisoned") = true;
+        shared.click("audience-a", 0.5);
+        shared.click("audience-remove-0", 0.5);
+        shared.click("save-audience", 0.5);
+        let problem = shared.workspace.read_with(shared.cx, |workspace, cx| {
+            workspace
+                .active_modal::<zode_share_ui::SharedLinksModal>(cx)
+                .and_then(|modal| modal.read(cx).problem())
+        });
+        assert_eq!(problem, Some("Who can open the link may have changed"));
+        assert!(
+            !drawn(&mut shared, "audience-a"),
+            "who can open it is not known"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_team_already_chosen_is_not_counted_twice(cx: &mut TestAppContext) {
+        let teams: Vec<_> = (0..9)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("t{index}"),
+                    "handle": format!("team-{index}"),
+                    "name": "Team",
+                })
+            })
+            .chain([core_sun()])
+            .collect();
+        let full = serde_json::json!({ "emails": [], "teams": teams });
+        let answer = (200, serde_json::json!({ "audience": full.clone() }));
+        let mut shared = managing_readers(cx, full, answer).await;
+        shared.click("audience-a", 0.5);
+        shared.cx.simulate_input("@core-sun");
+        shared.press_enter();
+        assert!(!drawn(&mut shared, "audience-problem"));
+    }
+
+    #[gpui::test]
+    async fn restricting_an_open_link_needs_somebody(cx: &mut TestAppContext) {
+        let answer = (200, serde_json::json!({ "audience": two_readers() }));
+        let mut shared = managing_readers(cx, serde_json::Value::Null, answer).await;
+        shared.click("audience-a", 0.5);
+        shared.click("audience-choice", CHOSEN);
+        shared.click("save-audience", 0.5);
+        assert!(renamed(&shared).is_empty(), "nobody to restrict it to");
+        assert!(drawn(&mut shared, "audience-problem"));
+
+        shared.cx.simulate_input("lan@x.vn");
+        shared.run();
+        shared.click("save-audience", 0.5);
+        assert_eq!(
+            renamed(&shared)[0].1,
+            serde_json::json!({ "access": "restricted", "addEmails": ["lan@x.vn"] })
+        );
+    }
+
+    /// Somebody taken off a link who was not is worth interrupting for.
+    #[gpui::test]
+    async fn a_change_that_fails_after_the_window_closed_is_still_told(cx: &mut TestAppContext) {
+        let refused = (409, serde_json::json!({ "error": "link_is_public" }));
+        let mut shared = managing_readers(cx, two_readers(), refused).await;
+        let (release, held) = oneshot::channel();
+        *shared.service.audience_held.lock().expect("not poisoned") = Some(held);
+        shared.click("audience-a", 0.5);
+        shared.click("audience-remove-0", 0.5);
+        shared.click("save-audience", 0.5);
+        shared.press_escape();
+        assert!(!drawn(&mut shared, "shared-links"));
+        assert_eq!(notifications(&mut shared), 0);
+        release.send(()).expect("the change is waiting");
+        shared.run();
+        assert_eq!(notifications(&mut shared), 1);
+    }
+
+    /// Removing everybody is not the same as letting everybody in.
+    #[gpui::test]
+    async fn a_listed_link_can_be_left_to_its_owner(cx: &mut TestAppContext) {
+        let nobody = serde_json::json!({ "emails": [], "teams": [] });
+        let one = serde_json::json!({ "emails": ["lan@x.vn"], "teams": [] });
+        let answer = (200, serde_json::json!({ "audience": nobody }));
+        let mut shared = managing_readers(cx, one, answer).await;
+        shared.click("audience-a", 0.5);
+        shared.click("audience-remove-0", 0.5);
+        shared.click("save-audience", 0.5);
+        assert_eq!(
+            renamed(&shared)[0].1,
+            serde_json::json!({ "removeEmails": ["lan@x.vn"] })
+        );
+    }
+
+    #[gpui::test]
+    async fn signed_out_is_asked_to_sign_in_and_keeps_the_choices(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.account.update(shared.cx, |account, cx| {
+            account.set_status_for_test(AccountStatus::SignedOut, cx)
+        });
+        shared.share();
+        shared.tick("share-include-extra");
+        shared.press_enter();
+        shared.account.read_with(shared.cx, |account, _| {
+            assert!(matches!(
+                account.status(),
+                AccountStatus::WaitingForApproval { .. }
+            ));
+        });
+        assert!(
+            shared.cx.debug_bounds("account-sign-in-modal").is_some(),
+            "the code to approve is shown in the same window"
+        );
+        assert_eq!(shared.service.uploads(), 0);
+
+        shared.account.update(shared.cx, |account, cx| {
+            account.set_status_for_test(AccountStatus::SignedIn(user()), cx)
+        });
+        shared.run();
+        assert!(shared.modal().is_some(), "still open");
+        shared.press_enter();
+
+        assert_eq!(
+            shared.shared_payload(None)["sql"],
+            "select secret from vault",
+            "the box stayed ticked through the sign-in"
+        );
+    }
+
+    fn listed(id: &str, name: Option<&str>, revoked: bool) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": name,
+            "kind": "query",
+            "createdAt": "2026-12-31T10:00:00.000Z",
+            "expiresAt": null,
+            "size": 2048,
+            "views": 3,
+            "revoked": revoked,
+            "planLapsed": false,
+        })
+    }
+
+    /// Two live links and a revoked one, in the window that lists them.
+    async fn managing(cx: &mut TestAppContext) -> Shared<'_> {
+        let mut shared = showing(cx, three_rows()).await;
+        *shared.service.links.lock().expect("not poisoned") = vec![
+            listed("a", None, false),
+            listed("b", Some("Q3 orders"), false),
+            listed("c", Some("Old"), true),
+        ];
+        manage(&mut shared);
+        shared
+    }
+
+    fn manage(shared: &mut Shared<'_>) {
+        shared
+            .cx
+            .dispatch_action(zode_actions::database::ManageSharedLinks);
+        shared.run();
+    }
+
+    fn drawn(shared: &mut Shared<'_>, selector: &'static str) -> bool {
+        shared.cx.debug_bounds(selector).is_some()
+    }
+
+    fn renamed(shared: &Shared<'_>) -> Vec<(String, serde_json::Value)> {
+        shared.service.renamed.lock().expect("not poisoned").clone()
+    }
+
+    #[gpui::test]
+    async fn managing_links_lists_them_here_and_offers_the_web_page(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        assert_eq!(shared.cx.opened_url(), None);
+        for row in ["shared-link-a", "shared-link-b"] {
+            assert!(drawn(&mut shared, row), "{row}");
+        }
+        assert!(!drawn(&mut shared, "shared-link-c"), "ended for good");
+        assert!(drawn(&mut shared, "rename-a") && drawn(&mut shared, "delete-a"));
+
+        shared.click("shared-links-web", 0.5);
+        assert_eq!(
+            shared.cx.opened_url().as_deref(),
+            Some(zode_share_ui::shared_links_url().as_str())
+        );
+        assert!(zode_share_ui::shared_links_url().ends_with("/account/shares"));
+    }
+
+    #[gpui::test]
+    async fn the_name_of_a_listed_link_can_be_read(cx: &mut TestAppContext) {
+        let shared = managing(cx).await;
+        let row = shared.cx.debug_bounds("shared-link-b").expect("listed");
+        let name = shared
+            .cx
+            .debug_bounds("shared-link-title-b")
+            .expect("named");
+        assert!(name.size.width > row.size.width / 2., "{name:?} in {row:?}");
+    }
+
+    #[gpui::test]
+    async fn the_list_has_one_close_button_and_nothing_under_it(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        let close = shared
+            .cx
+            .debug_bounds("modal-close-button")
+            .expect("drawn by the layer");
+        assert!(!drawn(&mut shared, "shared-links-close"), "a second one");
+        let beside = shared.cx.debug_bounds("shared-links-web").expect("drawn");
+        assert!(beside.right() <= close.left(), "{beside:?} {close:?}");
+        // The window's own line is all that is between them.
+        assert!(
+            (beside.center().y - close.center().y).abs() <= gpui::px(1.),
+            "{beside:?} {close:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_list_is_as_tall_as_its_links_until_it_scrolls(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        let last = shared.cx.debug_bounds("shared-link-b").expect("listed");
+        let window = shared.cx.debug_bounds("shared-links").expect("open");
+        assert!(
+            window.bottom() - last.bottom() < last.size.height,
+            "{window:?} {last:?}"
+        );
+
+        *shared.service.links.lock().expect("not poisoned") = (0..60)
+            .map(|index| listed(&format!("many-{index}"), None, false))
+            .collect();
+        shared.click("shared-links-refresh", 0.5);
+        shared.run();
+        let window = shared.cx.debug_bounds("shared-links").expect("open");
+        let screen = shared.cx.update(|window, _| window.viewport_size());
+        assert!(window.size.height <= screen.height * 0.71, "{window:?}");
+        assert!(window.size.height > last.size.height * 6., "{window:?}");
+        assert!(drawn(&mut shared, "shared-link-many-0"));
+    }
+
+    #[gpui::test]
+    async fn a_listed_link_is_renamed_in_place(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        shared.click("rename-b", 0.5);
+        shared.cx.simulate_input(" 2026");
+        shared.press_enter();
+        assert_eq!(
+            renamed(&shared),
+            [(
+                "/api/shares/b".to_string(),
+                serde_json::json!({ "name": "Q3 orders 2026" })
+            )]
+        );
+        assert!(!drawn(&mut shared, "shared-link-name"), "saved");
+
+        // What is listed now is what the next change starts from.
+        shared.click("rename-b", 0.5);
+        shared.cx.simulate_input("!");
+        shared.press_enter();
+        assert_eq!(
+            renamed(&shared)[1].1,
+            serde_json::json!({ "name": "Q3 orders 2026!" })
+        );
+
+        // A name left as it was is not sent.
+        shared.click("rename-b", 0.5);
+        shared.press_enter();
+        assert!(!drawn(&mut shared, "shared-link-name"));
+
+        // Escape leaves the name first, and the window next.
+        shared.click("rename-b", 0.5);
+        shared.cx.simulate_input("never mind");
+        shared.press_escape();
+        assert!(!drawn(&mut shared, "shared-link-name"));
+        assert!(drawn(&mut shared, "shared-links"));
+        assert_eq!(renamed(&shared).len(), 2);
+        shared.press_escape();
+        assert!(!drawn(&mut shared, "shared-links"));
+    }
+
+    #[gpui::test]
+    async fn a_name_that_was_not_saved_stays_to_be_tried_again(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        *shared.service.rename_fails.lock().expect("not poisoned") = true;
+        shared.click("rename-a", 0.5);
+        shared.cx.simulate_input("Q4 orders");
+        shared.press_enter();
+        assert!(drawn(&mut shared, "shared-links-problem"));
+        assert!(drawn(&mut shared, "shared-link-name"));
+
+        *shared.service.rename_fails.lock().expect("not poisoned") = false;
+        shared.press_enter();
+        let sent = serde_json::json!({ "name": "Q4 orders" });
+        assert_eq!(
+            renamed(&shared)
+                .into_iter()
+                .map(|(_, sent)| sent)
+                .collect::<Vec<_>>(),
+            [sent.clone(), sent]
+        );
+        assert!(!drawn(&mut shared, "shared-links-problem"));
+        assert!(!drawn(&mut shared, "shared-link-name"));
+    }
+
+    #[gpui::test]
+    async fn a_listed_link_is_deleted_once_that_is_confirmed(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        let reads = *shared.service.plan_reads.lock().expect("not poisoned");
+        shared.click("delete-b", 0.5);
+        let (question, _) = shared.cx.pending_prompt().expect("asked first");
+        assert!(question.contains("Q3 orders"), "{question}");
+        shared.cx.simulate_prompt_answer("Cancel");
+        shared.run();
+        assert_eq!(deleted(&shared), Vec::<String>::new());
+
+        *shared.service.delete_fails.lock().expect("not poisoned") = true;
+        shared.click("delete-b", 0.5);
+        shared.cx.simulate_prompt_answer("Delete");
+        shared.run();
+        assert!(drawn(&mut shared, "shared-links-problem"));
+        assert!(drawn(&mut shared, "delete-b"), "still live");
+
+        *shared.service.delete_fails.lock().expect("not poisoned") = false;
+        shared.click("delete-b", 0.5);
+        shared.cx.simulate_prompt_answer("Delete");
+        shared.run();
+        assert_eq!(deleted(&shared), ["/api/shares/b", "/api/shares/b"]);
+        assert!(!drawn(&mut shared, "shared-link-b"), "gone from the list");
+        assert!(drawn(&mut shared, "delete-a"));
+        assert!(
+            *shared.service.plan_reads.lock().expect("not poisoned") > reads,
+            "there is room for one more link"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_deletion_goes_on_without_the_window_and_is_told_when_it_fails(
+        cx: &mut TestAppContext,
+    ) {
+        for fails in [false, true] {
+            let mut shared = managing(cx).await;
+            *shared.service.delete_fails.lock().expect("not poisoned") = fails;
+            let (release, held) = oneshot::channel();
+            *shared.service.delete_held.lock().expect("not poisoned") = Some(held);
+            shared.click("delete-b", 0.5);
+            shared.cx.simulate_prompt_answer("Delete");
+            shared.run();
+            shared.press_escape();
+            assert!(!drawn(&mut shared, "shared-links"));
+
+            release.send(()).expect("the deletion is waiting");
+            shared.run();
+            assert_eq!(deleted(&shared), ["/api/shares/b"]);
+            assert_eq!(notifications(&mut shared), usize::from(fails));
+        }
+    }
+
+    #[gpui::test]
+    async fn an_expired_link_can_only_be_deleted(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let mut expired = listed("old", Some("Q1"), false);
+        expired["expiresAt"] = "2026-01-01T00:00:00.000Z".into();
+        *shared.service.links.lock().expect("not poisoned") = vec![expired];
+        manage(&mut shared);
+        assert!(!drawn(&mut shared, "rename-old"));
+        shared.click("delete-old", 0.5);
+        shared.cx.simulate_prompt_answer("Delete");
+        shared.run();
+        assert_eq!(deleted(&shared), ["/api/shares/old"]);
+        assert!(!drawn(&mut shared, "shared-link-old"));
+    }
+
+    /// A list asked for before a change does not have it, and must not put the
+    /// old name back.
+    #[gpui::test]
+    async fn a_change_made_while_the_list_is_read_has_it_read_again(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        let (release, held) = oneshot::channel();
+        *shared.service.list_held.lock().expect("not poisoned") = Some(held);
+        shared.click("shared-links-refresh", 0.5);
+        let reads = *shared.service.list_reads.lock().expect("not poisoned");
+
+        shared.click("rename-b", 0.5);
+        shared.cx.simulate_input("!");
+        shared.press_enter();
+        assert_eq!(
+            *shared.service.list_reads.lock().expect("not poisoned"),
+            reads + 1
+        );
+        // The older answer has nobody waiting for it any more.
+        release.send(()).ok();
+        shared.run();
+        assert!(drawn(&mut shared, "shared-link-b"));
+    }
+
+    #[gpui::test]
+    async fn a_refused_session_is_ended_and_a_new_one_asked_for(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        *shared.service.session_refused.lock().expect("not poisoned") = true;
+        shared.click("shared-links-refresh", 0.5);
+        assert!(drawn(&mut shared, "shared-links-problem"));
+
+        shared.click("shared-links-sign-in", 0.5);
+        assert!(waiting_for_approval(&mut shared));
+    }
+
+    #[gpui::test]
+    async fn a_deletion_that_fails_after_signing_out_is_told(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        *shared.service.delete_fails.lock().expect("not poisoned") = true;
+        let (release, held) = oneshot::channel();
+        *shared.service.delete_held.lock().expect("not poisoned") = Some(held);
+        shared.click("delete-b", 0.5);
+        shared.cx.simulate_prompt_answer("Delete");
+        shared.run();
+        signed_out(&mut shared);
+        shared.run();
+
+        release.send(()).expect("the deletion is waiting");
+        shared.run();
+        assert_eq!(notifications(&mut shared), 1);
+    }
+
+    #[gpui::test]
+    async fn keys_still_work_when_the_link_being_renamed_is_gone(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        let (release, held) = oneshot::channel();
+        *shared.service.list_held.lock().expect("not poisoned") = Some(held);
+        shared.click("shared-links-refresh", 0.5);
+        shared.click("rename-b", 0.5);
+        assert!(drawn(&mut shared, "shared-link-name"));
+        *shared.service.links.lock().expect("not poisoned") = vec![listed("a", None, false)];
+        release.send(()).expect("the list is waiting");
+        shared.run();
+        assert!(!drawn(&mut shared, "shared-link-name"));
+
+        shared.press_escape();
+        assert!(!drawn(&mut shared, "shared-links"));
+    }
+
+    #[gpui::test]
+    async fn signing_in_from_the_list_comes_back_to_it(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        signed_out(&mut shared);
+        shared.run();
+        shared.click("shared-links-sign-in", 0.5);
+        assert!(drawn(&mut shared, "account-sign-in-modal"));
+
+        shared.account.update(shared.cx, |account, cx| {
+            account.set_status_for_test(AccountStatus::SignedIn(user()), cx)
+        });
+        shared.run();
+        assert!(drawn(&mut shared, "shared-link-a"));
+    }
+
+    #[gpui::test]
+    async fn a_sign_in_from_the_list_that_fails_is_said(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        signed_out(&mut shared);
+        *shared.service.sign_in_fails.lock().expect("not poisoned") = true;
+        shared.run();
+        shared.click("shared-links-sign-in", 0.5);
+        assert!(drawn(&mut shared, "shared-links-problem"));
+        assert!(drawn(&mut shared, "shared-links-sign-in"), "to try again");
+    }
+
+    #[gpui::test]
+    async fn closing_the_list_ends_the_sign_in_it_started(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        signed_out(&mut shared);
+        shared.run();
+        shared.click("shared-links-sign-in", 0.5);
+        assert!(waiting_for_approval(&mut shared));
+        close_dialog(&mut shared);
+        assert!(!waiting_for_approval(&mut shared));
+    }
+
+    #[gpui::test]
+    async fn a_list_that_could_not_be_read_is_asked_for_again(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        *shared.service.list_fails.lock().expect("not poisoned") = true;
+        *shared.service.links.lock().expect("not poisoned") = vec![listed("a", None, false)];
+        manage(&mut shared);
+        assert!(drawn(&mut shared, "shared-links-problem"));
+        assert!(!drawn(&mut shared, "shared-link-a"));
+
+        *shared.service.list_fails.lock().expect("not poisoned") = false;
+        shared.click("shared-links-refresh", 0.5);
+        assert!(!drawn(&mut shared, "shared-links-problem"));
+        assert!(drawn(&mut shared, "shared-link-a"));
+    }
+
+    #[gpui::test]
+    async fn links_are_listed_for_who_is_signed_in_only(cx: &mut TestAppContext) {
+        let mut shared = managing(cx).await;
+        signed_out(&mut shared);
+        shared.run();
+        assert!(!drawn(&mut shared, "shared-link-a"), "not theirs any more");
+        assert!(drawn(&mut shared, "shared-links-sign-in"));
+        let reads = *shared.service.list_reads.lock().expect("not poisoned");
+        shared.press_escape();
+        manage(&mut shared);
+        assert!(drawn(&mut shared, "shared-links-sign-in"));
+        assert_eq!(
+            *shared.service.list_reads.lock().expect("not poisoned"),
+            reads,
+            "nobody to ask for"
+        );
+
+        shared.click("shared-links-sign-in", 0.5);
+        assert!(waiting_for_approval(&mut shared));
+    }
+
+    /// Presses Create with the upload held, and hands back what releases it.
+    /// The start of a run that finds what the last one left, with a workspace.
+    fn notices_at_the_next_start(shared: &mut Shared<'_>) -> usize {
+        let (project, app_state) = shared.workspace.read_with(shared.cx, |workspace, _| {
+            (workspace.project().clone(), workspace.app_state().clone())
+        });
+        shared.cx.update(|_, cx| zode_share_ui::init(cx));
+        let (workspace, _) = shared.cx.add_window_view(|window, cx| {
+            workspace::Workspace::new(Default::default(), project, app_state, window, cx)
+        });
+        shared.cx.run_until_parked();
+        workspace.read_with(shared.cx, |workspace, _| workspace.notification_ids().len())
+    }
+
+    #[gpui::test]
+    async fn quitting_during_an_upload_is_told_at_the_next_start_only(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        assert_eq!(notices_at_the_next_start(&mut shared), 0, "nothing is left");
+
+        // The run ends here as far as the store can tell.
+        let release = creating_slowly(&mut shared);
+        assert_eq!(notices_at_the_next_start(&mut shared), 1, "said");
+        assert_eq!(notices_at_the_next_start(&mut shared), 0, "and once");
+        drop(release);
+    }
+
+    #[gpui::test]
+    async fn an_upload_that_was_answered_leaves_nothing_to_tell(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        shared.press_enter();
+        assert!(shared.clipboard().is_some());
+        let release = creating_slowly_again(&mut shared);
+        shared.press_escape();
+        release.send(()).expect("the upload is waiting");
+        shared.run();
+        assert_eq!(deleted(&shared).len(), 1);
+
+        assert_eq!(notices_at_the_next_start(&mut shared), 0);
+    }
+
+    fn creating_slowly(shared: &mut Shared<'_>) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        *shared.service.upload_held.lock().expect("not poisoned") = Some(held);
+        shared.share();
+        shared.press_enter();
+        assert_eq!(shared.service.uploads(), 1, "the upload is out");
+        release
+    }
+
+    fn deleted(shared: &Shared<'_>) -> Vec<String> {
+        shared.service.deleted.lock().expect("not poisoned").clone()
+    }
+
+    fn notifications(shared: &mut Shared<'_>) -> usize {
+        shared
+            .workspace
+            .read_with(shared.cx, |workspace, _| workspace.notification_ids().len())
+    }
+
+    #[gpui::test]
+    async fn closing_during_the_upload_deletes_the_link_and_copies_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shared = showing(cx, three_rows()).await;
+        let release = creating_slowly(&mut shared);
+        shared.press_escape();
+        assert!(shared.modal().is_none());
+
+        release.send(()).expect("the upload is waiting");
+        shared.run();
+
+        assert_eq!(deleted(&shared), ["/api/shares/abc"]);
+        assert_eq!(shared.clipboard(), None);
+        assert_eq!(notifications(&mut shared), 0, "nothing is left to tell");
+    }
+
+    #[gpui::test]
+    async fn a_link_left_live_after_closing_is_said(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        *shared.service.delete_fails.lock().expect("not poisoned") = true;
+        let release = creating_slowly(&mut shared);
+        shared.press_escape();
+
+        release.send(()).expect("the upload is waiting");
+        shared.run();
+
+        assert_eq!(deleted(&shared), ["/api/shares/abc"]);
+        assert_eq!(shared.clipboard(), None);
+        assert_eq!(notifications(&mut shared), 1);
+    }
+
+    #[gpui::test]
+    async fn an_answer_lost_after_closing_is_said(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        *shared.service.answer_lost.lock().expect("not poisoned") = true;
+        let release = creating_slowly(&mut shared);
+        shared.press_escape();
+
+        release.send(()).expect("the upload is waiting");
+        shared.run();
+
+        assert_eq!(deleted(&shared), Vec::<String>::new(), "no id to delete");
+        assert_eq!(notifications(&mut shared), 1);
+    }
+
+    #[gpui::test]
+    async fn a_lost_answer_points_to_the_shared_links(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        *shared.service.answer_lost.lock().expect("not poisoned") = true;
+        shared.share();
+        shared.press_enter();
+
+        let modal = shared.modal().expect("still open");
+        modal.read_with(shared.cx, |modal, _| {
+            assert!(
+                matches!(modal.refusal(), Some(zode_share::ShareError::MayExist(_))),
+                "{:?}",
+                modal.refusal()
+            );
+        });
+        shared.click("share-next-step", 0.5);
+        assert!(shared.modal().is_none());
+        assert!(drawn(&mut shared, "shared-links"), "listed in its place");
+    }
+
+    #[gpui::test]
+    async fn pressing_create_twice_uploads_once(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let release = creating_slowly(&mut shared);
+        shared.press_enter();
+        assert_eq!(shared.service.uploads(), 1, "the key pressed again");
+        shared.click("share-primary", 0.5);
+        assert_eq!(shared.service.uploads(), 1, "the button pressed too");
+
+        release.send(()).expect("the upload is waiting");
+        shared.run();
+
+        assert_eq!(shared.service.uploads(), 1);
+        assert!(shared.clipboard().is_some());
+    }
+
+    /// What was sent is what was chosen when Create was pressed, so nothing
+    /// may change under it and be taken for what was sent.
+    #[gpui::test]
+    async fn the_choices_are_shut_while_the_link_is_made(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        *shared.service.refusal.lock().expect("not poisoned") = Some((429, "{}"));
+        let release = creating_slowly(&mut shared);
+        shared.tick("share-include-extra");
+        shared.click("share-expiry", 0.93);
+        shared.click("share-password", 0.3);
+        shared.cx.simulate_input(PASSWORD);
+        shared.click("share-name", 0.3);
+        shared.cx.simulate_input("Too late");
+        shared.run();
+        release.send(()).expect("the upload is waiting");
+        shared.run();
+
+        *shared.service.refusal.lock().expect("not poisoned") = None;
+        shared.service.uploads.lock().expect("not poisoned").clear();
+        let modal = shared.modal().expect("refused, so still open");
+        modal.update_in(shared.cx, |modal, window, cx| {
+            window.focus(&modal.focus_handle(cx), cx);
+        });
+        shared.press_enter();
+
+        let payload = shared.shared_payload(None);
+        assert_eq!(payload.get("sql"), None);
+        assert_eq!(
+            shared.service.upload().0,
+            serde_json::json!({ "kind": "query", "expiresInDays": 30 })
+        );
+    }
+
+    #[gpui::test]
+    async fn a_refused_session_offers_to_sign_in_again_and_keeps_the_choices(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shared = showing(cx, three_rows()).await;
+        *shared.service.refusal.lock().expect("not poisoned") = Some((401, "{}"));
+        shared.share();
+        shared.tick("share-include-extra");
+        shared.press_enter();
+
+        shared.click("share-next-step", 0.5);
+        shared.account.read_with(shared.cx, |account, _| {
+            assert!(
+                matches!(account.status(), AccountStatus::WaitingForApproval { .. }),
+                "{:?}",
+                account.status()
+            );
+        });
+        assert!(shared.cx.debug_bounds("account-sign-in-modal").is_some());
+
+        *shared.service.refusal.lock().expect("not poisoned") = None;
+        shared.service.uploads.lock().expect("not poisoned").clear();
+        shared.account.update(shared.cx, |account, cx| {
+            account.set_tokens_for_test();
+            account.set_status_for_test(AccountStatus::SignedIn(user()), cx)
+        });
+        shared.run();
+        shared.press_enter();
+
+        assert_eq!(
+            shared.shared_payload(None)["sql"],
+            "select secret from vault"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_sign_in_that_does_not_start_is_said(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.account.update(shared.cx, |account, cx| {
+            account.set_status_for_test(AccountStatus::SignedOut, cx)
+        });
+        *shared.service.sign_in_fails.lock().expect("not poisoned") = true;
+        shared.share();
+        shared.press_enter();
+
+        assert!(shared.modal().is_some(), "still open");
+        assert!(
+            shared.cx.debug_bounds("share-sign-in-failure").is_some(),
+            "the failure is said"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_sign_in_that_is_denied_is_said_until_one_succeeds(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        signed_out(&mut shared);
+        *shared.service.sign_in_denied.lock().expect("not poisoned") = true;
+        shared.share();
+        shared.press_enter();
+        assert!(!waiting_for_approval(&mut shared), "the wait is over");
+        assert!(shared.modal().is_some(), "still open");
+        assert!(
+            shared.cx.debug_bounds("share-sign-in-failure").is_some(),
+            "the refusal is said"
+        );
+
+        shared.account.update(shared.cx, |account, cx| {
+            account.set_status_for_test(AccountStatus::SignedIn(user()), cx)
+        });
+        shared.run();
+        assert!(
+            shared.cx.debug_bounds("share-sign-in-failure").is_none(),
+            "an old failure beside a session would be wrong"
+        );
+    }
+
+    /// Runs `ask` on the panel of the database's own window, then says whether
+    /// the workspace's window came forward with the keys in the dialog.
+    fn asked_over_the_workspace<M: workspace::ModalView>(
+        shared: &mut Shared<'_>,
+        ask: impl FnOnce(&mut DatabasePanel, &mut gpui::Window, &mut gpui::Context<DatabasePanel>),
+    ) -> gpui::WindowHandle<crate::standalone::StandaloneWindow> {
+        let floating = floating_database(shared, three_rows());
+        floating
+            .update(shared.cx, |_, window, _| window.activate_window())
+            .expect("open");
+        // In front for a while before anything is asked, as it is for a person.
+        shared.run();
+        floating
+            .update(shared.cx, |root, window, cx| {
+                root.panel.update(cx, |panel, cx| ask(panel, window, cx));
+            })
+            .expect("open");
+        shared.run();
+        let modal = shared
+            .workspace
+            .read_with(shared.cx, |workspace, cx| workspace.active_modal::<M>(cx))
+            .expect("the dialog is open");
+        assert!(
+            shared.cx.update(|window, _| window.is_window_active()),
+            "the window that draws it is in front"
+        );
+        assert!(
+            shared
+                .cx
+                .update(|window, cx| modal.focus_handle(cx).contains_focused(window, cx)),
+            "and it has the keys"
+        );
+        floating
+    }
+
+    #[gpui::test]
+    async fn the_floating_window_asks_for_a_password_where_it_can_be_typed(
+        cx: &mut TestAppContext,
+    ) {
+        let mut shared = showing(cx, three_rows()).await;
+        asked_over_the_workspace::<crate::password_prompt::PasswordPrompt>(
+            &mut shared,
+            |panel, window, cx| panel.prompt_for_password(0, window, cx),
+        );
+    }
+
+    #[gpui::test]
+    async fn the_floating_window_shares_a_connection_where_it_can_be_seen(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        team_session_global(shared.cx);
+        asked_over_the_workspace::<crate::team_connections::ShareConnectionModal>(
+            &mut shared,
+            |panel, window, cx| panel.share_with_team(0, window, cx),
+        );
+    }
+
+    #[gpui::test]
+    async fn unsaved_changes_are_said_to_be_left_out(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.share();
+        let noted = |shared: &mut Shared<'_>| {
+            let modal = shared.modal().expect("open");
+            modal.read_with(shared.cx, |modal, _| {
+                modal
+                    .notes()
+                    .iter()
+                    .any(|note| note.contains("Unsaved changes"))
+            })
+        };
+        assert!(!noted(&mut shared), "nothing is waiting");
+        shared.press_escape();
+
+        shared.panel.update(shared.cx, |panel, _| {
+            if let QueryState::Done(page) = &mut panel.query {
+                page.edits.reload_needed = true;
+            }
+        });
+        shared.share();
+        assert!(noted(&mut shared), "saved but not read again");
+        shared.press_escape();
+
+        shared.panel.update(shared.cx, |panel, _| {
+            if let QueryState::Done(page) = &mut panel.query {
+                page.edits.reload_needed = false;
+                page.edits.staged.insert(
+                    crate::grid_editing::CellAddress { row: 0, column: 0 },
+                    crate::grid_editing::StagedCell {
+                        value: Some("7".into()),
+                        error: None,
+                        refused: false,
+                    },
+                );
+            }
+        });
+        shared.share();
+        assert!(noted(&mut shared), "staged");
+    }
+
+    /// The menu was opened over one read's rows; by the time it is confirmed
+    /// the grid holds another's.
+    #[gpui::test]
+    async fn a_menu_left_over_from_another_read_shares_nothing(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        shared.panel.update_in(shared.cx, |panel, window, cx| {
+            panel.deploy_cell_menu(0, 0, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
+        });
+        shared.run();
+        shared.panel.update(shared.cx, |panel, _| {
+            if let QueryState::Done(page) = &mut panel.query {
+                page.origin.read += 1;
+            }
+        });
+        shared.cx.dispatch_action(menu::SelectLast);
+        shared.press_enter();
+
+        assert!(shared.modal().is_none());
+    }
+
+    /// The database in a window of its own, showing `result`.
+    fn floating_database(
+        shared: &mut Shared<'_>,
+        result: ResultSet,
+    ) -> gpui::WindowHandle<crate::standalone::StandaloneWindow> {
+        let main = shared.cx.update(|window, _| window.window_handle());
+        shared
+            .workspace
+            .update_in(shared.cx, |workspace, window, cx| {
+                crate::standalone::open_in_floating_window(workspace, window, cx);
+            });
+        shared.run();
+        let floating = shared
+            .cx
+            .update(|_, cx| cx.windows())
+            .into_iter()
+            .find(|window| *window != main)
+            .and_then(|window| window.downcast::<crate::standalone::StandaloneWindow>())
+            .expect("a window of its own");
+        floating
+            .update(shared.cx, |root, window, cx| {
+                root.panel.update(cx, |panel, cx| {
+                    panel.query = QueryState::Done(page_of(result));
+                    cx.notify();
+                });
+                window.focus(&root.panel.focus_handle(cx), cx);
+            })
+            .expect("open");
+        shared.run();
+        floating
+    }
+
+    /// The command, pressed in the database's own window.
+    fn share_from(
+        shared: &mut Shared<'_>,
+        floating: gpui::WindowHandle<crate::standalone::StandaloneWindow>,
+    ) {
+        floating
+            .update(shared.cx, |root, window, cx| {
+                window.activate_window();
+                window.focus(&root.panel.focus_handle(cx), cx);
+                window.dispatch_action(Box::new(zode_actions::database::ShareResultAsLink), cx);
+            })
+            .expect("open");
+        shared.run();
+    }
+
+    /// The database in a window of its own shares through the window of the
+    /// workspace it belongs to, which outlives it.
+    #[gpui::test]
+    async fn sharing_from_the_floating_window_opens_in_the_workspaces(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let floating = floating_database(&mut shared, three_rows());
+        share_from(&mut shared, floating);
+        assert!(shared.modal().is_some(), "opened over the workspace");
+
+        floating
+            .update(shared.cx, |_, window, _| window.remove_window())
+            .expect("open");
+        shared.run();
+        shared.press_escape();
+        assert!(shared.modal().is_none(), "and can be closed");
+    }
+
+    /// Picks row `row` in the database's own window.
+    fn select_in(
+        shared: &mut Shared<'_>,
+        floating: gpui::WindowHandle<crate::standalone::StandaloneWindow>,
+        row: usize,
+    ) {
+        floating
+            .update(shared.cx, |root, _, cx| {
+                root.panel.update(cx, |panel, _| {
+                    if let QueryState::Done(page) = &mut panel.query {
+                        page.selection.select_only(row);
+                    }
+                });
+            })
+            .expect("open");
+    }
+
+    fn dialog_has_the_keys(shared: &mut Shared<'_>) -> bool {
+        let modal = shared.modal().expect("open");
+        shared
+            .cx
+            .update(|window, cx| modal.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    #[gpui::test]
+    async fn sharing_again_gives_the_open_dialog_the_new_rows(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let floating = floating_database(&mut shared, three_rows());
+        share_from(&mut shared, floating);
+        shared.click("share-password", 0.3);
+        shared.cx.simulate_input(PASSWORD);
+        // The last of the choices: as long as the plan allows.
+        shared.click("share-expiry", 0.93);
+        shared.click("share-include-extra", 0.03);
+        shared.click("share-name", 0.3);
+        shared.cx.simulate_input("The first rows");
+        let first = shared.modal().expect("open").entity_id();
+
+        select_in(&mut shared, floating, 1);
+        share_from(&mut shared, floating);
+
+        assert_eq!(shared.modal().map(|modal| modal.entity_id()), Some(first));
+        assert!(
+            shared.cx.update(|window, _| window.is_window_active()),
+            "brought forward"
+        );
+        shared.press_enter();
+        let payload = shared.shared_payload(Some(PASSWORD));
+        assert_eq!(payload["rows"], serde_json::json!([["2", "true"]]));
+        assert_eq!(
+            payload.get("sql"),
+            None,
+            "the statement was offered for the earlier rows only"
+        );
+        let (meta, _) = shared.service.upload();
+        assert_eq!(meta.get("expiresInDays"), None);
+        assert_eq!(meta.get("name"), None, "it named the earlier rows");
+    }
+
+    #[gpui::test]
+    async fn sharing_again_leaves_a_dialog_that_is_creating_alone(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let floating = floating_database(&mut shared, three_rows());
+        let (release, held) = oneshot::channel();
+        *shared.service.upload_held.lock().expect("not poisoned") = Some(held);
+        share_from(&mut shared, floating);
+        shared.press_enter();
+
+        select_in(&mut shared, floating, 1);
+        share_from(&mut shared, floating);
+        assert!(shared.modal().is_some(), "still open");
+        assert!(shared.cx.update(|window, _| window.is_window_active()));
+        assert!(dialog_has_the_keys(&mut shared));
+
+        release.send(()).expect("the upload is waiting");
+        shared.run();
+        assert_eq!(deleted(&shared), Vec::<String>::new());
+        assert_eq!(
+            shared.shared_payload(None)["rows"].as_array().map(Vec::len),
+            Some(3),
+            "the link holds what was being made"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_link_made_or_deleted_reads_the_plan_again(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        let reads = |shared: &Shared<'_>| *shared.service.plan_reads.lock().expect("not poisoned");
+        *shared.service.plan_reads.lock().expect("not poisoned") = 0;
+        shared.share();
+        assert_eq!(reads(&shared), 0, "it is known already");
+        shared.press_enter();
+        assert!(shared.clipboard().is_some());
+        assert_eq!(reads(&shared), 1, "made");
+
+        let release = creating_slowly_again(&mut shared);
+        shared.press_escape();
+        release.send(()).expect("the upload is waiting");
+        shared.run();
+        assert_eq!(deleted(&shared).len(), 1);
+        assert_eq!(reads(&shared), 2, "deleted");
+    }
+
+    /// [`creating_slowly`] after a link has already been made.
+    fn creating_slowly_again(shared: &mut Shared<'_>) -> oneshot::Sender<()> {
+        shared.service.uploads.lock().expect("not poisoned").clear();
+        shared.panel.update_in(shared.cx, |panel, window, cx| {
+            window.focus(&panel.focus_handle(cx), cx);
+        });
+        shared.run();
+        creating_slowly(shared)
+    }
+
+    fn signed_out(shared: &mut Shared<'_>) {
+        shared.account.update(shared.cx, |account, cx| {
+            account.set_status_for_test(AccountStatus::SignedOut, cx)
+        });
+    }
+
+    /// Closes the dialog the way a click outside it does.
+    fn close_dialog(shared: &mut Shared<'_>) {
+        shared
+            .workspace
+            .update_in(shared.cx, |workspace, window, cx| {
+                workspace.hide_modal(window, cx);
+            });
+        shared.run();
+        assert!(shared.modal().is_none());
+    }
+
+    fn waiting_for_approval(shared: &mut Shared<'_>) -> bool {
+        shared.account.read_with(shared.cx, |account, _| {
+            matches!(account.status(), AccountStatus::WaitingForApproval { .. })
+        })
+    }
+
+    #[gpui::test]
+    async fn closing_cancels_the_sign_in_the_dialog_started(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        signed_out(&mut shared);
+        shared.share();
+        shared.press_enter();
+        assert!(waiting_for_approval(&mut shared));
+
+        close_dialog(&mut shared);
+        assert!(!waiting_for_approval(&mut shared));
+    }
+
+    #[gpui::test]
+    async fn closing_leaves_a_sign_in_started_elsewhere(cx: &mut TestAppContext) {
+        let mut shared = showing(cx, three_rows()).await;
+        signed_out(&mut shared);
+        shared
+            .account
+            .update(shared.cx, |account, cx| account.sign_in(cx));
+        shared.run();
+        shared.share();
+        shared.press_enter();
+        assert!(shared.cx.debug_bounds("account-sign-in-modal").is_some());
+
+        close_dialog(&mut shared);
+        assert!(waiting_for_approval(&mut shared), "its code still stands");
+    }
+}

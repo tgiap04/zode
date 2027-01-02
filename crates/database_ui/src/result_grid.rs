@@ -321,6 +321,7 @@ impl DatabasePanel {
         };
         let (label, previous, next) = (page.range_label(), page.has_previous(), page.has_next());
         let turnable = page.can_turn();
+        let share_label = share_tooltip(page.selection.is_empty());
         let elapsed = page.result.elapsed_ms;
         let can_filter = self.can_filter();
         let filter_shown = self.browse_bar.expanded() || self.has_active_filters();
@@ -424,6 +425,20 @@ impl DatabasePanel {
                                 .tooltip(|_window, cx| Tooltip::simple(t("Copy Page as CSV"), cx))
                                 .on_click(cx.listener(|this, _event, _window, cx| {
                                     this.copy_page_as_csv(cx);
+                                })),
+                        )
+                        .child(
+                            IconButton::new("database-share-link", IconName::Link)
+                                .icon_size(IconSize::Small)
+                                .tooltip(move |_window, cx| {
+                                    Tooltip::for_action(
+                                        share_label,
+                                        &zode_actions::database::ShareResultAsLink,
+                                        cx,
+                                    )
+                                })
+                                .on_click(cx.listener(|this, _event, window, cx| {
+                                    this.share_result_as_link(window, cx);
                                 })),
                         )
                         .child(
@@ -649,9 +664,24 @@ fn note(text: &'static str, colour: Color, _cx: &mut Context<DatabasePanel>) -> 
         .into_any_element()
 }
 
+/// What the share button says it will share.
+fn share_tooltip(nothing_selected: bool) -> &'static str {
+    if nothing_selected {
+        t("Share Result as Link")
+    } else {
+        t("Share Selected Rows as Link")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_share_button_says_when_only_the_selection_goes() {
+        assert_eq!(share_tooltip(true), "Share Result as Link");
+        assert_eq!(share_tooltip(false), "Share Selected Rows as Link");
+    }
 
     #[test]
     fn a_cell_holding_line_breaks_is_drawn_on_one_line() {

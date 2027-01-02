@@ -45,6 +45,7 @@ mod row_identity;
 mod row_serializers;
 mod safe_mode;
 mod session;
+mod share_result;
 mod sql_dialect;
 mod standalone;
 mod statement_split;
@@ -63,6 +64,7 @@ use workspace::Workspace;
 
 pub fn init(cx: &mut App) {
     driver_registry::init(cx);
+    zode_share_ui::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         // What the rail button does, and why it is not simply an open: the
         // button is a toggle, and a lit toggle that does nothing when pressed is
@@ -91,6 +93,11 @@ pub fn init(cx: &mut App) {
         workspace.register_action(
             |workspace, _: &zode_actions::database::OpenInFloatingWindow, window, cx| {
                 standalone::open_in_floating_window(workspace, window, cx);
+            },
+        );
+        workspace.register_action(
+            |workspace, _: &zode_actions::database::ManageSharedLinks, window, cx| {
+                zode_share_ui::SharedLinksModal::open(workspace, window, cx);
             },
         );
         // The one place the dialog is opened, and it opens it from the

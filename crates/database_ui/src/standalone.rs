@@ -163,8 +163,8 @@ fn window_options(cx: &App) -> WindowOptions {
 /// first two sit inside a card something else painted. Painting one in its
 /// `Render` would put a second card inside those two, so the window that is
 /// actually missing one grows its own.
-struct StandaloneWindow {
-    panel: Entity<DatabasePanel>,
+pub(crate) struct StandaloneWindow {
+    pub(crate) panel: Entity<DatabasePanel>,
 }
 
 impl Render for StandaloneWindow {

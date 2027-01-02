@@ -145,6 +145,10 @@ fn fill_account_menu(
         t("Environment Files\u{2026}"),
         Box::new(zode_actions::env_sync::OpenEnvVault),
     )
+    .action(
+        t("Shared Links\u{2026}"),
+        Box::new(zode_actions::database::ManageSharedLinks),
+    )
     .separator()
     .toggleable_entry(
         t("Remote Control"),
@@ -301,7 +305,11 @@ mod tests {
         });
         menu.update_in(cx, |menu, _, _| {
             assert_eq!(menu.entry_destructive("Sign Out"), Some(true));
-            for label in ["Sync Settings\u{2026}", "Account on the Web"] {
+            for label in [
+                "Sync Settings\u{2026}",
+                "Shared Links\u{2026}",
+                "Account on the Web",
+            ] {
                 assert_eq!(menu.entry_destructive(label), Some(false), "{label}");
             }
         });

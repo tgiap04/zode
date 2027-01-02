@@ -1,7 +1,7 @@
 use gpui::{App, Context, Entity, FontWeight, Hsla, IntoElement, Render, Subscription, Window};
 use ui::{Tooltip, prelude::*};
 use workspace::{ItemHandle, StatusItemView};
-use zode_account::{Account, PlanSummary, PlanTier};
+use zode_account::{Account, PlanLevel, PlanSource, PlanSummary};
 
 use crate::{ManagePlan, UpgradePlan, plan_summary};
 
@@ -41,12 +41,24 @@ pub struct PlanBadgeKind {
 
 /// The tag for a plan, or `None` when there is no plan to name.
 pub fn plan_badge(plan: Option<&PlanSummary>) -> Option<PlanBadgeKind> {
-    let (label, paid) = match plan?.tier {
-        PlanTier::Free => ("FREE", false),
-        PlanTier::Pro => ("PRO", true),
-        PlanTier::Team => ("TEAM", true),
+    let plan = plan?;
+    let level = plan.shown_level();
+    let label = if plan.source == PlanSource::Lifetime {
+        "LIFETIME"
+    } else {
+        match level {
+            PlanLevel::Free => "FREE",
+            // `shown_level` never gives `Unknown`.
+            PlanLevel::Pro | PlanLevel::Unknown => "PRO",
+            PlanLevel::ProPlus => "PRO+",
+            PlanLevel::Team => "TEAM",
+            PlanLevel::Business => "BUSINESS",
+        }
     };
-    Some(PlanBadgeKind { label, paid })
+    Some(PlanBadgeKind {
+        label,
+        paid: level != PlanLevel::Free,
+    })
 }
 
 pub(crate) struct BadgeColors {
@@ -183,6 +195,59 @@ mod tests {
             assert_eq!(free.border, colors.border_variant);
             assert_eq!(free.label, Color::Muted);
         });
+    }
+
+    fn badge_for(tier: &str, plan: &str, source: &str) -> Option<PlanBadgeKind> {
+        let body = format!(
+            r#"{{
+                "tier": "{tier}",
+                "plan": "{plan}",
+                "source": "{source}",
+                "status": "active",
+                "limits": {{
+                    "syncDevices": {{ "used": 1, "max": null }},
+                    "envSync": true,
+                    "relayDailyBytes": null,
+                    "teamVault": false
+                }}
+            }}"#
+        );
+        let summary =
+            PlanSummary::parse(&body, "https://zodekit.com").expect("a plan the server could send");
+        plan_badge(Some(&summary))
+    }
+
+    #[test]
+    fn the_tag_names_the_plan_and_not_only_its_tier() {
+        for (tier, plan, source, label, paid) in [
+            ("free", "free", "free", "FREE", false),
+            ("pro", "pro", "subscription", "PRO", true),
+            ("pro", "pro_plus", "subscription", "PRO+", true),
+            ("team", "team", "team_seat", "TEAM", true),
+            ("team", "business", "team_seat", "BUSINESS", true),
+            ("pro", "galaxy", "subscription", "PRO", true),
+            ("free", "galaxy", "free", "FREE", false),
+        ] {
+            assert_eq!(
+                badge_for(tier, plan, source),
+                Some(PlanBadgeKind { label, paid }),
+                "{plan} on {tier}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lifetime_purchase_is_tagged_as_one() {
+        for plan in ["pro", "pro_plus"] {
+            assert_eq!(
+                badge_for("pro", plan, "lifetime"),
+                Some(PlanBadgeKind {
+                    label: "LIFETIME",
+                    paid: true
+                }),
+                "{plan}"
+            );
+        }
     }
 
     #[test]

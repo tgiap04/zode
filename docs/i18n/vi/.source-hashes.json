@@ -1,5 +1,5 @@
 {
-  "account": "7552a017ee7a89f60d488048d890eec339c9cdc068337853089db83f701aea2d",
+  "account": "1f5aac2ec41e0857a1adccdbceff4f883a132fecc06414a90f2f4986bd9db4d4",
   "agent-finished-notifications": "09f91897f3da9a9a98ed77663492ff3f6e7f351b5bbc988a2cd928519520a87a",
   "agent-sessions": "90d6998919517e92429ccdfaa2ddaaa8b5596d0a03ca4e328af1cec2ce60d943",
   "agent-usage": "cf2061b07269a9e6ef62f64dd48ca2a1036280a17ebfeb3c101cf9273bffdff1",
@@ -157,5 +157,6 @@
   "vim": "70b60fa13b769cb0d8c9da5bb12b6699169a9a22db118a943a6167573ee5dbcf",
   "visual-customization": "c039a410c5dfb2991f8cc89c954766505718a8d1f5a3b2a09db392180fbb1c16",
   "windows": "850d4f18922e2992f1ef22aea8b7af36243befa9704c1b6362c9d24902ee0a9b",
-  "worktree-trust": "42873dcda8b6600b2a2b6a2053491a70733b7c3175740548eada72bf6e809dbd"
+  "worktree-trust": "42873dcda8b6600b2a2b6a2053491a70733b7c3175740548eada72bf6e809dbd",
+  "sharing-links": "9d33ad7545c44899ce11c0af8d2aa3763227722ce0e868eeb4877d33749c3324"
 }

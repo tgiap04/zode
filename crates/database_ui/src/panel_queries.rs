@@ -441,6 +441,7 @@ impl DatabasePanel {
             .map(|node| node.config.name.clone());
         let started_at_ms = now_ms();
         let started = Instant::now();
+        let ran_at = chrono::Utc::now();
 
         self.keep_task(cx.spawn(async move |this, cx| {
             let result = session
@@ -495,6 +496,7 @@ impl DatabasePanel {
                             origin: PageOrigin {
                                 session: Some(session_id),
                                 read,
+                                ran_at,
                             },
                             kind,
                             edits: PageEdits::new(saved_note),

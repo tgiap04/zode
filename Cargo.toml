@@ -228,6 +228,8 @@ members = [
     "crates/zode_account_ui",
     "crates/zode_env_sync",
     "crates/zode_env_sync_ui",
+    "crates/zode_share",
+    "crates/zode_share_ui",
     "crates/zode_sync",
     "crates/zode_team_vault",
     "crates/zode_env_vars",
@@ -489,6 +491,8 @@ zode_account = { path = "crates/zode_account" }
 zode_account_ui = { path = "crates/zode_account_ui" }
 zode_env_sync = { path = "crates/zode_env_sync" }
 zode_env_sync_ui = { path = "crates/zode_env_sync_ui" }
+zode_share = { path = "crates/zode_share" }
+zode_share_ui = { path = "crates/zode_share_ui" }
 zode_sync = { path = "crates/zode_sync" }
 zode_team_vault = { path = "crates/zode_team_vault" }
 zode_env_vars = { path = "crates/zode_env_vars" }
@@ -818,6 +822,7 @@ tree-sitter-typescript = { git = "https://github.com/zed-industries/tree-sitter-
 tree-sitter-yaml = { git = "https://github.com/zed-industries/tree-sitter-yaml", rev = "baff0b51c64ef6a1fb1f8390f3ad6015b83ec13a" }
 tracing = "0.1.40"
 unicase = "2.6"
+unicode-normalization = "0.1"
 unicode-script = "0.5.7"
 unicode-segmentation = "1.10"
 unicode-width = "0.2"

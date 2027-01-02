@@ -66,6 +66,8 @@ pub(crate) struct PageOrigin {
     pub(crate) session: Option<SessionId>,
     /// The read's own number, which no other read of this panel shares.
     pub(crate) read: u64,
+    /// When the statement was sent, which a shared result states.
+    pub(crate) ran_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// The table a browsing page is showing, and how its read is sorted and

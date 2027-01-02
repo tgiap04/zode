@@ -160,6 +160,7 @@
 # Account & Privacy
 
 - [Your Zode Account](./account.md)
+- [Sharing Links](./sharing-links.md)
 - [Environment sync protocol](./env-sync-protocol.md)
 - [Environment sync security](./env-sync-security.md)
 - [Team sharing protocol](./team-sharing-protocol.md)

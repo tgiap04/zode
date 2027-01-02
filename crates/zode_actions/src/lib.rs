@@ -999,6 +999,12 @@ pub mod database {
             PreviousPage,
             /// Copies the page on screen as CSV.
             CopyResultsAsCsv,
+            /// Makes an encrypted link to the selected result rows, or to the
+            /// page on screen when none are selected.
+            ShareResultAsLink,
+            /// Lists the links you have shared, where they can be renamed and
+            /// revoked.
+            ManageSharedLinks,
             /// Reads the active connection's schemas, tables and open table
             /// again, keeping what is expanded.
             RefreshDatabase,

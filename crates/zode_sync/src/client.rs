@@ -337,6 +337,26 @@ mod tests {
                 "team_seat_unavailable",
                 PlanLimitReason::TeamSeatUnavailable,
             ),
+            ("share_quota_exceeded", PlanLimitReason::ShareQuotaExceeded),
+            ("share_too_large", PlanLimitReason::ShareTooLarge),
+            (
+                "share_expiry_not_in_plan",
+                PlanLimitReason::ShareExpiryNotInPlan,
+            ),
+            (
+                "share_password_not_in_plan",
+                PlanLimitReason::SharePasswordNotInPlan,
+            ),
+            (
+                "share_people_not_in_plan",
+                PlanLimitReason::SharePeopleNotInPlan,
+            ),
+            (
+                "share_teams_not_in_plan",
+                PlanLimitReason::ShareTeamsNotInPlan,
+            ),
+            ("sync_kind_not_in_plan", PlanLimitReason::SyncKindNotInPlan),
+            ("feature_not_in_plan", PlanLimitReason::FeatureNotInPlan),
         ] {
             let body = serde_json::json!({
                 "error": slug,

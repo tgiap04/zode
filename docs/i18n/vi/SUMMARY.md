@@ -160,6 +160,7 @@
 # Tài khoản và quyền riêng tư
 
 - [Tài khoản Zode của bạn](./account.md)
+- [Link chia sẻ](./sharing-links.md)
 - [Giao thức đồng bộ môi trường](./env-sync-protocol.md)
 - [Bảo mật đồng bộ môi trường](./env-sync-security.md)
 - [Giao thức chia sẻ nhóm](./team-sharing-protocol.md)

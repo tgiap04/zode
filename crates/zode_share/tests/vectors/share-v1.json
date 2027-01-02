@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "encoding": "base64url without padding",
+  "kind": "query",
+  "aad": "zode-share/v1/query",
+  "plaintext": "{\"v\":1,\"columns\":[{\"name\":\"id\",\"type\":\"int8\"},{\"name\":\"tên\",\"type\":\"text\"},{\"name\":\"note\",\"type\":\"text\"}],\"rows\":[[\"9007199254740993\",\"Nguyễn Văn A\",null],[\"2\",\"<script>alert(1)</script>\",\"\"],[\"3\",\"=1+1\",\"a,\\\"b\\\"\\nc 🚀\"]],\"sql\":\"select * from people\",\"ranAt\":\"2026-12-31T10:00:00.000Z\",\"truncated\":false}",
+  "plain": {
+    "linkKey": "sI9UcACLzaVr8i-5GNIW5JG3Wy0quEjgS3G8uiBtFE4",
+    "nonce": "Gqat2hXtFviFDg_6",
+    "blob": "Gqat2hXtFviFDg_6TehKRknC4JtNyJIz6gjCTfr-4h4gIJGkKWGKmK5My-0GLxgWBpuTY3TJtwZZeoM_v_RI-cuYv2TFYNy_Dyy6Jx8ftbBMx9WWV2ZVu3zQQ-geGPl9EzeeQhRw9hN8PHhOBh7-1R5vkdYV2nfBabhyX56SzBh-kJ7dFOgDb6KgCsVAO-zMZrjVfgQ4_WwPd_BpiA2Q_UqI3Ju-E9fwxmB8UQFJgKj8n_apFBeKoOcjGJEbqCdJSeaNqSRcetuIoeQLteijupdry1oujCWOx0FAulU0I7tCXeKkwr1GL99e0BWRT_74XsJQ8hU3JGkKxGOKwXS6CwmQ8touA_ZQkseKHRBcM_8Eb7FLlgYd6cdhgrbWg7NAiIS5qmt7Jlcedtgckd0c-HF8-b7WV6DBE5prgBpoffNczMzJK3OqJ4qipuYmafeElSQ"
+  },
+  "password": {
+    "linkKey": "OchN5LPdjeVrlGKgejzui5Bx0fKA6IjO5InfcI7dxV0",
+    "nonce": "CepeLDB_FEbDlGQX",
+    "password": "mật khẩu-Zode 1",
+    "passwordDecomposed": "mật khẩu-Zode 1",
+    "salt": "8P_ule_5YIV_QhgV27Jq8Q",
+    "iterations": 600000,
+    "passwordKey": "ek6edYKCZKqleO1kR6bSohZ5HYHVuT3qnfgeD4kTg9Q",
+    "verifier": "jT9RvUUjq1dRvBwIeQvn_AyBo6AnSeJhElxr2OwMv68",
+    "verifierHash": "lWf-EC3QG1M0U8FyovI1fWfdIHxmDkE8mqxMBUQy_1w",
+    "contentKey": "ljKdYvH34CMQ4EBQikMbqSCjidOGqx1E4G7p_jZLOog",
+    "blob": "CepeLDB_FEbDlGQXA1lr9FKBVBQ4NnCBs0p3chowkX_aNL4ECwMLUCnKyisc1lJQCV1WU3VXXaGnqEyqPsSFMqsaCTKU73-g876917L4eomNc4wZubTibM_hOj0kuiP3DH_S4wnv2QD8TTdsJWzHndH90bMNYThEWkAuDgDR8H7wnvaUPSKaBJ28vnYZT6p_v4f77YNw_1kBXui03VNBswHOJoVhx4Ie0k71oYrI8oGxlAjJW6a1VHgGSBYWe6a4ZR5WrEnlPz7BjUe0BZZxbHxZjAG0FxoSvaIDnLYliZTkf8iiW08dLFBwuiTjlTzlw-i5ODSoDhY9gasJR1J_2rU8AfpNB0dejmFJB7N35HJZ51Nzj5bp4do6M97Mfjx6gPUZptWjzzllBkS-lVZ9itO1Sdk71MWemni93fX0WxFGqI2DLy218eSFtqsueqeKiFw"
+  }
+}

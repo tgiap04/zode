@@ -342,13 +342,16 @@ impl DatabasePanel {
             return;
         };
         let config = node.config.clone();
-        self.workspace
-            .update(cx, |workspace, cx| {
+        crate::share_result::open_workspace_dialog(
+            self.workspace.clone(),
+            window,
+            cx,
+            move |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, move |_window, cx| {
                     ShareConnectionModal::new(team, config, cx)
                 });
-            })
-            .ok();
+            },
+        );
     }
 
     /// Loads the team's connections. A button, never a side effect of drawing.

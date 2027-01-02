@@ -700,7 +700,9 @@ impl Platform for MacPlatform {
         unsafe {
             let ns_url = NSURL::alloc(nil).initWithString_(ns_string(url));
             if ns_url.is_null() {
-                log::error!("Failed to create NSURL from string: {}", url);
+                // A fragment can hold a secret, such as the key of a share link.
+                let without_fragment = url.split('#').next().unwrap_or_default();
+                log::error!("Failed to create NSURL from string: {without_fragment}");
                 return;
             }
             let url = ns_url.autorelease();

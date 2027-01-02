@@ -43,6 +43,7 @@ extend-exclude = [
     "crates/git/test_data/golden/blame_incremental_complex.json",
     # We have some base64-encoded data that is incorrectly being flagged.
     "crates/rpc/src/auth.rs",
+    "crates/zode_share/tests/vectors/",
     # glsl isn't recognized by this tool.
     "extensions/glsl/languages/glsl/",
     # Protols is the name of the language server.

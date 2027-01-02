@@ -226,6 +226,13 @@ pub struct Account {
 
 impl EventEmitter<AccountStatusChanged> for Account {}
 
+/// A sign-in ended without a session: it could not be started, or was denied,
+/// ran out or failed. The account is signed out either way, and a status alone
+/// would not say why. Not sent for one that was cancelled here.
+pub struct SignInFailed(pub DeviceFlowError);
+
+impl EventEmitter<SignInFailed> for Account {}
+
 #[derive(Deserialize)]
 struct MeResponse {
     id: String,
@@ -352,9 +359,10 @@ impl Account {
     /// Reads the plan from the server.
     ///
     /// Called when a saved session is restored, and otherwise only where the
-    /// user did something: signing in, opening the account menu or a sync
-    /// window, a request the plan just refused, and team sharing finding the
-    /// membership gone. Never on a timer -- `docs/src/account.md` lists this
+    /// user did something: signing in, opening the account menu, a sync window
+    /// or the window that makes a share link, making or deleting a link, a
+    /// request the plan just refused, and team sharing finding the membership
+    /// gone. Never on a timer -- `docs/src/account.md` lists this
     /// request with exactly those triggers, and `offline_invariants.rs` holds
     /// it to them. Signed out, it sends nothing. A read already in flight is
     /// joined rather than repeated.
@@ -791,7 +799,10 @@ impl Account {
                 Ok(pending) => pending,
                 Err(error) => {
                     log::warn!("could not start a device sign-in: {error}");
-                    _ = this.update(cx, |this, cx| this.set_status(AccountStatus::SignedOut, cx));
+                    _ = this.update(cx, |this, cx| {
+                        this.set_status(AccountStatus::SignedOut, cx);
+                        cx.emit(SignInFailed(error));
+                    });
                     return;
                 }
             };
@@ -816,7 +827,10 @@ impl Account {
                 Ok(tokens) => tokens,
                 Err(error) => {
                     log::info!("device sign-in ended: {error}");
-                    _ = this.update(cx, |this, cx| this.set_status(AccountStatus::SignedOut, cx));
+                    _ = this.update(cx, |this, cx| {
+                        this.set_status(AccountStatus::SignedOut, cx);
+                        cx.emit(SignInFailed(error));
+                    });
                     return;
                 }
             };
@@ -837,7 +851,17 @@ impl Account {
                 }
                 Err(error) => {
                     log::warn!("signed in, but the account could not be read: {error}");
-                    _ = this.update(cx, |this, cx| this.set_status(AccountStatus::SignedOut, cx));
+                    _ = this.update(cx, |this, cx| {
+                        this.set_status(AccountStatus::SignedOut, cx);
+                        cx.emit(SignInFailed(match error {
+                            IdentityError::Unauthorized => {
+                                DeviceFlowError::Rejected(error.message())
+                            }
+                            IdentityError::Unreachable(detail) => {
+                                DeviceFlowError::Unreachable(detail)
+                            }
+                        }));
+                    });
                 }
             }
         }));

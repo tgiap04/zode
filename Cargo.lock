@@ -3700,6 +3700,8 @@ dependencies = [
  "zode_actions",
  "zode_credentials_provider",
  "zode_env_sync",
+ "zode_share",
+ "zode_share_ui",
  "zode_team_vault",
 ]
 
@@ -21629,6 +21631,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo 0.37.2",
+ "util",
  "zode_account",
  "zode_credentials_provider",
  "zode_env_vars",
@@ -21737,6 +21740,49 @@ name = "zode_env_vars"
 version = "0.1.0"
 dependencies = [
  "env_var",
+]
+
+[[package]]
+name = "zode_share"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures 0.3.32",
+ "http_client",
+ "i18n",
+ "log",
+ "reqwest_client",
+ "ring",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "zed-reqwest",
+ "zeroize",
+ "zode_account",
+]
+
+[[package]]
+name = "zode_share_ui"
+version = "0.1.0"
+dependencies = [
+ "db",
+ "gpui",
+ "http_client",
+ "i18n",
+ "log",
+ "menu",
+ "time",
+ "time_format",
+ "ui",
+ "ui_input",
+ "util",
+ "uuid",
+ "workspace",
+ "zeroize",
+ "zode_account",
+ "zode_account_ui",
+ "zode_share",
 ]
 
 [[package]]

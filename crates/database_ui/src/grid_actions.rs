@@ -284,14 +284,15 @@ impl DatabasePanel {
         if !page.selection.contains(row) {
             page.selection.select_only(row);
         }
-        let label = if page.selection.rows().len() == 1 {
-            t("Copy Row as")
+        let (label, share_label) = if page.selection.rows().len() == 1 {
+            (t("Copy Row as"), t("Share Row as Link…"))
         } else {
-            t("Copy Rows as")
+            (t("Copy Rows as"), t("Share Rows as Link…"))
         };
         cx.notify();
 
         let panel = cx.weak_entity();
+        let grid = self.results_focus.clone();
         self.open_context_menu(position, window, cx, move |menu, _window, _cx| {
             let menu = if edit.offered {
                 edit_entries(menu, &edit, row, column, read, &panel)
@@ -346,7 +347,7 @@ impl DatabasePanel {
                     submenu
                 }
             });
-            panel_entry(
+            let menu = panel_entry(
                 menu,
                 t("Copy Column Name"),
                 IconName::TextSnippet,
@@ -354,6 +355,21 @@ impl DatabasePanel {
                 read,
                 move |_panel, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(column_name.clone()));
+                },
+            );
+            // Run here rather than dispatched, so that a menu left over from
+            // an earlier read shares nothing. The action names the key binding.
+            menu.separator().context(grid).entry(
+                share_label,
+                Some(Box::new(zode_actions::database::ShareResultAsLink)),
+                move |window, cx| {
+                    panel
+                        .update(cx, |panel, cx| {
+                            if panel.is_page_read(read) {
+                                panel.share_result_as_link(window, cx);
+                            }
+                        })
+                        .ok();
                 },
             )
         });

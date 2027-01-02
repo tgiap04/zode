@@ -116,34 +116,61 @@ tất công việc.
 
 ## Gói của bạn
 
-Đồng bộ, đồng bộ `.env` và remote control chạy trên dịch vụ do Zode host, và một
-tài khoản dùng được bao nhiêu phụ thuộc vào gói của nó. Menu tài khoản ghi tên
-gói — ví dụ _Plan: Free · 2 of 2 synced devices_ hoặc _Plan: Pro (renews 3 Dec)_ —
-kèm **Upgrade…** hoặc **Manage Plan…** bên cạnh. Cả hai mở website trong trình
-duyệt của bạn. Thanh toán diễn ra ở đó, qua Polar; trình soạn thảo không bao giờ
-thấy thẻ hay khoản thanh toán.
+Đồng bộ, đồng bộ `.env`, remote control và [link chia sẻ](./sharing-links.md) chạy
+trên dịch vụ do Zode vận hành, và tài khoản dùng được bao nhiêu là tuỳ gói.
 
-Trình soạn thảo đọc gói từ `api.zodekit.com` chỉ ở bốn thời điểm: khi bạn đăng nhập,
-một lần khi trình soạn thảo khởi động với phiên đăng nhập đã lưu, khi bạn mở menu tài
-khoản hoặc cửa sổ đồng bộ, và ngay sau một request bị gói của bạn từ chối. Không bao giờ
-theo chu kỳ, và không bao giờ trên máy chưa đăng nhập. Câu trả lời chứa bậc
-gói, giới hạn của nó và tên nhóm của bạn, và chỉ được giữ trong bộ nhớ. Không có thông tin
-nào về cách bạn dùng trình soạn thảo được gửi đi để lấy nó.
+|                          | Free    | Pro            | Pro Plus       | Team           |
+| ------------------------ | ------- | -------------- | -------------- | -------------- |
+| Số thiết bị đồng bộ      | 2       | không giới hạn | không giới hạn | không giới hạn |
+| Đồng bộ `.env`           | không   | có             | có             | có             |
+| Remote control, mỗi ngày | 5 GiB   | không giới hạn | không giới hạn | không giới hạn |
+| Số link còn hiệu lực     | 5       | 100            | 1.000          | 1.000          |
+| Thời hạn link dài nhất   | 30 ngày | 90 ngày        | không hết hạn  | không hết hạn  |
+| Dung lượng mỗi link      | 1 MiB   | 5 MiB          | 25 MiB         | 25 MiB         |
+| Đặt mật khẩu cho link    | không   | không          | có             | có             |
+| Link cho người được chọn | không   | có             | có             | có             |
+| Link cho nhóm            | không   | không          | không          | có             |
+| File dùng chung của nhóm | không   | không          | không          | có             |
 
-Khi gói không bao phủ một việc nào đó, cửa sổ nói rõ chuyện gì đã xảy ra và nên
-làm gì thay vì báo lỗi bằng một mã:
+Menu tài khoản ghi tên gói — ví dụ _Plan: Free · 2 of 2 synced
+devices_ hoặc _Plan: Pro Plus (renews 3 Dec)_ — kèm **Upgrade…** hoặc
+**Manage Plan…** bên cạnh. Một nhãn trên thanh trạng thái ghi gọn tên gói:
+`FREE`, `PRO`, `PRO+`, `TEAM` hoặc `LIFETIME`. Bấm vào những chỗ này thì website
+mở trong trình duyệt. Bạn thanh toán ở đó, qua Polar; trình soạn thảo không bao
+giờ thấy thẻ hay khoản thanh toán.
 
-- **Thiết bị thứ ba trên Free** không đồng bộ, và cửa sổ nói rõ như vậy. Thu hồi
-  một thiết bị trên web, hoặc nâng cấp.
-- **Đồng bộ `.env` trên Free** không tải lên gì. File đã lưu vẫn đọc
+Nếu website đang có dùng thử miễn phí, bạn được dùng thử ở lần đầu đăng ký Pro
+hoặc Pro Plus, mỗi tài khoản một lần. Huỷ trước khi hết hạn thì không mất tiền.
+
+Gói trọn đời không còn bán nữa. Tài khoản đã mua vẫn được mọi thứ của Pro Plus
+chừng nào Zode còn vận hành dịch vụ, và trình soạn thảo ghi gói đó là
+_Plan: Pro Plus (lifetime)_. Gói này không kèm nhóm.
+
+Trình soạn thảo chỉ hỏi `api.zodekit.com` về gói ở sáu thời điểm: khi bạn đăng nhập,
+một lần lúc khởi động nếu đã lưu phiên đăng nhập, khi bạn mở menu tài
+khoản hoặc cửa sổ đồng bộ (hay tạo link chia sẻ khi chưa biết gói), ngay sau khi bạn
+tạo hay xoá link, ngay sau khi một yêu cầu bị gói từ chối, và khi việc chia sẻ
+với nhóm cho thấy bạn không còn ở trong nhóm. Không bao giờ hỏi theo chu kỳ, và không bao giờ trên máy chưa đăng nhập. Câu trả lời gồm bậc
+gói, các giới hạn và tên nhóm của bạn, và chỉ nằm trong bộ nhớ. Để lấy nó,
+trình soạn thảo không gửi đi gì về cách bạn dùng.
+
+Khi gói không cho làm một việc, cửa sổ nói rõ chuyện gì xảy ra và nên
+làm gì, thay vì chỉ báo một mã lỗi:
+
+- **Thiết bị thứ ba trên Free** không đồng bộ được, và cửa sổ nói rõ. Hãy thu hồi
+  một thiết bị trên web, hoặc nâng gói.
+- **Đồng bộ `.env` trên Free** không tải gì lên. File đã lưu vẫn đọc
   và xoá được.
-- **Remote control** trên Free tạm dừng sau 5 GiB qua relay trong một ngày. Nó
-  đặt lại lúc 00:00 UTC; Pro và Team không giới hạn mỗi ngày.
+- **Remote control** trên Free tạm dừng khi đã đi qua máy chủ trung chuyển 5 GiB
+  trong ngày, đến 00:00 UTC thì tính lại. Gói trả phí không giới hạn theo ngày.
 - **Thông báo đẩy** của remote control có ở mọi gói, kể cả Free.
-- **File dùng chung của nhóm** chỉ còn đọc khi gói của nhóm hết hạn. Thành viên
-  vượt quá số seat nhóm trả tiền được nhắc nhờ chủ nhóm thêm seat.
+- **Link chia sẻ** vượt giới hạn của gói thì không được tạo. Link đã có
+  vẫn dùng bình thường. Khi hết Pro Plus hoặc Team, link dài hơn mức gói mới
+  cho phép sẽ hết hạn [sau 90 ngày](./sharing-links.md).
+- **File dùng chung của nhóm** chỉ còn đọc được khi gói của nhóm hết hạn. Thành viên
+  nằm ngoài số chỗ nhóm đã trả tiền được nhắc nhờ chủ nhóm thêm chỗ.
 
-Không có gì trong trình soạn thảo bị tắt vì gói. Máy chủ quyết định, nên gói bạn
+Trình soạn thảo không tự tắt gì theo gói. Máy chủ quyết định, nên gói bạn
 vừa đổi một phút trước có hiệu lực ngay.
 
 ## Những gì không bao giờ được gửi
